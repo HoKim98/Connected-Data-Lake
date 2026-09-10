@@ -38,7 +38,7 @@ use polytime_core::Result;
 use wasm_direct_core::error::{bail, error};
 use wasm_direct_core::primitive::SignedPrimitive;
 
-use crate::{
+use super::{
     consts::{
         ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BITS, BODY, FLOAT_SLOTS, FRAME,
         MEMORY, NARROW, POINTER, PREDICATES, WORD,
@@ -1465,7 +1465,7 @@ fn name(
 pub fn entry(
     sink: &mut Sink<'_>,
     options: &GpuMachineOptions,
-    records: &[crate::machine::Emitted],
+    records: &[super::machine::Emitted],
 ) -> Result<()> {
     if records.is_empty() {
         bail!(InvalidInput, "no record is emitted")

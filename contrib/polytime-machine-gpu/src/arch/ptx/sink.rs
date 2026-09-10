@@ -161,13 +161,6 @@ impl<'a> Sink<'a> {
         self.decimal(u64::from(index.number()))
     }
 
-    /// Appends one predicate register.
-    #[inline]
-    pub fn predicate(&mut self, index: u32) -> Result<()> {
-        self.text("%p")?;
-        self.decimal(u64::from(index))
-    }
-
     /// Appends one label of the open body.
     #[inline]
     pub fn label(&mut self, step: u32) -> Result<()> {

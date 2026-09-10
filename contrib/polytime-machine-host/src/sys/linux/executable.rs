@@ -56,7 +56,7 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         .checked_add(plan.data.len())
         .ok_or_else(|| error!(OutOfMemory, "ELF file length overflowed"))?;
     let mapped_memory_bytes = (layout.linear_memory - layout.register_file)
-        .checked_add(plan.memory_bytes)
+        .checked_add(plan.memory_bytes.max(plan.stack_top))
         .filter(|bytes| layout.register_file.checked_add(*bytes).is_some())
         .ok_or_else(|| error!(OutOfMemory, "ELF memory extent overflowed"))?;
     let packet_offset = length.checked_next_multiple_of(PAGE).ok_or_else(|| {
@@ -146,7 +146,7 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
     let stack_slot =
         layout.file_offset + usize::from(Register::R30.number()) * 8;
     elf[stack_slot..stack_slot + 8]
-        .copy_from_slice(&(plan.memory_bytes & !15).to_le_bytes());
+        .copy_from_slice(&plan.stack_top.to_le_bytes());
     let dispatch_slot =
         layout.file_offset + crate::file::Region::IndirectDispatch.offset();
     elf[dispatch_slot..dispatch_slot + 8]

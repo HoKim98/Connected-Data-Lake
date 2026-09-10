@@ -7,7 +7,7 @@ use polyasm_format::{
     register::{Banked, Register},
 };
 use polytime_core::machine::{Emitter, Finishing};
-use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Selected};
+use polytime_machine_gpu::{GpuMachineOptions, NativeMachine, Selected};
 use std::{fs, process::Command};
 
 const OBJECT_BYTES: usize = 1 << 16;
@@ -38,7 +38,7 @@ fn a_complete_image_is_accepted_by_ptxas_when_it_is_available() {
     };
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine =
-        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options)
+        NativeMachine::<REGISTERS, RECORDS>::new(&mut object, options)
             .expect("the machine takes the image buffer");
     Emitter::open(&mut machine, 0).expect("the record opens");
     Emitter::emit(
@@ -91,10 +91,12 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         threads: 32,
     };
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options)
-        .expect("the machine takes the image buffer");
+    let machine =
+        NativeMachine::<REGISTERS, RECORDS>::new(&mut object, options)
+            .expect("the machine takes the image buffer");
     let mut module =
         String::from(".version 8.0\n.target sm_70\n.address_size 64\n\n");
+    module.push_str(".visible .func (.param .b64 answer) selected_r0 (.param .b64 memory, .param .b64 registers) { st.param.b64 [answer], 0; ret; }\n");
     let mut lowered = 0_usize;
 
     for tag in 0..=u16::MAX {
@@ -131,13 +133,13 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         lowered += 1;
         module.push_str(".visible .func (.param .b64 answer) selected_");
         module.push_str(&tag.to_string());
-        module.push_str(" (.param .b64 memory)\n{\n");
+        module.push_str(" (.param .b64 memory, .param .b64 registers)\n{\n");
         module.push_str("    .reg .b64 %r<8>;\n");
         module.push_str("    .reg .pred %p<32>;\n");
         module.push_str("    .reg .f32 %f<8>;\n");
         module.push_str("    .reg .f64 %fd<8>;\n");
         module.push_str("    .reg .b32 %bits;\n");
-        module.push_str("    .reg .b64 %base;\n");
+        module.push_str("    .reg .b64 %base;\n    .reg .b64 %state;\n    ld.param.u64 %state, [registers];\n");
         module.push_str("    .reg .b64 %sp;\n");
         module.push_str("    .reg .b64 %addr;\n");
         module.push_str("    .reg .b32 %shift;\n");
@@ -173,8 +175,11 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         format!("{{\"assembled_rows\":{lowered}}}\n"),
     )
     .expect("retain selected instruction count");
+    // Relocatable compilation keeps these visible device functions even
+    // without a launch entry; whole-program mode discards every one.
     let assembled = Command::new("ptxas")
         .arg("--gpu-name=sm_70")
+        .arg("--compile-only")
         .arg(&source)
         .arg("-o")
         .arg(&object)
@@ -197,4 +202,52 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         "ptxas refused a selected instruction: {}",
         String::from_utf8_lossy(&assembled.stderr)
     );
+}
+
+#[test]
+fn forward_and_mutually_recursive_records_assemble() {
+    if Command::new("ptxas").arg("--version").output().is_err() {
+        return;
+    }
+    let mut object = vec![0; 1 << 20];
+    let mut machine = NativeMachine::<8, 3>::new(
+        &mut object,
+        GpuMachineOptions {
+            divergent_branches: true,
+            frame_bytes: 256,
+            module_prefix: "forward".into(),
+            scope: "gpu".into(),
+            target: "sm_70".into(),
+            threads: 32,
+        },
+    )
+    .unwrap();
+    for (record, callee) in [(7, 42), (42, 7)] {
+        machine.open(record).unwrap();
+        machine
+            .emit_Call(&carried::Call { record: callee })
+            .unwrap();
+        machine.emit_Ret(&carried::Ret {}).unwrap();
+        machine.close().unwrap();
+    }
+    machine.emit_entry().unwrap();
+    let directory = std::env::temp_dir();
+    let source =
+        directory.join(format!("gpu-forward-{}.ptx", std::process::id()));
+    let object = source.with_extension("o");
+    fs::write(&source, machine.emitted()).unwrap();
+    let result = Command::new("ptxas")
+        .args(["--gpu-name=sm_70", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let _ = fs::remove_file(source);
+    let _ = fs::remove_file(object);
 }

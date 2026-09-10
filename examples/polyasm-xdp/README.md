@@ -42,7 +42,7 @@ match u16::from_be_bytes([header[12], header[13]]) {
 
 ```rust
 pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
-    let Some(header) = context.window().prefix::<14>() else {
+    let Some(header) = context.bytes().first_chunk::<14>() else {
         return Action::Drop as u32;
     };
     filter(header) as u32

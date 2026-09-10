@@ -1,7 +1,8 @@
-//! Direct scalar RTL retains the independent selected path across register
-//! aliases.
+//! Selected and directive emission preserve the same named operands across
+//! boundary values and register aliases.
 
 use polyasm_format::{
+    access::AddressFamily,
     decode::{Fields, decoded},
     executable::{Opcode, OperandLayout},
     register::Register,
@@ -135,11 +136,24 @@ fn typed_memory_arms_preserve_widths_displacements_and_register_aliases() {
                     let length = expected_result.unwrap();
                     let before = machine.emitted().len();
                     machine.emit(&instruction).unwrap();
+                    let emitted = &machine.emitted()[before..];
                     assert_eq!(
-                        &machine.emitted()[before..],
+                        emitted,
                         &expected[..length],
                         "{opcode:?}, file={file_bits}, word={word:x}, registers={registers:?}"
                     );
+                    if matches!(
+                        polyasm_format::access::access(opcode)
+                            .map(|access| access.family),
+                        Some(AddressFamily::Zero)
+                    ) {
+                        assert!(
+                            core::str::from_utf8(emitted)
+                                .unwrap()
+                                .contains("== {XLEN{1'b0}}"),
+                            "{opcode:?} omitted its null-base fault"
+                        );
+                    }
                 }
             }
         }

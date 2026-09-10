@@ -173,7 +173,13 @@ pub struct VerilogMachine<'a, const REGISTERS: usize> {
 impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     /// Loads this design with one instruction image and its memory.
     pub fn new(creating: Creating<'a>) -> Result<Self> {
-        let Creating { code, bodies, linear, object, options } = creating;
+        let Creating {
+            code,
+            bodies,
+            linear,
+            object,
+            options,
+        } = creating;
         for body in bodies {
             let end = usize::try_from(body.offset)
                 .ok()
@@ -206,7 +212,9 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             let length = usize::try_from(body.length).map_err(|_| {
                 error!(InvalidInput, "body length exceeds the host")
             })?;
-            for instruction in frames(&code[start..start + length], body.code_size)? {
+            for instruction in
+                frames(&code[start..start + length], body.code_size)?
+            {
                 let required = match instruction.opcode() {
                     Opcode::Bswap16 => 16,
                     Opcode::Bswap32 => 32,
@@ -390,7 +398,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             .ok()
             .and_then(|record| self.bodies.get(record))
             .ok_or_else(|| error!(NotFound, "no record {record}"))?;
-        let Body { offset: start, length, code_size } = *body;
+        let Body {
+            offset: start,
+            length,
+            code_size,
+        } = *body;
         let (Some(start), Some(length)) =
             (usize::try_from(start).ok(), usize::try_from(length).ok())
         else {
@@ -1197,6 +1209,3131 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     const REGISTERS: usize = REGISTERS;
 
+    crate::rtl::branch!(
+        emit_BrIf,
+        BrIf,
+        condition,
+        zero(condition),
+        64,
+        false,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfNot,
+        BrIfNot,
+        condition,
+        zero(condition),
+        64,
+        false,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXeq32,
+        BrIfXeq32,
+        lhs,
+        register(rhs),
+        32,
+        false,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXneq32,
+        BrIfXneq32,
+        lhs,
+        register(rhs),
+        32,
+        false,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslt32,
+        BrIfXslt32,
+        lhs,
+        register(rhs),
+        32,
+        true,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslteq32,
+        BrIfXslteq32,
+        lhs,
+        register(rhs),
+        32,
+        true,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXult32,
+        BrIfXult32,
+        lhs,
+        register(rhs),
+        32,
+        false,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXulteq32,
+        BrIfXulteq32,
+        lhs,
+        register(rhs),
+        32,
+        false,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXeq64,
+        BrIfXeq64,
+        lhs,
+        register(rhs),
+        64,
+        false,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXneq64,
+        BrIfXneq64,
+        lhs,
+        register(rhs),
+        64,
+        false,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslt64,
+        BrIfXslt64,
+        lhs,
+        register(rhs),
+        64,
+        true,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslteq64,
+        BrIfXslteq64,
+        lhs,
+        register(rhs),
+        64,
+        true,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXult64,
+        BrIfXult64,
+        lhs,
+        register(rhs),
+        64,
+        false,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXulteq64,
+        BrIfXulteq64,
+        lhs,
+        register(rhs),
+        64,
+        false,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXeq32I8,
+        BrIfXeq32I8,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXeq32I32,
+        BrIfXeq32I32,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXneq32I8,
+        BrIfXneq32I8,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXneq32I32,
+        BrIfXneq32I32,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslt32I8,
+        BrIfXslt32I8,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslt32I32,
+        BrIfXslt32I32,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgt32I8,
+        BrIfXsgt32I8,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgt32I32,
+        BrIfXsgt32I32,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslteq32I8,
+        BrIfXslteq32I8,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslteq32I32,
+        BrIfXslteq32I32,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgteq32I8,
+        BrIfXsgteq32I8,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgteq32I32,
+        BrIfXsgteq32I32,
+        lhs,
+        signed_constant(rhs),
+        32,
+        true,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXult32U8,
+        BrIfXult32U8,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXult32U32,
+        BrIfXult32U32,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXulteq32U8,
+        BrIfXulteq32U8,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXulteq32U32,
+        BrIfXulteq32U32,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugt32U8,
+        BrIfXugt32U8,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugt32U32,
+        BrIfXugt32U32,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugteq32U8,
+        BrIfXugteq32U8,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugteq32U32,
+        BrIfXugteq32U32,
+        lhs,
+        constant(rhs),
+        32,
+        false,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXeq64I8,
+        BrIfXeq64I8,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXeq64I32,
+        BrIfXeq64I32,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " == "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXneq64I8,
+        BrIfXneq64I8,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXneq64I32,
+        BrIfXneq64I32,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " != "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslt64I8,
+        BrIfXslt64I8,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslt64I32,
+        BrIfXslt64I32,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgt64I8,
+        BrIfXsgt64I8,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgt64I32,
+        BrIfXsgt64I32,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslteq64I8,
+        BrIfXslteq64I8,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXslteq64I32,
+        BrIfXslteq64I32,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgteq64I8,
+        BrIfXsgteq64I8,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgteq64I32,
+        BrIfXsgteq64I32,
+        lhs,
+        signed_constant(rhs),
+        64,
+        true,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXult64U8,
+        BrIfXult64U8,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXult64U32,
+        BrIfXult64U32,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " < "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXulteq64U8,
+        BrIfXulteq64U8,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXulteq64U32,
+        BrIfXulteq64U32,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " <= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugt64U8,
+        BrIfXugt64U8,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugt64U32,
+        BrIfXugt64U32,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugteq64U8,
+        BrIfXugteq64U8,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugteq64U32,
+        BrIfXugteq64U32,
+        lhs,
+        constant(rhs),
+        64,
+        false,
+        " >= "
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmov,
+        Xmov,
+        [into, from],
+        |operands, sink, options| {
+            sink.register(operands.from.register)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xzero,
+        Xzero,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(sink, 0, options.register_bits, false)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xone,
+        Xone,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(sink, 1, options.register_bits, false)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xconst8,
+        Xconst8,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xconst16,
+        Xconst16,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xconst32,
+        Xconst32,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xconst64,
+        Xconst64,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xadd32,
+        Xadd32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xadd32U8,
+        Xadd32U8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xadd32U32,
+        Xadd32U32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xadd64,
+        Xadd64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xadd64U8,
+        Xadd64U8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xadd64U32,
+        Xadd64U32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmadd32,
+        Xmadd32,
+        [into, lhs, rhs, addend],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::register(
+                sink,
+                operands.addend.register,
+                32,
+                64,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmadd64,
+        Xmadd64,
+        [into, lhs, rhs, addend],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::register(
+                sink,
+                operands.addend.register,
+                64,
+                64,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsub32,
+        Xsub32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" - ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsub32U8,
+        Xsub32U8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" - ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsub32U32,
+        Xsub32U32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" - ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsub64,
+        Xsub64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" - ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsub64U8,
+        Xsub64U8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" - ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsub64U32,
+        Xsub64U32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" - ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XMul32,
+        XMul32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmul32S8,
+        Xmul32S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmul32S32,
+        Xmul32S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XMul64,
+        XMul64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmul64S8,
+        Xmul64S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmul64S32,
+        Xmul64S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" * ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xctz32,
+        Xctz32,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("(")?;
+            for bit in 0..32u32 {
+                sink.register(operands.from.register)?;
+                sink.text("[")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text("] ? ")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text(" : ")?;
+            }
+            sink.decimal(32)?;
+            sink.text(")")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xctz64,
+        Xctz64,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("(")?;
+            for bit in 0..64u32 {
+                sink.register(operands.from.register)?;
+                sink.text("[")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text("] ? ")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text(" : ")?;
+            }
+            sink.decimal(64)?;
+            sink.text(")")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xclz32,
+        Xclz32,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("(")?;
+            for bit in 0..32u32 {
+                sink.register(operands.from.register)?;
+                sink.text("[")?;
+                sink.decimal(u64::from(32 - bit - 1))?;
+                sink.text("] ? ")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text(" : ")?;
+            }
+            sink.decimal(32)?;
+            sink.text(")")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xclz64,
+        Xclz64,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("(")?;
+            for bit in 0..64u32 {
+                sink.register(operands.from.register)?;
+                sink.text("[")?;
+                sink.decimal(u64::from(64 - bit - 1))?;
+                sink.text("] ? ")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text(" : ")?;
+            }
+            sink.decimal(64)?;
+            sink.text(")")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xpopcnt32,
+        Xpopcnt32,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("(")?;
+            for bit in 0..32u32 {
+                if bit != 0 {
+                    sink.text(" + ")?;
+                }
+                sink.register(operands.from.register)?;
+                sink.text("[")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text("]")?;
+            }
+            sink.text(")")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xpopcnt64,
+        Xpopcnt64,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("(")?;
+            for bit in 0..64u32 {
+                if bit != 0 {
+                    sink.text(" + ")?;
+                }
+                sink.register(operands.from.register)?;
+                sink.text("[")?;
+                sink.decimal(u64::from(bit))?;
+                sink.text("]")?;
+            }
+            sink.text(")")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xrotl32,
+        Xrotl32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" << ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            sink.text(") | (")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" >> ")?;
+            sink.text("(32 - ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            sink.text("))")?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xrotl64,
+        Xrotl64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" << ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            sink.text(") | (")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" >> ")?;
+            sink.text("(64 - ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            sink.text("))")?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xrotr32,
+        Xrotr32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" >> ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            sink.text(") | (")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" << ")?;
+            sink.text("(32 - ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            sink.text("))")?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xrotr64,
+        Xrotr64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" >> ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            sink.text(") | (")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" << ")?;
+            sink.text("(64 - ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            sink.text("))")?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshl32,
+        Xshl32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" << ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr32S,
+        Xshr32S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" >>> ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr32U,
+        Xshr32U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" >> ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[4:0]")?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshl64,
+        Xshl64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" << ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr64S,
+        Xshr64S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" >>> ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr64U,
+        Xshr64U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" >> ")?;
+            sink.register(operands.rhs.register)?;
+            sink.text("[5:0]")?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshl32U6,
+        Xshl32U6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" << ")?;
+            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr32SU6,
+        Xshr32SU6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, true)?;
+            sink.text(" >>> ")?;
+            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr32UU6,
+        Xshr32UU6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" >> ")?;
+            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshl64U6,
+        Xshl64U6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" << ")?;
+            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr64SU6,
+        Xshr64SU6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, true)?;
+            sink.text(" >>> ")?;
+            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xshr64UU6,
+        Xshr64UU6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" >> ")?;
+            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xneg32,
+        Xneg32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("-")?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xneg64,
+        Xneg64,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("-")?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xeq64,
+        Xeq64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" == ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xneq64,
+        Xneq64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" != ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xslt64,
+        Xslt64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xslteq64,
+        Xslteq64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xult64,
+        Xult64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xulteq64,
+        Xulteq64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xeq32,
+        Xeq32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" == ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xneq32,
+        Xneq32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" != ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xslt32,
+        Xslt32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xslteq32,
+        Xslteq32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xult32,
+        Xult32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xulteq32,
+        Xulteq32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::load!(emit_XLoad8U32O32, XLoad8U32O32, 8, false, false);
+
+    crate::rtl::load!(emit_XLoad8S32O32, XLoad8S32O32, 8, true, false);
+
+    crate::rtl::load!(emit_XLoad16LeU32O32, XLoad16LeU32O32, 16, false, false);
+
+    crate::rtl::load!(emit_XLoad16LeS32O32, XLoad16LeS32O32, 16, true, false);
+
+    crate::rtl::load!(emit_XLoad32LeO32, XLoad32LeO32, 32, false, false);
+
+    crate::rtl::load!(emit_XLoad64LeO32, XLoad64LeO32, 64, false, false);
+
+    crate::rtl::store!(emit_XStore8O32, XStore8O32, 8, false, false);
+
+    crate::rtl::store!(emit_XStore16LeO32, XStore16LeO32, 16, false, false);
+
+    crate::rtl::store!(emit_XStore32LeO32, XStore32LeO32, 32, false, false);
+
+    crate::rtl::store!(emit_XStore64LeO32, XStore64LeO32, 64, false, false);
+
+    crate::rtl::load!(emit_XLoad8U32Z, XLoad8U32Z, 8, false, true);
+
+    crate::rtl::load!(emit_XLoad8S32Z, XLoad8S32Z, 8, true, true);
+
+    crate::rtl::load!(emit_XLoad16LeU32Z, XLoad16LeU32Z, 16, false, true);
+
+    crate::rtl::load!(emit_XLoad16LeS32Z, XLoad16LeS32Z, 16, true, true);
+
+    crate::rtl::load!(emit_XLoad32LeZ, XLoad32LeZ, 32, false, true);
+
+    crate::rtl::load!(emit_XLoad64LeZ, XLoad64LeZ, 64, false, true);
+
+    crate::rtl::store!(emit_XStore8Z, XStore8Z, 8, false, true);
+
+    crate::rtl::store!(emit_XStore16LeZ, XStore16LeZ, 16, false, true);
+
+    crate::rtl::store!(emit_XStore32LeZ, XStore32LeZ, 32, false, true);
+
+    crate::rtl::store!(emit_XStore64LeZ, XStore64LeZ, 64, false, true);
+
+    crate::rtl::assignment!(
+        emit_Zext8,
+        Zext8,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("{{(XLEN-8){")?;
+            sink.text("1'b0")?;
+            sink.text("}}, ")?;
+            sink.register(operands.from.register)?;
+            sink.text("[7:0]}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Zext16,
+        Zext16,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("{{(XLEN-16){")?;
+            sink.text("1'b0")?;
+            sink.text("}}, ")?;
+            sink.register(operands.from.register)?;
+            sink.text("[15:0]}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Zext32,
+        Zext32,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("{{(XLEN-32){")?;
+            sink.text("1'b0")?;
+            sink.text("}}, ")?;
+            sink.register(operands.from.register)?;
+            sink.text("[31:0]}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Sext8,
+        Sext8,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("{{(XLEN-8){")?;
+            sink.register(operands.from.register)?;
+            sink.text("[7]")?;
+            sink.text("}}, ")?;
+            sink.register(operands.from.register)?;
+            sink.text("[7:0]}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Sext16,
+        Sext16,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("{{(XLEN-16){")?;
+            sink.register(operands.from.register)?;
+            sink.text("[15]")?;
+            sink.text("}}, ")?;
+            sink.register(operands.from.register)?;
+            sink.text("[15:0]}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Sext32,
+        Sext32,
+        [into, from],
+        |operands, sink, options| {
+            sink.text("{{(XLEN-32){")?;
+            sink.register(operands.from.register)?;
+            sink.text("[31]")?;
+            sink.text("}}, ")?;
+            sink.register(operands.from.register)?;
+            sink.text("[31:0]}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XAbs32,
+        XAbs32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, true)?;
+            sink.text(" < 0) ? -")?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XAbs64,
+        XAbs64,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, true)?;
+            sink.text(" < 0) ? -")?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XDiv32S,
+        XDiv32S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" / ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XDiv64S,
+        XDiv64S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" / ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XDiv32U,
+        XDiv32U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" / ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XDiv64U,
+        XDiv64U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" / ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XRem32S,
+        XRem32S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" % ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XRem64S,
+        XRem64S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" % ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XRem32U,
+        XRem32U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" % ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XRem64U,
+        XRem64U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" % ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBand32,
+        XBand32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" & ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xband32S8,
+        Xband32S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" & ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xband32S32,
+        Xband32S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" & ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBand64,
+        XBand64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" & ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xband64S8,
+        Xband64S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" & ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xband64S32,
+        Xband64S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" & ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBor32,
+        XBor32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" | ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbor32S8,
+        Xbor32S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" | ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbor32S32,
+        Xbor32S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" | ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBor64,
+        XBor64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" | ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbor64S8,
+        Xbor64S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" | ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbor64S32,
+        Xbor64S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" | ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBxor32,
+        XBxor32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" ^ ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbxor32S8,
+        Xbxor32S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" ^ ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbxor32S32,
+        Xbxor32S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" ^ ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                32,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBxor64,
+        XBxor64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" ^ ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbxor64S8,
+        Xbxor64S8,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" ^ ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xbxor64S32,
+        Xbxor64S32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" ^ ")?;
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.immediate.cast_signed()),
+                options.register_bits,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBnot32,
+        XBnot32,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("~")?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XBnot64,
+        XBnot64,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("~")?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmin32U,
+        Xmin32U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmin32S,
+        Xmin32S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmax32U,
+        Xmax32U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmax32S,
+        Xmax32S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmin64U,
+        Xmin64U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmin64S,
+        Xmin64S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" < ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmax64U,
+        Xmax64U,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xmax64S,
+        Xmax64S,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            sink.text(") ? ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" : ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XSelect32,
+        XSelect32,
+        [into, condition, if_true, if_false],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            sink.text("(")?;
+            crate::rtl::register(
+                sink,
+                operands.condition.register,
+                32,
+                64,
+                false,
+            )?;
+            sink.text(" != 0) ? ")?;
+            crate::rtl::register(
+                sink,
+                operands.if_true.register,
+                32,
+                64,
+                false,
+            )?;
+            sink.text(" : ")?;
+            crate::rtl::register(
+                sink,
+                operands.if_false.register,
+                32,
+                64,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_XSelect64,
+        XSelect64,
+        [into, condition, if_true, if_false],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            sink.text("(")?;
+            crate::rtl::register(
+                sink,
+                operands.condition.register,
+                64,
+                64,
+                false,
+            )?;
+            sink.text(" != 0) ? ")?;
+            crate::rtl::register(
+                sink,
+                operands.if_true.register,
+                64,
+                64,
+                false,
+            )?;
+            sink.text(" : ")?;
+            crate::rtl::register(
+                sink,
+                operands.if_false.register,
+                64,
+                64,
+                false,
+            )?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
+    crate::rtl::atomic_load!(emit_AtomicLoadI8, AtomicLoadI8, 8, false);
+
+    crate::rtl::atomic_load!(
+        emit_AtomicLoadI16Little,
+        AtomicLoadI16Little,
+        16,
+        false
+    );
+
+    crate::rtl::atomic_load!(emit_AtomicLoadI16Big, AtomicLoadI16Big, 16, true);
+
+    crate::rtl::atomic_load!(
+        emit_AtomicLoadI32Little,
+        AtomicLoadI32Little,
+        32,
+        false
+    );
+
+    crate::rtl::atomic_load!(emit_AtomicLoadI32Big, AtomicLoadI32Big, 32, true);
+
+    crate::rtl::atomic_load!(
+        emit_AtomicLoadI64Little,
+        AtomicLoadI64Little,
+        64,
+        false
+    );
+
+    crate::rtl::atomic_load!(emit_AtomicLoadI64Big, AtomicLoadI64Big, 64, true);
+
+    crate::rtl::atomic_store!(emit_AtomicStoreI8, AtomicStoreI8, 8, false);
+
+    crate::rtl::atomic_store!(
+        emit_AtomicStoreI16Little,
+        AtomicStoreI16Little,
+        16,
+        false
+    );
+
+    crate::rtl::atomic_store!(
+        emit_AtomicStoreI16Big,
+        AtomicStoreI16Big,
+        16,
+        true
+    );
+
+    crate::rtl::atomic_store!(
+        emit_AtomicStoreI32Little,
+        AtomicStoreI32Little,
+        32,
+        false
+    );
+
+    crate::rtl::atomic_store!(
+        emit_AtomicStoreI32Big,
+        AtomicStoreI32Big,
+        32,
+        true
+    );
+
+    crate::rtl::atomic_store!(
+        emit_AtomicStoreI64Little,
+        AtomicStoreI64Little,
+        64,
+        false
+    );
+
+    crate::rtl::atomic_store!(
+        emit_AtomicStoreI64Big,
+        AtomicStoreI64Big,
+        64,
+        true
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI8,
+        AtomicCompareAndSwapI8,
+        8,
+        false,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI16Little,
+        AtomicCompareAndSwapI16Little,
+        16,
+        false,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI16Big,
+        AtomicCompareAndSwapI16Big,
+        16,
+        true,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI32Little,
+        AtomicCompareAndSwapI32Little,
+        32,
+        false,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI32Big,
+        AtomicCompareAndSwapI32Big,
+        32,
+        true,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI64Little,
+        AtomicCompareAndSwapI64Little,
+        64,
+        false,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicCompareAndSwapI64Big,
+        AtomicCompareAndSwapI64Big,
+        64,
+        true,
+        CompareAndSwap
+    );
+
+    crate::rtl::atomic!(emit_AtomicAddI8, AtomicAddI8, 8, false, Add);
+
+    crate::rtl::atomic!(
+        emit_AtomicAddI16Little,
+        AtomicAddI16Little,
+        16,
+        false,
+        Add
+    );
+
+    crate::rtl::atomic!(emit_AtomicAddI16Big, AtomicAddI16Big, 16, true, Add);
+
+    crate::rtl::atomic!(
+        emit_AtomicAddI32Little,
+        AtomicAddI32Little,
+        32,
+        false,
+        Add
+    );
+
+    crate::rtl::atomic!(emit_AtomicAddI32Big, AtomicAddI32Big, 32, true, Add);
+
+    crate::rtl::atomic!(
+        emit_AtomicAddI64Little,
+        AtomicAddI64Little,
+        64,
+        false,
+        Add
+    );
+
+    crate::rtl::atomic!(emit_AtomicAddI64Big, AtomicAddI64Big, 64, true, Add);
+
+    crate::rtl::atomic!(emit_AtomicSubI8, AtomicSubI8, 8, false, Sub);
+
+    crate::rtl::atomic!(
+        emit_AtomicSubI16Little,
+        AtomicSubI16Little,
+        16,
+        false,
+        Sub
+    );
+
+    crate::rtl::atomic!(emit_AtomicSubI16Big, AtomicSubI16Big, 16, true, Sub);
+
+    crate::rtl::atomic!(
+        emit_AtomicSubI32Little,
+        AtomicSubI32Little,
+        32,
+        false,
+        Sub
+    );
+
+    crate::rtl::atomic!(emit_AtomicSubI32Big, AtomicSubI32Big, 32, true, Sub);
+
+    crate::rtl::atomic!(
+        emit_AtomicSubI64Little,
+        AtomicSubI64Little,
+        64,
+        false,
+        Sub
+    );
+
+    crate::rtl::atomic!(emit_AtomicSubI64Big, AtomicSubI64Big, 64, true, Sub);
+
+    crate::rtl::atomic!(emit_AtomicAndI8, AtomicAndI8, 8, false, And);
+
+    crate::rtl::atomic!(
+        emit_AtomicAndI16Little,
+        AtomicAndI16Little,
+        16,
+        false,
+        And
+    );
+
+    crate::rtl::atomic!(emit_AtomicAndI16Big, AtomicAndI16Big, 16, true, And);
+
+    crate::rtl::atomic!(
+        emit_AtomicAndI32Little,
+        AtomicAndI32Little,
+        32,
+        false,
+        And
+    );
+
+    crate::rtl::atomic!(emit_AtomicAndI32Big, AtomicAndI32Big, 32, true, And);
+
+    crate::rtl::atomic!(
+        emit_AtomicAndI64Little,
+        AtomicAndI64Little,
+        64,
+        false,
+        And
+    );
+
+    crate::rtl::atomic!(emit_AtomicAndI64Big, AtomicAndI64Big, 64, true, And);
+
+    crate::rtl::atomic!(emit_AtomicNandI8, AtomicNandI8, 8, false, Nand);
+
+    crate::rtl::atomic!(
+        emit_AtomicNandI16Little,
+        AtomicNandI16Little,
+        16,
+        false,
+        Nand
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicNandI16Big,
+        AtomicNandI16Big,
+        16,
+        true,
+        Nand
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicNandI32Little,
+        AtomicNandI32Little,
+        32,
+        false,
+        Nand
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicNandI32Big,
+        AtomicNandI32Big,
+        32,
+        true,
+        Nand
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicNandI64Little,
+        AtomicNandI64Little,
+        64,
+        false,
+        Nand
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicNandI64Big,
+        AtomicNandI64Big,
+        64,
+        true,
+        Nand
+    );
+
+    crate::rtl::atomic!(emit_AtomicOrI8, AtomicOrI8, 8, false, Or);
+
+    crate::rtl::atomic!(
+        emit_AtomicOrI16Little,
+        AtomicOrI16Little,
+        16,
+        false,
+        Or
+    );
+
+    crate::rtl::atomic!(emit_AtomicOrI16Big, AtomicOrI16Big, 16, true, Or);
+
+    crate::rtl::atomic!(
+        emit_AtomicOrI32Little,
+        AtomicOrI32Little,
+        32,
+        false,
+        Or
+    );
+
+    crate::rtl::atomic!(emit_AtomicOrI32Big, AtomicOrI32Big, 32, true, Or);
+
+    crate::rtl::atomic!(
+        emit_AtomicOrI64Little,
+        AtomicOrI64Little,
+        64,
+        false,
+        Or
+    );
+
+    crate::rtl::atomic!(emit_AtomicOrI64Big, AtomicOrI64Big, 64, true, Or);
+
+    crate::rtl::atomic!(emit_AtomicXorI8, AtomicXorI8, 8, false, Xor);
+
+    crate::rtl::atomic!(
+        emit_AtomicXorI16Little,
+        AtomicXorI16Little,
+        16,
+        false,
+        Xor
+    );
+
+    crate::rtl::atomic!(emit_AtomicXorI16Big, AtomicXorI16Big, 16, true, Xor);
+
+    crate::rtl::atomic!(
+        emit_AtomicXorI32Little,
+        AtomicXorI32Little,
+        32,
+        false,
+        Xor
+    );
+
+    crate::rtl::atomic!(emit_AtomicXorI32Big, AtomicXorI32Big, 32, true, Xor);
+
+    crate::rtl::atomic!(
+        emit_AtomicXorI64Little,
+        AtomicXorI64Little,
+        64,
+        false,
+        Xor
+    );
+
+    crate::rtl::atomic!(emit_AtomicXorI64Big, AtomicXorI64Big, 64, true, Xor);
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI8,
+        AtomicExchangeI8,
+        8,
+        false,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI16Little,
+        AtomicExchangeI16Little,
+        16,
+        false,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI16Big,
+        AtomicExchangeI16Big,
+        16,
+        true,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI32Little,
+        AtomicExchangeI32Little,
+        32,
+        false,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI32Big,
+        AtomicExchangeI32Big,
+        32,
+        true,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI64Little,
+        AtomicExchangeI64Little,
+        64,
+        false,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicExchangeI64Big,
+        AtomicExchangeI64Big,
+        64,
+        true,
+        Exchange
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI8,
+        AtomicSignedMinI8,
+        8,
+        false,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI16Little,
+        AtomicSignedMinI16Little,
+        16,
+        false,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI16Big,
+        AtomicSignedMinI16Big,
+        16,
+        true,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI32Little,
+        AtomicSignedMinI32Little,
+        32,
+        false,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI32Big,
+        AtomicSignedMinI32Big,
+        32,
+        true,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI64Little,
+        AtomicSignedMinI64Little,
+        64,
+        false,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMinI64Big,
+        AtomicSignedMinI64Big,
+        64,
+        true,
+        SignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI8,
+        AtomicSignedMaxI8,
+        8,
+        false,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI16Little,
+        AtomicSignedMaxI16Little,
+        16,
+        false,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI16Big,
+        AtomicSignedMaxI16Big,
+        16,
+        true,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI32Little,
+        AtomicSignedMaxI32Little,
+        32,
+        false,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI32Big,
+        AtomicSignedMaxI32Big,
+        32,
+        true,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI64Little,
+        AtomicSignedMaxI64Little,
+        64,
+        false,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicSignedMaxI64Big,
+        AtomicSignedMaxI64Big,
+        64,
+        true,
+        SignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI8,
+        AtomicUnsignedMinI8,
+        8,
+        false,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI16Little,
+        AtomicUnsignedMinI16Little,
+        16,
+        false,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI16Big,
+        AtomicUnsignedMinI16Big,
+        16,
+        true,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI32Little,
+        AtomicUnsignedMinI32Little,
+        32,
+        false,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI32Big,
+        AtomicUnsignedMinI32Big,
+        32,
+        true,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI64Little,
+        AtomicUnsignedMinI64Little,
+        64,
+        false,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMinI64Big,
+        AtomicUnsignedMinI64Big,
+        64,
+        true,
+        UnsignedMin
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI8,
+        AtomicUnsignedMaxI8,
+        8,
+        false,
+        UnsignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI16Little,
+        AtomicUnsignedMaxI16Little,
+        16,
+        false,
+        UnsignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI16Big,
+        AtomicUnsignedMaxI16Big,
+        16,
+        true,
+        UnsignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI32Little,
+        AtomicUnsignedMaxI32Little,
+        32,
+        false,
+        UnsignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI32Big,
+        AtomicUnsignedMaxI32Big,
+        32,
+        true,
+        UnsignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI64Little,
+        AtomicUnsignedMaxI64Little,
+        64,
+        false,
+        UnsignedMax
+    );
+
+    crate::rtl::atomic!(
+        emit_AtomicUnsignedMaxI64Big,
+        AtomicUnsignedMaxI64Big,
+        64,
+        true,
+        UnsignedMax
+    );
+
+    crate::rtl::load!(emit_XLoad32LeS64O32, XLoad32LeS64O32, 32, true, false);
+
+    crate::rtl::load!(emit_XLoad32LeS64Z, XLoad32LeS64Z, 32, true, true);
+
+    crate::rtl::assignment!(
+        emit_Xsgt32,
+        Xsgt32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsgteq32,
+        Xsgteq32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
+            sink.text(" >= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xugt32,
+        Xugt32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xugteq32,
+        Xugteq32,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" >= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsgt64,
+        Xsgt64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xsgteq64,
+        Xsgteq64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
+            sink.text(" >= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xugt64,
+        Xugt64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" > ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xugteq64,
+        Xugteq64,
+        [into, lhs, rhs],
+        |operands, sink, options| {
+            sink.text("(")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" >= ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgt32,
+        BrIfXsgt32,
+        lhs,
+        register(rhs),
+        32,
+        true,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgteq32,
+        BrIfXsgteq32,
+        lhs,
+        register(rhs),
+        32,
+        true,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugt32,
+        BrIfXugt32,
+        lhs,
+        register(rhs),
+        32,
+        false,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugteq32,
+        BrIfXugteq32,
+        lhs,
+        register(rhs),
+        32,
+        false,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgt64,
+        BrIfXsgt64,
+        lhs,
+        register(rhs),
+        64,
+        true,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXsgteq64,
+        BrIfXsgteq64,
+        lhs,
+        register(rhs),
+        64,
+        true,
+        " >= "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugt64,
+        BrIfXugt64,
+        lhs,
+        register(rhs),
+        64,
+        false,
+        " > "
+    );
+
+    crate::rtl::branch!(
+        emit_BrIfXugteq64,
+        BrIfXugteq64,
+        lhs,
+        register(rhs),
+        64,
+        false,
+        " >= "
+    );
+
+    crate::rtl::assignment!(
+        emit_Xlowbits32U6,
+        Xlowbits32U6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
+            sink.text(" & ({32{1'b1}} >> (32 - ")?;
+            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
+            sink.text("))")?;
+            crate::rtl::fill_end(sink, 32)?;
+        }
+    );
+
+    crate::rtl::assignment!(
+        emit_Xlowbits64U6,
+        Xlowbits64U6,
+        [into, from],
+        |operands, sink, options| {
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
+            sink.text(" & ({64{1'b1}} >> (64 - ")?;
+            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
+            sink.text("))")?;
+            crate::rtl::fill_end(sink, 64)?;
+        }
+    );
+
     #[inline]
     fn select(
         &self,
@@ -1211,30 +4348,53 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 "a selection is lent no room for the arm this instruction becomes"
             )
         };
-        *slot = select::flattened(opcode);
+        *slot = select::retained(opcode)?;
         Ok(1)
     }
 
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
-        let mut sink = Sink::new(into);
+        // A local arm writer borrows only the caller's output. It does not
+        // evaluate instructions or change this machine's image and state.
+        let mut writer = VerilogMachine::<REGISTERS> {
+            assembled: false,
+            board: self.board,
+            bodies: &[],
+            code: &[],
+            cycles: 0,
+            emitted: 0,
+            emitted_records: Vec::new(),
+            frame_ceiling: self.frame_ceiling,
+            linear: &mut [],
+            object: into,
+            opened: Some(0),
+            opened_at: 0,
+            opened_arms: 0,
+            options: self.options.clone(),
+            private_depth: 0,
+            private_slots: BTreeMap::new(),
+            emitted_slots: BTreeSet::new(),
+            position: 0,
+            records: 0,
+            registers: [0; REGISTERS],
+            retired: 0,
+            stack: self.stack,
+        };
         for (index, selected) in emits.iter().enumerate() {
-            let Some(position) = u32::try_from_usize(index) else {
-                bail!(
-                    InvalidData,
-                    "a selection holds more steps than an arm number counts"
-                )
-            };
-            select::lower(
-                &mut sink,
-                &self.options,
-                position,
-                register_width::<REGISTERS>(),
-                selected,
-            )?;
+            writer.position = u32::try_from(index).map_err(|_| {
+                error!(InvalidData, "a selection holds too many steps")
+            })?;
+            let instruction =
+                selected.instruction.as_ref().ok_or_else(|| {
+                    error!(
+                        InvalidData,
+                        "an empty selection is not an instruction"
+                    )
+                })?;
+            writer.emit(instruction)?;
         }
-        Ok(sink.written())
+        Ok(writer.emitted)
     }
 
     #[inline]
@@ -1335,7 +4495,22 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
         let Trapped { refusal, .. } = trapped;
         self.arm(|sink, options, position| {
-            emit::trap(sink, options, position, refusal.code())
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("trapped <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("trap_kind <= ")?;
+            sink.sized_decimal(8, u64::from(refusal.code()))?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("status <= {XLEN{1'b1}};")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("done <= 1'b1;")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -1344,8 +4519,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Nop<'_>,
     ) -> Result<()> {
-        let carried::Nop { .. } = operands;
-        self.arm(emit::nop)
+        let _ = operands;
+        self.arm(|sink, options, position| {
+            crate::rtl::arm(sink, options, position)?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            crate::rtl::arm_end(sink)
+        })
     }
 
     #[inline]
@@ -1686,280 +4870,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Jump<'_>,
     ) -> Result<()> {
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::jump(sink, options, position, operands.target)
+            crate::rtl::arm(sink, options, position)?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 1,
+                operands.target,
+            )?;
+            crate::rtl::arm_end(sink)
         })
     }
-
-    crate::rtl::branch!(
-        emit_BrIf, BrIf, condition, zero(condition),
-        64, false, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfNot, BrIfNot, condition, zero(condition),
-        64, false, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXeq32, BrIfXeq32, lhs, register(rhs),
-        32, false, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXneq32, BrIfXneq32, lhs, register(rhs),
-        32, false, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslt32, BrIfXslt32, lhs, register(rhs),
-        32, true, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslteq32, BrIfXslteq32, lhs, register(rhs),
-        32, true, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXult32, BrIfXult32, lhs, register(rhs),
-        32, false, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXulteq32, BrIfXulteq32, lhs, register(rhs),
-        32, false, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXeq64, BrIfXeq64, lhs, register(rhs),
-        64, false, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXneq64, BrIfXneq64, lhs, register(rhs),
-        64, false, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslt64, BrIfXslt64, lhs, register(rhs),
-        64, true, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslteq64, BrIfXslteq64, lhs, register(rhs),
-        64, true, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXult64, BrIfXult64, lhs, register(rhs),
-        64, false, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXulteq64, BrIfXulteq64, lhs, register(rhs),
-        64, false, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXeq32I8, BrIfXeq32I8, lhs, signed_constant(rhs),
-        32, true, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXeq32I32, BrIfXeq32I32, lhs, signed_constant(rhs),
-        32, true, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXneq32I8, BrIfXneq32I8, lhs, signed_constant(rhs),
-        32, true, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXneq32I32, BrIfXneq32I32, lhs, signed_constant(rhs),
-        32, true, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslt32I8, BrIfXslt32I8, lhs, signed_constant(rhs),
-        32, true, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslt32I32, BrIfXslt32I32, lhs, signed_constant(rhs),
-        32, true, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgt32I8, BrIfXsgt32I8, lhs, signed_constant(rhs),
-        32, true, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgt32I32, BrIfXsgt32I32, lhs, signed_constant(rhs),
-        32, true, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslteq32I8, BrIfXslteq32I8, lhs, signed_constant(rhs),
-        32, true, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslteq32I32, BrIfXslteq32I32, lhs, signed_constant(rhs),
-        32, true, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgteq32I8, BrIfXsgteq32I8, lhs, signed_constant(rhs),
-        32, true, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgteq32I32, BrIfXsgteq32I32, lhs, signed_constant(rhs),
-        32, true, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXult32U8, BrIfXult32U8, lhs, constant(rhs),
-        32, false, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXult32U32, BrIfXult32U32, lhs, constant(rhs),
-        32, false, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXulteq32U8, BrIfXulteq32U8, lhs, constant(rhs),
-        32, false, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXulteq32U32, BrIfXulteq32U32, lhs, constant(rhs),
-        32, false, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugt32U8, BrIfXugt32U8, lhs, constant(rhs),
-        32, false, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugt32U32, BrIfXugt32U32, lhs, constant(rhs),
-        32, false, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugteq32U8, BrIfXugteq32U8, lhs, constant(rhs),
-        32, false, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugteq32U32, BrIfXugteq32U32, lhs, constant(rhs),
-        32, false, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXeq64I8, BrIfXeq64I8, lhs, signed_constant(rhs),
-        64, true, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXeq64I32, BrIfXeq64I32, lhs, signed_constant(rhs),
-        64, true, " == "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXneq64I8, BrIfXneq64I8, lhs, signed_constant(rhs),
-        64, true, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXneq64I32, BrIfXneq64I32, lhs, signed_constant(rhs),
-        64, true, " != "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslt64I8, BrIfXslt64I8, lhs, signed_constant(rhs),
-        64, true, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslt64I32, BrIfXslt64I32, lhs, signed_constant(rhs),
-        64, true, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgt64I8, BrIfXsgt64I8, lhs, signed_constant(rhs),
-        64, true, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgt64I32, BrIfXsgt64I32, lhs, signed_constant(rhs),
-        64, true, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslteq64I8, BrIfXslteq64I8, lhs, signed_constant(rhs),
-        64, true, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXslteq64I32, BrIfXslteq64I32, lhs, signed_constant(rhs),
-        64, true, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgteq64I8, BrIfXsgteq64I8, lhs, signed_constant(rhs),
-        64, true, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgteq64I32, BrIfXsgteq64I32, lhs, signed_constant(rhs),
-        64, true, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXult64U8, BrIfXult64U8, lhs, constant(rhs),
-        64, false, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXult64U32, BrIfXult64U32, lhs, constant(rhs),
-        64, false, " < "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXulteq64U8, BrIfXulteq64U8, lhs, constant(rhs),
-        64, false, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXulteq64U32, BrIfXulteq64U32, lhs, constant(rhs),
-        64, false, " <= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugt64U8, BrIfXugt64U8, lhs, constant(rhs),
-        64, false, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugt64U32, BrIfXugt64U32, lhs, constant(rhs),
-        64, false, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugteq64U8, BrIfXugteq64U8, lhs, constant(rhs),
-        64, false, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugteq64U32, BrIfXugteq64U32, lhs, constant(rhs),
-        64, false, " >= "
-    );
 
     #[inline]
     fn emit_BrTable32(
@@ -1972,679 +4894,6 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             "this Verilog design has no jump-table selector"
         )
     }
-
-    crate::rtl::assignment!(
-        emit_Xmov, Xmov, [into, from],
-        |operands, sink, options| {
-            sink.register(operands.from.register)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xzero, Xzero, [into],
-        |operands, sink, options| {
-            crate::rtl::constant(sink, 0, options.register_bits, false)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xone, Xone, [into],
-        |operands, sink, options| {
-            crate::rtl::constant(sink, 1, options.register_bits, false)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xconst8, Xconst8, [into],
-        |operands, sink, options| {
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xconst16, Xconst16, [into],
-        |operands, sink, options| {
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xconst32, Xconst32, [into],
-        |operands, sink, options| {
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xconst64, Xconst64, [into],
-        |operands, sink, options| {
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xadd32, Xadd32, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xadd32U8, Xadd32U8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xadd32U32, Xadd32U32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xadd64, Xadd64, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xadd64U8, Xadd64U8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xadd64U32, Xadd64U32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(emit_Xmadd32, Xmadd32, [into, lhs, rhs, addend], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::register(sink, operands.addend.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmadd64, Xmadd64, [into, lhs, rhs, addend], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(" + ")?;
-            crate::rtl::register(sink, operands.addend.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(
-        emit_Xsub32, Xsub32, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" - ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xsub32U8, Xsub32U8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" - ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xsub32U32, Xsub32U32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" - ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xsub64, Xsub64, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" - ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xsub64U8, Xsub64U8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" - ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xsub64U32, Xsub64U32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" - ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XMul32, XMul32, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xmul32S8, Xmul32S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xmul32S32, Xmul32S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XMul64, XMul64, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xmul64S8, Xmul64S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xmul64S32, Xmul64S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" * ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(emit_Xctz32, Xctz32, [into, from], |operands, sink, options| {
-            sink.text("(")?;
-            for bit in 0..32u32 {
-                sink.register(operands.from.register)?;
-                sink.text("[")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text("] ? ")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text(" : ")?;
-            }
-            sink.decimal(32)?;
-            sink.text(")")?;
-        });
-
-    crate::rtl::assignment!(emit_Xctz64, Xctz64, [into, from], |operands, sink, options| {
-            sink.text("(")?;
-            for bit in 0..64u32 {
-                sink.register(operands.from.register)?;
-                sink.text("[")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text("] ? ")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text(" : ")?;
-            }
-            sink.decimal(64)?;
-            sink.text(")")?;
-        });
-
-    crate::rtl::assignment!(emit_Xclz32, Xclz32, [into, from], |operands, sink, options| {
-            sink.text("(")?;
-            for bit in 0..32u32 {
-                sink.register(operands.from.register)?;
-                sink.text("[")?;
-                sink.decimal(u64::from(32 - bit - 1))?;
-                sink.text("] ? ")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text(" : ")?;
-            }
-            sink.decimal(32)?;
-            sink.text(")")?;
-        });
-
-    crate::rtl::assignment!(emit_Xclz64, Xclz64, [into, from], |operands, sink, options| {
-            sink.text("(")?;
-            for bit in 0..64u32 {
-                sink.register(operands.from.register)?;
-                sink.text("[")?;
-                sink.decimal(u64::from(64 - bit - 1))?;
-                sink.text("] ? ")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text(" : ")?;
-            }
-            sink.decimal(64)?;
-            sink.text(")")?;
-        });
-
-    crate::rtl::assignment!(emit_Xpopcnt32, Xpopcnt32, [into, from], |operands, sink, options| {
-            sink.text("(")?;
-            for bit in 0..32u32 {
-                if bit != 0 { sink.text(" + ")?; }
-                sink.register(operands.from.register)?;
-                sink.text("[")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text("]")?;
-            }
-            sink.text(")")?;
-        });
-
-    crate::rtl::assignment!(emit_Xpopcnt64, Xpopcnt64, [into, from], |operands, sink, options| {
-            sink.text("(")?;
-            for bit in 0..64u32 {
-                if bit != 0 { sink.text(" + ")?; }
-                sink.register(operands.from.register)?;
-                sink.text("[")?;
-                sink.decimal(u64::from(bit))?;
-                sink.text("]")?;
-            }
-            sink.text(")")?;
-        });
-
-    crate::rtl::assignment!(emit_Xrotl32, Xrotl32, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" << ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            sink.text(") | (")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" >> ")?;
-            sink.text("(32 - ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            sink.text("))")?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xrotl64, Xrotl64, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" << ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            sink.text(") | (")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" >> ")?;
-            sink.text("(64 - ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            sink.text("))")?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xrotr32, Xrotr32, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" >> ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            sink.text(") | (")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" << ")?;
-            sink.text("(32 - ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            sink.text("))")?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xrotr64, Xrotr64, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" >> ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            sink.text(") | (")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" << ")?;
-            sink.text("(64 - ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            sink.text("))")?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshl32, Xshl32, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" << ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr32S, Xshr32S, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" >>> ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr32U, Xshr32U, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" >> ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[4:0]")?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshl64, Xshl64, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" << ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr64S, Xshr64S, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" >>> ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr64U, Xshr64U, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" >> ")?;
-            sink.register(operands.rhs.register)?;
-            sink.text("[5:0]")?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshl32U6, Xshl32U6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" << ")?;
-            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr32SU6, Xshr32SU6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, true)?;
-            sink.text(" >>> ")?;
-            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr32UU6, Xshr32UU6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" >> ")?;
-            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshl64U6, Xshl64U6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" << ")?;
-            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr64SU6, Xshr64SU6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, true)?;
-            sink.text(" >>> ")?;
-            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xshr64UU6, Xshr64UU6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" >> ")?;
-            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(
-        emit_Xneg32, Xneg32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("-")?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xneg64, Xneg64, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("-")?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(emit_Xeq64, Xeq64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" == ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xneq64, Xneq64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" != ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xslt64, Xslt64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xslteq64, Xslteq64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" <= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xult64, Xult64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xulteq64, Xulteq64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" <= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xeq32, Xeq32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" == ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xneq32, Xneq32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" != ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xslt32, Xslt32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xslteq32, Xslteq32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" <= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xult32, Xult32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xulteq32, Xulteq32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" <= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::load!(emit_XLoad8U32O32, XLoad8U32O32, 8, false);
-
-    crate::rtl::load!(emit_XLoad8S32O32, XLoad8S32O32, 8, true);
-
-    crate::rtl::load!(emit_XLoad16LeU32O32, XLoad16LeU32O32, 16, false);
-
-    crate::rtl::load!(emit_XLoad16LeS32O32, XLoad16LeS32O32, 16, true);
-
-    crate::rtl::load!(emit_XLoad32LeO32, XLoad32LeO32, 32, false);
-
-    crate::rtl::load!(emit_XLoad64LeO32, XLoad64LeO32, 64, false);
-
-    crate::rtl::store!(emit_XStore8O32, XStore8O32, 8, false);
-
-    crate::rtl::store!(emit_XStore16LeO32, XStore16LeO32, 16, false);
-
-    crate::rtl::store!(emit_XStore32LeO32, XStore32LeO32, 32, false);
-
-    crate::rtl::store!(emit_XStore64LeO32, XStore64LeO32, 64, false);
-
-    crate::rtl::load!(emit_XLoad8U32Z, XLoad8U32Z, 8, false);
-
-    crate::rtl::load!(emit_XLoad8S32Z, XLoad8S32Z, 8, true);
-
-    crate::rtl::load!(emit_XLoad16LeU32Z, XLoad16LeU32Z, 16, false);
-
-    crate::rtl::load!(emit_XLoad16LeS32Z, XLoad16LeS32Z, 16, true);
-
-    crate::rtl::load!(emit_XLoad32LeZ, XLoad32LeZ, 32, false);
-
-    crate::rtl::load!(emit_XLoad64LeZ, XLoad64LeZ, 64, false);
-
-    crate::rtl::store!(emit_XStore8Z, XStore8Z, 8, false);
-
-    crate::rtl::store!(emit_XStore16LeZ, XStore16LeZ, 16, false);
-
-    crate::rtl::store!(emit_XStore32LeZ, XStore32LeZ, 32, false);
-
-    crate::rtl::store!(emit_XStore64LeZ, XStore64LeZ, 64, false);
 
     #[inline]
     fn emit_XLoad8U32G32(
@@ -2864,9 +5113,33 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::PushFrame<'_>,
     ) -> Result<()> {
-        let carried::PushFrame { .. } = operands;
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::frame(sink, options, position, 0, true)
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if ((sp < ")?;
+            sink.sized_decimal(options.address_bits, u64::from(0u32))?;
+
+            sink.text(") || (sp - ")?;
+            sink.sized_decimal(options.address_bits, u64::from(0u32))?;
+            sink.text(" < STACK_FLOOR)) begin\n")?;
+            sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("sp <= sp")?;
+            sink.text(" - ")?;
+            sink.sized_decimal(options.address_bits, u64::from(0u32))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            sink.text("end\n")?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -2875,9 +5148,31 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::PopFrame<'_>,
     ) -> Result<()> {
-        let carried::PopFrame { .. } = operands;
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::frame(sink, options, position, 0, false)
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if ((frame_ceiling < sp) || (frame_ceiling - sp < ")?;
+            sink.sized_decimal(options.address_bits, u64::from(0u32))?;
+
+            sink.text(")) begin\n")?;
+            sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("sp <= sp")?;
+            sink.text(" + ")?;
+            sink.sized_decimal(options.address_bits, u64::from(0u32))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            sink.text("end\n")?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -2886,14 +5181,42 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()> {
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::frame(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if ((sp < ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
+            )?;
+
+            sink.text(") || (sp - ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
+            )?;
+            sink.text(" < STACK_FLOOR)) begin\n")?;
+            sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("sp <= sp")?;
+            sink.text(" - ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                operands.extent.map(NonZeroU32::get).unwrap_or(0),
-                true,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            sink.text("end\n")?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -2902,14 +5225,37 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()> {
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::frame(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if ((frame_ceiling < sp) || (frame_ceiling - sp < ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
+            )?;
+
+            sink.text(")) begin\n")?;
+            sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("sp <= sp")?;
+            sink.text(" + ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                operands.extent.map(NonZeroU32::get).unwrap_or(0),
-                false,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            sink.text("end\n")?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -2918,8 +5264,33 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
     ) -> Result<()> {
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::frame(sink, options, position, operands.word, true)
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if ((sp < ")?;
+            sink.sized_decimal(options.address_bits, u64::from(operands.word))?;
+
+            sink.text(") || (sp - ")?;
+            sink.sized_decimal(options.address_bits, u64::from(operands.word))?;
+            sink.text(" < STACK_FLOOR)) begin\n")?;
+            sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("sp <= sp")?;
+            sink.text(" - ")?;
+            sink.sized_decimal(options.address_bits, u64::from(operands.word))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            sink.text("end\n")?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -2928,515 +5299,33 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()> {
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::frame(sink, options, position, operands.word, false)
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if ((frame_ceiling < sp) || (frame_ceiling - sp < ")?;
+            sink.sized_decimal(options.address_bits, u64::from(operands.word))?;
+
+            sink.text(")) begin\n")?;
+            sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("sp <= sp")?;
+            sink.text(" + ")?;
+            sink.sized_decimal(options.address_bits, u64::from(operands.word))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            sink.text("end\n")?;
+            crate::rtl::arm_end(sink)
         })
     }
-
-    crate::rtl::assignment!(emit_Zext8, Zext8, [into, from], |operands, sink, options| {
-            sink.text("{{(XLEN-8){")?;
-            sink.text("1'b0")?;
-            sink.text("}}, ")?;
-            sink.register(operands.from.register)?;
-            sink.text("[7:0]}")?;
-        });
-
-    crate::rtl::assignment!(emit_Zext16, Zext16, [into, from], |operands, sink, options| {
-            sink.text("{{(XLEN-16){")?;
-            sink.text("1'b0")?;
-            sink.text("}}, ")?;
-            sink.register(operands.from.register)?;
-            sink.text("[15:0]}")?;
-        });
-
-    crate::rtl::assignment!(emit_Zext32, Zext32, [into, from], |operands, sink, options| {
-            sink.text("{{(XLEN-32){")?;
-            sink.text("1'b0")?;
-            sink.text("}}, ")?;
-            sink.register(operands.from.register)?;
-            sink.text("[31:0]}")?;
-        });
-
-    crate::rtl::assignment!(emit_Sext8, Sext8, [into, from], |operands, sink, options| {
-            sink.text("{{(XLEN-8){")?;
-            sink.register(operands.from.register)?;
-            sink.text("[7]")?;
-            sink.text("}}, ")?;
-            sink.register(operands.from.register)?;
-            sink.text("[7:0]}")?;
-        });
-
-    crate::rtl::assignment!(emit_Sext16, Sext16, [into, from], |operands, sink, options| {
-            sink.text("{{(XLEN-16){")?;
-            sink.register(operands.from.register)?;
-            sink.text("[15]")?;
-            sink.text("}}, ")?;
-            sink.register(operands.from.register)?;
-            sink.text("[15:0]}")?;
-        });
-
-    crate::rtl::assignment!(emit_Sext32, Sext32, [into, from], |operands, sink, options| {
-            sink.text("{{(XLEN-32){")?;
-            sink.register(operands.from.register)?;
-            sink.text("[31]")?;
-            sink.text("}}, ")?;
-            sink.register(operands.from.register)?;
-            sink.text("[31:0]}")?;
-        });
-
-    crate::rtl::assignment!(emit_XAbs32, XAbs32, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, true)?;
-            sink.text(" < 0) ? -")?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_XAbs64, XAbs64, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, true)?;
-            sink.text(" < 0) ? -")?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(
-        emit_XDiv32S, XDiv32S, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" / ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XDiv64S, XDiv64S, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" / ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XDiv32U, XDiv32U, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" / ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XDiv64U, XDiv64U, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" / ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XRem32S, XRem32S, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" % ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XRem64S, XRem64S, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" % ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XRem32U, XRem32U, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" % ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XRem64U, XRem64U, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" % ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBand32, XBand32, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" & ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xband32S8, Xband32S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" & ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xband32S32, Xband32S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" & ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBand64, XBand64, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" & ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xband64S8, Xband64S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" & ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xband64S32, Xband64S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" & ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBor32, XBor32, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" | ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbor32S8, Xbor32S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" | ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbor32S32, Xbor32S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" | ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBor64, XBor64, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" | ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbor64S8, Xbor64S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" | ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbor64S32, Xbor64S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" | ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBxor32, XBxor32, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" ^ ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbxor32S8, Xbxor32S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" ^ ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbxor32S32, Xbxor32S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" ^ ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), 32, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBxor64, XBxor64, [into, lhs, rhs],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" ^ ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbxor64S8, Xbxor64S8, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" ^ ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_Xbxor64S32, Xbxor64S32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" ^ ")?;
-            crate::rtl::constant(sink, i64::from(operands.immediate.cast_signed()), options.register_bits, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBnot32, XBnot32, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("~")?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        }
-    );
-
-    crate::rtl::assignment!(
-        emit_XBnot64, XBnot64, [into, from],
-        |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("~")?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        }
-    );
-
-    crate::rtl::assignment!(emit_Xmin32U, Xmin32U, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmin32S, Xmin32S, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmax32U, Xmax32U, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmax32S, Xmax32S, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmin64U, Xmin64U, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmin64S, Xmin64S, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" < ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmax64U, Xmax64U, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_Xmax64S, Xmax64S, [into, lhs, rhs], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            sink.text(") ? ")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
-    crate::rtl::assignment!(emit_XSelect32, XSelect32, [into, condition, if_true, if_false], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.condition.register, 32, 64, false)?;
-            sink.text(" != 0) ? ")?;
-            crate::rtl::register(sink, operands.if_true.register, 32, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.if_false.register, 32, 64, false)?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_XSelect64, XSelect64, [into, condition, if_true, if_false], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.condition.register, 64, 64, false)?;
-            sink.text(" != 0) ? ")?;
-            crate::rtl::register(sink, operands.if_true.register, 64, 64, false)?;
-            sink.text(" : ")?;
-            crate::rtl::register(sink, operands.if_false.register, 64, 64, false)?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
 
     #[inline]
     fn emit_Trap(
@@ -3445,12 +5334,25 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     ) -> Result<()> {
         let _ = operands;
         self.arm(|sink, options, position| {
-            emit::trap(
-                sink,
-                options,
-                position,
-                ::polyasm_format::fault::Refusal::Trap.code(),
-            )
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("trapped <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("trap_kind <= ")?;
+            sink.sized_decimal(
+                8,
+                u64::from(::polyasm_format::fault::Refusal::Trap.code()),
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("status <= {XLEN{1'b1}};")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("done <= 1'b1;")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -3464,7 +5366,62 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let ordinal = u32::from(descriptor.id().to_byte());
         self.arm(|sink, options, position| {
-            emit::host_call(sink, options, position, ordinal)
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("host_request <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("host_ordinal <= ")?;
+            sink.sized_decimal(8, u64::from(ordinal))?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if (host_ready) begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("atomic_result <= host_answer;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("host_answered <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text(
+                "if ((host_ready || host_answered) && \
+         phase + 32'd1 >= CALL_CYCLES) begin",
+            )?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.register(Register::R0)?;
+            sink.text(" <= host_ready ? host_answer : atomic_result;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("host_request <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("host_answered <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -3482,14 +5439,24 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::XmovFp<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::frame_pointer(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.into.register)?;
+            sink.text(" <= sp;")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                operands.into.register,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -3777,17 +5744,74 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.rhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::overflowing_add(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if (({1'b0, ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text("} + {1'b0, ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            sink.text("}) > ")?;
+            sink.sized_hexadecimal(33, u64::from(u32::MAX))?;
+            sink.text(") begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("trapped <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("trap_kind <= ")?;
+            sink.sized_decimal(
+                8,
+                u64::from(
+                    ::polyasm_format::fault::Fault::Overflow.refusal().code(),
+                ),
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("status <= {XLEN{1'b1}};")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("done <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.register(operands.into.register)?;
+            sink.text(" <= ")?;
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xadd32UoverflowTrap.tag()),
-                operands.into.register,
-                operands.lhs.register,
-                operands.rhs.register,
-            )
+                crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -3796,17 +5820,74 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.rhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::overflowing_add(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if (({1'b0, ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text("} + {1'b0, ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            sink.text("}) > ")?;
+            sink.sized_hexadecimal(65, u64::MAX)?;
+            sink.text(") begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("trapped <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("trap_kind <= ")?;
+            sink.sized_decimal(
+                8,
+                u64::from(
+                    ::polyasm_format::fault::Fault::Overflow.refusal().code(),
+                ),
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("status <= {XLEN{1'b1}};")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("done <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.register(operands.into.register)?;
+            sink.text(" <= ")?;
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xadd64UoverflowTrap.tag()),
-                operands.into.register,
-                operands.lhs.register,
-                operands.rhs.register,
-            )
+                crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -3815,18 +5896,22 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::binary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::XMulHi64S.tag()),
-                operands.into.register,
-                operands.lhs.register,
-                operands.rhs.register,
-            )
-        })
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.rhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        bail!(Unsupported, "this Verilog design has no XMulHi64S unit")
     }
 
     #[inline]
@@ -3834,18 +5919,22 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::binary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::XMulHi64U.tag()),
-                operands.into.register,
-                operands.lhs.register,
-                operands.rhs.register,
-            )
-        })
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.rhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        bail!(Unsupported, "this Verilog design has no XMulHi64U unit")
     }
 
     #[inline]
@@ -3853,17 +5942,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
     ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::unary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xbmask32.tag()),
-                operands.into.register,
-                operands.from.register,
-            )
-        })
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.from.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        bail!(Unsupported, "this Verilog design has no Xbmask32 unit")
     }
 
     #[inline]
@@ -3871,17 +5960,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
     ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::unary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xbmask64.tag()),
-                operands.into.register,
-                operands.from.register,
-            )
-        })
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.from.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        bail!(Unsupported, "this Verilog design has no Xbmask64 unit")
     }
 
     #[inline]
@@ -5066,2003 +7155,35 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     }
 
     #[inline]
-    fn emit_AtomicLoadI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicLoadI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI8.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI16Little.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI16Big.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI32Little.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI32Big.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI64Little.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic_store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicStoreI64Big.tag()),
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI8<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicCompareAndSwapI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAddI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAddI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSubI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSubI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicAndI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicAndI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicNandI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicNandI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicOrI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicOrI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicXorI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicXorI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicExchangeI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMinI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicSignedMaxI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMinI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI8.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI16Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI16Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI32Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI32Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI64Little.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::atomic(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::AtomicUnsignedMaxI64Big.tag()),
-                operands.into.register,
-                operands.base.register,
-                i64::from(operands.displacement),
-                operands.operand.register,
-            )
-        })
-    }
-
-    #[inline]
     fn emit_AtomicFence(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
     ) -> Result<()> {
-        let carried::AtomicFence { .. } = operands;
+        let _ = operands;
         self.arm(|sink, options, position| {
-            emit::atomic_fence(sink, options, position)
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -7740,10 +7861,6 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         bail!(Unsupported, "this Verilog design has no XStore64LeG64 unit")
     }
 
-    crate::rtl::load!(emit_XLoad32LeS64O32, XLoad32LeS64O32, 32, true);
-
-    crate::rtl::load!(emit_XLoad32LeS64Z, XLoad32LeS64Z, 32, true);
-
     #[inline]
     fn emit_XLoad32LeS64G32(
         &mut self,
@@ -8029,110 +8146,6 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         bail!(Unsupported, "this Verilog design has no XStore64LeX64 unit")
     }
 
-    crate::rtl::assignment!(emit_Xsgt32, Xsgt32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xsgteq32, Xsgteq32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, true)?;
-            sink.text(" >= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xugt32, Xugt32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xugteq32, Xugteq32, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
-            sink.text(" >= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 32, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xsgt64, Xsgt64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xsgteq64, Xsgteq64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, true)?;
-            sink.text(" >= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, true)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xugt64, Xugt64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" > ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::assignment!(emit_Xugteq64, Xugteq64, [into, lhs, rhs], |operands, sink, options| {
-            sink.text("(")?;
-            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
-            sink.text(" >= ")?;
-            crate::rtl::register(sink, operands.rhs.register, 64, 64, false)?;
-            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
-        });
-
-    crate::rtl::branch!(
-        emit_BrIfXsgt32, BrIfXsgt32, lhs, register(rhs),
-        32, true, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgteq32, BrIfXsgteq32, lhs, register(rhs),
-        32, true, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugt32, BrIfXugt32, lhs, register(rhs),
-        32, false, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugteq32, BrIfXugteq32, lhs, register(rhs),
-        32, false, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgt64, BrIfXsgt64, lhs, register(rhs),
-        64, true, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXsgteq64, BrIfXsgteq64, lhs, register(rhs),
-        64, true, " >= "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugt64, BrIfXugt64, lhs, register(rhs),
-        64, false, " > "
-    );
-
-    crate::rtl::branch!(
-        emit_BrIfXugteq64, BrIfXugteq64, lhs, register(rhs),
-        64, false, " >= "
-    );
-
     #[inline]
     fn emit_MemoryCopy(
         &mut self,
@@ -8208,41 +8221,45 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         )
     }
 
-    crate::rtl::assignment!(emit_Xlowbits32U6, Xlowbits32U6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 32)?;
-            crate::rtl::register(sink, operands.from.register, 32, 64, false)?;
-            sink.text(" & ({32{1'b1}} >> (32 - ")?;
-            sink.sized_decimal(5, i64::from(operands.by).cast_unsigned() & 31)?;
-            sink.text("))")?;
-            crate::rtl::fill_end(sink, 32)?;
-        });
-
-    crate::rtl::assignment!(emit_Xlowbits64U6, Xlowbits64U6, [into, from], |operands, sink, options| {
-            crate::rtl::fill(sink, 64)?;
-            crate::rtl::register(sink, operands.from.register, 64, 64, false)?;
-            sink.text(" & ({64{1'b1}} >> (64 - ")?;
-            sink.sized_decimal(6, i64::from(operands.by).cast_unsigned() & 63)?;
-            sink.text("))")?;
-            crate::rtl::fill_end(sink, 64)?;
-        });
-
     #[inline]
     fn emit_XaddBrIfXneq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::stepped_add(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::XaddBrIfXneq32I32.tag()),
-                operands.lhs.register,
-                i64::from(operands.by),
-                operands.rhs,
-                operands.landing,
-            )
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.lhs.register)?;
+            sink.text(" <= ")?;
+            crate::rtl::fill(sink, 32)?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(sink, i64::from(operands.by), 32, false)?;
+            crate::rtl::fill_end(sink, 32)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("pc <= ((")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(sink, i64::from(operands.by), 32, false)?;
+            sink.text(") != ")?;
+            sink.sized_hexadecimal(32, u64::from(operands.rhs))?;
+            sink.text(") ? ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.landing),
+            )?;
+            sink.text(" : ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -8251,18 +8268,40 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::stepped_add(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::XaddBrIfXneq64I32.tag()),
-                operands.lhs.register,
-                i64::from(operands.by),
-                operands.rhs,
-                operands.landing,
-            )
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.lhs.register)?;
+            sink.text(" <= ")?;
+            crate::rtl::fill(sink, 64)?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(sink, i64::from(operands.by), 64, false)?;
+            crate::rtl::fill_end(sink, 64)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.text("pc <= ((")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            crate::rtl::constant(sink, i64::from(operands.by), 64, false)?;
+            sink.text(") != ")?;
+            sink.sized_hexadecimal(64, u64::from(operands.rhs))?;
+            sink.text(") ? ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(operands.landing),
+            )?;
+            sink.text(" : ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -8271,16 +8310,30 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::accumulate_add(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.lhs.register)?;
+
+            sink.text("[31:0]")?;
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" + ")?;
+            sink.sized_hexadecimal(32, u64::from(operands.rhs))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xacc32U32.tag()),
-                operands.lhs.register,
-                operands.rhs,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -8289,16 +8342,29 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::accumulate_add(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.lhs.register)?;
+
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" + ")?;
+            sink.sized_hexadecimal(64, u64::from(operands.rhs))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xacc64U32.tag()),
-                operands.lhs.register,
-                operands.rhs,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -8307,16 +8373,30 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::accumulate_and(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.lhs.register)?;
+
+            sink.text("[31:0]")?;
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.lhs.register, 32, 64, false)?;
+            sink.text(" & ")?;
+            sink.sized_hexadecimal(32, u64::from(operands.rhs))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xand32U32.tag()),
-                operands.lhs.register,
-                operands.rhs,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            crate::rtl::arm_end(sink)
         })
     }
 
@@ -8325,16 +8405,29 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()> {
+        self.registers
+            .get(usize::from(operands.lhs.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
         self.arm(|sink, options, position| {
-            emit::accumulate_and(
+            crate::rtl::arm(sink, options, position)?;
+            sink.indent(crate::consts::ARM + 1)?;
+            sink.register(operands.lhs.register)?;
+
+            sink.text(" <= ")?;
+            crate::rtl::register(sink, operands.lhs.register, 64, 64, false)?;
+            sink.text(" & ")?;
+            sink.sized_hexadecimal(64, u64::from(operands.rhs))?;
+            sink.text(";")?;
+            sink.newline()?;
+            crate::rtl::transfer(
                 sink,
                 options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Xand64U32.tag()),
-                operands.lhs.register,
-                operands.rhs,
-            )
+                crate::consts::ARM + 1,
+                position + 1,
+            )?;
+            crate::rtl::arm_end(sink)
         })
     }
 

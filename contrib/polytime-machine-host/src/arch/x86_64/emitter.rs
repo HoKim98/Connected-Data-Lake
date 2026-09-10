@@ -112,6 +112,7 @@ pub(crate) struct Opened {
 #[derive(Debug)]
 pub struct Emission<'lent> {
     pub(crate) packet: Option<crate::executable::packet::Bound>,
+    pub(crate) window: Option<&'lent crate::executable::window::Proof>,
     pub(super) private: crate::private::Layout,
     /// The bytes this emitter writes into, and how many it has spent.
     pub(crate) assembler: Assembler<'lent>,
@@ -234,6 +235,7 @@ impl<'lent> Emission<'lent> {
         Ok(Self {
             data_placements: &[],
             packet: None,
+            window: None,
             private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
@@ -12859,21 +12861,14 @@ impl Emitter for Emission<'_> {
     /// address on this processor is eight bytes.
     #[inline]
     fn emit_XmovFp(&mut self, operands: &carried::XmovFp<'_>) -> Result<()> {
-        let carried::XmovFp { into } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: guest_frame().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: guest_frame().field(),
-            memory: slot(Slot {
-                guest: into.register,
-            })?,
+        // PolyASM's frame address is the current guest stack cell, including
+        // the reservation. The saved host frame register is only for unwind.
+        self.emit_Xmov(&carried::Xmov {
+            into: operands.into,
+            from: polyasm_format::register::Banked {
+                register: GuestRegister::R30,
+                file: polyasm_format::bank::IntegerFile,
+            },
         })
     }
 
@@ -55759,7 +55754,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        if self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
+        let packet_read = self.window.is_some_and(|proof| {
+            self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
+                proof.reads.contains(&crate::executable::window::Location { record: opened.record, pc })
+            })
+        });
+        if packet_read {
+            self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        }
+        if !packet_read && self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
             into: Slot { guest: value.register },
             base: Slot { guest: base.register },
             address_size: OperandSize::Quadword,
@@ -55783,6 +55786,7 @@ impl Emitter for Emission<'_> {
                 guest: base.register,
             })?,
         })?;
+        if !packet_read {
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -55797,6 +55801,7 @@ impl Emitter for Emission<'_> {
             register: scratch().field(),
             memory: linear_memory().field(),
         })?;
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -55929,7 +55934,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        if self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
+        let packet_read = self.window.is_some_and(|proof| {
+            self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
+                proof.reads.contains(&crate::executable::window::Location { record: opened.record, pc })
+            })
+        });
+        if packet_read {
+            self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        }
+        if !packet_read && self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
             into: Slot { guest: value.register },
             base: Slot { guest: base.register },
             address_size: OperandSize::Quadword,
@@ -55953,6 +55966,7 @@ impl Emitter for Emission<'_> {
                 guest: base.register,
             })?,
         })?;
+        if !packet_read {
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -55967,6 +55981,7 @@ impl Emitter for Emission<'_> {
             register: scratch().field(),
             memory: linear_memory().field(),
         })?;
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -56094,7 +56109,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        if self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
+        let packet_read = self.window.is_some_and(|proof| {
+            self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
+                proof.reads.contains(&crate::executable::window::Location { record: opened.record, pc })
+            })
+        });
+        if packet_read {
+            self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        }
+        if !packet_read && self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
             into: Slot { guest: value.register },
             base: Slot { guest: base.register },
             address_size: OperandSize::Quadword,
@@ -56118,6 +56141,7 @@ impl Emitter for Emission<'_> {
                 guest: base.register,
             })?,
         })?;
+        if !packet_read {
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -56132,6 +56156,7 @@ impl Emitter for Emission<'_> {
             register: scratch().field(),
             memory: linear_memory().field(),
         })?;
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -56181,7 +56206,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        if self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
+        let packet_read = self.window.is_some_and(|proof| {
+            self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
+                proof.reads.contains(&crate::executable::window::Location { record: opened.record, pc })
+            })
+        });
+        if packet_read {
+            self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        }
+        if !packet_read && self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
             into: Slot { guest: value.register },
             base: Slot { guest: base.register },
             address_size: OperandSize::Quadword,
@@ -56205,6 +56238,7 @@ impl Emitter for Emission<'_> {
                 guest: base.register,
             })?,
         })?;
+        if !packet_read {
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -56219,6 +56253,7 @@ impl Emitter for Emission<'_> {
             register: scratch().field(),
             memory: linear_memory().field(),
         })?;
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -62267,25 +62302,79 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_PacketDataStart(
         &mut self,
-        _operands: &carried::PacketDataStart<'_>,
+        operands: &carried::PacketDataStart<'_>,
     ) -> Result<()> {
-        bail!(Unsupported, "x86_64 host code has no packet-context ABI")
+        let carried::PacketDataStart { answer, context: _ } = *operands;
+        let packet = self.window_bound()?;
+        self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword, register: Extended::Low,
+            index: Extended::Low, base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded { register: scratch() }),
+        })?;
+        self.assembler.immediate_quadword(ImmediateQuadword {
+            value: (crate::executable::packet::ADDRESS + packet.data_start).cast_signed(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword, register: scratch().extended(),
+            index: Extended::Low, base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte { value: Primary::Store.byte() })?;
+        self.assembler.address(Address {
+            register: scratch().field(), memory: slot(Slot { guest: answer.register })?,
+        })
     }
 
     #[inline]
     fn emit_PacketDataEnd(
         &mut self,
-        _operands: &carried::PacketDataEnd<'_>,
+        operands: &carried::PacketDataEnd<'_>,
     ) -> Result<()> {
-        bail!(Unsupported, "x86_64 host code has no packet-context ABI")
+        let carried::PacketDataEnd { answer, context: _ } = *operands;
+        let packet = self.window_bound()?;
+        self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword, register: Extended::Low,
+            index: Extended::Low, base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded { register: scratch() }),
+        })?;
+        self.assembler.immediate_quadword(ImmediateQuadword {
+            value: (crate::executable::packet::ADDRESS + packet.length).cast_signed(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword, register: scratch().extended(),
+            index: Extended::Low, base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte { value: Primary::Store.byte() })?;
+        self.assembler.address(Address {
+            register: scratch().field(), memory: slot(Slot { guest: answer.register })?,
+        })
     }
 
     #[inline]
     fn emit_PacketDataRange(
         &mut self,
-        _operands: &carried::PacketDataRange<'_>,
+        operands: &carried::PacketDataRange<'_>,
     ) -> Result<()> {
-        bail!(Unsupported, "x86_64 host code has no packet-context ABI")
+        let carried::PacketDataRange { answer, start: _, end: _, length } = *operands;
+        let packet = self.window_bound()?;
+        // The standalone image owns immutable storage. Admission proved both
+        // original boundaries; its full-width unsigned capacity is constant.
+        let sufficient = u64::from(length) <= packet.length - packet.data_start;
+        self.assembler.leaves(Settling { leaving: Leaving::Flow, reader: Reader::Whole })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword, register: Extended::Low,
+            index: Extended::Low, base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte { value: Primary::StoreImmediate.byte() })?;
+        self.assembler.address(Address {
+            register: MoveExtension::Immediate.field(), memory: slot(Slot { guest: answer.register })?,
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword { value: i32::from(sufficient) })
     }
 }
 

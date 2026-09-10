@@ -8,7 +8,7 @@ use polyasm_format::{
     operands::{OpCode, carried},
     register::{Banked, Register},
 };
-use polytime_machine_gpu::{Emitter, GpuMachine, GpuMachineOptions};
+use polytime_machine_gpu::{Emitter, GpuMachineOptions, NativeMachine};
 
 /// How wide a register file the emitted body carries.
 const REGISTERS: usize = 16;
@@ -34,7 +34,7 @@ fn emission(criterion: &mut Criterion) {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let options = GpuMachineOptions::default();
     let Ok(mut machine) =
-        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options.clone())
+        NativeMachine::<REGISTERS, RECORDS>::new(&mut object, options.clone())
     else {
         return;
     };
@@ -76,7 +76,7 @@ fn emission(criterion: &mut Criterion) {
         bencher.iter_batched(
             || vec![0_u8; OBJECT_BYTES],
             |mut image| {
-                let mut measured = GpuMachine::<REGISTERS, RECORDS>::new(
+                let mut measured = NativeMachine::<REGISTERS, RECORDS>::new(
                     &mut image,
                     options.clone(),
                 )

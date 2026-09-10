@@ -1,6 +1,7 @@
-//! Bounded expansion of scalar callees whose results exceed the Linux ABI.
+//! Bounded expansion of integer callees whose results exceed the Linux ABI.
 
 use super::*;
+use polyasm_format::access::{AddressFamily, Value, access};
 
 pub(super) struct Appending<'a> {
     pub output: &'a mut Rewritten,
@@ -113,7 +114,6 @@ pub(super) fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
             | Opcode::PacketDataEnd
             | Opcode::DataAddress
             | Opcode::Xpcadd
-            | Opcode::XLoad64LeO64
             | Opcode::Jump
             | Opcode::BrIfXeq64I8
             | Opcode::BrIfXult64
@@ -122,6 +122,14 @@ pub(super) fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
             | Opcode::Call2
             | Opcode::Call3
             | Opcode::Call4 => {}
+            // These rows observe only the supplied guest address. Expansion
+            // preserves the opcode, address width, byte order and operands;
+            // native address-domain admission still belongs to the emitter.
+            opcode
+                if access(opcode).is_some_and(|access| {
+                    matches!(access.family, AddressFamily::Offset)
+                        && matches!(access.value, Value::Integer { .. })
+                }) => {}
             opcode => bail!(
                 Unsupported,
                 "multi-result record {} requires a memory return ABI for {opcode:?}",

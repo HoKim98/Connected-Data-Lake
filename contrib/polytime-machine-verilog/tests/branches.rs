@@ -1,4 +1,5 @@
-//! Typed comparators retain the selected path's signed immediate contract.
+//! Selected and directive emission preserve the same named operands across
+//! boundary values and register aliases.
 
 use polyasm_format::{
     decode::{Fields, decoded},

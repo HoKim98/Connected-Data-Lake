@@ -4,13 +4,13 @@
 //! not a CUDA driver and does not claim physical device execution.
 
 use polyasm_format::{
-    bank::IntegerFile,
+    bank::{FloatFile, IntegerFile},
     operands::{OpCode, carried},
     register::{Banked, Register},
     spill::Slot,
 };
 use polytime_core::machine::{Emitter, Finishing, Labeled, Selecting};
-use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Selected};
+use polytime_machine_gpu::{GpuMachineOptions, NativeMachine, Selected};
 use std::{collections::BTreeMap, fs, process::Command};
 
 const BYTES: usize = 1 << 20;
@@ -36,6 +36,8 @@ fn options() -> GpuMachineOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum NativeRegister {
     Guest(Register),
+    Float32(u8),
+    Float64(u8),
     Address,
     Base,
     Bits,
@@ -52,6 +54,12 @@ fn register(text: &str) -> NativeRegister {
         "%answer" | "answer" => NativeRegister::Return,
         "%sp" => NativeRegister::Stack,
         "%word" => NativeRegister::Word,
+        name if name.starts_with("%fd") => {
+            NativeRegister::Float64(name[3..].parse().unwrap())
+        }
+        name if name.starts_with("%f") => {
+            NativeRegister::Float32(name[2..].parse().unwrap())
+        }
         name => NativeRegister::Guest(
             Register::named(
                 name.strip_prefix("%r")
@@ -88,6 +96,14 @@ fn value(text: &str) -> Value {
 
 #[derive(Clone)]
 enum Instruction {
+    StateRead {
+        into: NativeRegister,
+        offset: usize,
+    },
+    StateWrite {
+        from: Value,
+        offset: usize,
+    },
     Add {
         into: NativeRegister,
         lhs: Value,
@@ -122,6 +138,12 @@ enum Instruction {
     Load {
         into: NativeRegister,
         address: Value,
+        bytes: usize,
+        signed: bool,
+    },
+    SignExtend32 {
+        into: NativeRegister,
+        from: Value,
     },
     Permute {
         into: NativeRegister,
@@ -142,6 +164,7 @@ enum Instruction {
     Store {
         address: Value,
         from: Value,
+        bytes: usize,
     },
     Sub {
         into: NativeRegister,
@@ -175,6 +198,24 @@ fn parse(text: &str) -> Vec<Instruction> {
             line.replace([',', ';', '{', '}', '[', ']', '(', ')'], " ");
         let words: Vec<_> = cleaned.split_whitespace().collect();
         let instruction = match words.as_slice() {
+            ["ld.param.u64", "%state", "registers"]
+            | ["st.param.b64", "%registers", "%state"] => continue,
+            ["ld.u64" | "ld.f32" | "ld.f64", into, address]
+                if address.starts_with("%state+") =>
+            {
+                Instruction::StateRead {
+                    into: register(into),
+                    offset: address[7..].parse().unwrap(),
+                }
+            }
+            ["st.u64" | "st.f32" | "st.f64", address, from]
+                if address.starts_with("%state+") =>
+            {
+                Instruction::StateWrite {
+                    from: value(from),
+                    offset: address[7..].parse().unwrap(),
+                }
+            }
             ["cvt.u32.u64", into, from] => Instruction::Copy {
                 into: register(into),
                 from: value(from),
@@ -185,7 +226,12 @@ fn parse(text: &str) -> Vec<Instruction> {
                 from: value(from),
                 mask: u64::from(u32::MAX),
             },
-            ["mov.u64", into, from] => Instruction::Copy {
+            ["mov.b32", into, from] => Instruction::Copy {
+                into: register(into),
+                from: value(from),
+                mask: u64::from(u32::MAX),
+            },
+            ["mov.u64" | "mov.b64", into, from] => Instruction::Copy {
                 into: register(into),
                 from: value(from),
                 mask: u64::MAX,
@@ -312,20 +358,39 @@ fn parse(text: &str) -> Vec<Instruction> {
                     .parse()
                     .expect("index"),
             },
-            ["call.uni", "%answer", record, "%given"] => Instruction::Call {
-                record: record
-                    .strip_prefix("native_r")
-                    .expect("record name")
-                    .parse()
-                    .expect("record"),
-            },
-            ["ld.global.u64", into, address] => Instruction::Load {
+            ["call.uni", "%answer", record, "%given", "%registers"] => {
+                Instruction::Call {
+                    record: record
+                        .strip_prefix("native_r")
+                        .expect("record name")
+                        .parse()
+                        .expect("record"),
+                }
+            }
+            [
+                op @ ("ld.global.u8" | "ld.global.s8" | "ld.global.u16"
+                | "ld.global.s16" | "ld.global.u32" | "ld.global.u64"),
+                into,
+                address,
+            ] => Instruction::Load {
                 into: register(into),
                 address: value(address),
+                bytes: op[11..].parse::<usize>().unwrap() / 8,
+                signed: op.starts_with("ld.global.s"),
             },
-            ["st.global.u64", address, from] => Instruction::Store {
+            ["cvt.s64.s32", into, from] => Instruction::SignExtend32 {
+                into: register(into),
+                from: value(from),
+            },
+            [
+                op @ ("st.global.u8" | "st.global.u16" | "st.global.u32"
+                | "st.global.u64"),
+                address,
+                from,
+            ] => Instruction::Store {
                 address: value(address),
                 from: value(from),
+                bytes: op[11..].parse::<usize>().unwrap() / 8,
             },
             ["ret"] => Instruction::Return,
             [label] if label.starts_with("$L") => Instruction::Label {
@@ -343,6 +408,7 @@ fn parse(text: &str) -> Vec<Instruction> {
 }
 
 struct Invocation {
+    state: BTreeMap<usize, u64>,
     registers: BTreeMap<NativeRegister, u64>,
     private: [u64; 128],
     predicates: [bool; 32],
@@ -359,7 +425,16 @@ struct Run<'a> {
 impl Invocation {
     fn new() -> Self {
         Self {
-            registers: BTreeMap::new(),
+            state: BTreeMap::new(),
+            registers: (0..32)
+                .flat_map(|i| {
+                    [
+                        (NativeRegister::Guest(Register::named(i).unwrap()), 0),
+                        (NativeRegister::Float32(i as u8), 0),
+                        (NativeRegister::Float64(i as u8), 0),
+                    ]
+                })
+                .collect(),
             private: [0xfeed_dead_beef_cafe; 128],
             predicates: [false; 32],
             valid: [false; 128],
@@ -390,6 +465,13 @@ impl Invocation {
         while let Some(instruction) = code.get(pc) {
             pc += 1;
             match *instruction {
+                Instruction::StateRead { into, offset } => {
+                    self.registers
+                        .insert(into, *self.state.get(&offset).unwrap_or(&0));
+                }
+                Instruction::StateWrite { from, offset } => {
+                    self.state.insert(offset, self.read(from));
+                }
                 Instruction::Copy { into, from, mask } => {
                     self.registers.insert(into, self.read(from) & mask);
                 }
@@ -474,31 +556,51 @@ impl Invocation {
                 }
                 Instruction::Branch { .. } | Instruction::Label { .. } => {}
                 Instruction::Call { record } => {
-                    let answer = Invocation::new().run(Run {
+                    let mut callee = Invocation::new();
+                    callee.state.clone_from(&self.state);
+                    let answer = callee.run(Run {
                         code: module.get(&record).expect("declared callee"),
                         module: module,
                         memory: memory,
                         depth: depth + 1,
                     })?;
+                    self.state = callee.state;
                     self.registers.insert(NativeRegister::Return, answer);
                 }
-                Instruction::Load { into, address } => {
+                Instruction::Load {
+                    into,
+                    address,
+                    bytes,
+                    signed,
+                } => {
                     let first = usize::try_from(self.read(address))
                         .expect("guest address");
-                    self.registers.insert(
-                        into,
-                        u64::from_le_bytes(
-                            memory[first..first + 8]
-                                .try_into()
-                                .expect("guest memory"),
-                        ),
-                    );
+                    let mut held = [0_u8; 8];
+                    held[..bytes]
+                        .copy_from_slice(&memory[first..first + bytes]);
+                    let bits = u64::from_le_bytes(held);
+                    let result = if signed {
+                        (((bits << (64 - 8 * bytes)) as i64)
+                            >> (64 - 8 * bytes)) as u64
+                    } else {
+                        bits
+                    };
+                    self.registers.insert(into, result);
                 }
-                Instruction::Store { address, from } => {
+                Instruction::SignExtend32 { into, from } => {
+                    self.registers
+                        .insert(into, self.read(from) as i32 as i64 as u64);
+                }
+                Instruction::Store {
+                    address,
+                    from,
+                    bytes,
+                } => {
                     let first = usize::try_from(self.read(address))
                         .expect("guest address");
-                    memory[first..first + 8]
-                        .copy_from_slice(&self.read(from).to_le_bytes());
+                    memory[first..first + bytes].copy_from_slice(
+                        &self.read(from).to_le_bytes()[..bytes],
+                    );
                 }
                 Instruction::Return => {
                     return Ok(
@@ -517,7 +619,7 @@ impl Invocation {
 fn fragment(opcode: OpCode<'_>) -> String {
     let mut object = vec![0; BYTES];
     let mut machine =
-        GpuMachine::<32, 1>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 1>::new(&mut object, options()).expect("machine");
     machine.open(0).expect("open");
     let before = machine.emitted().len();
     machine.emit(&opcode).expect("emit");
@@ -596,7 +698,7 @@ fn every_register_pair_agrees_on_both_emission_roads() {
             });
             let expected = fragment(opcode);
             let mut object = vec![0; 16384];
-            let machine = GpuMachine::<32, 1>::new(&mut object, options())
+            let machine = NativeMachine::<32, 1>::new(&mut object, options())
                 .expect("machine");
             let mut selected = [Selected::default(); 1];
             machine
@@ -621,7 +723,7 @@ fn every_register_pair_agrees_on_both_emission_roads() {
 fn sparse_private_slots_keep_full_width_snapshots_and_frame_independence() {
     let mut object = vec![0; BYTES];
     let mut machine =
-        GpuMachine::<32, 1>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 1>::new(&mut object, options()).expect("machine");
     machine.open(0).expect("open");
     for (index, original) in [
         (0, 0x0123_4567_89ab_cdef_u64),
@@ -753,7 +855,7 @@ fn undefined_and_one_path_only_private_restores_trap() {
 fn all_u16_slot_identities_are_sparse_and_capacity_is_checked() {
     let mut object = vec![0; BYTES * 32];
     let mut machine =
-        GpuMachine::<32, 513>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 513>::new(&mut object, options()).expect("machine");
     for batch in 0..512_u32 {
         machine.open(batch).expect("record");
         for offset in 0..128_u32 {
@@ -808,7 +910,7 @@ fn selected_private_state_uses_one_sparse_map_across_the_body() {
     ];
     let mut object = vec![0; BYTES];
     let machine =
-        GpuMachine::<32, 1>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 1>::new(&mut object, options()).expect("machine");
     let mut selected = [Selected::default(); 3];
     for (index, opcode) in operations.iter().enumerate() {
         machine
@@ -858,7 +960,7 @@ fn selected_private_state_uses_one_sparse_map_across_the_body() {
 fn recursive_calls_keep_private_values_per_invocation_and_assemble() {
     let mut object = vec![0; BYTES];
     let mut machine =
-        GpuMachine::<32, 2>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 2>::new(&mut object, options()).expect("machine");
     let slot = Slot { index: u16::MAX };
     machine.open(0).expect("recursive record");
     for opcode in [
@@ -1020,7 +1122,7 @@ fn recursive_calls_keep_private_values_per_invocation_and_assemble() {
 fn a_callee_cannot_restore_its_callers_private_slot() {
     let mut object = vec![0; BYTES];
     let mut machine =
-        GpuMachine::<32, 2>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 2>::new(&mut object, options()).expect("machine");
     let slot = Slot { index: u16::MAX };
     machine.open(0).expect("callee");
     machine
@@ -1080,7 +1182,7 @@ fn destination_admission_and_output_capacity_fail_before_a_result_is_published()
 {
     let mut object = vec![0; 16384];
     let mut machine =
-        GpuMachine::<8, 1>::new(&mut object, options()).expect("machine");
+        NativeMachine::<8, 1>::new(&mut object, options()).expect("machine");
     machine.open(0).expect("open");
     let before = machine.emitted().len();
     for opcode in [
@@ -1134,8 +1236,8 @@ fn unsigned_byte_immediates_reach_native_arithmetic_without_using_auxiliary() {
         });
         let direct = parse(&fragment(opcode));
         let mut object = vec![0; 16384];
-        let machine =
-            GpuMachine::<32, 1>::new(&mut object, options()).expect("machine");
+        let machine = NativeMachine::<32, 1>::new(&mut object, options())
+            .expect("machine");
         let mut selected = [Selected::default(); 1];
         machine
             .select(Selecting {
@@ -1177,7 +1279,7 @@ fn unsigned_byte_immediates_reach_native_arithmetic_without_using_auxiliary() {
 fn a_taken_branch_cannot_manufacture_private_slot_validity() {
     let mut object = vec![0; BYTES];
     let mut machine =
-        GpuMachine::<32, 1>::new(&mut object, options()).expect("machine");
+        NativeMachine::<32, 1>::new(&mut object, options()).expect("machine");
     machine.open(0).expect("record");
     let slot = Slot { index: u16::MAX };
     for opcode in [
@@ -1230,6 +1332,761 @@ fn a_taken_branch_cannot_manufacture_private_slot_validity() {
                 depth: 0
             }),
             expected
+        );
+    }
+}
+
+#[test]
+fn o64_addresses_preserve_high_bits_signed_displacements_and_aliases() {
+    let mut compared = 0;
+    for base in [Register::R0, Register::R1, Register::R31] {
+        for value in [Register::R0, Register::R1, Register::R31] {
+            for displacement in [0, 8, -8, i32::MIN, i32::MAX] {
+                for row in o64_rows(value, base, displacement) {
+                    let direct = fragment(row);
+                    let mut object = vec![0; BYTES];
+                    let machine =
+                        NativeMachine::<32, 1>::new(&mut object, options())
+                            .unwrap();
+                    let mut selection = [Selected::default(); 1];
+                    machine
+                        .select(Selecting {
+                            into: &mut selection,
+                            opcode: &row,
+                        })
+                        .unwrap();
+                    let mut selected = [0; 1024];
+                    let count = machine
+                        .finish(Finishing {
+                            emits: &selection,
+                            into: &mut selected,
+                        })
+                        .unwrap();
+                    assert_eq!(direct.as_bytes(), &selected[..count]);
+                    let code = parse(&direct);
+                    // Address formation precedes value conversion and memory
+                    // access.
+                    let address_code = &code[..2];
+                    for offset in [
+                        0,
+                        1,
+                        u32::MAX as u64,
+                        1_u64 << 32,
+                        (1_u64 << 32) + 8,
+                        1_u64 << 63,
+                        u64::MAX,
+                    ] {
+                        for memory_base in [0, 0x1234_5678_0000_0000, u64::MAX]
+                        {
+                            let mut invocation = Invocation::new();
+                            invocation
+                                .registers
+                                .insert(NativeRegister::Base, memory_base);
+                            invocation
+                                .registers
+                                .insert(NativeRegister::Guest(base), offset);
+                            invocation
+                                .run(Run {
+                                    code: address_code,
+                                    module: &BTreeMap::new(),
+                                    memory: &mut [],
+                                    depth: 0,
+                                })
+                                .unwrap();
+                            let expected = memory_base.wrapping_add(
+                                offset.wrapping_add_signed(i64::from(
+                                    displacement,
+                                )),
+                            );
+                            assert_eq!(
+                                invocation.read(Value::Register(
+                                    NativeRegister::Address
+                                )),
+                                expected,
+                                "{row:?}, offset={offset:#x}, memory_base={memory_base:#x}"
+                            );
+                            assert_eq!(
+                                invocation.read(Value::Register(
+                                    NativeRegister::Guest(base)
+                                )),
+                                offset
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 9450);
+}
+
+#[test]
+fn o64_load_store_preserve_memory_and_value_aliases() {
+    for displacement in [0, 8, -8, i32::MIN, i32::MAX] {
+        for alias in [false, true] {
+            let base = Register::R1;
+            let value = if alias { base } else { Register::R0 };
+            let offset = 16_u64.wrapping_add_signed(-i64::from(displacement));
+            let stored = if alias { offset } else { 0xfeed_dead_0123_4567 };
+            let mut invocation = Invocation::new();
+            invocation.registers.insert(NativeRegister::Base, 0);
+            invocation
+                .registers
+                .insert(NativeRegister::Guest(value), stored);
+            invocation
+                .registers
+                .insert(NativeRegister::Guest(base), offset);
+            let mut memory = [0xa5; 64];
+            let store = parse(&fragment(OpCode::XStore64LeO64(
+                carried::XStore64LeO64 {
+                    value: integer(value),
+                    base: integer(base),
+                    displacement,
+                },
+            )));
+            invocation
+                .run(Run {
+                    code: &store,
+                    module: &BTreeMap::new(),
+                    memory: &mut memory,
+                    depth: 0,
+                })
+                .unwrap();
+            assert_eq!(&memory[16..24], &stored.to_le_bytes());
+            assert!(
+                memory[..16]
+                    .iter()
+                    .chain(memory[24..].iter())
+                    .all(|byte| *byte == 0xa5)
+            );
+            let load =
+                parse(&fragment(OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+                    value: integer(value),
+                    base: integer(base),
+                    displacement,
+                })));
+            invocation
+                .run(Run {
+                    code: &load,
+                    module: &BTreeMap::new(),
+                    memory: &mut memory,
+                    depth: 0,
+                })
+                .unwrap();
+            assert_eq!(
+                invocation.read(Value::Register(NativeRegister::Guest(value))),
+                stored
+            );
+        }
+    }
+}
+
+#[test]
+fn o64_admission_and_capacity_fail_without_publishing() {
+    for row in o64_rows(Register::R0, Register::R1, i32::MIN) {
+        let reference = fragment(row);
+        let mut object = vec![0; BYTES];
+        let mut machine =
+            NativeMachine::<16, 1>::new(&mut object, options()).unwrap();
+        machine.open(0).unwrap();
+        let start = machine.emitted().len();
+        let mut short = vec![0; start + reference.len() - 1];
+        let mut machine =
+            NativeMachine::<16, 1>::new(&mut short, options()).unwrap();
+        machine.open(0).unwrap();
+        let before = machine.emitted().to_vec();
+        assert!(machine.emit(&row).is_err());
+        assert_eq!(machine.emitted(), before);
+        let mut selected = [Selected::default(); 1];
+        machine
+            .select(Selecting {
+                into: &mut selected,
+                opcode: &row,
+            })
+            .unwrap();
+        let mut short = vec![0; reference.len() - 1];
+        assert!(
+            machine
+                .finish(Finishing {
+                    emits: &selected,
+                    into: &mut short
+                })
+                .is_err()
+        );
+        let mut into = [0; 1024];
+        for displacement in [
+            i64::MIN,
+            i64::from(i32::MIN) - 1,
+            i64::from(i32::MAX) + 1,
+            i64::MAX,
+        ] {
+            selected[0].immediate = displacement;
+            assert!(
+                machine
+                    .finish(Finishing {
+                        emits: &selected,
+                        into: &mut into
+                    })
+                    .is_err()
+            );
+        }
+        selected[0].immediate = 0;
+        for slot in 0..2 {
+            selected[0].registers[slot] = Register::R16;
+            assert!(
+                machine
+                    .finish(Finishing {
+                        emits: &selected,
+                        into: &mut into
+                    })
+                    .is_err()
+            );
+            selected[0].registers[slot] = Register::R0;
+        }
+    }
+}
+
+#[test]
+fn o64_launch_fixture_is_assembled_and_exports_its_oracle() {
+    let mut object = vec![0; BYTES];
+    let mut machine =
+        NativeMachine::<32, 2>::new(&mut object, options()).unwrap();
+    machine.open(17).unwrap();
+    let rows = [
+        OpCode::Xconst64(carried::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 0x1234_5678_7654_3210,
+        }),
+        OpCode::Xconst64(carried::Xconst64 {
+            into: integer(Register::R1),
+            immediate: 24,
+        }),
+        OpCode::XStore64LeO64(carried::XStore64LeO64 {
+            value: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: -8,
+        }),
+        OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+            value: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: -8,
+        }),
+        OpCode::Ret(carried::Ret {}),
+    ];
+    for row in rows {
+        machine.emit(&row).unwrap();
+    }
+    machine.close().unwrap();
+    machine.emit_entry().unwrap();
+    assert_eq!(machine.records()[0].record, 17);
+    let text = std::str::from_utf8(machine.emitted()).unwrap();
+    assert!(text.contains("call.uni (%answer), native_r17"));
+    assert!(text.contains("setp.ne.u32 %q, %which, 0;"));
+    let directory = std::env::var_os("GPU_EMIT_ARTIFACT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("gpu-o64-oracle.ptx");
+    fs::write(&source, machine.emitted()).unwrap();
+    fs::write(directory.join("gpu-o64-oracle.json"), r#"{
+  "entrySymbol": "native_entry", "recordId": 17, "emittedOrdinal": 0,
+  "kernelParametersInOrder": ["memory: device pointer", "record: u32 emitted ordinal", "answer: device pointer"],
+  "memoryBytes": 64, "initialMemoryHexByte": "a5", "answerBytes": 8,
+  "expectedAnswerHexLittleEndian": "1032547678563412",
+  "changedMemory": {"offset": 16, "hexLittleEndian": "1032547678563412"},
+  "allOtherMemoryBytesUnchanged": true,
+  "sourceRows": ["Xconst64 R0=0x1234567876543210", "Xconst64 R1=24", "XStore64LeO64 value=R0 base=R1 displacement=-8", "XLoad64LeO64 value=R0 base=R1 displacement=-8", "Ret"],
+  "physicalExecutions": 0,
+  "limits": "This fixture uses self-initialized registers and an in-range O64 address. Entry input transport, checksum call arguments, physical high-bit addresses and device execution remain separate obligations."
+}
+"#).unwrap();
+    if Command::new("ptxas").arg("--version").output().is_err() {
+        return;
+    }
+    let assembled = Command::new("ptxas")
+        .arg("--gpu-name=sm_70")
+        .arg(&source)
+        .arg("-o")
+        .arg(directory.join("gpu-o64-oracle.cubin"))
+        .output()
+        .unwrap();
+    fs::write(
+        directory.join("gpu-o64-oracle.ptxas.log"),
+        &assembled.stderr,
+    )
+    .unwrap();
+    assert!(
+        assembled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&assembled.stderr)
+    );
+}
+
+fn o64_rows(
+    value: Register,
+    base: Register,
+    displacement: i32,
+) -> [OpCode<'static>; 10] {
+    [
+        OpCode::XLoad8U32O64(carried::XLoad8U32O64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XLoad8S32O64(carried::XLoad8S32O64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XLoad16LeU32O64(carried::XLoad16LeU32O64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XLoad16LeS32O64(carried::XLoad16LeS32O64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XLoad32LeO64(carried::XLoad32LeO64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XStore8O64(carried::XStore8O64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XStore16LeO64(carried::XStore16LeO64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XStore32LeO64(carried::XStore32LeO64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+        OpCode::XStore64LeO64(carried::XStore64LeO64 {
+            value: integer(value),
+            base: integer(base),
+            displacement,
+        }),
+    ]
+}
+
+#[test]
+fn every_o64_width_preserves_loaded_values_and_untouched_memory() {
+    let widths = [1_usize, 1, 2, 2, 4, 8, 1, 2, 4, 8];
+    let mut compared = 0;
+    for displacement in [0, 8, -8, i32::MIN, i32::MAX] {
+        for alias in [false, true] {
+            let base = Register::R1;
+            let value = if alias { base } else { Register::R0 };
+            let offset = 16_u64.wrapping_add_signed(-i64::from(displacement));
+            for pattern in [
+                0_u64,
+                0x7f,
+                0x80,
+                0x7fff,
+                0x8000,
+                0x8000_0000,
+                0xfeed_dead_0123_4567,
+                u64::MAX,
+            ] {
+                for (index, row) in
+                    o64_rows(value, base, displacement).into_iter().enumerate()
+                {
+                    let mut invocation = Invocation::new();
+                    invocation.registers.insert(NativeRegister::Base, 0);
+                    invocation
+                        .registers
+                        .insert(NativeRegister::Guest(value), pattern);
+                    invocation
+                        .registers
+                        .insert(NativeRegister::Guest(base), offset);
+                    let mut memory = [0xa5; 64];
+                    memory[16..24].copy_from_slice(&pattern.to_le_bytes());
+                    let before = memory;
+                    invocation
+                        .run(Run {
+                            code: &parse(&fragment(row)),
+                            module: &BTreeMap::new(),
+                            memory: &mut memory,
+                            depth: 0,
+                        })
+                        .unwrap();
+                    let width = widths[index];
+                    if index < 6 {
+                        let expected = match index {
+                            0 => pattern as u8 as u64,
+                            1 => pattern as i8 as i64 as u64,
+                            2 => pattern as u16 as u64,
+                            3 => pattern as i16 as i64 as u64,
+                            4 => pattern as u32 as u64,
+                            5 => pattern,
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(
+                            invocation.read(Value::Register(
+                                NativeRegister::Guest(value)
+                            )),
+                            expected,
+                            "{row:?} pattern={pattern:#x}"
+                        );
+                        assert_eq!(memory, before, "load changed memory");
+                    } else {
+                        let stored = if alias { offset } else { pattern };
+                        let mut expected = before;
+                        expected[16..16 + width]
+                            .copy_from_slice(&stored.to_le_bytes()[..width]);
+                        assert_eq!(
+                            memory, expected,
+                            "{row:?} pattern={pattern:#x}"
+                        );
+                    }
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 800);
+}
+
+#[test]
+fn nested_forward_calls_transport_entry_arguments_and_callee_clobbers() {
+    let mut object = vec![0; BYTES];
+    let mut machine =
+        NativeMachine::<16, 3>::new(&mut object, options()).unwrap();
+    polytime_core::environment::Environment::registers(&mut machine)[0] = 8;
+    polytime_core::environment::Environment::registers(&mut machine)[1] = 64;
+    machine.open(7).unwrap();
+    machine
+        .emit_Call3(&carried::Call3 {
+            record: 42,
+            argument0: integer(Register::R1),
+            argument1: integer(Register::R0),
+            argument2: integer(Register::R0),
+        })
+        .unwrap();
+    machine
+        .emit_XStore64LeO64(&carried::XStore64LeO64 {
+            value: integer(Register::R5),
+            base: integer(Register::R1),
+            displacement: 0,
+        })
+        .unwrap();
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    machine.open(42).unwrap();
+    machine.emit_Call(&carried::Call { record: 99 }).unwrap();
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    machine.open(99).unwrap();
+    machine
+        .emit_Xadd64(&carried::Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(Register::R1),
+        })
+        .unwrap();
+    machine
+        .emit_Xconst64(&carried::Xconst64 {
+            into: integer(Register::R5),
+            immediate: 0x0123_4567_89ab_cdef,
+        })
+        .unwrap();
+    machine
+        .emit_BitcastFloatFromInt32(&carried::BitcastFloatFromInt32 {
+            into: Banked {
+                register: Register::R7,
+                file: FloatFile,
+            },
+            from: integer(Register::R5),
+        })
+        .unwrap();
+    machine
+        .emit_BitcastFloatFromInt64(&carried::BitcastFloatFromInt64 {
+            into: Banked {
+                register: Register::R7,
+                file: FloatFile,
+            },
+            from: integer(Register::R5),
+        })
+        .unwrap();
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    machine.emit_entry().unwrap();
+    let module: BTreeMap<_, _> = machine
+        .records()
+        .iter()
+        .map(|record| {
+            (
+                record.record,
+                parse(
+                    std::str::from_utf8(
+                        &machine.emitted()[record.first as usize..]
+                            [..record.bytes as usize],
+                    )
+                    .unwrap(),
+                ),
+            )
+        })
+        .collect();
+    let mut invocation = Invocation::new();
+    initialize_from_entry(
+        &mut invocation,
+        std::str::from_utf8(machine.emitted()).unwrap(),
+    );
+    invocation.state.insert(8, 0x7fc0_1234);
+    invocation.state.insert(16, 0x7ff8_0000_1234_5678);
+    let mut memory = vec![0xa5; 64];
+    let answer = invocation
+        .run(Run {
+            code: &module[&7],
+            module: &module,
+            memory: &mut memory,
+            depth: 0,
+        })
+        .unwrap();
+    assert_eq!(answer, 72);
+    assert_eq!(invocation.state[&24], 8);
+    assert_eq!(invocation.state[&48], 8);
+    assert_eq!(invocation.state[&(5 * 24)], 0x0123_4567_89ab_cdef);
+    assert_eq!(invocation.state[&(7 * 24 + 8)], 0x89ab_cdef);
+    assert_eq!(invocation.state[&(7 * 24 + 16)], 0x0123_4567_89ab_cdef);
+    assert_eq!(invocation.state[&8], 0x7fc0_1234);
+    assert_eq!(invocation.state[&16], 0x7ff8_0000_1234_5678);
+    let mut expected = vec![0xa5; 64];
+    expected[8..16].copy_from_slice(&0x0123_4567_89ab_cdef_u64.to_le_bytes());
+    assert_eq!(memory, expected);
+    let text = std::str::from_utf8(machine.emitted()).unwrap();
+    assert!(text.contains("st.u64 [%state+0], 8;"));
+    assert!(text.contains("st.u64 [%state+24], 64;"));
+    let directory = std::env::temp_dir();
+    let source = directory.join("gpu-nested-call-abi.ptx");
+    let cubin = directory.join("gpu-nested-call-abi.cubin");
+    fs::write(&source, machine.emitted()).unwrap();
+    fs::write(directory.join("gpu-nested-call-abi-input.bin"), [0xa5; 64])
+        .unwrap();
+    fs::write(
+        directory.join("gpu-nested-call-abi-expected.bin"),
+        &expected,
+    )
+    .unwrap();
+    fs::write(directory.join("gpu-nested-call-abi.json"), "{\"entry\":\"native_entry\",\"ordinal\":0,\"record\":7,\"initialR0\":8,\"initialR1\":64,\"expectedR0\":72,\"memoryBytes\":64,\"physicalExecution\":false}\n").unwrap();
+    if Command::new("ptxas").arg("--version").output().is_ok() {
+        let output = Command::new("ptxas")
+            .arg("--gpu-name=sm_70")
+            .arg(&source)
+            .arg("-o")
+            .arg(&cubin)
+            .output()
+            .unwrap();
+        fs::write(
+            directory.join("gpu-nested-call-abi.ptxas.log"),
+            &output.stderr,
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn every_typed_call_stages_parallel_aliases_and_full_width_values() {
+    let rows = [
+        OpCode::Call1(carried::Call1 {
+            record: 9,
+            argument0: integer(Register::R3),
+        }),
+        OpCode::Call2(carried::Call2 {
+            record: 9,
+            argument0: integer(Register::R1),
+            argument1: integer(Register::R0),
+        }),
+        OpCode::Call3(carried::Call3 {
+            record: 9,
+            argument0: integer(Register::R2),
+            argument1: integer(Register::R0),
+            argument2: integer(Register::R1),
+        }),
+        OpCode::Call4(carried::Call4 {
+            record: 9,
+            argument0: integer(Register::R3),
+            argument1: integer(Register::R2),
+            argument2: integer(Register::R1),
+            argument3: integer(Register::R0),
+        }),
+    ];
+    let mappings: [&[usize]; 4] = [&[3], &[1, 0], &[2, 0, 1], &[3, 2, 1, 0]];
+    let initial = [
+        0x8000_0000_0000_0001,
+        0xffff_ffff_0123_4567,
+        0x1234_5678_89ab_cdef,
+        u64::MAX,
+    ];
+    for (row, mapping) in rows.into_iter().zip(mappings) {
+        let mut object = vec![0; BYTES];
+        let mut machine =
+            NativeMachine::<16, 2>::new(&mut object, options()).unwrap();
+        machine.open(8).unwrap();
+        machine.emit(&row).unwrap();
+        machine.emit_Ret(&carried::Ret {}).unwrap();
+        machine.close().unwrap();
+        machine.open(9).unwrap();
+        machine.emit_Ret(&carried::Ret {}).unwrap();
+        machine.close().unwrap();
+        machine.emit_entry().unwrap();
+        let module: BTreeMap<_, _> = machine
+            .records()
+            .iter()
+            .map(|record| {
+                (
+                    record.record,
+                    parse(
+                        std::str::from_utf8(
+                            &machine.emitted()[record.first as usize..]
+                                [..record.bytes as usize],
+                        )
+                        .unwrap(),
+                    ),
+                )
+            })
+            .collect();
+        let mut invocation = Invocation::new();
+        for (index, value) in initial.into_iter().enumerate() {
+            invocation.state.insert(index * 24, value);
+        }
+        invocation
+            .run(Run {
+                code: &module[&8],
+                module: &module,
+                memory: &mut [],
+                depth: 0,
+            })
+            .unwrap();
+        for index in 0..4 {
+            let expected =
+                initial[mapping.get(index).copied().unwrap_or(index)];
+            assert_eq!(
+                invocation.state[&(index * 24)],
+                expected,
+                "argument {index}, mapping {mapping:?}"
+            );
+        }
+    }
+}
+
+// This evaluates only the emitted entry state initializer. Launch dispatch and
+// CUDA transport still require the registered physical executor.
+fn initialize_from_entry(invocation: &mut Invocation, text: &str) {
+    let entry = text.split(".visible .entry ").nth(1).unwrap();
+    let stores = entry
+        .lines()
+        .filter(|line| line.trim().starts_with("st.u64 [%state+"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert!(!stores.is_empty(), "entry has no register initialization");
+    invocation
+        .run(Run {
+            code: &parse(&stores),
+            module: &BTreeMap::new(),
+            memory: &mut [],
+            depth: 0,
+        })
+        .unwrap();
+}
+
+#[test]
+fn entry_only_reads_staged_offset_and_length_without_a_call() {
+    let mut object = vec![0; BYTES];
+    let mut machine = polytime_machine_gpu::NativeMachine::<16, 1>::new(
+        &mut object,
+        options(),
+    )
+    .unwrap();
+    polytime_core::environment::Environment::registers(&mut machine)[0] = 8;
+    polytime_core::environment::Environment::registers(&mut machine)[1] = 64;
+    machine.open(23).unwrap();
+    machine
+        .emit_XLoad64LeO64(&carried::XLoad64LeO64 {
+            value: integer(Register::R2),
+            base: integer(Register::R0),
+            displacement: 0,
+        })
+        .unwrap();
+    machine
+        .emit_Xadd64(&carried::Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R2),
+            rhs: integer(Register::R1),
+        })
+        .unwrap();
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    machine.emit_entry().unwrap();
+    let text = std::str::from_utf8(machine.emitted()).unwrap();
+    let record = machine.records()[0];
+    let code = parse(
+        std::str::from_utf8(
+            &machine.emitted()[record.first as usize..]
+                [..record.bytes as usize],
+        )
+        .unwrap(),
+    );
+    assert!(!code.iter().any(|i| matches!(i, Instruction::Call { .. })));
+    let mut invocation = Invocation::new();
+    initialize_from_entry(&mut invocation, text);
+    let mut memory = [0xa5; 64];
+    memory[8..16].copy_from_slice(&0x1234_5678_9abc_def0_u64.to_le_bytes());
+    let expected = memory;
+    let answer = invocation
+        .run(Run {
+            code: &code,
+            module: &BTreeMap::new(),
+            memory: &mut memory,
+            depth: 0,
+        })
+        .unwrap();
+    assert_eq!(answer, 0x1234_5678_9abc_df30);
+    assert_eq!(memory, expected);
+    let directory = std::env::temp_dir();
+    let source = directory.join("gpu-entry-only-abi.ptx");
+    fs::write(&source, text).unwrap();
+    fs::write(directory.join("gpu-entry-only-abi-input.bin"), memory).unwrap();
+    fs::write(directory.join("gpu-entry-only-abi-expected.bin"), expected)
+        .unwrap();
+    if Command::new("ptxas").arg("--version").output().is_ok() {
+        let output = Command::new("ptxas")
+            .arg("--gpu-name=sm_70")
+            .arg(&source)
+            .arg("-o")
+            .arg(source.with_extension("cubin"))
+            .output()
+            .unwrap();
+        fs::write(
+            directory.join("gpu-entry-only-abi.ptxas.log"),
+            &output.stderr,
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

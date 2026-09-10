@@ -179,13 +179,6 @@ pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const TARGET: &str =
     ::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ.target();
 
-/// The kind a refused body reports on its trap port.
-///
-/// One, because PolyASM's `Trap` carries no operand (its schema names none), so
-/// the number a refusal is reported with is this design's to state. One rather
-/// than zero because zero is what the port holds while nothing has gone wrong.
-pub(crate) const REFUSED_KIND: u32 = 1;
-
 /// The plugins this design's emission stands on.
 ///
 /// One, and the second is named here for why it is *not* required.

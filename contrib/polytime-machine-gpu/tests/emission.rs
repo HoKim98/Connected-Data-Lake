@@ -12,14 +12,54 @@ use polytime_core::{
     environment::Environment,
     machine::{Emitter, Finishing, Labeled, Selecting},
 };
-use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Selected};
+use polytime_machine_gpu::{GpuMachineOptions, NativeMachine, Selected};
 use wasm_direct_core::error::ErrorKind;
 
 const REGISTERS: usize = 16;
 const RECORDS: usize = 4;
 const OBJECT_BYTES: usize = 1 << 20;
 
-type TestMachine<'a> = GpuMachine<'a, REGISTERS, RECORDS>;
+type TestMachine<'a> = NativeMachine<'a, REGISTERS, RECORDS>;
+
+#[test]
+fn call_abi_rejects_missing_return_and_argument_registers_transactionally() {
+    let mut object = vec![0xa5; OBJECT_BYTES];
+    assert!(NativeMachine::<0, 1>::new(&mut object, options()).is_err());
+    assert!(object.iter().all(|byte| *byte == 0xa5));
+
+    let mut machine =
+        NativeMachine::<2, 1>::new(&mut object, options()).unwrap();
+    machine.open(7).unwrap();
+    let before = machine.emitted().to_vec();
+    let call = OpCode::Call3(carried::Call3 {
+        record: 99,
+        argument0: integer(Register::R1),
+        argument1: integer(Register::R0),
+        argument2: integer(Register::R1),
+    });
+    assert!(machine.emit(&call).is_err());
+    assert_eq!(machine.emitted(), before);
+    let mut selected = [Selected::default(); 1];
+    machine
+        .select(Selecting {
+            into: &mut selected,
+            opcode: &call,
+        })
+        .unwrap();
+    let mut body = vec![0; OBJECT_BYTES];
+    assert!(
+        machine
+            .finish(Finishing {
+                emits: &selected,
+                into: &mut body
+            })
+            .is_err()
+    );
+    // A rejected target must not leak into finalization's missing-body check.
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    machine.emit_entry().unwrap();
+}
 
 #[inline]
 const fn integer(register: Register) -> Banked<IntegerFile> {
@@ -41,7 +81,7 @@ fn options() -> GpuMachineOptions {
 }
 
 fn machine(object: &mut [u8]) -> TestMachine<'_> {
-    GpuMachine::new(object, options()).expect("the machine takes the buffer")
+    NativeMachine::new(object, options()).expect("the machine takes the buffer")
 }
 
 fn written(machine: &TestMachine<'_>) -> String {
@@ -95,7 +135,9 @@ fn a_record_uses_typed_rows_and_becomes_a_launchable_function() {
     assert!(text.contains("mov.u64 %r1, 42;"));
     assert!(text.contains(".visible .entry polytime_entry ("));
     assert!(text.contains(".maxntid 256, 1, 1"));
-    assert!(text.contains("call.uni (%answer), polytime_r0, (%given);"));
+    assert!(
+        text.contains("call.uni (%answer), polytime_r0, (%given, %registers);")
+    );
     assert_eq!(machine.records().len(), 1);
 }
 
@@ -438,7 +480,7 @@ fn selected_frames_keep_extent_and_saved_bank_distinct() {
         preserved,
     });
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine = GpuMachine::<19, RECORDS>::new(&mut object, options())
+    let machine = NativeMachine::<19, RECORDS>::new(&mut object, options())
         .expect("the wide-register machine takes the buffer");
     let mut selected = [Selected::default(); 2];
     let push_count = Emitter::select(
@@ -522,7 +564,7 @@ fn frame_saves_refuse_banks_outside_the_configured_register_file() {
 }
 
 #[test]
-fn a_direct_call_can_name_its_own_invocation_or_a_preceding_record() {
+fn direct_calls_accept_self_preceding_and_forward_records() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the first record opens");
@@ -535,15 +577,31 @@ fn a_direct_call_can_name_its_own_invocation_or_a_preceding_record() {
         .expect("a closed preceding record is callable");
     Emitter::emit(&mut machine, &OpCode::Call(carried::Call { record: 1 }))
         .expect("native function-local storage supports recursive invocations");
-    let forward_call =
-        Emitter::emit(&mut machine, &OpCode::Call(carried::Call { record: 2 }))
-            .expect_err("a forward GPU call is refused");
+    Emitter::emit(&mut machine, &OpCode::Call(carried::Call { record: 2 }))
+        .expect("a forward GPU call is recorded");
     Emitter::close(&mut machine).expect("the second record closes");
 
-    assert!(matches!(forward_call.kind(), ErrorKind::Unsupported));
+    Emitter::open(&mut machine, 2).unwrap();
+    Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {})).unwrap();
+    Emitter::close(&mut machine).unwrap();
+    machine.emit_entry().unwrap();
+    let text = written(&machine);
+    let declaration = text
+        .find("polytime_r2 (.param .b64 memory, .param .b64 registers);")
+        .unwrap();
+    let call = text.find("call.uni (%answer), polytime_r2").unwrap();
+    assert!(declaration < call);
+    for record in machine.records() {
+        let body = &machine.emitted()[record.first as usize..]
+            [..record.bytes as usize];
+        assert!(String::from_utf8_lossy(body).starts_with(&format!(
+            ".visible .func (.param .b64 answer) polytime_r{} (",
+            record.record
+        )));
+    }
     assert!(
         written(&machine)
-            .contains("call.uni (%answer), polytime_r0, (%given);")
+            .contains("call.uni (%answer), polytime_r0, (%given, %registers);")
     );
 }
 
@@ -558,9 +616,21 @@ fn entry_dispatches_ordinals_to_the_records_actually_emitted() {
         Emitter::close(&mut machine).expect("the named record closes");
     }
 
+    assert!(
+        machine.entry_ordinal(7).is_err(),
+        "unfinished image has no launch ordinal"
+    );
     let duplicate = Emitter::open(&mut machine, 7)
         .expect_err("a record symbol cannot be emitted twice");
     machine.emit_entry().expect("the entry is emitted once");
+    assert_eq!(machine.entry_ordinal(7).unwrap(), 0);
+    assert_eq!(machine.entry_ordinal(42).unwrap(), 1);
+    assert!(
+        machine.entry_ordinal(0).is_err(),
+        "ordinal zero is not guest record zero"
+    );
+    assert!(machine.entry_ordinal(9).is_err());
+    assert!(machine.entry_ordinal(u32::MAX).is_err());
     let repeated = machine
         .emit_entry()
         .expect_err("a second entry would duplicate its symbol");
@@ -572,10 +642,26 @@ fn entry_dispatches_ordinals_to_the_records_actually_emitted() {
     assert!(matches!(after.kind(), ErrorKind::InvalidInput));
     let text = written(&machine);
     assert!(text.contains("setp.ne.u32 %q, %which, 0;"));
-    assert!(text.contains("call.uni (%answer), polytime_r7, (%given);"));
+    let guard = text
+        .find("setp.ge.u32 %q, %which, 2;\n    @%q trap;")
+        .unwrap();
+    assert!(guard < text.find("ld.param.u64 %out, [answer]").unwrap());
+    assert!(
+        guard < text.find("cvta.local.u64 %state, register_state").unwrap()
+    );
+    assert!(
+        text.contains("call.uni (%answer), polytime_r7, (%given, %registers);")
+    );
     assert!(text.contains("setp.ne.u32 %q, %which, 1;"));
-    assert!(text.contains("call.uni (%answer), polytime_r42, (%given);"));
-    assert!(!text.contains("call.uni (%answer), polytime_r0, (%given);"));
+    assert!(
+        text.contains(
+            "call.uni (%answer), polytime_r42, (%given, %registers);"
+        )
+    );
+    assert!(
+        !text
+            .contains("call.uni (%answer), polytime_r0, (%given, %registers);")
+    );
 }
 
 #[test]
@@ -728,4 +814,55 @@ fn invalid_assembler_policy_is_refused_before_text_is_written() {
     let mut invalid = options();
     invalid.module_prefix = "not-a-symbol".into();
     assert!(TestMachine::new(&mut object, invalid).is_err());
+}
+
+#[test]
+fn missing_forward_targets_refuse_finalization_without_publishing() {
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    machine.open(7).unwrap();
+    machine.emit_Call(&carried::Call { record: 42 }).unwrap();
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    let before = machine.emitted().to_vec();
+    let records = machine.records().to_vec();
+    assert_eq!(
+        machine.emit_entry().unwrap_err().kind(),
+        &ErrorKind::InvalidInput
+    );
+    assert_eq!(machine.emitted(), before);
+    assert_eq!(machine.records(), records);
+    machine.open(42).unwrap();
+    machine.emit_Ret(&carried::Ret {}).unwrap();
+    machine.close().unwrap();
+    machine.emit_entry().unwrap();
+}
+
+#[test]
+fn short_finalization_preserves_bodies_and_record_offsets() {
+    fn bodies(machine: &mut TestMachine<'_>) {
+        for record in [7, 42] {
+            machine.open(record).unwrap();
+            machine.emit_Call(&carried::Call { record: 42 }).unwrap();
+            machine.emit_Ret(&carried::Ret {}).unwrap();
+            machine.close().unwrap();
+        }
+    }
+    let mut large = vec![0; OBJECT_BYTES];
+    let mut full = machine(&mut large);
+    bodies(&mut full);
+    full.emit_entry().unwrap();
+    let mut short = vec![0; full.emitted().len() - 1];
+    let mut short_machine = machine(&mut short);
+    bodies(&mut short_machine);
+    let before = short_machine.emitted().to_vec();
+    let records = short_machine.records().to_vec();
+    for _ in 0..2 {
+        assert_eq!(
+            short_machine.emit_entry().unwrap_err().kind(),
+            &ErrorKind::StorageFull
+        );
+        assert_eq!(short_machine.emitted(), before);
+        assert_eq!(short_machine.records(), records);
+    }
 }

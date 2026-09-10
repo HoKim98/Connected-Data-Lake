@@ -9,10 +9,10 @@
 //! the text rather than by a walk that measures it. That is what lets a
 //! selection be written in one pass with no map buffer beside the emits.
 //!
-//! The lowering lives in [`crate::emit`] and both roads into this machine run
+//! The lowering lives in [`super::emit`] and both roads into this machine run
 //! it. A directive writes into the machine's own object buffer and a
 //! selection writes into the caller's bytes, and both are the same
-//! [`crate::sink::Sink`] over somebody's slice, so a spelling this target
+//! [`super::sink::Sink`] over somebody's slice, so a spelling this target
 //! chose is chosen once. [`lower`] is the dispatch a directive stream does
 //! above this machine, done here instead, because a selection is one step and
 //! not one directive.
@@ -45,203 +45,11 @@ use wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, SignedPrimitive},
 };
 
-use crate::{
+use super::{
     consts::FLOAT_SLOTS, emit, float, options::GpuMachineOptions, sink::Sink,
 };
 
-/// One instruction this machine has decided to write.
-///
-/// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
-/// because the caller has to create the buffer it lends before anything is
-/// selected into it. The default value is that empty buffer slot and never an
-/// instruction: every element up to the length `select` answers is written
-/// before it is read.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Selected {
-    /// The operation this instruction performs, as the opcode tag it came
-    /// from.
-    ///
-    /// The tag and not a decoded enum, so this crate never owns a second
-    /// spelling of the instruction set: an opcode added to `polyasm-format`
-    /// needs no change here.
-    pub operation: u32,
-
-    /// The guest registers the step's schema named, in schema order.
-    ///
-    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
-    /// whole. A schema naming fewer leaves the rest zero, and the opcode's
-    /// own banks say which of them are live.
-    pub registers: [Register; SCHEMA_SLOTS],
-
-    /// An invocation-private slot identity, distinct from arithmetic operands.
-    pub spill_slot: Option<::polyasm_format::spill::Slot>,
-
-    /// The signed immediate the step's schema named.
-    pub immediate: i64,
-
-    /// The unsigned immediate the step's schema named.
-    pub auxiliary: u32,
-
-    /// The step index a transfer reaches, absent where this is no transfer.
-    ///
-    /// An index into the selection and not a byte offset, because the text
-    /// this machine writes names its landings and the assembler measures
-    /// them. A landing is written for exactly the indices some transfer
-    /// names, which is what keeps the label set and the transfers in step.
-    pub target: Option<u32>,
-
-    /// The record a direct call enters, absent for every other row.
-    pub callee: Option<u32>,
-
-    /// The program counter the guest's own image gave the step.
-    ///
-    /// Carried so a refusal can name where in the guest's own body it
-    /// happened rather than in this machine's numbering.
-    pub pc: u32,
-}
-
-impl Default for Selected {
-    fn default() -> Self {
-        Self {
-            operation: 0,
-            registers: [Register::R0; SCHEMA_SLOTS],
-            spill_slot: None,
-            immediate: 0,
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        }
-    }
-}
-
-/// Places one named operand into this GPU's flat selection.
-macro_rules! carried {
-    ($selected:ident, $value:expr, (spill_slot)) => {
-        $selected.spill_slot = Some($value);
-    };
-    ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = $value.register;
-    };
-    ($selected:ident, $value:expr, (signed)) => {
-        $selected.immediate = i64::from($value);
-    };
-    ($selected:ident, $value:expr, (unsigned)) => {
-        $selected.auxiliary = u32::from($value);
-    };
-    ($selected:ident, $value:expr, (wide)) => {
-        let _ = $value;
-    };
-    ($selected:ident, $value:expr, (step)) => {
-        $selected.immediate = i64::from($value);
-    };
-    ($selected:ident, $value:expr, (extent)) => {
-        $selected.immediate =
-            i64::from($value.map(::core::num::NonZeroU32::get).unwrap_or(0));
-    };
-    ($selected:ident, $value:expr, (target)) => {
-        $selected.target = Some($value);
-    };
-    ($selected:ident, $value:expr, (record)) => {
-        $selected.callee = Some($value);
-    };
-    ($selected:ident, $value:expr, (address)) => {
-        $selected.auxiliary = $value;
-    };
-    ($selected:ident, $value:expr, (target_index)) => {
-        let _ = $value;
-    };
-    ($selected:ident, $value:expr, (target_offset)) => {
-        let _ = $value;
-    };
-    ($selected:ident, $value:expr, (pc)) => {
-        $selected.pc = $value;
-    };
-    ($selected:ident, $value:expr, (arms)) => {
-        let _ = $value;
-    };
-}
-
-/// Flattens one row-specific operand structure into this GPU's selection.
-macro_rules! flattened {
-    ([$row:ident $layout:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
-        let ::polyasm_format::operands::$name { .. } = $row;
-        Selected {
-            operation: u32::from(Opcode::$name.tag()),
-            ..Selected::default()
-        }
-    }};
-
-    ([$row:ident TwoU16] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
-        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
-        let ::polyasm_format::operands::$name { extent, preserved } = $row;
-        Selected {
-            operation: u32::from(Opcode::$name.tag()),
-            immediate: i64::from(
-                extent.map(::core::num::NonZeroU32::get).unwrap_or(0),
-            ),
-            auxiliary: *preserved,
-            ..Selected::default()
-        }
-    }};
-
-    ([$row:ident $layout:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
-        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
-        let mut selected = Selected {
-            operation: u32::from(Opcode::$name.tag()),
-            ..Selected::default()
-        };
-        $(carried!(selected, $row.$parameter, $source);)*
-        selected
-    }};
-}
-
-/// Derives the exhaustive typed-operand distribution from the registry.
-macro_rules! flattened_rows {
-    (
-        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => [$($banks:tt)*] => $immediate:expr
-            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
-    ) => {
-        #[inline]
-        pub(crate) fn flattened(opcode: &OpCode<'_>) -> Selected {
-            match opcode {
-                $(
-                    OpCode::$name(row) => {
-                        ::polyasm_format::operand_signature! {
-                            [flattened] [row $layout] [] $name $layout $(($named))?
-                            $([$family $($declared)*])?
-                        }
-                    }
-                )+
-            }
-        }
-    };
-}
-
-::polyasm_format::opcode_registry!(flattened_rows);
-
-impl Selected {
-    /// Answers the opcode this instruction is selected as.
-    ///
-    /// A `Result` and not an `Option`, because a tag that names no opcode is
-    /// a selection this machine cannot have made and the caller has to hear
-    /// which one it is.
-    #[inline]
-    pub fn opcode(&self) -> Result<Opcode> {
-        let Some(tag) = u16::try_from_usize(self.operation.to_usize()) else {
-            bail!(
-                InvalidData,
-                "{} is wider than a PolyASM opcode tag",
-                self.operation
-            )
-        };
-        let Some(opcode) = Opcode::from_tag(tag) else {
-            bail!(InvalidData, "{tag} names no PolyASM opcode")
-        };
-        Ok(opcode)
-    }
-}
+pub use polytime_machine_gpu::Selected;
 
 /// Refuses a step whose operands name a register file this machine writes
 /// none of.
@@ -256,7 +64,7 @@ impl Selected {
 ///
 /// The two files are answered differently, and the difference is what this
 /// crate's capabilities say. The floating-point file is written, so a float
-/// row goes to [`crate::float`] and only a row that module has no spelling
+/// row goes to [`super::float`] and only a row that module has no spelling
 /// for is refused; this machine declares
 /// [`::polytime_core::capability::Instructions::FLOATING`] and the refusal
 /// used to cover every row it claimed, which is a capability contradicting

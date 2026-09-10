@@ -714,7 +714,6 @@ fn validate_evidence() {
     require_always::<StaticMemory, arch::Polyasm, _>(local_pointer);
     require_always::<StaticMemoryUpper, arch::Polyasm, _>(local_pointer);
     require_always::<EBPF, arch::Ebpf, _>(local_pointer);
-    require_not_always::<Verilog, arch::Fpga, _>(local_pointer);
 
     require_always::<Wasm, arch::Wasm32, _>(floating);
     require_always::<CUDA, arch::Polyasm, _>(floating);

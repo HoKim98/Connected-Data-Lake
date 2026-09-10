@@ -60,7 +60,7 @@ use polyasm_format::{
 use polytime_core::Result;
 use wasm_direct_core::error::bail;
 
-use crate::{
+use super::{
     consts::{BITS, BODY, FLOAT_SLOTS},
     sink::Sink,
 };
@@ -434,7 +434,7 @@ pub fn accessed(opcode: Opcode) -> Option<Width> {
 /// Answers whether this machine writes the floating-point step one opcode
 /// names.
 ///
-/// The question [`crate::select::banked`] asks before it refuses a bank. A
+/// The question [`super::select::banked`] asks before it refuses a bank. A
 /// float opcode this answers `false` for is refused there and named, which is
 /// the difference between a machine that has no floating point at all and one
 /// that has it and has not reached a particular row yet.

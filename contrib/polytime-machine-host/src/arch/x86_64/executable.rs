@@ -14,6 +14,7 @@ use wasm_direct_core::error::{bail, error};
 
 impl super::Machine<'_> {
     pub(crate) fn executable(plan: &Plan) -> Result<Vec<u8>> {
+        let window = crate::executable::window::Proof::establish(plan)?;
         let mut storage = Storage::create(plan)?;
         let mut machine = super::Machine::create(storage.input(
             polytime_core::capability::Capabilities {
@@ -27,6 +28,7 @@ impl super::Machine<'_> {
             placements: &plan.data_placements,
         });
         machine.packet = plan.packet.as_ref().map(|packet| packet.bound);
+        machine.window = window.as_ref();
         machine.assembler.written = STARTUP_BYTES;
         let mut placements = Vec::new();
         for &record in &plan.records {

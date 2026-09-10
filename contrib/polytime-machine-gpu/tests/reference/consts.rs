@@ -10,7 +10,7 @@
 ///
 /// Four. A guest address is materialised into a register and added to the
 /// memory base, and that arithmetic is written for a four-byte address, so an
-/// eight-byte access is refused at [`crate::emit::access`] rather than
+/// eight-byte access is refused at [`super::emit::access`] rather than
 /// emitted as arithmetic that would drop the upper half. It is named here so
 /// the restriction reads as a decision about the emitter and not as a number
 /// in a filter.
@@ -21,7 +21,7 @@ pub const ADDRESSED_BYTES: u8 = 4;
 /// True, and it has to be: nothing in a PolyASM step says whether the lanes
 /// agree, so the machine must assume the form that is correct either way. It
 /// is the default of
-/// [`crate::options::GpuMachineOptions::divergent_branches`], which a caller
+/// [`super::options::GpuMachineOptions::divergent_branches`], which a caller
 /// turns off only where it has proved uniformity itself.
 pub const DIVERGENT_BRANCHES: bool = true;
 
@@ -192,12 +192,12 @@ pub(crate) const POINTER: &str = "%sp";
 /// `st.global`, and a PTX access checks nothing: an address past the window a
 /// launch handed in reads whatever else that context has mapped. The one
 /// bound the format carries in an instruction is the guarded family, and
-/// [`crate::emit::access`] refuses it, because no PTX instruction checks a
+/// [`super::emit::access`] refuses it, because no PTX instruction checks a
 /// limit while it addresses. So there is no place in the emission where a
 /// bound could be spelled, and the check has to be established above it.
 ///
 /// **Loops**, because a launch cannot be taken back. A kernel that is running
-/// cannot be interrupted from the host, [`crate::machine::GpuMachine`] refuses
+/// cannot be interrupted from the host, [`super::machine::GpuMachine`] refuses
 /// every host call for that reason, and no directive can end a launch early
 /// on somebody else's decision. A record that does not end holds the device
 /// until the driver resets it, which is the whole context and not this

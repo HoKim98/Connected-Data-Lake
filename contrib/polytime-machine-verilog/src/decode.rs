@@ -71,6 +71,9 @@ pub struct Access {
 
     /// How many bytes the port moves.
     pub width: u32,
+
+    /// Whether a null base faults before the memory port is driven.
+    pub null_checked: bool,
 }
 
 /// The comparison one branch opcode names.
@@ -446,7 +449,10 @@ pub fn access(opcode: Opcode) -> Option<Access> {
     let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
         shape.atomic.is_none()
             && shape.address_bytes == DRIVEN_ADDRESS_BYTES
-            && matches!(shape.family, AddressFamily::Offset)
+            && matches!(
+                shape.family,
+                AddressFamily::Offset | AddressFamily::Zero
+            )
             && matches!(shape.value, Value::Integer { .. })
             && !matches!(shape.order, Some(ByteOrder::Big))
     })?;
@@ -454,6 +460,7 @@ pub fn access(opcode: Opcode) -> Option<Access> {
         load: matches!(shape.direction, Direction::Read),
         signed: matches!(shape.value, Value::Integer { signed: true }),
         width: u32::from(shape.width.bytes()),
+        null_checked: matches!(shape.family, AddressFamily::Zero),
     })
 }
 

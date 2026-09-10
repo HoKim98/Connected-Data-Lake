@@ -2,7 +2,7 @@
 //!
 //! A [`Machine`] is where a directive stops being a decision and becomes an
 //! instruction. This one's metal is a streaming multiprocessor and its
-//! instructions are PTX: [`GpuMachine`] implements `open`, `close` and the
+//! instructions are PTX: [`NativeMachine`] implements `open`, `close` and the
 //! whole `emit_*` family by writing the PTX each directive asks for, and
 //! writes one `.entry` afterwards that a launch reaches.
 //!
@@ -11,11 +11,22 @@
 //! A record is placed on a machine, not a program. This machine emits the
 //! records it is given and nothing else, so a guest whose other records went
 //! to the kernel, to a design or to a fallback still works. What it needs at
-//! that seam is a *launch*: a record here cannot be called, only launched,
-//! and a launch is asynchronous, has a geometry, and completes rather than
-//! returns. So a caller crossing into this machine crosses through the entry
+//! that seam is a *launch*: a caller outside the GPU launches the entry,
+//! while emitted device records can call one another. A launch is
+//! asynchronous, has a geometry, and completes rather than returns.
+//! So a caller crossing into this machine crosses through the entry
 //! this crate writes, handing it a memory window and a record ordinal, and
 //! waits for the launch rather than for a return.
+//!
+//! Stage integer entry arguments through [`Environment::registers`] before
+//! `emit_entry`: finalization embeds those values into each lane's state.
+//! Guest offsets remain relative to the kernel's memory parameter. Direct
+//! calls share integer and floating register state, publish callee clobbers,
+//! and return R0. Typed calls snapshot their named arguments into the leading
+//! integer registers before entering the callee. Frames and private slots
+//! remain local to each invocation, including recursive invocations.
+//! Resolve a guest record with [`NativeMachine::entry_ordinal`] after
+//! finalization. The kernel traps on ordinals outside its emitted record table.
 //!
 //! Crossing back out is not possible while the kernel runs, which is why
 //! [`Emitter::emit_EpipeRunHost`] and each runtime-work row are refused here.
@@ -42,14 +53,10 @@
 
 extern crate std;
 
-pub mod consts;
-pub mod emit;
-pub mod float;
-mod global;
-pub mod machine;
-pub mod options;
-pub mod select;
-pub mod sink;
+mod arch;
+mod options;
+pub use arch::ptx::{NativeEmitter, NativeMachine};
+use arch::ptx::{consts, emit, float, machine, select, sink};
 
 pub use ::polytime_core::{
     Result,
