@@ -26,6 +26,27 @@
 
 extern crate alloc;
 
+#[cfg(all(feature = "host-campaign", not(target_arch = "wasm32")))]
+extern crate std;
+
+/// Run the existing transport endpoints under the repository's benchmark CLI.
+/// The campaign owns the paired trial timers; CLI startup is outside them.
+#[cfg(all(feature = "host-campaign", not(target_arch = "wasm32")))]
+#[export(namespace = "cxl", name = "controlled-transports")]
+pub async fn controlled_transports() -> Result<()> {
+    let script = std::env::var("CXL_CONTROLLED_SCRIPT").map_err(|_| {
+        wasm_direct_core::error::error!(
+            InvalidInput,
+            "CXL_CONTROLLED_SCRIPT is required"
+        )
+    })?;
+    let status = std::process::Command::new("node").arg(script).status()?;
+    if !status.success() {
+        bail!(Other, "controlled transport campaign failed: {status}");
+    }
+    Ok(())
+}
+
 use alloc::format;
 use core::{
     mem::size_of,

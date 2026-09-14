@@ -228,6 +228,11 @@ impl Selection {
         })?;
         self.linux.validate(target)?;
         self.packet.validate(target)?;
+        self.packet.validate_files(
+            files,
+            self.machine_memory.as_deref(),
+            self.machine_memory_output.as_deref(),
+        )?;
         if target == Target::Ubpf
             && self.packet.input_selected()
             && self
@@ -321,6 +326,11 @@ impl Selection {
                 }
                 (None, None) => named,
             };
+            self.packet.validate_artifact_output(packet::ArtifactOutput {
+                output: &output,
+                sources: files,
+                memory: self.machine_memory.as_deref(),
+            })?;
             if target == Target::P4 {
                 self.device.build_p4(source, &output)?;
                 continue;

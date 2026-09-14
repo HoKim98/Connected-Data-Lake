@@ -79,6 +79,11 @@ fn fixture(fixture: Fixture<'_>) -> PathBuf {
         image::envelope(&declared, machine.options().memory_bytes).unwrap(),
     )
     .unwrap();
+    if let Some(directory) = std::env::var_os("WASM_DIRECT_TEST_FIXTURES") {
+        let retained =
+            PathBuf::from(directory).join(source.file_name().unwrap());
+        std::fs::copy(&source, retained).unwrap();
+    }
     source
 }
 
@@ -89,7 +94,11 @@ struct Run<'a> {
 
 fn run(run: Run<'_>) -> Output {
     let Run { source, arguments } = run;
-    Command::new(env!("CARGO_BIN_EXE_wasm-direct"))
+    // A caller can bind this test to an immutable, configuration-specific
+    // executable instead of Cargo's shared output path.
+    let executable = std::env::var_os("WASM_DIRECT_TEST_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_wasm-direct").into());
+    Command::new(executable)
         .env("WGPU_BACKEND", "vulkan")
         .args(arguments)
         .arg(source)
@@ -2341,4 +2350,373 @@ fn x86_packet_loads_distinguish_aliases_bounds_and_invalid_context() {
         }
         assert_eq!(std::fs::read(&packet).unwrap(), [0xfd]);
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn packet_outputs_preserve_inputs_and_distinct_memory_results() {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "packet-output-preservation",
+        returns: &[ScalarType::I64],
+        rows: &[
+            OpCode::Xconst32(operands::Xconst32 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "ubpf"],
+    }));
+    let artifact = source.with_extension("bpf");
+    let packet = directory.path().join("packet.bin");
+    let memory = directory.path().join("memory.bin");
+    std::fs::write(&packet, [17, 34, 51]).unwrap();
+    std::fs::write(&memory, [93; 64]).unwrap();
+    for source in [&source, &artifact] {
+        for victim in [source, &packet, &memory] {
+            for kind in ["direct", "symlink", "hardlink"] {
+                let alias = directory.path().join("alias");
+                let output = match kind {
+                    "symlink" => {
+                        symlink(victim, &alias).unwrap();
+                        &alias
+                    }
+                    "hardlink" => {
+                        std::fs::hard_link(victim, &alias).unwrap();
+                        &alias
+                    }
+                    _ => victim,
+                };
+                let before = std::fs::read(victim).unwrap();
+                let rejected = run(Run {
+                    source,
+                    arguments: &[
+                        "run",
+                        "--machine",
+                        "ubpf",
+                        "--machine-packet",
+                        packet.to_str().unwrap(),
+                        "--machine-memory",
+                        memory.to_str().unwrap(),
+                        "--machine-packet-output",
+                        output.to_str().unwrap(),
+                        "--machine-expect",
+                        "r0=42",
+                    ],
+                });
+                let diagnostic = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&rejected.stdout),
+                    String::from_utf8_lossy(&rejected.stderr)
+                );
+                assert!(!rejected.status.success(), "{kind}: {diagnostic}");
+                assert!(
+                    diagnostic
+                        .contains("packet output must not replace an input"),
+                    "{diagnostic}"
+                );
+                assert_eq!(std::fs::read(victim).unwrap(), before);
+                if kind != "direct" {
+                    std::fs::remove_file(alias).unwrap();
+                }
+            }
+        }
+        let packet_out = directory.path().join("packet-out.bin");
+        let memory_out = directory.path().join("memory-out.bin");
+        for existing in [false, true] {
+            if existing {
+                std::fs::write(&packet_out, [71]).unwrap();
+            }
+            let rejected = run(Run {
+                source,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    "ubpf",
+                    "--machine-packet",
+                    packet.to_str().unwrap(),
+                    "--machine-packet-output",
+                    packet_out.to_str().unwrap(),
+                    "--machine-memory-output",
+                    packet_out.to_str().unwrap(),
+                ],
+            });
+            assert!(!rejected.status.success());
+            assert_eq!(
+                std::fs::read(&packet_out).ok(),
+                existing.then(|| vec![71])
+            );
+        }
+        let base = [
+            "run",
+            "--machine",
+            "ubpf",
+            "--machine-packet",
+            packet.to_str().unwrap(),
+            "--machine-memory",
+            memory.to_str().unwrap(),
+            "--machine-packet-output",
+            packet_out.to_str().unwrap(),
+            "--machine-memory-output",
+            memory_out.to_str().unwrap(),
+        ];
+        std::fs::write(&memory_out, [72]).unwrap();
+        let mut wrong = base.to_vec();
+        wrong.extend(["--machine-expect", "r0=41"]);
+        assert!(
+            !run(Run {
+                source,
+                arguments: &wrong
+            })
+            .status
+            .success()
+        );
+        assert_eq!(std::fs::read(&packet_out).unwrap(), [71]);
+        assert_eq!(std::fs::read(&memory_out).unwrap(), [72]);
+        let mut right = base.to_vec();
+        right.extend(["--machine-expect", "r0=42"]);
+        success(run(Run {
+            source,
+            arguments: &right,
+        }));
+        assert_eq!(std::fs::read(&packet_out).unwrap(), [17, 34, 51]);
+        let actual = std::fs::read(&memory_out).unwrap();
+        assert_eq!(&actual[..64], &[93; 64]);
+        assert!(actual[64..].iter().all(|b| *b == 0));
+        assert_eq!(std::fs::read(&packet).unwrap(), [17, 34, 51]);
+        assert_eq!(std::fs::read(&memory).unwrap(), [93; 64]);
+        std::fs::remove_file(&packet_out).unwrap();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn packet_outputs_reject_cross_output_aliases_before_guest_loading() {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir().unwrap();
+    // Deliberately invalid: a precise preflight diagnostic proves no guest
+    // loading (including Linux BPF kernel loading) was needed for refusal.
+    let source = directory.path().join("invalid.bpf");
+    let packet = directory.path().join("packet.bin");
+    std::fs::write(&source, [11; 8]).unwrap();
+    std::fs::write(&packet, [17, 34]).unwrap();
+    for target in ["ubpf", "ebpf", "xdp"] {
+        let rejected = run(Run {
+            source: &source,
+            arguments: &[
+                "run",
+                "--machine",
+                target,
+                "--machine-packet",
+                packet.to_str().unwrap(),
+                "--machine-packet-output",
+                source.to_str().unwrap(),
+            ],
+        });
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&rejected.stdout),
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert!(!rejected.status.success());
+        assert!(
+            diagnostic.contains("packet output must not replace an input"),
+            "{diagnostic}"
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), [11; 8]);
+    }
+    for input_target in [true, false] {
+        for kind in ["direct", "symlink", "hardlink"] {
+            let output = directory.path().join("out.bin");
+            std::fs::write(&output, [79]).unwrap();
+            let victim = if input_target { &packet } else { &output };
+            let alias = directory.path().join("alias.bin");
+            let destination = match kind {
+                "symlink" => {
+                    symlink(victim, &alias).unwrap();
+                    &alias
+                }
+                "hardlink" => {
+                    std::fs::hard_link(victim, &alias).unwrap();
+                    &alias
+                }
+                _ => victim,
+            };
+            let mut arguments = vec![
+                "run",
+                "--machine",
+                "ubpf",
+                "--machine-packet",
+                packet.to_str().unwrap(),
+                "--machine-memory-output",
+                destination.to_str().unwrap(),
+            ];
+            if !input_target {
+                arguments.extend([
+                    "--machine-packet-output",
+                    output.to_str().unwrap(),
+                ]);
+            }
+            let rejected = run(Run {
+                source: &source,
+                arguments: &arguments,
+            });
+            let diagnostic = format!(
+                "{}{}",
+                String::from_utf8_lossy(&rejected.stdout),
+                String::from_utf8_lossy(&rejected.stderr)
+            );
+            assert!(!rejected.status.success());
+            let expected = if input_target {
+                "memory output must not replace packet input"
+            } else {
+                "packet and memory outputs must be distinct"
+            };
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+            assert_eq!(std::fs::read(&packet).unwrap(), [17, 34]);
+            assert_eq!(std::fs::read(&output).unwrap(), [79]);
+            if kind != "direct" {
+                std::fs::remove_file(alias).unwrap();
+            }
+        }
+    }
+    let alias_dir = directory.path().join("linked-dir");
+    symlink(directory.path(), &alias_dir).unwrap();
+    let output = directory.path().join("new.bin");
+    let alias = alias_dir.join("new.bin");
+    let dangling = directory.path().join("dangling.bin");
+    symlink(&output, &dangling).unwrap();
+    for alias in [&alias, &dangling] {
+        let rejected = run(Run {
+            source: &source,
+            arguments: &[
+                "run",
+                "--machine",
+                "ubpf",
+                "--machine-packet",
+                packet.to_str().unwrap(),
+                "--machine-packet-output",
+                output.to_str().unwrap(),
+                "--machine-memory-output",
+                alias.to_str().unwrap(),
+            ],
+        });
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&rejected.stdout),
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert!(!rejected.status.success());
+        assert!(
+            diagnostic.contains("packet and memory outputs must be distinct")
+                || diagnostic.contains("must not use dangling symlinks"),
+            "{diagnostic}"
+        );
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn machine_artifact_outputs_preserve_all_inputs_before_loading() {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("input.poly");
+    let packet = directory.path().join("packet.bin");
+    let memory = directory.path().join("memory.bin");
+    std::fs::write(&source, [11; 8]).unwrap();
+    std::fs::write(&packet, [17, 34]).unwrap();
+    std::fs::write(&memory, [93; 64]).unwrap();
+    for target in ["ubpf", "x86_64", "shader", "dpu", "verilog"] {
+        let inputs: Vec<_> = if target == "ubpf" {
+            vec![&source, &packet, &memory]
+        } else {
+            vec![&source]
+        };
+        for victim in inputs {
+            for kind in ["direct", "symlink", "hardlink"] {
+                let alias = directory.path().join("alias.bin");
+                let output = match kind {
+                    "symlink" => {
+                        symlink(victim, &alias).unwrap();
+                        &alias
+                    }
+                    "hardlink" => {
+                        std::fs::hard_link(victim, &alias).unwrap();
+                        &alias
+                    }
+                    _ => victim,
+                };
+                let mut arguments = vec![
+                    "build",
+                    "--machine",
+                    target,
+                    "--machine-output",
+                    output.to_str().unwrap(),
+                ];
+                if target == "ubpf" {
+                    arguments.extend([
+                        "--machine-packet",
+                        packet.to_str().unwrap(),
+                        "--machine-memory",
+                        memory.to_str().unwrap(),
+                    ]);
+                }
+                let rejected = run(Run {
+                    source: &source,
+                    arguments: &arguments,
+                });
+                let diagnostic = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&rejected.stdout),
+                    String::from_utf8_lossy(&rejected.stderr)
+                );
+                assert!(
+                    !rejected.status.success(),
+                    "{target}/{kind}: {diagnostic}"
+                );
+                assert!(
+                    diagnostic.contains(
+                        "machine artifact output must not replace an input"
+                    ),
+                    "{target}/{kind}: {diagnostic}"
+                );
+                assert_eq!(std::fs::read(&source).unwrap(), [11; 8]);
+                assert_eq!(std::fs::read(&packet).unwrap(), [17, 34]);
+                assert_eq!(std::fs::read(&memory).unwrap(), [93; 64]);
+                if kind != "direct" {
+                    std::fs::remove_file(alias).unwrap();
+                }
+            }
+        }
+    }
+    // A valid input still emits a separate artifact and remains byte-identical.
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "build-preservation",
+        returns: &[ScalarType::I64],
+        rows: &[
+            OpCode::Xconst32(operands::Xconst32 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    let before = std::fs::read(&source).unwrap();
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "ubpf"],
+    }));
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    success(run(Run {
+        source: &source.with_extension("bpf"),
+        arguments: &["run", "--machine", "ubpf", "--machine-expect", "r0=42"],
+    }));
 }

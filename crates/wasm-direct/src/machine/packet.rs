@@ -16,7 +16,74 @@ pub(super) struct Options {
     machine_packet_output: Option<PathBuf>,
 }
 
+pub(super) struct ArtifactOutput<'a> {
+    pub output: &'a Path,
+    pub sources: &'a [PathBuf],
+    pub memory: Option<&'a Path>,
+}
+
 impl Options {
+    pub(super) fn validate_artifact_output(
+        &self,
+        artifact: ArtifactOutput<'_>,
+    ) -> Result<()> {
+        for input in artifact
+            .sources
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(self.source())
+            .chain(artifact.memory)
+        {
+            if aliases(artifact.output, input)? {
+                bail!(
+                    InvalidInput,
+                    "machine artifact output must not replace an input"
+                )
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_files(
+        &self,
+        sources: &[PathBuf],
+        memory: Option<&Path>,
+        memory_output: Option<&Path>,
+    ) -> Result<()> {
+        if let Some(output) = &self.machine_packet_output {
+            for input in sources
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(self.source())
+                .chain(memory)
+            {
+                if aliases(output, input)? {
+                    bail!(
+                        InvalidInput,
+                        "packet output must not replace an input"
+                    )
+                }
+            }
+            if let Some(memory_output) = memory_output {
+                if aliases(output, memory_output)? {
+                    bail!(
+                        InvalidInput,
+                        "packet and memory outputs must be distinct"
+                    )
+                }
+            }
+        }
+        if let (Some(input), Some(output)) = (self.source(), memory_output) {
+            if aliases(output, input)? {
+                bail!(
+                    InvalidInput,
+                    "memory output must not replace packet input"
+                )
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&self, target: Target) -> Result<()> {
         if self.machine_packet.is_some()
             && !matches!(
@@ -89,4 +156,46 @@ impl Options {
             fragments: &[],
         }
     }
+}
+
+// Resolve the parent too: two new output names can designate the same file
+// through a symlinked directory before either file exists.
+fn aliases(left: &Path, right: &Path) -> Result<bool> {
+    fn resolved(path: &Path) -> Result<PathBuf> {
+        match std::fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    bail!(
+                        InvalidInput,
+                        "packet output paths must not use dangling symlinks"
+                    )
+                }
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+                Ok(std::fs::canonicalize(parent)?.join(name))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    if resolved(left)? == resolved(right)? {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(left), Ok(right)) =
+            (std::fs::metadata(left), std::fs::metadata(right))
+        {
+            return Ok(left.dev() == right.dev() && left.ino() == right.ino());
+        }
+    }
+    Ok(false)
 }

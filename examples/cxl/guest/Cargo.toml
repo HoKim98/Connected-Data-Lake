@@ -32,6 +32,8 @@ default = ["unwind"]
 # needs are the per-functionality ones listed under `[dependencies]`.
 # Forwarding to `wasm-direct-core/std` would pull the whole suite.
 std = []
+# Native benchmark entry point; the normal no_std guest remains unchanged.
+host-campaign = ["std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]

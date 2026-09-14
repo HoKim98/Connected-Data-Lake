@@ -38,7 +38,7 @@ use clap::{Parser, Subcommand};
 // ePipe elements that bridge a pipeline to the shared CXL region (a real
 // ePipe slab pool in CXL + an idle child work owning the mmap), zero-copy
 // by index.
-use demo_cxl_guest_runner::{
+use cxl_runner::{
     edma_mmap::EdmaMmap,
     epipe_cxl::{
         CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal,
