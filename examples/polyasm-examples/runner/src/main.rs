@@ -85,11 +85,21 @@ impl Backend {
 struct Args {
     #[arg(value_enum)]
     example: Option<Example>,
-    #[arg(long, env = "POLYASM_EXAMPLE_OUTPUT", default_value = "target/polyasm-examples")]
+    #[arg(
+        long,
+        env = "POLYASM_EXAMPLE_OUTPUT",
+        default_value = "target/polyasm-examples"
+    )]
     output: PathBuf,
+    #[arg(long, env = "POLYASM_EXAMPLE_BUILD_DIR")]
+    build_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "llvm")]
     backend: Backend,
-    #[arg(long, env = "POLYASM_EXAMPLE_TOOLCHAIN", default_value = "polyasm-stage1-llvm")]
+    #[arg(
+        long,
+        env = "POLYASM_EXAMPLE_TOOLCHAIN",
+        default_value = "polyasm-stage1-llvm"
+    )]
     toolchain: String,
     #[arg(long, value_enum)]
     target: Option<Target>,
@@ -111,10 +121,20 @@ fn main() -> ExitCode {
 
 fn build(args: &Args) -> std::io::Result<()> {
     let Some(example) = args.example else {
-        println!("checksum: {}", polyasm_checksum_example::checksum(b"hello-world"));
+        println!(
+            "checksum: {}",
+            polyasm_checksum_example::checksum(b"hello-world")
+        );
         return Ok(());
     };
     let mut command = Command::new("cargo");
+    // Custom compiler metadata must not share the host runner cache.
+    command.env(
+        "CARGO_TARGET_DIR",
+        args.build_dir
+            .clone()
+            .unwrap_or_else(|| args.output.join("build")),
+    );
     let flag = args.backend.flag();
     let target = args.target.unwrap_or_else(|| example.target());
     let flags_name = target.flags();
@@ -134,8 +154,8 @@ fn build(args: &Args) -> std::io::Result<()> {
         command.env("RUSTFLAGS", flags);
     }
     if example_runner::setting_os("POLYASM_LLVM_EMITTER").is_none() {
-        let emitter =
-            example_runner::current_executable()?.with_file_name("polyasm-llvm-emit");
+        let emitter = example_runner::current_executable()?
+            .with_file_name("polyasm-llvm-emit");
         if emitter.is_file() {
             command.env("POLYASM_LLVM_EMITTER", emitter);
         }
@@ -157,8 +177,7 @@ fn build(args: &Args) -> std::io::Result<()> {
     if !status.success() {
         return Err(std::io::Error::other("the compiler rejected the example"));
     }
-    let file_name =
-        format!("{}.poly", example.package().replace('-', "_"));
+    let file_name = format!("{}.poly", example.package().replace('-', "_"));
     let bytes = std::fs::read(args.output.join(file_name))?;
     polyasm_format::decode_container(&bytes).map_err(|error| {
         std::io::Error::other(format!("invalid PolyASM artifact: {error:?}"))

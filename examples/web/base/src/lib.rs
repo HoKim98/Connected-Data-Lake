@@ -307,3 +307,5 @@ impl Drop for Client {
         let _ = send(&mut self.stream, 8, &1000u16.to_be_bytes(), true);
     }
 }
+
+pub mod demo;

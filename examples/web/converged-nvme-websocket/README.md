@@ -1,5 +1,12 @@
 # Converged NVMe-over-WebSocket
 
+```sh
+just example-web converged-nvme-websocket
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 `guest/`는 Wasm 안에서 WebSocket handshake·프레임·CNV1 검증과 완료를
 처리합니다. `runner/`는 Wasmtime으로 guest를 로드하고 wasm-direct eDMA와
 파일 또는 읽기 전용 NVMe backend를 연결합니다. CLI도 Rust입니다.

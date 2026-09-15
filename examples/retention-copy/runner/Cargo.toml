@@ -28,3 +28,15 @@ path = "src/admission_main.rs"
 [[bin]]
 name = "retention-admission-analyze"
 path = "src/admission_analyze.rs"
+
+[[bin]]
+name = "retention-dataset-prepare"
+path = "src/dataset_prepare.rs"
+
+[[bin]]
+name = "retention-dataset-runner"
+path = "src/dataset_main.rs"
+
+[[bin]]
+name = "retention-dataset-analyze"
+path = "src/dataset_analyze.rs"

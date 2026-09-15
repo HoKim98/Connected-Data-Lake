@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Polytime GUI</title>
+<style>
+body { margin: 0; background: #15171c; color: #eee; font: 16px system-ui; }
+header { padding: 20px 28px; } h1 { font-size: 22px; margin: 0 0 8px; }
+canvas { display: block; width: 100%; height: calc(100vh - 110px); }
+#error { color: #ffb4ab; white-space: pre-wrap; }
+</style>
+<header><h1>Polytime GUI</h1><span id="status">GPU를 준비하고 있습니다.</span><div id="error" role="alert"></div></header>
+<canvas aria-label="Polytime guest가 그리는 화면"></canvas>
+<script type="module" src="client.mjs"></script>
+</html>

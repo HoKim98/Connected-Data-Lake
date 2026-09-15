@@ -1,5 +1,12 @@
 # Retention copy
 
+```sh
+just example retention-copy
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 This example measures batch sorting over retained slices from the ePipe buffer pool. The guest contains the workload and copying policies. The runner starts native `wasm-direct bench` processes and records their actual output.
 
 ## Layout
@@ -28,3 +35,17 @@ The source region occupies 2 MiB. The allocator reports its actual slot capacity
 Timing includes input generation, copying policy, sorting and complete checksum consumption. Pool initialization and expected-checksum preparation precede timing. A `blocked` result records the closed pipeline's allocation/batch dependency with produced and consumed counts. Its elapsed time describes arrival at that state. Completion-time comparisons use completed streams.
 
 The proof checker explores a mathematical model. Its running time is separate from the performance measurements.
+
+## Heterogeneous admission and relational data
+
+`guest/src/admission.rs` varies retained sizes by input and checks three copy reserves around the exact feasibility boundary. Its runner, analyzer and exhaustive proof checker are separate Cargo binaries under `runner/src`.
+
+`guest/src/dataset.rs` filters actual TPC-H rows, retains three projected columns through shared source references, sorts a batch, and writes every selected row. `retention-dataset-prepare` extracts original left-relation records from a PCD1 snapshot. The measured guest reads those records through `wasm-direct bench`. `retention-dataset-analyze` compares every completed CSV with an independent SQL output using SHA-256.
+
+```sh
+retention-dataset-prepare /absolute/snapshot.pcd /absolute/new-left.rows
+retention-dataset-runner /absolute/wasm-direct /absolute/libretention_copy_guest.so /absolute/left.rows /absolute/new-measurements
+retention-dataset-analyze /absolute/new-measurements /absolute/sql-oracles
+```
+
+The SQL oracles use the original Parquet relation, the same price predicate and ordering by input batch, order key, price and original row identity. Oracle files are named `32-4000000.csv`, `32-6000000.csv`, `64-4000000.csv` and `64-6000000.csv`. Price thresholds use integer decimal coefficients at scale two. A source block contains at most 2,500 records. Admission planning scans the input before execution timing; execution timing includes the second input read, filtering, materialization, sorting, CSV formatting and output-buffer flush.

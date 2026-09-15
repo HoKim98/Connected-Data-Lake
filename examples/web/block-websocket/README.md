@@ -1,5 +1,12 @@
 # WebSocket 블록 I/O
 
+```sh
+just example-web block-websocket
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 `guest/src/lib.rs`는 CDLB 요청 검증과 읽기·쓰기·flush를 처리합니다.
 `runner/src/main.rs`는 전용 파일을 열고 HTTP/WebSocket 서버를 실행합니다.
 JavaScript는 브라우저 UI와 브라우저 프로토콜 인코딩에만 사용합니다.

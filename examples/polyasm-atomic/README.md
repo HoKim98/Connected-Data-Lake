@@ -1,5 +1,12 @@
 # PolyASM FPGA: 원자적 카운터
 
+```sh
+just example polyasm-atomic
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 [전체 예제](guest/src/lib.rs)는 카운터를 1 증가시키고 이전 값을 반환하는 함수 하나입니다.
 
 ## 1. 카운터 타입 선택하기

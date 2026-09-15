@@ -23,3 +23,14 @@ pub async fn batch_stream() -> wasm_direct_core::result::Result<()> {
         ))
     })
 }
+
+#[cfg(feature = "std")]
+mod dataset;
+#[cfg(feature = "std")]
+#[wasm_direct_core::export(namespace = "retention", name = "dataset")]
+pub async fn dataset() -> wasm_direct_core::result::Result<()> {
+    dataset::run().map_err(|e| {
+        eprintln!("retention dataset: {e}");
+        wasm_direct_core::error::Error::InvalidData(format_args!("inspect preserved result"))
+    })
+}

@@ -1,5 +1,12 @@
 # Tensor foundation
 
+```sh
+just example tensor
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 `wasm_direct_core::math` provides allocation-free tensor operations over
 caller-owned storage. Numeric code uses `core`; filesystem access, timing
 and runtime entrypoints belong to the examples.

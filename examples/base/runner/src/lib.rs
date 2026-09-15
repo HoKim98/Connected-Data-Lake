@@ -204,3 +204,6 @@ pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
     "unknown"
 };
 pub const FAMILY: &str = "unix";
+
+#[cfg(feature = "gui")]
+pub mod gui;

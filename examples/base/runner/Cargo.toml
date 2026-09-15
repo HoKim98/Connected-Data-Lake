@@ -3,5 +3,9 @@ name = "example-runner"
 version.workspace = true
 edition.workspace = true
 
+[features]
+gui = ["dep:polytime-core"]
+
 [dependencies]
+polytime-core = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context", "string"] }

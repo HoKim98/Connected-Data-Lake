@@ -1,5 +1,12 @@
 # 데이터 보유 위치에서 ERROR 로그 검색
 
+```sh
+just example-web converged-case
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 `guest/src/lib.rs`는 스트리밍
 `LineFilter`와 `contains_literal`을 사용합니다. `runner/`는 전용 CNV1
 Rust/Wasm backend를 실행하고 fixture 생성·WRITE·FLUSH·독립 파일 대조,

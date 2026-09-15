@@ -1,0 +1,10 @@
+[package]
+name = "polyverse-web-guest"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+curve = { package = "polyverse-curve-example", path = "../../../polyverse-curve/guest", features = ["std"] }
+gradient = { package = "polyverse-gradient-example", path = "../../../polyverse-gradient/guest", features = ["std"] }
+palette = { package = "polyverse-palette-example", path = "../../../polyverse-palette/guest", features = ["std"] }
+pulse = { package = "polyverse-pulse-example", path = "../../../polyverse-pulse/guest", features = ["std"] }

@@ -3,7 +3,7 @@
 <style>body{font:16px system-ui;max-width:900px;margin:40px auto;padding:0 20px;color:#17232b}label{display:block;margin:14px 0}input{padding:7px;font:inherit}button{padding:9px 16px;margin:8px 8px 8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f6;padding:18px}#endpoint{width:75%}</style>
 <h1>Converged NVMe WebSocket</h1>
 <p>웹 브라우저에서 Rust/Wasm 서비스에 블록 요청을 보냅니다.</p>
-<label>서비스 주소 <input id="endpoint" value="ws://127.0.0.1:8089/nvme"></label>
+<label>서비스 주소 <input id="endpoint" value="@ENDPOINT@"></label>
 <button id="connect">연결</button><button id="disconnect" disabled>연결 종료</button>
 <p id="status" role="status">연결 전</p>
 <label>Namespace ID <input id="nsid" type="number" min="1" value="1"></label>

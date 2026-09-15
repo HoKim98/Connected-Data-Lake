@@ -1,0 +1,10 @@
+[package]
+name = "polyverse-web-runner"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap = { workspace = true, features = ["derive", "env", "std", "help"] }
+example-runner = { workspace = true, features = ["gui"] }
+example-web = { path = "../../base" }
+guest = { package = "polyverse-web-guest", path = "../guest" }

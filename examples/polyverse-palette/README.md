@@ -1,5 +1,12 @@
 # Polyverse: 색 채널에 이름 붙이기
 
+```sh
+just example polyverse-palette
+```
+
+이 명령은 guest를 빌드하고 GUI 창을 엽니다. `--software --frames 3`으로 소프트웨어 GPU에서 3프레임을 표시한 뒤 종료할 수 있습니다.
+
+
 [lib.rs](guest/src/lib.rs)는 가로 위치로 RGBA 색을 계산합니다. 위치가 오른쪽으로
 움직일수록 빨강과 파랑이 커지고 초록은 작아집니다.
 
@@ -45,12 +52,9 @@ require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
 ## 4. 화면에 표시하기
 
 ```sh
-cargo run -p polyasm-examples --features std -- palette \
-  --toolchain polyasm-stage1 --backend cranelift \
-  --output ${BUILD_ROOT}/polyverse-palette
-
-cargo run -p wasm-direct --features tracing -- run \
-  --gui --gui-color rgba ${BUILD_ROOT}/polyverse-palette/polyverse_palette_example.poly
+just example polyverse-palette
+# 소프트웨어 GPU로 3프레임만 표시:
+just example polyverse-palette --software --frames 3
 ```
 
 `--gui`는 기본 GUI 엔진인 Polyverse 창을 엽니다. `--gui-engine polyverse`로도

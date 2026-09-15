@@ -9,6 +9,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-example-runner = { workspace = true }
+example-runner = { workspace = true, features = ["gui"] }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 guest = { package = "polyverse-pulse-example", path = "../guest", features = ["std"] }

@@ -7,6 +7,9 @@ struct Args {
 use std::{net::TcpListener, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = Args::parse().port;
+    let backend = example_web::demo::NvmeDemo::start()?;
+    let index = include_str!("../../index.html")
+        .replace("@ENDPOINT@", &format!("ws://{}/nvme", backend.address));
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!(
         "http://{} (CNV1 maximum payload: {})",
@@ -23,6 +26,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     403,
                     "text/plain",
                     b"local origin required",
+                );
+            }
+            if req.route == "/" || req.route == "/index.html" {
+                return example_web::respond(
+                    &mut stream,
+                    200,
+                    "text/html; charset=utf-8",
+                    index.as_bytes(),
                 );
             }
             if !example_web::asset(

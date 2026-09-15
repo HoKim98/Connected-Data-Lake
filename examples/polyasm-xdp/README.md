@@ -1,5 +1,12 @@
 # PolyASM XDP: IPv4 패킷 필터
 
+```sh
+just example polyasm-xdp
+```
+
+추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+
+
 [이 예제](guest/src/lib.rs)는 Ethernet 프레임의 IPv4 여부를 판정합니다. 짧은 프레임과 IPv4는 버리고, ARP·IPv6 등은 통과시킵니다. VLAN 내부의 IPv4는 해석하지 않습니다.
 
 ## 1. 패킷 받기

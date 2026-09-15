@@ -1,5 +1,12 @@
 # Polyverse 가운데 띠
 
+```sh
+just example polyverse-pulse
+```
+
+이 명령은 guest를 빌드하고 GUI 창을 엽니다. `--software --frames 3`으로 소프트웨어 GPU에서 3프레임을 표시한 뒤 종료할 수 있습니다.
+
+
 이 예제는 화면 가운데가 가장 밝고 양쪽 끝은 0인 띠를 만듭니다. 전체
 코드는 [guest/src/lib.rs](guest/src/lib.rs)에 있습니다.
 

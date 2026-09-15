@@ -51,15 +51,16 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제 안의 shell·Python 등 자동
 | `just example polyasm-bench` | guest를 빌드하고 native 실행 시간 측정 | [소스](polyasm-bench/runner/) |
 | `just example polyasm-checksum` | 기본 문자열 또는 입력 문자열의 체크섬 | [소스](polyasm-checksum/runner/) |
 | `just example polyasm-xdp` | 기본 Ethernet 헤더 또는 입력 패킷 필터링 | [소스](polyasm-xdp/runner/) |
-| `just example polyverse-curve` | 기본 좌표의 곡선 값 계산 | [소스](polyverse-curve/runner/) |
-| `just example polyverse-gradient` | 기본 좌표의 그라데이션 계산 | [소스](polyverse-gradient/runner/) |
-| `just example polyverse-palette` | 기본 좌표의 RGBA 팔레트 계산 | [소스](polyverse-palette/runner/) |
-| `just example polyverse-pulse` | 기본 좌표의 펄스 값 계산 | [소스](polyverse-pulse/runner/) |
+| `just example polyverse-curve` | 곡선 shader를 네이티브 GUI 창에 표시 | [소스](polyverse-curve/runner/) |
+| `just example polyverse-gradient` | 그라데이션 shader를 네이티브 GUI 창에 표시 | [소스](polyverse-gradient/runner/) |
+| `just example polyverse-palette` | RGBA 팔레트를 네이티브 GUI 창에 표시 | [소스](polyverse-palette/runner/) |
+| `just example polyverse-pulse` | 펄스 shader를 네이티브 GUI 창에 표시 | [소스](polyverse-pulse/runner/) |
 | `just example retention-copy` | 생성한 버퍼의 유지·복사 정책 비교 | [소스](retention-copy/runner/) |
 | `just example tensor` | 기본 텐서·신경망·attention 계산 실행 | [소스](tensor/runner/) |
+| `just example-web polyverse` | 같은 Rust GUI guest를 브라우저 WebGPU canvas에 표시. 뒤에 `gradient`, `curve`, `pulse` 선택 가능 | [소스](web/polyverse/runner/) |
 | `just example-web base` | 공통 HTTP 라이브러리의 로컬 서버 | [소스](web/base/runner/) |
 | `just example-web block-websocket` | 생성한 디스크 이미지의 WebSocket 블록 I/O 서버 | [소스](web/block-websocket/runner/) |
-| `just example-web converged-browser` | 브라우저 데모를 제공하는 로컬 HTTP 서버 | [소스](web/converged-browser/runner/) |
+| `just example-web converged-browser` | 파일 이미지·Rust/Wasm backend를 자동 준비하는 블록 I/O 브라우저 데모 | [소스](web/converged-browser/runner/) |
 | `just example-web converged-case` | CNV1 backend와 파일 필터 웹 데모 | [소스](web/converged-case/runner/) |
 | `just example-web converged-nvme-websocket` | Wasm guest와 생성한 파일 이미지로 CNV1 서버 실행 | [소스](web/converged-nvme-websocket/runner/) |
 
@@ -124,6 +125,21 @@ cargo test --locked --offline \
 ```
 
 ## GUI 예제
+
+```sh
+just example polyverse-palette
+just example polyverse-gradient
+just example polyverse-curve
+just example polyverse-pulse
+```
+
+브라우저에서는 `just example-web polyverse` 실행 후 출력된 localhost 주소를 엽니다.
+`just example-web polyverse curve`처럼 같은 네 가지 guest를 선택할 수 있습니다.
+
+각 네이티브 명령은 guest를 PolyASM으로 빌드하고 실제 GUI 창을 엽니다. 창을 닫으면 종료합니다.
+PolyASM 툴체인과 데스크톱 디스플레이가 필요합니다. `--software`는 소프트웨어 GPU를,
+`--frames 3`은 3프레임 표시 후 종료를 선택합니다. `--width`와 `--height`로 창 크기를 바꿉니다.
+
 
 GUI 예제는 `Always<Accelerator, arch::Gpu>` 증명을 소스에 표시합니다. 실제 컴파일과 GPU 계산을 함께 검사하려면 다음 명령을 실행합니다. PolyASM 툴체인과 소프트웨어 Vulkan 어댑터가 필요합니다.
 
