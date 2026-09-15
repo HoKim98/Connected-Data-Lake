@@ -262,42 +262,102 @@ fn stream_snapshot(
     })
 }
 
+fn demo() -> Result<()> {
+    use arrow_array::RecordBatch;
+    use arrow_schema::{Field, Schema};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let base = example_runner::setting_os("EXAMPLE_DATA_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            example_runner::temporary_root().join("cdl-examples")
+        });
+    fs::create_dir_all(&base)?;
+    let root = base.join(format!(
+        "parquet-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let input = root.join("relation.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("key", DataType::Int64, false),
+        Field::new("value", DataType::Int64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2, 3])),
+            Arc::new(Int64Array::from(vec![10, 20, 30])),
+        ],
+    )?;
+    let mut writer = ArrowWriter::try_new(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&input)?,
+        schema,
+        None,
+    )?;
+    writer.write(&batch)?;
+    writer.close()?;
+    let output = root.join("snapshot.pcd");
+    let (left, right) = stream_snapshot(
+        &output,
+        &[input.clone()],
+        "key",
+        "value",
+        &[input],
+        "key",
+        "value",
+    )?;
+    println!(
+        "left_rows={} right_rows={} output={}",
+        left.rows,
+        right.rows,
+        output.display()
+    );
+    Ok(())
+}
+
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(long, env = "EXAMPLE_PARQUET_LEFT")]
+    left: Vec<PathBuf>,
+    #[arg(long, env = "EXAMPLE_PARQUET_RIGHT")]
+    right: Vec<PathBuf>,
+    #[arg(long, env = "EXAMPLE_PARQUET_LEFT_KEY", default_value = "key")]
+    left_key: String,
+    #[arg(long, env = "EXAMPLE_PARQUET_LEFT_VALUE", default_value = "value")]
+    left_value: String,
+    #[arg(long, env = "EXAMPLE_PARQUET_RIGHT_KEY", default_value = "key")]
+    right_key: String,
+    #[arg(long, env = "EXAMPLE_PARQUET_RIGHT_VALUE", default_value = "value")]
+    right_value: String,
+    #[arg(long, env = "EXAMPLE_PARQUET_OUTPUT")]
+    output: Option<PathBuf>,
+}
 fn main() -> Result<()> {
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    let (
-        mut left_key,
-        mut left_value,
-        mut right_key,
-        mut right_value,
-        mut output,
-    ) = (None, None, None, None, None);
-    let mut args = std::env::args().skip(1);
-    while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .ok_or_else(|| invalid(format!("missing value for {flag}")))?;
-        match flag.as_str() {
-            "--left" => left.push(PathBuf::from(value)),
-            "--right" => right.push(PathBuf::from(value)),
-            "--left-key" => left_key = Some(value),
-            "--left-value" => left_value = Some(value),
-            "--right-key" => right_key = Some(value),
-            "--right-value" => right_value = Some(value),
-            "--output" => output = Some(PathBuf::from(value)),
-            _ => {
-                return Err(invalid(format!("unknown argument: {flag}")).into());
-            }
-        }
+    let args = Args::parse();
+    if args.left.is_empty() && args.right.is_empty() && args.output.is_none() {
+        return demo();
     }
+    let output = match args.output {
+        Some(path) => path,
+        None => example_runner::work_dir("parquet")?.join("snapshot.pcd"),
+    };
     let (l, r) = stream_snapshot(
-        &output.ok_or_else(|| invalid("--output required"))?,
-        &left,
-        &left_key.ok_or_else(|| invalid("--left-key required"))?,
-        &left_value.ok_or_else(|| invalid("--left-value required"))?,
-        &right,
-        &right_key.ok_or_else(|| invalid("--right-key required"))?,
-        &right_value.ok_or_else(|| invalid("--right-value required"))?,
+        &output,
+        &args.left,
+        &args.left_key,
+        &args.left_value,
+        &args.right,
+        &args.right_key,
+        &args.right_value,
     )?;
     println!(
         "left_rows={} right_rows={} left_value_scale={} right_value_scale={} product_scale={}",
@@ -322,8 +382,9 @@ mod tests {
     fn parquet_projection_preserves_null_keys_decimal_values_and_row_identity()
     {
         let root = PathBuf::from(
-            std::env::var_os("PLACEMENT_TEST_ROOT")
-                .unwrap_or_else(|| std::env::temp_dir().into_os_string()),
+            example_runner::setting_os("PLACEMENT_TEST_ROOT").unwrap_or_else(
+                || example_runner::temporary_root().into_os_string(),
+            ),
         );
         let directory =
             root.join(format!("parquet-input-check-{}", std::process::id()));

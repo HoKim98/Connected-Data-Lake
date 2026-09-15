@@ -1,14 +1,47 @@
-use std::{env, fs, io, path::PathBuf, process::Command};
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(default_value = "bench", value_parser = ["bench"])]
+    command: String,
+    #[arg(env = "EXAMPLE_WASM_DIRECT")]
+    executable: Option<std::path::PathBuf>,
+    #[arg(env = "EXAMPLE_PLACEMENT_ONLINE_GUEST")]
+    module: Option<std::path::PathBuf>,
+    #[arg(env = "EXAMPLE_ONLINE_OUTPUT")]
+    output: Option<std::path::PathBuf>,
+    #[arg(long, env = "ONLINE_REPETITIONS", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    repetitions: u32,
+}
+use std::{fs, io, process::Command};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args().collect();
-    if args.len() != 5 || args[1] != "bench" {
-        return Err("usage: placement-online-runner bench WASM_DIRECT GUEST_SO NEW_OUTPUT_ROOT".into());
-    }
-    let root = PathBuf::from(&args[4]);
+    let args = Args::parse();
+    let executable = match args.executable {
+        Some(path) => path,
+        None => {
+            example_runner::build(
+                "crates/wasm-direct/Cargo.toml",
+                &["--no-default-features", "--features", "bench"],
+            )?;
+            example_runner::target().join("release/wasm-direct")
+        }
+    };
+    let module = match args.module {
+        Some(path) => path,
+        None => {
+            example_runner::build(
+                "examples/placement-online/guest/Cargo.toml",
+                &["--features", "std"],
+            )?;
+            example_runner::target()
+                .join("release/libplacement_online_guest.so")
+        }
+    };
+    let root = match args.output {
+        Some(path) => path,
+        None => example_runner::work_dir("placement-online")?.join("output"),
+    };
     fs::create_dir(&root)?;
-    let repetitions: usize = env::var("ONLINE_REPETITIONS")
-        .unwrap_or("3".into())
-        .parse()?;
+    let repetitions = args.repetitions as usize;
     let policies = ["pull", "offload", "sync", "myopic", "credit"];
     for repetition in 0..repetitions {
         for scenario in ["sparse", "dense", "alternating", "burst", "churn"] {
@@ -24,9 +57,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fs::File::create(root.join(format!(
                         "{scenario}-{policy}-{repetition}.stderr"
                     )))?;
-                let status = Command::new(&args[2])
+                let status = Command::new(&executable)
                     .arg("bench")
-                    .arg(&args[3])
+                    .arg(&module)
                     .args([
                         "--namespace",
                         "placement",

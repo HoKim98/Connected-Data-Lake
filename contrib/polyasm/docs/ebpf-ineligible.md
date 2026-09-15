@@ -49,4 +49,4 @@ unsafe { *pointer }
 실패를 곧바로 부정 증명의 성공으로 해석하지 않습니다.
 
 실제 Linux 로더·verifier·독립 VM에서 얻은 결과는
-[공식 테스트 원장](../../polytime-machine-ubpf/tests/CONFORMANCE.md)에 있습니다.
+`polytime-machine-ubpf` 테스트에 있습니다.

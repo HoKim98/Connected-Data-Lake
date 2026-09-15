@@ -5,7 +5,6 @@ Rust 툴체인이 `.poly`를 만들고 `wasm-direct`가 실행·AOT 생성·측�
 사용자 함수는 일반 Rust 함수이며, 명령어를 직접 emit하는 함수로 작성하지 않습니다.
 
 [예제 목록](../../examples/README.md)에서 짧은 `lib.rs` 하나씩 따라갈 수 있습니다.
-언어와 설계 원칙의 기준은 [LANG.md](../../LANG.md)입니다.
 
 ## 컴파일하고 실행하기
 
@@ -78,7 +77,7 @@ cargo run -p wasm-direct -- run --gui \
 ## 실행 근거
 
 Linux와 독립 uBPF 공식 테스트의 검증 범위는
-[CONFORMANCE.md](../polytime-machine-ubpf/tests/CONFORMANCE.md)에 있습니다.
+`polytime-machine-ubpf`의 테스트에 있습니다.
 전체 공식 suite가 통과한 상태는 아닙니다. 커널 통과, 독립 VM 통과, 미구현,
 skip을 각각 기록합니다.
 

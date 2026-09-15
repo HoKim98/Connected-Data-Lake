@@ -54,11 +54,11 @@ set -u -o pipefail
 # that differs every time, which counted one generated cast as eight. A cast
 # nobody wrote is also not a cast anybody can name a conversion for.
 
-export TMPDIR="${TMPDIR:-/mnt/build/tmp}"
+export TMPDIR="${TMPDIR:-/tmp}"
 cd "$(dirname "$0")/../.."
 
 export CARGO_NET_OFFLINE=true
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/mnt/build/connected-data-lake/hygiene-lints}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/hygiene-lints}"
 
 CONFIGS=(
     ''

@@ -1,4 +1,5 @@
 [package]
+default-run = "placement-online-runner"
 name = "placement-online-runner"
 edition.workspace = true
 rust-version.workspace = true
@@ -7,3 +8,7 @@ version.workspace = true
 [[bin]]
 name = "placement-online-analyze"
 path = "src/analyze.rs"
+
+[dependencies]
+example-runner = { workspace = true }
+clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }

@@ -21,6 +21,7 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+example-runner = { workspace = true }
 # `numactl` is what the shell called to pin a measured run, and a pin that
 # reaches the measured process is a property of the child rather than of a
 # command line: the affinity and the memory policy are set between `fork` and

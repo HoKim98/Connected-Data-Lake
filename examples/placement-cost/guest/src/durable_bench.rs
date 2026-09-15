@@ -7,7 +7,7 @@ use crate::{
     transport::{self, Answer, Config},
 };
 use std::{
-    env,
+
     fs::{self, File, OpenOptions},
     io::{self, Write},
     net::TcpListener,
@@ -23,10 +23,10 @@ fn invalid(s: impl ToString) -> io::Error {
 }
 fn retention() -> Result<Retention, E> {
     Ok(Retention {
-        segments: env::var("PLACEMENT_RETAIN_SEGMENTS")
+        segments: example_runner::setting("PLACEMENT_RETAIN_SEGMENTS")
             .unwrap_or_else(|_| "4".into())
             .parse()?,
-        bytes: env::var("PLACEMENT_RETAIN_BYTES")
+        bytes: example_runner::setting("PLACEMENT_RETAIN_BYTES")
             .unwrap_or_else(|_| "67108864".into())
             .parse()?,
     })
@@ -35,7 +35,7 @@ fn order(check: bool) -> Result<Vec<String>, E> {
     let text = if check {
         "pull,offload,sync".into()
     } else {
-        env::var("PLACEMENT_ORDER")
+        example_runner::setting("PLACEMENT_ORDER")
             .unwrap_or_else(|_| "pull,offload,sync".into())
     };
     let v: Vec<_> = text.split(',').map(str::to_string).collect();
@@ -56,7 +56,7 @@ fn run(
     let supplied = if check {
         None
     } else {
-        env::var_os("PLACEMENT_SNAPSHOT")
+        example_runner::setting_os("PLACEMENT_SNAPSHOT")
     };
     let initial = if let Some(path) = supplied.as_ref() {
         Store::from_snapshot(
@@ -67,7 +67,7 @@ fn run(
         transport::fixture(c)
     };
     let supplied_deltas = if supplied.is_some() {
-        let paths = env::var("PLACEMENT_DELTAS")?;
+        let paths = example_runner::setting("PLACEMENT_DELTAS")?;
         let list: Vec<_> = paths
             .split(',')
             .map(|p| engine::decode(&fs::read(p)?).map_err(invalid))
@@ -279,7 +279,7 @@ pub fn check(root: &Path) -> Result<usize, E> {
 }
 pub fn run_from_environment() -> Result<(), E> {
     let c = Config::get()?;
-    let output = PathBuf::from(env::var("PLACEMENT_OUTPUT_DIR")?);
+    let output = PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
     fs::create_dir_all(&output)?;
     let root = loop {
         let root = output.join(format!(

@@ -64,7 +64,7 @@ WORK := env('POLYASM_VALIDATE_WORK', BUILD_ROOT / 'polyasm-validation')
 # The compiled guests, in build order. The gateway serves the HTTP subset.
 MODULES := env('POLYASM_VALIDATE_MODULES', 'polyasm_cargo_example wasm_direct_scenario_get_http_server wasm_direct_scenario_log_filter_http_server wasm_direct_service_s3_root_get wasm_direct_service_s3_root_post wasm_direct_service_s3_bucket_delete wasm_direct_service_s3_bucket_get wasm_direct_service_s3_bucket_head wasm_direct_service_s3_bucket_put wasm_direct_service_s3_object_delete wasm_direct_service_s3_object_get wasm_direct_service_s3_object_head wasm_direct_service_s3_object_post wasm_direct_service_s3_object_put hello_world')
 SERVED := env('POLYASM_VALIDATE_SERVED', 'wasm_direct_scenario_get_http_server wasm_direct_scenario_log_filter_http_server wasm_direct_service_s3_root_get wasm_direct_service_s3_root_post wasm_direct_service_s3_bucket_delete wasm_direct_service_s3_bucket_get wasm_direct_service_s3_bucket_head wasm_direct_service_s3_bucket_put wasm_direct_service_s3_object_delete wasm_direct_service_s3_object_get wasm_direct_service_s3_object_head wasm_direct_service_s3_object_post wasm_direct_service_s3_object_put')
-SCENARIOS := env('POLYASM_VALIDATE_SCENARIOS', 'wasm-direct-scenario-get-http-server wasm-direct-scenario-hello-ws wasm-direct-scenario-log-filter-http-server wasm-direct-scenario-log-filter-pipe demo-epipe-guest indis26-lakehouse-q6-guest hello-world')
+SCENARIOS := env('POLYASM_VALIDATE_SCENARIOS', 'wasm-direct-scenario-get-http-server wasm-direct-scenario-hello-ws wasm-direct-scenario-log-filter-http-server wasm-direct-scenario-log-filter-pipe demo-epipe-guest lakehouse-q6-guest hello-world')
 LOCAL := env('POLYASM_VALIDATE_LOCAL', 'wasm-direct-scenario-hello-epipe wasm-direct-scenario-hello-nvme wasm-direct-scenario-log-filter-local')
 
 # One prelude every zone opens with. A zone builds only the modules it goes on
@@ -170,7 +170,7 @@ crate-tests: clean
     cargo test --locked -p polytime-host --features "runtime,${RUNTIME_PORTABLE_LANES}" --lib
     cargo build --locked -p polytime-host --features "epipe-runtime,${RUNTIME_PORTABLE_LANES}"
 
-# The `polytime` CLI LANG.md 14 requires: one `.poly` runs like a `wasmtime`
+# The `polytime` CLI provides: one `.poly` runs like a `wasmtime`
 # module. The gate drives it for behaviour only.
 #
 # Its own suite is the only place several constraints are proved at all: the

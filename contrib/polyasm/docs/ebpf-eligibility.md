@@ -15,7 +15,7 @@ require_always::<XDP, arch::Xdp, _>(filter);
 1. [패킷 필터에서 조건 확인하기](ebpf-eligible.md)
 2. [거부 진단 읽기](ebpf-ineligible.md)
 3. [짧은 XDP 예제](../../../examples/polyasm-xdp/README.md)
-4. [공식 테스트 실행 근거](../../polytime-machine-ubpf/tests/CONFORMANCE.md)
+4. `polytime-machine-ubpf` 테스트
 
 `cargo build`로 최종 `.poly`를 생성해야 monomorphization 단계의 검사까지
 실행됩니다. 실제 Linux 실행은 별도로 커널 verifier, context ABI, 장치 부착

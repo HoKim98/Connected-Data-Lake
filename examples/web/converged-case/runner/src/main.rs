@@ -140,7 +140,7 @@ fn serve(
         return send_json(
             &mut stream,
             200,
-            json!({"datasets":datasets.iter().map(|d|&d.metadata).collect::<Vec<_>>(),"operation":{"id":"literal-ERROR-records","target":"native-rust"},"policy":policy(),"research":[{"name":"Connected","kind":"executed source reuse","role":"Rust ERROR filter executes at the file holder; CNV1 reads execute through the Rust/Wasm guest."}]}),
+            json!({"datasets":datasets.iter().map(|d|&d.metadata).collect::<Vec<_>>(),"operation":{"id":"literal-ERROR-records","target":"native-rust"},"policy":policy()}),
         );
     }
     if let Some(id) = route.strip_prefix("/api/results/") {
@@ -230,17 +230,45 @@ fn serve(
         json!({"id":id,"datasetId":d.metadata["id"],"version":d.metadata["version"],"execution":"native Rust filter on this data-holder host; reads through Rust/Wasm CNV1","result":{"bytes":output.len(),"records":records,"sha256":digest(&output),"nativePolyasmExampleByteSum":checksum},"ledger":ledger,"policy":policy(),"download":format!("/api/results/{id}")}),
     )
 }
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(env = "EXAMPLE_CNV1_RUNNER")]
+    runner: Option<PathBuf>,
+    #[arg(env = "EXAMPLE_CNV1_MODULE")]
+    module: Option<PathBuf>,
+    #[arg(env = "EXAMPLE_CASE_OUTPUT")]
+    output: Option<PathBuf>,
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = std::env::args_os().collect();
-    if a.len() != 4 {
-        return Err("usage: converged-case-runner CNV1_RUNNER CNV1_WASM NEW_OUTPUT_DIRECTORY".into());
-    }
-    let directory = PathBuf::from(&a[3]);
+    let args = Args::parse();
+    let module = match args.module {
+        Some(path) => path,
+        None => example_runner::wasm(
+            "web/converged-nvme-websocket",
+            "converged_nvme_websocket_guest",
+        )?,
+    };
+    let runner = match args.runner {
+        Some(path) => path,
+        None => {
+            example_runner::build(
+                "examples/web/converged-nvme-websocket/runner/Cargo.toml",
+                &["--bin", "converged-nvme-websocket-runner"],
+            )?;
+            example_runner::target()
+                .join("release/converged-nvme-websocket-runner")
+        }
+    };
+    let directory = match args.output {
+        Some(path) => path,
+        None => example_runner::work_dir("converged-case")?.join("output"),
+    };
     fs::create_dir(&directory)?;
     let mut child = Backend(
-        Command::new(&a[1])
+        Command::new(runner)
             .arg("--module")
-            .arg(&a[2])
+            .arg(module)
             .arg("--fixture-new")
             .arg(directory.join("namespace.bin"))
             .arg("--connections")

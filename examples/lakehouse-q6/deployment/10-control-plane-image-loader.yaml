@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lakehouse-image-loader-control-plane-r40
+  namespace: lakehouse-q6-20260724-r09
+  labels:
+    app.kubernetes.io/name: lakehouse-lakehouse-image-loader
+    lakehouse.openai/role: temporary-control-plane-image-loader
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeName: @ENV{Q6_CLIENT_NODE}@
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  volumes:
+    - name: host-root
+      hostPath:
+        path: /
+        type: Directory
+    - name: image-transfer
+      emptyDir: {}
+  containers:
+    - name: loader
+      image: @ENV{DEPLOY_VALUE_6}@
+      imagePullPolicy: Never
+      command: ["/bin/sh", "-ec", "sleep infinity"]
+      readinessProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - test -S /host/run/containerd/containerd.sock
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      securityContext:
+        privileged: true
+        runAsGroup: 0
+        runAsUser: 0
+      volumeMounts:
+        - name: host-root
+          mountPath: /host
+          readOnly: true
+        - name: image-transfer
+          mountPath: /image

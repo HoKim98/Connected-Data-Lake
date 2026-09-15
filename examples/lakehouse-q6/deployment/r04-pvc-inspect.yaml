@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pvc-inspect-r04b
+  namespace: lakehouse-q6-20260724-r03
+spec:
+  activeDeadlineSeconds: 120
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeName: @ENV{Q6_STORAGE_NODE}@
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: inspect
+      image: @ENV{DEPLOY_VALUE_14}@
+      imagePullPolicy: Never
+      command: ["/bin/sh", "-c"]
+      args:
+        - ls -ldn /data /data/lakehouse; find /data/lakehouse -mindepth 1 -maxdepth 4 -print
+      resources:
+        requests: {cpu: "10m", memory: 32Mi}
+        limits: {cpu: "100m", memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: lake
+          mountPath: /data
+          readOnly: true
+  volumes:
+    - name: lake
+      persistentVolumeClaim:
+        claimName: iceberg-q6-sf100-r03
+        readOnly: true

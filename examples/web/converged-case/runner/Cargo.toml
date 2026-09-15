@@ -3,6 +3,8 @@ name = "converged-case-runner"
 version.workspace = true
 edition.workspace = true
 [dependencies]
+example-runner = { workspace = true }
+clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 converged-case-guest = { path = "../guest" }
 converged-nvme-websocket-runner = { path = "../../converged-nvme-websocket/runner" }
 example-web = { path = "../../base" }

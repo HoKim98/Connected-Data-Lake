@@ -19,8 +19,8 @@ export APACHE_KAFKA_IMAGE := env('APACHE_KAFKA_IMAGE', 'docker.io/apache/kafka')
 export APACHE_KAFKA_TAG := env('APACHE_KAFKA_TAG', '4.1.0')
 
 ## AWS S3
-export AWS_ACCESS_KEY_ID := env('AWS_ACCESS_KEY_ID', 'admin')
-export AWS_SECRET_ACCESS_KEY := env('AWS_SECRET_ACCESS_KEY', 'password')
+export AWS_ACCESS_KEY_ID := env('AWS_ACCESS_KEY_ID', '')
+export AWS_SECRET_ACCESS_KEY := env('AWS_SECRET_ACCESS_KEY', '')
 export AWS_REGION := env('AWS_REGION', 'us-east-1')
 
 ## Benchmark
@@ -31,7 +31,7 @@ export INFLUXDB3_BUCKET := env('INFLUXDB3_BUCKET', 'benchmark-test')
 
 ## Containers
 export CONTAINER_RUNTIME := env('CONTAINER_RUNTIME', 'podman')
-export IMAGE_NAME := env('IMAGE_NAME', 'harbor.mobilex.kr/ulagbulag/wasm-direct')
+export IMAGE_NAME := env('IMAGE_NAME', 'wasm-direct')
 export IMAGE_TAG := env('IMAGE_TAG', 'latest')
 
 ## GStreamer
@@ -308,6 +308,16 @@ install-dev: install-dependencies
         sudo apt-get update && sudo apt-get install -y \
             "linux-tools-$(uname -r)" \
     )
+
+# Render a deployment or SQL template using local .env settings.
+[positional-arguments]
+render-env FILE:
+    @cargo run --quiet --release --manifest-path examples/base/runner/Cargo.toml -- render "$1"
+
+# Run a command with local .env settings exported.
+[positional-arguments]
+with-env +ARGS:
+    @"$@"
 
 # Exampels
 

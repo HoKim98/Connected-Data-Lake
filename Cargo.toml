@@ -27,17 +27,12 @@ exclude = [
     "services/python-s3/*",
 ]
 members = [
-    "contrib/cxl-experiments",
     "contrib/dynmodel",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
     "contrib/gstreamer-derive",
     "contrib/gstreamer-plugins",
-    "contrib/indis26-lakehouse-q6/guest",
-    "contrib/indis26-lakehouse-q6/runner",
     "contrib/polyasm",
-    "contrib/polyasm-demo-guest",
-    "contrib/polyasm-examples",
     "contrib/polyasm-format",
     "contrib/polytime",
     "contrib/polytime-backend-aot",
@@ -74,6 +69,7 @@ members = [
     "crates/*",
     "examples/*/guest",
     "examples/*/runner",
+    "examples/base/runner",
     "examples/web/base",
     "examples/web/*/guest",
     "examples/web/*/runner",
@@ -148,6 +144,7 @@ cdl = { path = "crates/cdl" }
 cdl-model-s3 = { path = "models/s3" }
 dynmodel = { path = "contrib/dynmodel" }
 dynstat = { path = "crates/dynstat" }
+example-runner = { path = "examples/base/runner" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }

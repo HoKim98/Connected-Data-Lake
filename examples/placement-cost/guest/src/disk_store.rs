@@ -387,7 +387,7 @@ mod tests {
     use super::*;
     use crate::engine::{Change, Row, Store};
     fn root() -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
+        let p = example_runner::temporary_root().join(format!(
             "disk-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

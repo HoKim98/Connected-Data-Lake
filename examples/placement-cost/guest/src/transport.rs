@@ -3,7 +3,7 @@
 use crate::engine::{self, Change, Delta, Joined, Row, Store};
 use std::{
     collections::BTreeMap,
-    env, fs,
+ fs,
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
@@ -43,7 +43,7 @@ pub(crate) struct Config {
 impl Config {
     pub(crate) fn get() -> Result<Self, E> {
         fn n(k: &str, d: usize) -> Result<usize, E> {
-            Ok(env::var(k).map(|s| s.parse()).unwrap_or(Ok(d))?)
+            Ok(example_runner::setting(k).map(|s| s.parse()).unwrap_or(Ok(d))?)
         }
         let c = Self {
             left: n("PLACEMENT_LEFT", 10_000)?,
@@ -251,7 +251,7 @@ impl Answer {
             g.1 =
                 g.1.checked_add(i128::from(r.value))
                     .ok_or_else(|| invalid("group overflow"))?;
-            // Order-sensitive internal validation, not a manuscript quantity.
+            // Order-sensitive internal validation.
             for v in [r.left_id, r.right_id, r.key, r.value as u64] {
                 self.signatures[0] = self.signatures[0]
                     .wrapping_mul(1099511628211)
@@ -314,7 +314,7 @@ fn run(c: &Config, check: bool) -> Result<Vec<String>, E> {
     let order_text = if check {
         "pull,offload,sync".to_string()
     } else {
-        env::var("PLACEMENT_ORDER")
+        example_runner::setting("PLACEMENT_ORDER")
             .unwrap_or_else(|_| "pull,offload,sync".to_string())
     };
     let order: Vec<_> = order_text.split(',').collect();
@@ -482,7 +482,7 @@ pub fn run_from_environment() -> Result<(), E> {
     let c = Config::get()?;
     let records =
         run(&c, false).inspect_err(|e| eprintln!("placement-cost: {e}"))?;
-    let output = PathBuf::from(env::var("PLACEMENT_OUTPUT_DIR")?);
+    let output = PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
     fs::create_dir_all(&output)?;
     let mut i = 0;
     loop {
@@ -511,7 +511,10 @@ pub fn run_from_environment() -> Result<(), E> {
     Ok(())
 }
 pub fn command() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args().collect();
+    let args: Vec<_> = example_runner::arguments().into_iter().collect();
+    command_args(&args)
+}
+pub fn command_args(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.get(1).map(String::as_str){
         Some("check")=>{let c=Config{left:257,right:83,keys:31,cycles:9,changed:31,batch:7};let result=run(&c,true).map_err(|e|invalid(e.to_string()))?;println!("PASS: {} exact-checked TCP strategy/cycle observations; timing not published",result.len());},
         Some("bench") | Some("bench-durable") | Some("bench-spill") | Some("bench-disk")=>{if args.len()<5{return Err(invalid("usage: placement-cost-runner bench WASM_DIRECT GUEST OUTPUT_DIR [bench flags]").into());}

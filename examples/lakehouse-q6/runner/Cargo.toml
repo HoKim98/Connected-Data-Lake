@@ -1,0 +1,52 @@
+[package]
+name = "lakehouse-q6-runner"
+workspace = "../../.."
+
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = ["wasmtime"]
+# `std` gates no item and is never enabled by default: this host runner
+# draws on `wasm-direct-core` through the per-functionality features
+# listed in `[dependencies]`, and `clap` is pinned to its own `std`
+# outright.  The `wasm-direct-core` `std` suite is never forwarded.
+std = []
+polyasm = [
+    "dep:polyasm",
+    "dep:polytime",
+    "dep:wasm-direct-dylib-polytime",
+]
+wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
+
+[dependencies]
+tracing = { workspace = true }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
+arrow-array = { version = "=58.1.0", default-features = false }
+arrow-schema = { version = "=58.1.0", default-features = false }
+parquet = { version = "=58.1.0", default-features = false, features = ["std", "arrow", "snap"] }
+example-runner = { workspace = true }
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }
+polyasm = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = [
+    "runtime-portable",
+] }
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, features = [
+    "tracing",
+    "builtins-fs",
+    "builtins-socket",
+    "clap",
+    "edma-io-uring",
+] }

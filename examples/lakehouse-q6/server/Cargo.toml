@@ -1,0 +1,49 @@
+[package]
+name = "lakehouse-q6-server"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = ["wasmtime"]
+# `std` gates no item and is never enabled by default: this host server
+# draws on `wasm-direct-core` through the per-functionality features
+# listed under `[dependencies]`, and `clap` is pinned to its own `std`
+# outright.  The `wasm-direct-core` `std` suite is never forwarded.
+std = []
+polyasm = [
+    "dep:polyasm",
+    "dep:polytime",
+    "dep:wasm-direct-dylib-polytime",
+]
+wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
+
+[dependencies]
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }
+polyasm = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = [
+    "runtime-portable",
+] }
+wasm-direct-core = { workspace = true, features = [
+    "clap",
+    "edma-io-uring",
+    "serde-json",
+] }
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
+# Named per functionality, never as the `std` suite: `wasm-direct-http`'s own
+# `clap` feature already carries `std`, so the suite is never named here.
+wasm-direct-http = { workspace = true, features = [
+    "clap",
+    "runtime",
+    "serde",
+] }

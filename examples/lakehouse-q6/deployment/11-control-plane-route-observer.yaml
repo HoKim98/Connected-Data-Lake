@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lakehouse-host-route-observer-control-plane-r41
+  namespace: lakehouse-q6-20260724-r09
+  labels:
+    app.kubernetes.io/name: lakehouse-host-route-observer
+    lakehouse.openai/role: temporary-control-plane-route-observer
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: true
+  dnsPolicy: ClusterFirstWithHostNet
+  nodeName: @ENV{Q6_CLIENT_NODE}@
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  containers:
+    - name: observer
+      image: @ENV{DEPLOY_VALUE_6}@
+      imagePullPolicy: Never
+      command: ["/bin/sh", "-ec", "sleep 300"]
+      readinessProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - >-
+              test "$(cat /sys/class/net/master/speed)" = 100000 &&
+              ip -4 route get @ENV{DEPLOY_VALUE_8}@ | grep -q ' dev master '
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        readOnlyRootFilesystem: true
+        runAsGroup: 0
+        runAsNonRoot: false
+        runAsUser: 0

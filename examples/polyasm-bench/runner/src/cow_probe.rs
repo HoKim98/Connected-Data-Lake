@@ -120,8 +120,17 @@ fn main() {
     let copy = available_copy();
     println!(
         "{{\"kind\":\"actual-api-correctness\",\"poll_bound\":{},\"chunk_bytes\":{},\"logical_bytes\":{},\"full_pool_chunks\":{},\"release_before\":{{\"pending_polls\":{},\"ready_length\":{}}},\"release_after\":{{\"pending_polls\":{},\"ready_length\":{}}},\"spare_capacity\":{{\"ready_length\":{},\"payload_prefix_correct\":{},\"reader_preserved\":{}}}}}",
-        POLLS, CHUNK, PAYLOAD.len(), early.0, early.1, early.2,
-        late.1, late.2, copy.0, copy.1, copy.2,
+        POLLS,
+        CHUNK,
+        PAYLOAD.len(),
+        early.0,
+        early.1,
+        early.2,
+        late.1,
+        late.2,
+        copy.0,
+        copy.1,
+        copy.2,
     );
 }
 

@@ -1,3 +1,11 @@
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(env = "EXAMPLE_BLOCK_IMAGE")]
+    image: Option<std::path::PathBuf>,
+    #[arg(default_value = "127.0.0.1:8091", env = "EXAMPLE_BLOCK_LISTEN")]
+    listen: std::net::SocketAddr,
+}
 use block_websocket_guest::{BLOCK, MAX_MESSAGE, execute};
 use example_web::{Request, asset, receive, respond, send};
 use std::{
@@ -70,10 +78,20 @@ fn serve(
     respond(&mut stream, 404, "text/plain", b"not found")
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let file = args.next().ok_or(
-        "usage: block-websocket-runner EXISTING_IMAGE [127.0.0.1:PORT]",
-    )?;
+    let args = Args::parse();
+    let file = match args.image {
+        Some(path) => path,
+        None => {
+            let path =
+                example_runner::work_dir("block-websocket")?.join("disk.img");
+            let disk = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            disk.set_len(4 * 1024 * 1024)?;
+            path
+        }
+    };
     let disk = OpenOptions::new()
         .read(true)
         .write(true)
@@ -88,10 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let capacity = meta.len() / BLOCK as u64;
     let disk = Arc::new(Mutex::new(disk));
-    let address: std::net::SocketAddr = args
-        .next()
-        .unwrap_or_else(|| "127.0.0.1:8091".into())
-        .parse()?;
+    let address = args.listen;
     if !address.ip().is_loopback() {
         return Err("loopback address required".into());
     }

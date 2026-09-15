@@ -5,6 +5,8 @@ edition = "2024"
 default-run = "converged-nvme-websocket-runner"
 
 [dependencies]
+example-runner = { workspace = true }
+clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 wasm-direct-core = { path = "../../../../crates/wasm-direct-core", features = ["std", "macros", "runtime", "edma-blocking", "builtins-socket", "builtins-stdio", "builtins-clock", "dylib-wasm-wasmtime", "nvme"] }
 libc = "0.2"
 

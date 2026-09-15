@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-std = ["polyasm/std"]
+std = ["polyasm/std", "wasm-direct-core/std"]
 
 [dependencies]
 polyasm = { workspace = true }

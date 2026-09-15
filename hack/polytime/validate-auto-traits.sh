@@ -279,7 +279,7 @@ env POLYASM_LLVM_EMITTER="$LLVM_EMITTER" \
 printf '%s\n' '== dedicated evidence guest and emitted metadata =='
 env CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
     cargo build --locked \
-    --package polyasm-demo-guest \
+    --package polyasm-examples \
     --features std \
     --bin polyasm-demo-validate
 VALIDATOR="$HOST_TARGET_DIR/debug/polyasm-demo-validate"

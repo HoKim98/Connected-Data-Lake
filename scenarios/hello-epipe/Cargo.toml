@@ -39,3 +39,6 @@ wasm-direct-core = { workspace = true, features = [
 ] }
 
 serde = { workspace = true, features = ["alloc", "derive"] }
+
+[build-dependencies]
+clap = { workspace = true, features = ["derive", "env", "std"] }

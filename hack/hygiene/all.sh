@@ -43,7 +43,7 @@ test "$#" -gt 0 || {
 }
 
 here="$(dirname "$0")"
-export TMPDIR="${TMPDIR:-/mnt/build/tmp}"
+export TMPDIR="${TMPDIR:-/tmp}"
 
 failing=0
 for judge in "${JUDGES[@]}"; do

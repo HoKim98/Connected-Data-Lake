@@ -50,7 +50,7 @@ mod payload_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path = std::env::temp_dir().join(format!(
+            let path = example_runner::temporary_root().join(format!(
                 "polyasm-payload-{}-{unique}",
                 std::process::id()
             ));
@@ -213,19 +213,28 @@ impl Lane {
 #[derive(Debug, Parser)]
 struct Args {
     /// Where every build tree and artifact of this measurement stands
-    #[arg(long, value_name = "DIR", default_value = "/mnt/build")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        env = "BUILD_ROOT",
+        default_value = "target/example-build"
+    )]
     build_root: PathBuf,
 
     /// Target module name
-    #[arg(long)]
+    #[arg(long, default_value = "noop")]
     name: Option<String>,
 
     /// Target module namespace
-    #[arg(long)]
+    #[arg(long, default_value = "yield")]
     namespace: Option<String>,
 
+    /// Measure every exported work instead of the default short demo.
+    #[arg(long)]
+    all: bool,
+
     /// The cargo profile the benchmarker and the guest are built under
-    #[arg(long, value_name = "PROFILE", default_value = "profile")]
+    #[arg(long, value_name = "PROFILE", default_value = "release")]
     profile: String,
 
     /// The benchmarker features this measurement is taken with
@@ -240,9 +249,7 @@ struct Args {
 
     /// Which engines this run measures
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [
-        Lane::Wasmtime,
         Lane::Native,
-        Lane::PolytimeAot,
     ])]
     lane: Vec<Lane>,
 
@@ -260,7 +267,7 @@ struct Args {
     stem: String,
 
     /// Build the guest on every named engine before measuring it
-    #[arg(long)]
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     build_guest: bool,
 
     /// The target triple the PolyASM guest is compiled for
@@ -308,12 +315,12 @@ struct Args {
     confidence_level: String,
 
     /// Which physical CPU every measured process is pinned to
-    #[arg(long, value_name = "CPU", default_value_t = 12)]
-    cpu: usize,
+    #[arg(long, env = "EXAMPLE_CPU", value_name = "CPU")]
+    cpu: Option<usize>,
 
     /// Which NUMA node every measured process allocates from
-    #[arg(long, value_name = "NODE", default_value_t = 1)]
-    numa_node: usize,
+    #[arg(long, env = "EXAMPLE_NUMA_NODE", value_name = "NODE")]
+    numa_node: Option<usize>,
 
     /// How long the payload write is given
     #[arg(long, value_name = "SECONDS", default_value_t = 60)]
@@ -412,7 +419,9 @@ fn run(args: &Args) -> io::Result<ExitCode> {
     if built != 0 {
         return Ok(ExitCode::from(status_byte(built)));
     }
-    if !is_executable(&layout.emitter) {
+    if args.lane.iter().any(|lane| lane.mode().is_some())
+        && !is_executable(&layout.emitter)
+    {
         return Err(io::Error::other(format!(
             "{} names no emitter this measurement can run",
             layout.emitter.display(),
@@ -626,16 +635,18 @@ fn bench(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
     if let Some(mode) = lane.mode() {
         command.arg("--polytime-mode").arg(mode);
     }
-    if let Some(namespace) = args.namespace.as_deref() {
+    if let Some(namespace) = args.namespace.as_deref().filter(|_| !args.all) {
         command.arg("--namespace").arg(namespace);
     }
-    if let Some(name) = args.name.as_deref() {
+    if let Some(name) = args.name.as_deref().filter(|_| !args.all) {
         command.arg("--name").arg(name);
     }
     command.args(&args.forwarded);
     command.env("CARGO_TARGET_DIR", &layout.criterion);
     environment(&mut command, layout);
-    pin(&mut command, args.cpu, args.numa_node);
+    if let (Some(cpu), Some(node)) = (args.cpu, args.numa_node) {
+        pin(&mut command, cpu, node);
+    }
     wait_for(command, Duration::from_secs(args.bench_timeout))
 }
 
@@ -657,10 +668,10 @@ fn backend(command: &mut Command, target: &str, named: &str) {
         "CARGO_TARGET_{}_RUSTFLAGS",
         target.replace('-', "_").to_uppercase(),
     );
-    let carried = std::env::var(&key).unwrap_or_default();
+    let carried = example_runner::setting(&key).unwrap_or_default();
     command.env(&key, format!("{carried} {flag}"));
 
-    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+    if let Ok(encoded) = example_runner::setting("CARGO_ENCODED_RUSTFLAGS") {
         let joined = match encoded.is_empty() {
             true => flag,
             false => format!("{encoded}\u{1f}{flag}"),
@@ -674,7 +685,7 @@ fn backend(command: &mut Command, target: &str, named: &str) {
 /// The one cargo already running where there is one, so a measurement driven
 /// by `cargo run` builds with the same toolchain that built this.
 fn cargo() -> PathBuf {
-    std::env::var_os("CARGO")
+    example_runner::setting_os("CARGO")
         .map_or_else(|| PathBuf::from("cargo"), PathBuf::from)
 }
 

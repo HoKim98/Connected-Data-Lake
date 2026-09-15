@@ -8,7 +8,11 @@ crate-type = ["cdylib", "rlib"]
 test = false
 [features]
 default = []
-std = ["wasm-direct-core/std"]
+std = ["dep:example-runner", "wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 [dependencies]
+example-runner = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
+
+[dev-dependencies]
+example-runner = { workspace = true }

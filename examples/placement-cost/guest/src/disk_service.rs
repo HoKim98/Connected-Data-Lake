@@ -289,7 +289,7 @@ mod tests {
     };
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn root() -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
+        let p = example_runner::temporary_root().join(format!(
             "disk-tcp-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    env, fs,
+    fs,
     io::{self, Write},
     path::PathBuf,
 };
@@ -17,7 +17,7 @@ struct Row {
     refresh: u64,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = env::args().collect();
+    let a: Vec<_> = example_runner::arguments().into_iter().collect();
     if a.len() != 3 {
         return Err("usage: analyze MEASUREMENTS NEW_SUMMARY_CSV".into());
     }

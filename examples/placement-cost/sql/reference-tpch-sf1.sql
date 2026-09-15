@@ -3,6 +3,6 @@ SET threads=2;
 SELECT count(*) AS result_rows,
        sum(CAST(l.l_extendedprice * 100 AS BIGINT)::HUGEINT *
            CAST(o.o_totalprice * 100 AS BIGINT)::HUGEINT)::VARCHAR AS sum_coefficient
-FROM read_parquet('/mnt/build/landscape/work/cost-tpch-sf1-a2/lineitem.parquet') l
-JOIN read_parquet('/mnt/build/landscape/work/cost-tpch-sf1-a2/orders.parquet') o
+FROM read_parquet('@ENV{PLACEMENT_SQL_REFERENCE_TPCH_SF1_1}@') l
+JOIN read_parquet('@ENV{PLACEMENT_SQL_REFERENCE_TPCH_SF1_2}@') o
 ON l.l_orderkey=o.o_orderkey;

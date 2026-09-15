@@ -1,6 +1,6 @@
 # 데이터 보유 위치에서 ERROR 로그 검색
 
-`guest/src/lib.rs`는 기존 `connectable-connected-experiment`의 스트리밍
+`guest/src/lib.rs`는 스트리밍
 `LineFilter`와 `contains_literal`을 사용합니다. `runner/`는 전용 CNV1
 Rust/Wasm backend를 실행하고 fixture 생성·WRITE·FLUSH·독립 파일 대조,
 HTTP 데이터 목록·검색·결과 다운로드를 담당합니다. `ui.mjs`는 브라우저

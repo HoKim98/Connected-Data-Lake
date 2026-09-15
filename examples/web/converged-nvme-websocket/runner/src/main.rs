@@ -16,42 +16,53 @@ mod backend;
 #[path = "../../guest/src/protocol.rs"]
 mod protocol;
 
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(long, env = "EXAMPLE_CNV1_MODULE")]
+    module: Option<PathBuf>,
+    #[arg(
+        long,
+        env = "EXAMPLE_CNV1_FIXTURE",
+        conflicts_with = "nvme_readonly"
+    )]
+    fixture_new: Option<PathBuf>,
+    #[arg(long, env = "EXAMPLE_NVME_DEVICE", conflicts_with = "fixture_new")]
+    nvme_readonly: Option<PathBuf>,
+    #[arg(long, env = "EXAMPLE_CNV1_LISTEN", default_value = "127.0.0.1:9098")]
+    listen: SocketAddr,
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    connections: u32,
+    #[arg(long)]
+    verify_readonly: bool,
+}
+
 #[wasm_direct_core::main]
 async fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let (mut module, mut fixture, mut nvme) = (None, None, None);
-    let mut listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let mut connections = 1u32;
-    let mut verify = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--module" => module = args.next().map(PathBuf::from),
-            "--fixture-new" => fixture = args.next().map(PathBuf::from),
-            "--nvme-readonly" => nvme = args.next().map(PathBuf::from),
-            "--listen" => {
-                listen = args
-                    .next()
-                    .expect("--listen requires address")
-                    .parse()
-                    .expect("invalid listen address")
-            }
-            "--connections" => {
-                connections = args
-                    .next()
-                    .expect("--connections requires count")
-                    .parse()
-                    .expect("invalid count")
-            }
-            "--verify-readonly" => verify = true,
-            _ => panic!("unknown argument: {arg}"),
+    let args = Args::parse();
+    let listen = args.listen;
+    let connections = args.connections;
+    let verify = args.verify_readonly;
+    let nvme = args.nvme_readonly;
+    let fixture = match (args.fixture_new, nvme.is_some()) {
+        (Some(path), _) => Some(path),
+        (None, true) => None,
+        (None, false) => {
+            Some(example_runner::work_dir("cnv1")?.join("namespace.bin"))
         }
-    }
+    };
+    let module = match args.module {
+        Some(path) => path,
+        None => example_runner::wasm(
+            "web/converged-nvme-websocket",
+            "converged_nvme_websocket_guest",
+        )?,
+    };
     assert!(
         listen.ip().is_loopback(),
         "this unauthenticated example only binds loopback"
     );
     assert!(connections > 0, "connections must be positive");
-    let module = module.expect("--module <compiled .wasm> required");
     let engine = WasmtimeEngineBuilder::default().build()?;
     let bytes = std::fs::read(module)?;
     assert!(bytes.starts_with(b"\0asm"), "expected actual Wasm module");

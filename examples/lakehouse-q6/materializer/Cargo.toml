@@ -1,0 +1,32 @@
+[package]
+name = "lakehouse-q6-materializer"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = []
+# `std` gates no item: this host materializer pins `clap` to its own `std`
+# feature outright, and no `wasm-direct-core` feature is involved.  It is
+# never enabled by default and never forwards a suite.
+std = []
+
+[dependencies]
+anyhow = "=1.0.104"
+clap = { version = "=4.6", features = [
+    "derive",
+    "std",
+] }
+iceberg = { version = "=0.10.0", default-features = false }
+iceberg-storage-opendal = { version = "=0.10.0", default-features = false, features = [
+    "opendal-s3",
+] }
+parquet = { version = "=58.1.0", default-features = false, features = [
+    "arrow",
+] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.151"
+tokio = { version = "=1.53.1", features = [
+    "macros",
+    "rt-multi-thread",
+] }

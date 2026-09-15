@@ -49,11 +49,16 @@ impl Work {
 #[derive(Debug, Parser)]
 struct Args {
     /// Exact `.poly` or `.wasm` artifact loaded by the selected engine.
-    #[arg(long)]
-    module: PathBuf,
+    #[arg(long, env = "EXAMPLE_HELLO_WORLD_MODULE")]
+    module: Option<PathBuf>,
 
     /// Unchanged hello-world work to execute.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "foo",
+        env = "EXAMPLE_HELLO_WORLD_WORK"
+    )]
     work: Work,
 }
 
@@ -110,7 +115,11 @@ async fn execute(bytes: &[u8], work: Work) -> Result<()> {
 #[main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let bytes = read_module(&args.module)?;
+    let module = match args.module {
+        Some(path) => path,
+        None => example_runner::wasm("hello-world", "hello_world_guest")?,
+    };
+    let bytes = read_module(&module)?;
     execute(&bytes, args.work).await?;
     Ok(())
 }

@@ -24,7 +24,10 @@ mod spill;
 #[path = "../../guest/src/transport.rs"]
 mod transport;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().collect();
+    let mut args = example_runner::arguments();
+    if args.len() == 1 {
+        args.push("check".into());
+    }
     if prepare::command(&args)?
         || disk_service::command(&args)?
         || snapshot_stream::command(&args)?
@@ -61,5 +64,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    transport::command()
+    transport::command_args(&args)
 }

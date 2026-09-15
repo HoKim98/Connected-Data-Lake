@@ -41,7 +41,7 @@ all:
 
     # Default variables
     backlog: 0
-    dataset_dir: /opt/datasets
+    dataset_dir: "{{ lookup('env', 'DATASET_DIR') }}"
     edma_kind: ""
     # gateway_address: "{{ hostvars['benchmark_server'].ansible_default_ipv4.address }}"
     gateway_num_threads: 0

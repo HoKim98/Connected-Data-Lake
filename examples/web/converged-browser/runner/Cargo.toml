@@ -3,5 +3,7 @@ name = "converged-browser-runner"
 version.workspace = true
 edition.workspace = true
 [dependencies]
+example-runner = { workspace = true }
+clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 converged-browser-guest = { path = "../guest" }
 example-web = { path = "../../base" }

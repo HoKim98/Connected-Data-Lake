@@ -1,6 +1,6 @@
 set -ux
 
-REPO_ROOT="${REPO_ROOT:-/home/h/Library/Connected-Data-Lake}"
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 RUST_ROOT="$REPO_ROOT/3rd/contrib/rust"
 # Bootstrap writes its artefacts under the repository root, not under the
 # vendored compiler tree; the toolchain has to be linked to where they land.

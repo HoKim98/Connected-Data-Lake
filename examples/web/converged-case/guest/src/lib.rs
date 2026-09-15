@@ -1,4 +1,4 @@
-//! Streaming ERROR filter from connectable-connected-experiment.
+//! Streaming ERROR filter.
 use std::io::{Read, Write};
 type AppResult<T> = Result<T, String>;
 const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;

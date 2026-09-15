@@ -3143,16 +3143,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// whose last read *is* the call is an argument the call consumes, and a
     /// value the call defines is written after the call has returned; neither
     /// is live while the callee runs.
-    ///
-    /// What this is not is a live range. The reach it measures is a position
-    /// in the layout rather than a path through it: a value defined before a
-    /// loop and read at its head is read again after every call the loop
-    /// makes, which a position cannot see. That is why the set is a
-    /// preference and not a rule, and why [`Lowering::plan`] does not seat on
-    /// it: seating every value in this set was measured, and it holds a
-    /// register from entry to exit for a value that is live over three
-    /// instructions, which starved the bank and answered `139` for a name the
-    /// bank-first order alone answers `0` for.
     fn cross(&mut self, defined_at: &HashMap<usize, usize>, entered: &[usize]) {
         if entered.is_empty() {
             return;
@@ -3210,17 +3200,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// their own sign out of a slot the turn had written over, which is a body
     /// that links, runs and answers the negation of the right number, and
     /// `lli` reads all fourteen of those arguments as such.
-    ///
-    /// What makes the second writing harmless is the definition being remade
-    /// before the turn reaches the writing again. A value defined in this
-    /// same block is written into its register again on every turn, before
-    /// the store the turn reaches after it, so the store carries that turn's
-    /// own value however many other values the register has held in between.
-    /// A value defined above the loop is computed once and stored many times,
-    /// and it is the shape that goes wrong. Refusing every eviction inside a
-    /// turn instead was measured and it costs the four long divisions of that
-    /// same fixture, which evict nothing but what their own turn defines —
-    /// 116 arguments refused where 14 answered otherwise.
     ///
     /// # Why the block is not the question, and the turn is
     ///
@@ -3383,13 +3362,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// narrows is crowded by that alone, and a crowded body is given the
     /// arena. So the absence is a rung and the census has to be able to read
     /// it as one.
-    ///
-    /// Handing every such body an arena up front was measured and gives
-    /// nothing back: the stub census did not move, the six names answered
-    /// the same, and two bodies that had needed no frame at all grew one,
-    /// because the count of values a body defines is not the count it holds
-    /// at once and a straight run of loads and stores defines many and holds
-    /// two. What the absence needed was a name, not a frame.
     fn plan(&mut self) {
         let options = self.environment.options;
         let mut uses = HashMap::new();
@@ -4168,8 +4140,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// earlier result has to survive every later one, and a body of `n` of
     /// them holds its two operands and `n - 1` answers across a call at once.
     ///
-    /// # What refusing the exhausted bank was measured to cost
-    ///
     /// Refusing here, so that the narrowing ladder selects the body again
     /// with fewer seats promised to the plan, was tried against the standing
     /// guest and backed out. It fired 1168 times over the six attempts, took
@@ -4215,15 +4185,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// # The volatile seat was the whole of what this frontend answered
     /// wrongly, and it is gone
     ///
-    /// That the volatile seat *was* the whole of it was measured by refusing
-    /// it — one `bail!` in place of what used to be the last line — and asking
-    /// `tests/against_lli.rs` for all 1791 arguments over 208 bodies. Every
-    /// argument that answered otherwise stopped answering otherwise: 11 of 11
-    /// wrong answers, all of them `quad_ordering`'s, and the tally read 0
-    /// wrong with nothing left to name. So a wrong answer from this frontend
-    /// was a value seated where a call reaches it, and never a predicate, a
-    /// width or a spelling.
-    ///
     /// The same run said what refusing costs: `half_class` and `quad_class`
     /// turned from agreeing on all 33 of their arguments into refusing all 33
     /// of them, because they hold more past a call than the bank seats and the
@@ -4232,16 +4193,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// call and finds no seat a callee preserves is given a slot in the frame
     /// at its definition, which is [`Lowering::frame_seat`], and a frame slot
     /// is a place no callee can reach at all.
-    ///
-    /// That was measured the same way, over 1972 arguments and 225 bodies.
-    /// The eleven wrong answers went to none — the tally reads 0 apart with
-    /// nothing left to name — and the 33 the refusal would have cost were not
-    /// paid: the count of refused arguments stood at exactly the 40 it stood
-    /// at before, every one of them a body of `tests/fixtures/divide-pair.ll`
-    /// exhausting a file with no bank to seat from. So the wall this function
-    /// was one end of is down from this end, and what remains at the other end
-    /// is a matter of how many seats [`Registers::reserve`] hands out and not
-    /// of whether a value read past a call has anywhere to go.
     ///
     /// The guest paid nothing for it either. The frame seat can refuse where
     /// the arena is spent, and on the standing guest it refused nowhere new:
@@ -4340,15 +4291,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// twenty-seven loads of a slot the store never reached, and the
     /// allocator refused the release rather than the frontend refusing the
     /// body.
-    ///
-    /// What that rules out is not a value read past its own block. Refusing
-    /// every such value was measured and it turned nineteen bodies into
-    /// stubs, all of them down the whole narrowing ladder, which is a
-    /// frontend answering a wrong body with no body at all. What it rules out
-    /// is a value with a reading this write does not stand above, and
-    /// [`Lowering::unwritable`] is that question asked of the block the
-    /// selection stands in. A value read in three blocks the current one
-    /// dominates is evicted here and read back from its slot in all three.
     ///
     /// A value a turn of a loop reads again is passed over whatever the
     /// dominance says, because its readings before this point were emitted as
@@ -4829,15 +4771,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::evict_spread`] frees all of them at once, which is a
     /// different question from freeing the one seat this door was opened for,
     /// and the fields of one aggregate are not all of the bank.
-    ///
-    /// This answers nothing rather than refusing, because the caller has an
-    /// answer left after it: [`Lowering::seat_across`] answers nothing in
-    /// turn and [`Lowering::define`] gives the value a frame slot, which is
-    /// a place no callee reaches.
-    /// Refusing instead was measured on the whole-file eviction and backed
-    /// out — the narrowing ladder gives seats back to the plan and never to
-    /// the bank, and it took the stub census from 16 to 60 while moving not
-    /// one of the six names.
     fn evict_banked(&mut self) -> Result<Option<Register>> {
         let mut chosen = None;
         for (key, register) in
@@ -5252,10 +5185,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Records the row about to be pushed as the one that carries this
     /// body's bank and nothing else.
-    ///
-    /// The frame beside it is its own row, emitted whether or not the bank is
-    /// promised, so a body that promises nothing wants this row gone rather
-    /// than emptied: an emptied one would open a second frame over the first.
     #[inline]
     fn bare_promise(&self) -> Promise {
         Promise {
@@ -17860,16 +17789,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// same question, at the operand's own declared width, so every width
     /// below a word reaches the record by one spelling and none needs a case
     /// of its own.
-    ///
-    /// The pair is what carries the answer and not a tidiness. Shifting by
-    /// nothing instead — the same two steps at an amount of zero, which is the
-    /// register moved whole — was measured against `tests/against_lli.rs` and
-    /// answered `quad_from_unsigned_byte_low` and
-    /// `quad_from_unsigned_halfword_low` at the argument of all ones with the
-    /// record's function of minus one where `lli` answers its function of two
-    /// hundred and fifty-five. A byte cut out of a word leaves the bits above
-    /// it standing, so the register a narrow operand sits in is the whole
-    /// word until this writes over it.
     fn enter_record_widened(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -42013,13 +41932,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// twenty-one whose last reading already stood.
     ///
     /// # What the seat is owed to, and what it is not
-    ///
-    /// [`Lowering::owed`] is the whole of the question and it asks one thing:
-    /// whether the survey records a reading of the value at all. A value with
-    /// a reading somewhere is left where it stands however long ago that
-    /// reading was emitted, because where a reading is emitted and where it
-    /// is recorded are not the same position in this frontend and acting on
-    /// the difference was measured at 344 more stubs.
     ///
     /// The seats are handed back in register order and never in the order a
     /// hash map happens to walk them, because what a release does is push a

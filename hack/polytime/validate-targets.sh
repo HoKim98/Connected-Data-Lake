@@ -509,7 +509,7 @@ run_logged polyasm-evidence-validator \
     --manifest-path "$REPO_ROOT/Cargo.toml" \
     --locked \
     --offline \
-    --package polyasm-demo-guest \
+    --package polyasm-examples \
     --features std \
     --bin polyasm-demo-validate
 readonly EVIDENCE_VALIDATOR="$TARGET_DIR/debug/polyasm-demo-validate"

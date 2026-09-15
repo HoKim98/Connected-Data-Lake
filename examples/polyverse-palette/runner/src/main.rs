@@ -1,9 +1,12 @@
-//! Execute the guest function with native Rust inputs.
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(default_value_t = 0.5, env = "EXAMPLE_X")]
+    x: f32,
+}
+// Execute the guest function with native Rust inputs.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let x: f32 = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "0.5".into())
-        .parse()?;
+    let x = Args::parse().x;
     let color = guest::polyasm_entry(x);
     println!(
         "{} {} {} {}",

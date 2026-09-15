@@ -46,7 +46,7 @@ fn transaction() -> Delta {
 
 #[test]
 fn process_actor() {
-    let Some(path) = std::env::var_os("PLACEMENT_PROCESS_ACTOR") else {
+    let Some(path) = example_runner::setting_os("PLACEMENT_PROCESS_ACTOR") else {
         return;
     };
     let mut replica =
@@ -62,10 +62,10 @@ fn process_actor() {
 
 #[test]
 fn acknowledged_transaction_survives_killed_writer_and_replay() {
-    let path = PathBuf::from(std::env::temp_dir())
+    let path = PathBuf::from(example_runner::temporary_root())
         .join(format!("process-recovery-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(example_runner::current_executable().unwrap())
         .args(["--exact", "process_actor", "--nocapture"])
         .env("PLACEMENT_PROCESS_ACTOR", &path)
         .stdout(Stdio::piped())
@@ -141,7 +141,7 @@ fn acknowledged_transaction_survives_killed_writer_and_replay() {
 
 #[test]
 fn replica_beyond_retained_changes_recovers_over_tcp() {
-    let root = PathBuf::from(std::env::temp_dir())
+    let root = PathBuf::from(example_runner::temporary_root())
         .join(format!("retention-tcp-check-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let source_path = root.join("source");

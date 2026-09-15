@@ -1,0 +1,8 @@
+[package]
+name = "example-web-runner"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap = { workspace = true, features = ["derive", "env", "std", "help"] }
+example-web = { path = ".." }

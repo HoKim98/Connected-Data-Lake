@@ -47,10 +47,10 @@ require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
 ```sh
 cargo run -p polyasm-examples --features std -- palette \
   --toolchain polyasm-stage1 --backend cranelift \
-  --output /mnt/build/polyverse-palette
+  --output ${BUILD_ROOT}/polyverse-palette
 
 cargo run -p wasm-direct --features tracing -- run \
-  --gui --gui-color rgba /mnt/build/polyverse-palette/polyverse_palette_example.poly
+  --gui --gui-color rgba ${BUILD_ROOT}/polyverse-palette/polyverse_palette_example.poly
 ```
 
 `--gui`는 기본 GUI 엔진인 Polyverse 창을 엽니다. `--gui-engine polyverse`로도
@@ -58,7 +58,7 @@ cargo run -p wasm-direct --features tracing -- run \
 바꾸면 됩니다. LLVM 산출물은 `--gui-horizontal-register r1
 --gui-vertical-register r2`도 지정합니다.
 
-[브라우저 검증 문서](../../contrib/polyasm-examples/README.md#브라우저-webgpu)에서
+[브라우저 검증 문서](../../examples/polyasm-examples/runner/README.md#브라우저-webgpu)에서
 같은 함수를 WebGPU로 실행하고 실제 픽셀을 비교하는 방법을 따라 할 수 있습니다.
 
 ## Rust runner

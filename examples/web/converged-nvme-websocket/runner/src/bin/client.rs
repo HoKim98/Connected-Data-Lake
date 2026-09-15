@@ -1,6 +1,6 @@
 use converged_nvme_websocket_runner::{Namespace, protocol::*};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = std::env::args().collect();
+    let a: Vec<_> = example_runner::arguments().into_iter().collect();
     if a.len() < 3 {
         return Err("usage: client ADDRESS read|write|flush [NSID LBA BLOCKS INPUT BLOCK_SIZE]".into());
     }

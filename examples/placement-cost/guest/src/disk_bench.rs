@@ -7,7 +7,7 @@ use crate::{
     service,
 };
 use std::{
-    env,
+
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::TcpListener,
@@ -22,12 +22,12 @@ fn invalid(s: impl ToString) -> io::Error {
 }
 type E = Box<dyn std::error::Error + Send + Sync>;
 pub fn run_from_environment() -> Result<(), E> {
-    let input = PathBuf::from(env::var("PLACEMENT_SNAPSHOT")?);
-    let prepared = PathBuf::from(env::var("PLACEMENT_DISK_INPUT")?);
-    let output = PathBuf::from(env::var("PLACEMENT_OUTPUT_DIR")?);
-    let budget: usize = env::var("PLACEMENT_OPERATOR_BYTES")?.parse()?;
-    let batch: usize = env::var("PLACEMENT_BATCH")?.parse()?;
-    let text = env::var("PLACEMENT_ORDER")?;
+    let input = PathBuf::from(example_runner::setting("PLACEMENT_SNAPSHOT")?);
+    let prepared = PathBuf::from(example_runner::setting("PLACEMENT_DISK_INPUT")?);
+    let output = PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
+    let budget: usize = example_runner::setting("PLACEMENT_OPERATOR_BYTES")?.parse()?;
+    let batch: usize = example_runner::setting("PLACEMENT_BATCH")?.parse()?;
+    let text = example_runner::setting("PLACEMENT_ORDER")?;
     let order: Vec<_> = text.split(',').collect();
     let mut sorted = order.clone();
     sorted.sort();

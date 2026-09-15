@@ -42,7 +42,7 @@ STREAM="${STREAM:-33554432}"
 OUT="$RESULTS/emu"; mkdir -p "$OUT" "$BUILD"
 EMU="$BUILD/cxl_emu"
 echo "== building cxl_emu native tool =="
-gcc -O2 "$REPO/contrib/cxl-experiments/src/native/cxl_emu.c" -o "$EMU" -libverbs -lpthread 2>/dev/null \
+gcc -O2 "$REPO/examples/cxl-experiments/runner/src/native/cxl_emu.c" -o "$EMU" -libverbs -lpthread 2>/dev/null \
   || { echo "FATAL: cxl_emu build failed (need libibverbs-dev)"; exit 1; }
 
 echo "== producing ePipe CXL region on the producer node =="

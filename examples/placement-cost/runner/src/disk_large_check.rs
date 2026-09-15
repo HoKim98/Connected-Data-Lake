@@ -23,8 +23,12 @@ use std::{
     thread,
 };
 fn main() -> io::Result<()> {
-    let root =
-        PathBuf::from(std::env::args().nth(1).expect("NEW_OUTPUT_DIRECTORY"));
+    let root = PathBuf::from(
+        example_runner::arguments()
+            .into_iter()
+            .nth(1)
+            .expect("NEW_OUTPUT_DIRECTORY"),
+    );
     fs::create_dir(&root)?;
     let count = 21_000_000u64;
     let input = root.join("over-limit.pcd");

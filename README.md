@@ -12,8 +12,7 @@ Emitter, Plugin, and Guard contracts defined by the language.
 
 Start with the [short examples](examples/README.md). Each new example has one
 `lib.rs` and one purpose. The [PolyASM guide](contrib/polyasm/README.md) describes
-the current compiler and command-line workflow; [LANG.md](LANG.md) defines the
-architecture and design principles.
+the compiler and command-line workflow.
 
 With the repository's linked PolyASM toolchain, compile a GPU function and
 present it through Polyverse:
@@ -33,10 +32,7 @@ measurements. [Polyverse](contrib/polyverse/README.md) also integrates with an
 existing wgpu device and render target.
 
 The [eBPF tutorials](contrib/polyasm/docs/ebpf-eligibility.md) explain source
-proofs. The [conformance ledger](contrib/polytime-machine-ubpf/tests/CONFORMANCE.md)
-records actual Linux and independent uBPF execution separately, including
-remaining failures, skips, and missing interfaces. The complete official suites
-have not all passed. The [QEMU machine](contrib/polytime-machine-qemu/README.md)
+proofs. The [QEMU machine](contrib/polytime-machine-qemu/README.md)
 owns CPU VM and bare-metal execution, with explicit guest architecture and
 transport requests.
 
@@ -45,7 +41,7 @@ runs Warboy ENF models through the vendor SDK and discovers Warboy/RNGD PCI
 devices. Its Linux VM tests cover the SDK boundary; it does not yet emit
 PolyASM directly as NPU instructions.
 
-[Example verification](contrib/polyasm-examples/README.md) covers real guest
+[Example verification](examples/polyasm-examples/runner/README.md) covers real guest
 compilation, native wgpu calculations and pixels, and actual browser WebGPU
 and canvas presentation. Software-GPU and QEMU results establish those execution
 paths; they do not establish physical CUDA, DPA, FPGA, P4, or cross-CPU performance.

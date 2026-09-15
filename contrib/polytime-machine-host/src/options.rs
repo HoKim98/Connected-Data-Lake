@@ -297,16 +297,6 @@ pub struct NativeMachineOptions {
     /// a truncation and nothing else. Where they land in two, the move is
     /// still the whole of what the step means and is still emitted.
     ///
-    /// Measured on `polyasm-bench-guest`, it is worth **63,806 emitted
-    /// bytes**: 7,123,400 off against 7,059,594 on, across the same 5,582
-    /// records, and the images differ in the body and nowhere else
-    /// (`6e768fe79a0f86f6` against `e3712177d8df0fa6`, 8,400,528 linked
-    /// bytes against 8,339,088), with all twenty-nine works answering
-    /// three either way. The arithmetic carries 58,069 of those bytes and
-    /// the loads the remaining 5,737. The guest carries 35,784 truncations
-    /// whose operand and answer are one host register, 2.8% of its
-    /// 1,284,179 instructions and 30% of its 119,794 narrow moves.
-    ///
     /// It was worth exactly zero before, and what was wrong was the filling
     /// and not the emptying. With only the zero extensions in it, *not one* of
     /// the 35,784 named a register the run had already counted: the guest
@@ -315,15 +305,6 @@ pub struct NativeMachineOptions {
     /// The register the guest truncates was last written by the arithmetic
     /// above it, and this machine had already spelled that arithmetic in the
     /// size that leaves the upper half zero without ever saying so.
-    ///
-    /// Which is not the question the run boundary asks, and that one is
-    /// answered separately and answers zero. A walk now names the registers
-    /// every edge into a landing agrees are counted, so the set survives a
-    /// landing by exactly as much as the edges agree on. On this guest that
-    /// agreement is worth **exactly zero bytes** on its own: the images with
-    /// and without the walk's answer are byte-identical. The guest's
-    /// truncations sit after the landing and the write that makes them
-    /// redundant sits after it too, so nothing about them crosses one.
     ///
     /// The default is off, and a measurement that stood is what holds it
     /// there. Fewer bytes is not less time on this host: the same guest's
@@ -391,15 +372,6 @@ pub struct NativeMachineOptions {
     ///
     /// A walk that says nothing leaves every landing joined, which makes the
     /// two answers identical rather than one of them wrong.
-    ///
-    /// Measured on `polyasm-bench-guest`, it is worth **exactly zero bytes**:
-    /// the image this on emits is byte-identical to the one this off emits,
-    /// fingerprint and all, across 5,582 records. Counting the edge that
-    /// *falls into* a landing is what makes it so. A landing is written
-    /// because a transfer names it, and almost every one of those also has
-    /// the step above it falling in, which is a second edge; a landing with
-    /// only the transfer edge is one the step above it jumped away from, and
-    /// that jump already emptied the cache, so keeping it is keeping nothing.
     ///
     /// What the same build says is that the landings themselves are not
     /// cheap: emptying the cache at *no* landing at all takes the emitted
@@ -652,14 +624,6 @@ pub struct NativeMachineOptions {
 
     /// Whether a load of a cell is written down beside a store of one.
     ///
-    /// **A slot of its own, and that is the whole of the change.** This
-    /// machine was told once to record a carrier at every load as well, and
-    /// it was measured a loss: `Dlmalloc::free` gained a hundred and fourteen
-    /// file reads, `malloc` four hundred and four, and the object grew five
-    /// hundred and forty-eight thousand eight hundred and sixty-four bytes.
-    /// The cause was not the idea but one `Option`, which every load
-    /// overwrote a still-standing store's window in.
-    ///
     /// [`::polytime_core::machine::Sharing`] now states that the two may not
     /// share a slot, and [`::polytime_core::machine::Standing`] says which of
     /// the two a permission was opened by: one resting on the cell alone was
@@ -737,15 +701,6 @@ pub struct NativeMachineOptions {
     /// registers than the volatile half already holds, so a record that could
     /// not fill the wider bank pays nothing at all for it.
     ///
-    /// Measured on `polyasm-bench-guest`, with every other flag held: 1,283
-    /// bodies grow and 534 shrink for **1,769 more bytes**, the file stores
-    /// fall from 270,004 to 262,728 and the loads from 190,170 to 173,572,
-    /// which is 23,874 fewer file round-trips. All twenty-nine works answer
-    /// three, the sink is 262,144 bytes and the answer file is
-    /// byte-identical. `copy-8-1000-x` is 5.1608, 5.1507 and 5.4568 µs with
-    /// it off against 4.9513, 4.9586 and 4.9680 µs with it on, which is 3.9%
-    /// off the turn.
-    ///
     /// It stays off, and it now stays off by measurement rather than for want
     /// of one. Re-measured against the emission [`Self::indexed_add`] settled,
     /// with the eight `malloc` families and the three `copy` families
@@ -780,14 +735,6 @@ pub struct NativeMachineOptions {
     /// arm's own three rounds spread 19.6% and the on arm's spread 2.0%, so
     /// what that pair carries is the ordering, every on round below every off
     /// round, and not the size of the difference.
-    ///
-    /// What that reverses is this handle's own earlier 3.9%, and the reversal
-    /// is the reading: that number was measured with [`Self::indexed_add`]
-    /// off. Splitting the add outside the chain already took what the wider
-    /// bank was buying `copy-8-1000-x`, and what the wider bank still charges
-    /// is the push at the head of a record and the pop at each of its exits.
-    /// A body entered a thousand times pays that a thousand times over, and a
-    /// body that moves four kilobytes a turn does not notice it.
     ///
     /// That account is what the next reading tests, and it survives it. On
     /// `regex-stage-2`, with the emitter certified against a tree that did
@@ -1007,18 +954,6 @@ pub struct NativeMachineOptions {
     /// 7,209,036 and the object from 8,222,632 to 8,345,512. Twenty-nine
     /// of twenty-nine names run under `bench` on both arms, the two name
     /// sets are equal, both exit zero and the sink is 262,144 bytes.
-    ///
-    /// It is faster on eight of the nine names it is measured on, in the
-    /// round where both arms held every confidence band inside half a
-    /// percent: `epipe-stage-1` 2.4709 against 2.1383 µs,
-    /// `malloc-0-uninit-1000-x` 13.342 against 12.142 µs,
-    /// `malloc-0-zeroed-1000-x` 13.016 against 12.288 µs, `regex-stage-1`
-    /// 145.98 against 137.98 µs, `regex-stage-2` 348.17 against 341.02 µs,
-    /// `noop` 19.022 against 18.485 ns, `malloc-0-uninit` 44.870 against
-    /// 43.771 ns and `malloc-0-zeroed` 45.457 against 45.393 ns. The ninth,
-    /// `epipe-stage-2`, is 5.3841 against 5.3945 ms, which is a tie. The next
-    /// round repeats the two largest: `epipe-stage-1` 2.5214 against 2.1387
-    /// µs and `regex-stage-1` 147.45 against 138.04 µs.
     ///
     /// What the whole-image count said is still true and is no longer the
     /// ceiling it was read as. This guest holds far more landings than call
@@ -1410,12 +1345,6 @@ pub struct NativeMachineOptions {
     /// which is 14.7% and 13.7% of the two bodies. Of `malloc`'s, 764 are
     /// followed by the four-byte load and 580 by the four-byte store this
     /// reaches from today.
-    ///
-    /// **Not the general fold.** Folding every load and store into a
-    /// base-index pair was measured at three and an eighth times the burden
-    /// and is a defeated arm. This is two rows of a hundred and forty-five,
-    /// picked because the standing image spells them and not because the
-    /// shape is general.
     ///
     /// # What it answered
     ///

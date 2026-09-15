@@ -38,6 +38,7 @@ polytime = ["dep:wasm-direct-dylib-polytime", "dep:polytime"]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
+example-runner = { workspace = true }
 polytime = { workspace = true, optional = true, features = [
     "runtime-portable",
 ] }

@@ -5,7 +5,7 @@ mod kernels;
 mod payload_digest;
 
 fn main() -> std::io::Result<()> {
-    let directory = std::env::args_os()
+    let directory = example_runner::arguments().into_iter().map(std::ffi::OsString::from)
         .nth(1)
         .expect("kernel-data OUTPUT_DIRECTORY");
     let directory = std::path::Path::new(&directory);

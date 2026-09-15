@@ -1,0 +1,85 @@
+[package]
+default-run = "cxl-experiments"
+name = "cxl-experiments"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "ePipe-over-CXL experiment harness: intra-node statistical suite + distributed (Ethernet/RDMA) CXL-emulation experiments. Emits result data to target/experiments/."
+
+# Rust micro-benchmarks used by the statistical suite (built with the workspace
+# `production` profile = release + fat LTO, per the experiment methodology).
+# Standalone std-only binaries; libc only where a raw shared mmap is
+# unavoidable (regionpoke: Device-DAX has no write(2) path).
+autobins = false
+
+[features]
+default = []
+# `std` is never enabled by default and forwards per functionality, never
+# as a suite: `libc` is the only dependency here carrying a `std` feature
+# of its own.  No `wasm-direct-core` feature is involved.
+std = ["libc/std"]
+
+[dependencies]
+clap = { workspace = true, features = ["derive", "env", "std"] }
+example-runner = { workspace = true }
+dynstat = { workspace = true }
+libc = { workspace = true }
+
+[[bin]]
+name = "exp-foldwindow"
+path = "src/bin/foldwindow.rs"
+
+[[bin]]
+name = "exp-fnvfold"
+path = "src/bin/fnvfold.rs"
+
+[[bin]]
+name = "exp-crc32cfold"
+path = "src/bin/crc32cfold.rs"
+
+[[bin]]
+name = "exp-membw"
+path = "src/bin/membw.rs"
+
+[[bin]]
+name = "exp-mmapfold"
+path = "src/bin/mmapfold.rs"
+
+[[bin]]
+name = "exp-localbw"
+path = "src/bin/localbw.rs"
+
+[[bin]]
+name = "exp-rttbaseline"
+path = "src/bin/rttbaseline.rs"
+
+[[bin]]
+name = "exp-rttshm"
+path = "src/bin/rttshm.rs"
+
+[[bin]]
+name = "regionpoke"
+path = "src/bin/regionpoke.rs"
+
+[[bin]]
+name = "exp-foldpipe"
+path = "src/bin/foldpipe.rs"
+
+[[bin]]
+name = "epipe-capability-campaign"
+path = "src/bin/epipe_capability_campaign.rs"
+
+[[bin]]
+name = "epipe-primary-campaign"
+path = "src/bin/epipe_primary_campaign.rs"
+
+[[bin]]
+name = "exp-epipe-auxiliary"
+path = "src/bin/epipe_auxiliary_campaign.rs"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "cxl-experiments"
+path = "src/main.rs"

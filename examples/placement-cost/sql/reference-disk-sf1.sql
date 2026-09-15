@@ -1,6 +1,6 @@
 SET threads=1;
-CREATE TEMP TABLE l AS SELECT file_row_number AS id,l_orderkey AS key,CAST(l_extendedprice*100 AS BIGINT) AS value FROM read_parquet('/mnt/build/landscape/work/cost-tpch-sf1-a2/lineitem.parquet',file_row_number=true);
-CREATE TEMP TABLE r AS SELECT file_row_number AS id,o_orderkey AS key,CAST(o_totalprice*100 AS BIGINT) AS value FROM read_parquet('/mnt/build/landscape/work/cost-tpch-sf1-a2/orders.parquet',file_row_number=true);
+CREATE TEMP TABLE l AS SELECT file_row_number AS id,l_orderkey AS key,CAST(l_extendedprice*100 AS BIGINT) AS value FROM read_parquet('@ENV{PLACEMENT_SQL_REFERENCE_DISK_SF1_1}@',file_row_number=true);
+CREATE TEMP TABLE r AS SELECT file_row_number AS id,o_orderkey AS key,CAST(o_totalprice*100 AS BIGINT) AS value FROM read_parquet('@ENV{PLACEMENT_SQL_REFERENCE_DISK_SF1_2}@',file_row_number=true);
 CREATE TEMP TABLE result(cycle INTEGER,rows UBIGINT,sum_coefficient HUGEINT);
 INSERT INTO result SELECT 0,count(*),sum(l.value::HUGEINT*r.value::HUGEINT) FROM l JOIN r USING(key) WHERE l.value>=0;
 DELETE FROM l WHERE id=1;
@@ -33,4 +33,4 @@ UPDATE r SET key=1,value=206 WHERE id=0;
 INSERT INTO l VALUES (6001221,1,3339);
 UPDATE l SET key=2,value=54327 WHERE id=0;
 INSERT INTO result SELECT 6,count(*),sum(l.value::HUGEINT*r.value::HUGEINT) FROM l JOIN r USING(key) WHERE l.value>=1000000;
-COPY (SELECT * FROM result ORDER BY cycle) TO '/mnt/build/landscape/work/cost-disk-input-a3/reference.csv' (HEADER, DELIMITER ',');
+COPY (SELECT * FROM result ORDER BY cycle) TO '@ENV{PLACEMENT_SQL_REFERENCE_DISK_SF1_3}@' (HEADER, DELIMITER ',');

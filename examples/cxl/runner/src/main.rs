@@ -1012,7 +1012,11 @@ fn main() {
 }
 
 fn try_main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut args = example_runner::arguments();
+    if args.len() == 1 {
+        args.push("abort-unmap".into());
+    }
+    let cli = Cli::parse_from(args);
 
     // The linked guest-facing interpreter is capability-only. In particular,
     // the default filesystem and descriptor elements are not registered, so a

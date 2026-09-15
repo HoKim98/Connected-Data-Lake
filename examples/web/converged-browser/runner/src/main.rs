@@ -1,9 +1,12 @@
+use clap::Parser;
+#[derive(Parser)]
+struct Args {
+    #[arg(default_value_t = 8090, env = "EXAMPLE_BROWSER_PORT")]
+    port: u16,
+}
 use std::{net::TcpListener, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let port: u16 = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "8090".into())
-        .parse()?;
+    let port = Args::parse().port;
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!(
         "http://{} (CNV1 maximum payload: {})",

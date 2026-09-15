@@ -1,0 +1,30 @@
+[package]
+name = "retention-copy-runner"
+default-run = "retention-copy-runner"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+example-runner = { workspace = true }
+clap = { workspace = true, features = ["derive", "env", "std"] }
+
+[[bin]]
+name = "retention-copy-analyze"
+path = "src/analyze.rs"
+
+[[bin]]
+name = "retention-copy-proof-check"
+path = "src/proof_check.rs"
+
+[[bin]]
+name = "retention-admission-proof"
+path = "src/admission_proof.rs"
+
+[[bin]]
+name = "retention-admission-runner"
+path = "src/admission_main.rs"
+
+[[bin]]
+name = "retention-admission-analyze"
+path = "src/admission_analyze.rs"

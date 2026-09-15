@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 #  cxl-experiments — single entrypoint to select & run any ePipe-over-CXL experiment
 #
-#  Rust/C sources live in contrib/cxl-experiments/; shell harnesses live here.
+#  Rust/C sources live in examples/cxl-experiments/runner/; shell harnesses live here.
 #  All paths are DERIVED (nothing hardcoded), so any user can reproduce. Two-node
 #  experiments read node config from env (see `config`); defaults are examples —
 #  override them for your cluster.
@@ -30,7 +30,7 @@ export EXP_REPO="$REPO"
 export EXP_RESULTS="${EXP_RESULTS:-$REPO/target/experiments}"
 export EXP_BUILD="${EXP_BUILD:-$REPO/target/exp-build}"
 export EXP_WORK="${EXP_WORK:-$EXP_BUILD/work}"
-ANALYSIS_SCRIPTS="$REPO/contrib/cxl-experiments/scripts"
+ANALYSIS_SCRIPTS="$REPO/hack/cxl-experiments/scripts"
 SHELL_SCRIPTS="$REPO/hack/cxl-experiments/scripts"
 RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 
@@ -60,6 +60,11 @@ usage(){ awk 'NR>1 && /^#/{s=$0; sub(/^# ?/,"",s); print s; next} NR>1{exit}' "$
 
 cmd="${1:-list}"; arg="${2:-}"
 case "$cmd" in
+  primary|auxiliary|capability|rttbaseline|rttshm|foldwindow|fnvfold|crc32cfold|membw|mmapfold|localbw-tool|regionpoke|foldpipe)
+    tool="${cmd/localbw-tool/localbw}"
+    shift
+    exec just --justfile "$REPO/Justfile" example cxl-experiments run "$tool" "$@"
+    ;;
   list|help|-h|--help) usage ;;
   config)
     echo "REPO=$REPO"; echo "EXP_RESULTS=$EXP_RESULTS"; echo "EXP_BUILD=$EXP_BUILD"
@@ -70,8 +75,8 @@ case "$cmd" in
     echo "== building cxl-guest-runner + exp-* bins (bench profile) =="
     cargo build --profile bench -p demo-cxl-guest-runner -p cxl-experiments 2>&1 | tail -2
     echo "== building native tools (rdma_xfer, cxl_emu) =="
-    gcc -O2 "$REPO/contrib/cxl-experiments/src/native/rdma_xfer.c" -o "$EXP_BUILD/rdma_xfer" -libverbs 2>/dev/null && echo "  rdma_xfer OK" || echo "  rdma_xfer SKIP (no libibverbs-dev)"
-    gcc -O2 "$REPO/contrib/cxl-experiments/src/native/cxl_emu.c" -o "$EXP_BUILD/cxl_emu" -libverbs -lpthread 2>/dev/null && echo "  cxl_emu OK" || echo "  cxl_emu SKIP (no libibverbs-dev)"
+    gcc -O2 "$REPO/examples/cxl-experiments/runner/src/native/rdma_xfer.c" -o "$EXP_BUILD/rdma_xfer" -libverbs 2>/dev/null && echo "  rdma_xfer OK" || echo "  rdma_xfer SKIP (no libibverbs-dev)"
+    gcc -O2 "$REPO/examples/cxl-experiments/runner/src/native/cxl_emu.c" -o "$EXP_BUILD/cxl_emu" -libverbs -lpthread 2>/dev/null && echo "  cxl_emu OK" || echo "  cxl_emu SKIP (no libibverbs-dev)"
     ;;
   stats)     bash "$SHELL_SCRIPTS/run_experiments.sh" ;;
   localbw)   bash "$SHELL_SCRIPTS/measure_localbw.sh" ;;

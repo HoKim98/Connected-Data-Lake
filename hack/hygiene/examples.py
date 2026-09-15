@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -11,7 +12,8 @@ errors = []
 
 
 def check_example(directory):
-    for side in ("guest", "runner"):
+    sides = ("runner",) if directory.name in ("cxl-experiments", "connectable-connected-experiment") else ("guest", "runner")
+    for side in sides:
         manifest = directory / side / "Cargo.toml"
         if not manifest.is_file():
             errors.append(f"{manifest.relative_to(ROOT)}: missing {side} package")
@@ -22,7 +24,7 @@ def check_example(directory):
 
 
 for directory in sorted(EXAMPLES.iterdir()):
-    if directory.is_dir() and directory.name != "web":
+    if directory.is_dir() and directory.name not in ("web", "base"):
         check_example(directory)
     elif directory.suffix == ".rs":
         errors.append(f"{directory.relative_to(ROOT)}: loose Rust example")
@@ -32,6 +34,29 @@ for directory in sorted((EXAMPLES / "web").iterdir()):
             errors.append("examples/web/base: missing shared library")
     elif directory.is_dir():
         check_example(directory)
+
+# Every named example has a runnable default and a documented command.
+readme = (EXAMPLES / "README.md").read_text()
+for manifest in sorted(EXAMPLES.glob("**/runner/Cargo.toml")):
+    relative = manifest.parent.parent.relative_to(EXAMPLES)
+    with manifest.open("rb") as source:
+        metadata = tomllib.load(source)
+    package = metadata["package"]
+    binaries = metadata.get("bin", [])
+    default = package.get("default-run", package["name"])
+    automatic = package.get("autobins", True) and (manifest.parent / "src/main.rs").is_file()
+    if not automatic and not any(binary["name"] == default for binary in binaries):
+        errors.append(f"{manifest.relative_to(ROOT)}: no default executable")
+    dependencies = metadata.get("dependencies", {})
+    if "clap" not in dependencies and "example-runner" not in dependencies:
+        errors.append(f"{manifest.relative_to(ROOT)}: runner must parse inputs through clap")
+    name = relative.as_posix()
+    command = "just example-web " + name[4:] if name.startswith("web/") else "just example " + name
+    if f"`{command}`" not in readme:
+        errors.append(f"{relative}: missing examples/README.md command table entry")
+    for source in manifest.parent.glob("**/*.rs"):
+        if re.search(r"std::env|\benv::|\buse\s+std::\{[^;]*\benv\b", source.read_text()):
+            errors.append(f"{source.relative_to(ROOT)}: use clap for environment and CLI inputs")
 
 # Do not follow external research/data symlinks or inspect third-party sources.
 for base, directories, files in os.walk(ROOT, followlinks=False):

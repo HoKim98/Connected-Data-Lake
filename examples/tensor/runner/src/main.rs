@@ -1,6 +1,4 @@
 //! Linux no_std entrypoint for the builtin-backed tensor benchmark.
-#![no_main]
-#![no_std]
 #![feature(generic_const_exprs)]
 #![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 
@@ -29,26 +27,10 @@ extern crate alloc;
 #[path = "rtl.rs"]
 mod rtl;
 use alloc::{string::String, vec::Vec};
-use core::ffi::{CStr, c_char};
 use math::{decoder::Math, elementary::Portable};
+use wasm_direct_core::error::ErrorKind;
 pub use wasm_direct_core::math;
-use wasm_direct_core::{alloc::LinuxAllocator, error::ErrorKind};
 use wasm_direct_core::{path::PathBuf, result::Result};
-
-#[global_allocator]
-static ALLOCATOR: LinuxAllocator = LinuxAllocator::new();
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    wasm_direct_core::intrinsics::abort()
-}
-
-// The executable owns lang items; abort builds must not unwind into the
-// runtime.
-#[unsafe(no_mangle)]
-extern "C" fn rust_eh_personality() -> ! {
-    wasm_direct_core::intrinsics::abort()
-}
 
 async fn execute(arguments: &[&str]) -> Result<()> {
     use math::consts::*;
@@ -535,33 +517,9 @@ async fn execute(arguments: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// # Safety
-/// Called by the platform startup code with its live NUL-terminated argv array.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn main(argc: i32, argv: *const *const c_char) -> i32 {
-    wasm_direct_core::entrypoint(|| {
-        let Some(count) = usize::try_from(argc)
-            .ok()
-            .filter(|count| *count >= math::consts::ONE)
-        else {
-            return math::consts::ONE as i32;
-        };
-        // SAFETY: the C entrypoint contract supplies `argc` live argv pointers.
-        let arguments = unsafe { core::slice::from_raw_parts(argv, count) };
-        let arguments = arguments
-            .iter()
-            .skip(math::consts::ONE)
-            .map(|&argument| {
-                // SAFETY: each argv entry is a live NUL-terminated string.
-                unsafe { CStr::from_ptr(argument) }.to_str()
-            })
-            .collect::<core::result::Result<Vec<_>, _>>();
-        let Ok(arguments) = arguments else {
-            return math::consts::ONE as i32;
-        };
-        match wasm_direct_core::try_block_on(execute(&arguments)) {
-            Ok(()) => math::consts::ZERO as i32,
-            Err(_) => math::consts::ONE as i32,
-        }
-    })
+fn main() -> Result<()> {
+    use clap::Parser;
+    let args = example_runner::Arguments::parse();
+    let arguments: Vec<_> = args.arguments.iter().map(String::as_str).collect();
+    wasm_direct_core::try_block_on(execute(&arguments))
 }

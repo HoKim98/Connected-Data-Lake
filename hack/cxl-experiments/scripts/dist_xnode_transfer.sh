@@ -25,7 +25,7 @@ head -c "$STREAM" /dev/urandom > "$D"; truncate -s "$N" "$R"
 "$RUN" produce --path "$R" --input "$D" --size "$N" 2>&1 | grep -E "produce:"; rm -f "$D"
 SRCSHA=$(sha256sum "$R" | cut -c1-16); echo "src region sha[:16]=$SRCSHA"
 scp -o BatchMode=yes -q "$RUN" "$PEER_HOST:/tmp/cxl-guest-runner"
-[ "$MODE" = rdma ] && { gcc -O2 "$REPO/contrib/cxl-experiments/src/native/rdma_xfer.c" -o "$BUILD/rdma_xfer" -libverbs 2>/dev/null || { echo "FATAL rdma_xfer build"; exit 1; }; }
+[ "$MODE" = rdma ] && { gcc -O2 "$REPO/examples/cxl-experiments/runner/src/native/rdma_xfer.c" -o "$BUILD/rdma_xfer" -libverbs 2>/dev/null || { echo "FATAL rdma_xfer build"; exit 1; }; }
 
 # One transfer + consume + verify attempt. Returns 0 iff peer rc=0 AND byte-identical.
 # The raw-verbs RDMA_WRITE is a single unpipelined op with no retry, so on an untuned

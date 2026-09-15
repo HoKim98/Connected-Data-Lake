@@ -344,7 +344,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn root() -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!(
+        let p = example_runner::temporary_root().join(format!(
             "spill-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

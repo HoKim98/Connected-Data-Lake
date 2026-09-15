@@ -39,6 +39,5 @@ try{
  catalog=await (await response('/api/datasets')).json();
  for(const d of catalog.datasets){const option=document.createElement('option');option.value=d.id;option.textContent=d.name;$('dataset').append(option);}
  $('policy').textContent='Search where the log is stored and transfer only matching records. The selection policy minimizes log data sent to you.';
- for(const r of catalog.research){const p=document.createElement('p'),b=document.createElement('strong');b.textContent=`${r.name} · ${r.kind}. `;p.append(b,document.createTextNode(r.role));$('research').append(p);}
  describe();$('run').disabled=false;$('status').textContent='Ready to search';
 }catch(e){$('status').textContent='Could not load datasets: '+e.message;}

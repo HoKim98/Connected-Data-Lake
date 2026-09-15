@@ -102,8 +102,4 @@ pub const RECORD_SCRATCH: usize = 1_048_576;
 pub const STUB_ADVANCE: u16 = 2;
 
 /// Target triple the records are compiled for.
-///
-/// The host this tree is measured on. A string, because it is carried into
-/// an object header for a reader to check, and a
-/// reader that disagrees has to be able to say which triple it wanted.
 pub const TRIPLE: &str = "x86_64-unknown-linux-gnu";

@@ -1,0 +1,90 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lakehouse-client-control-plane-v6priv-probe
+  namespace: lakehouse-q6-20260724-r09
+  labels:
+    app.kubernetes.io/name: lakehouse-lakehouse-client-v6priv-probe
+    lakehouse.openai/role: non-measured-network-isolation-probe
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeName: @ENV{Q6_CLIENT_NODE}@
+  restartPolicy: Never
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 5
+  initContainers:
+    - name: disable-ipv6
+      image: @ENV{DEPLOY_VALUE_5}@
+      imagePullPolicy: Never
+      command:
+        - /bin/sh
+        - -ec
+        - >-
+          for scope in all default eth0; do
+            path="/proc/sys/net/ipv6/conf/$scope/disable_ipv6";
+            printf '1\n' > "$path";
+            test "$(cat "$path")" = 1;
+          done;
+          ! grep -Eq '[[:space:]]eth0$' /proc/net/if_inet6
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+      securityContext:
+        privileged: true
+        readOnlyRootFilesystem: true
+        runAsGroup: 0
+        runAsNonRoot: false
+        runAsUser: 0
+  containers:
+    - name: client
+      image: @ENV{DEPLOY_VALUE_5}@
+      imagePullPolicy: Never
+      command:
+        - /usr/bin/tini
+        - --
+        - sleep
+        - infinity
+      env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+      readinessProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - >-
+              test "$NODE_NAME" =
+              @ENV{Q6_CLIENT_NODE}@ &&
+              test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 1 &&
+              test "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)" = 1 &&
+              test "$(cat /proc/sys/net/ipv6/conf/eth0/disable_ipv6)" = 1 &&
+              ! grep -Eq '[[:space:]]eth0$' /proc/net/if_inet6
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        readOnlyRootFilesystem: true
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001

@@ -38,4 +38,4 @@ codegen-backends = ["cranelift", "llvm"]
 # The root location of the `wasm32-wasip2` sysroot. Only used for WASI
 # related targets. Make sure to create a `[target.wasm32-wasip2]`
 # section and move this field there (or equivalent for the target being built).
-wasi-root = "/opt/wasi-sdk/share/wasi-sysroot"
+# Set target.wasm32-wasi.wasi-root with --set using WASI_SYSROOT from .env.

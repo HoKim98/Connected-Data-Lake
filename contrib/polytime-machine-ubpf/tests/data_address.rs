@@ -417,10 +417,7 @@ fn existing_llvm_artifact_relocations_agree_with_symbolic_emission() {
     let source = std::env::var("POLYTIME_UBPF_DATA_ADDRESS_GUEST").unwrap();
     let evidence =
         std::env::var("POLYTIME_UBPF_DATA_ADDRESS_EVIDENCE").unwrap();
-    assert!(
-        evidence
-            .starts_with("/mnt/build/landscape/.cache/polytime-validation/")
-    );
+    assert!(std::path::Path::new(&evidence).is_absolute());
     let bytes = std::fs::read(&source).unwrap();
     let opened = container::decode(&bytes).unwrap();
     let section = opened

@@ -7,7 +7,7 @@
 #    region is a real Device-DAX window (kernel-pinned pages, the interface's
 #    own guarantee); without it a regular file stands in. Both peers MAP_FIXED
 #    at CXL_FIXED_ADDR either way. The real two-VM cross-VM run is verified
-#    separately; this suite is the quantitative host-leg study (TPDS T1/T3/T4).
+#    separately; this suite is the quantitative host-leg study (experiment T1/T3/T4).
 #  * Input payloads are generated ONCE and cache-warmed, so each trial measures
 #    transport CPU/copy overhead, not disk I/O, and every condition reads from
 #    the same warm page cache.

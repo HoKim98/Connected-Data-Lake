@@ -10,13 +10,7 @@ rustflags = [
 ]
 
 [env]
-LLVM_SYS_211_PREFIX = "/usr/lib/llvm-21"
 MIRIFLAGS = "-Zmiri-env-forward=RUST_BACKTRACE -Zmiri-preemption-rate=0.01 -Zmiri-permissive-provenance -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
-WASI_SDK_PATH = "/opt/wasi-sdk"
-WASI_SYSROOT = "/opt/wasi-sdk/share/wasi-sysroot"
-
-# dylib :: wamr
-LLVM_LIB_CFG_PATH = "/usr/lib/llvm-18/cmake/"
 
 [target.bpfel-unknown-none]
 rustflags = [

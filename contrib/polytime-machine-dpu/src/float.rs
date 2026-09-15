@@ -375,12 +375,6 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
 
 /// Answers whether one opcode is a float-to-integer conversion that ends the
 /// record rather than saturating.
-///
-/// Its own question, so the refusal below can name what is missing rather
-/// than saying only that the row is unspelled. These eight rows are
-/// `i32.trunc_f32_s` and its family: the format ends the record when the
-/// value does not fit, and `fcvtzs` answers the nearest representable number
-/// instead, which was measured on this machine and not assumed.
 pub const fn traps_rather_than_saturating(opcode: Opcode) -> bool {
     matches!(
         opcode,

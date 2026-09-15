@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lakehouse-q6-20260725-r10
+  labels:
+    lakehouse.openai/experiment: lakehouse-q6
+    lakehouse.openai/round: r10

@@ -4237,14 +4237,6 @@ pub(crate) struct Assembler<'bytes> {
     pub(crate) held: Option<Held>,
     /// The cell of the guest register file this emitter *read* last.
     ///
-    /// **A slot of its own, and that is the whole of what it is.** A machine
-    /// was told once to record a carrier at every load as well as at every
-    /// store and was measured a loss — `free` gained a hundred and fourteen
-    /// file reads, `malloc` four hundred and four, and the object grew five
-    /// hundred and forty-eight thousand eight hundred and sixty-four bytes.
-    /// The cause was one slot: every load overwrote a store's window that was
-    /// still standing and still worth more.
-    ///
     /// [`::polytime_core::machine::Sharing`] states that the two may not
     /// share, and [`Standing`] is what says which of the two a permission
     /// belongs to: a permission that rests on the cell alone was opened by a
@@ -5456,13 +5448,6 @@ impl Assembler<'_> {
 
     /// Opens one read of a seated cell at the head of the instruction now
     /// being spelled, and answers where that instruction now begins.
-    ///
-    /// **The reason a landing costs nothing.** A seat that is read back at
-    /// every landing pays a load per landing per seat whether or not the body
-    /// goes on to read the cell, and that was measured a loss. A seat that is
-    /// read back *where a read of it is being spelled* pays exactly one load
-    /// per stretch that reads the cell at all, and the read it opens is the
-    /// very read the instruction would have spelled against the file anyway.
     ///
     /// The bytes already written are the prefix and the opcode, which is at
     /// most [`head_bytes`]. They are lifted out, the emitter is wound back to
@@ -6840,12 +6825,6 @@ pub(crate) struct Address {
 /// narrow. A fold spelled where [`Clearings`] cannot vouch for the index is
 /// a guest reading somewhere else.
 ///
-/// **Not the general fold.** Folding every load and store into a base-index
-/// pair was measured at three and an eighth times the burden and is a
-/// defeated arm. What is counted above is narrower: one index register, the
-/// seated cell, whose width the walk already narrowed and whose upper half
-/// [`Clearings`] already tracks.
-///
 /// # The half of it that needs no new fact at all
 ///
 /// The three rows are two folds and only one of them asks anything. Every
@@ -7623,14 +7602,6 @@ mod tests {
     }
 
     /// The register a row forms an address in costs a row nothing to write.
-    ///
-    /// It is written by every row that reaches the guest's memory and read by
-    /// none of them afterwards. While it was a register this platform obliges
-    /// a body to hand back, each of those rows carried a push and a pop for a
-    /// value nothing read — one hundred and eighty-eight thousand pairs in
-    /// the image this was measured on — so the statement that has to stay
-    /// true is that the register is one a call may destroy, and that no guest
-    /// register is ever seated in it.
     #[test]
     fn the_register_a_row_forms_an_address_in_costs_nothing_to_write() {
         assert_eq!(

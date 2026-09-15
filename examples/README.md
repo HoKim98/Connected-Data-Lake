@@ -1,6 +1,22 @@
 # 예제
 
-모든 예제는 `hello-world`처럼 `guest/Cargo.toml`, `guest/src/`,
+## 실행
+
+```sh
+just example polyasm-checksum
+just example polyasm-checksum "hello world"
+just example lakehouse-q6
+just example-web block-websocket
+```
+
+모든 runner는 release 프로필과 clap을 사용합니다. 인자를 생략하면 기본 데모를
+실행하고, 필요한 입력 파일과 guest를 준비합니다. 서버 예제는 실행 후 요청을
+기다립니다. 로컬 경로·장치·접속 정보는 Git에서 제외한 `.env`에 설정합니다.
+설정 항목은 [`.env.example`](../.env.example)을 참고하세요.
+`base/runner`는 공통 라이브러리이며, CXL·connected 실험 도구는 host runner만 제공합니다.
+
+
+guest가 있는 예제는 `hello-world`처럼 `guest/Cargo.toml`, `guest/src/`,
 `runner/Cargo.toml`, `runner/src/`로 나눕니다. 예제 루트와 `examples/`
 바로 아래에 Rust 소스를 놓지 않습니다. 웹 예제는 `web/<name>/`에 모읍니다.
 `web/base/`는 웹 runner가 공유하는 라이브러리입니다.
@@ -17,17 +33,35 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제 안의 shell·Python 등 자동
 
 새 PolyASM 예제는 짧은 `lib.rs` 하나로 한 가지 동작만 보여 줍니다. 먼저 평범한 Rust 함수로 결과를 확인하고, 같은 소스를 Cranelift 기반 PolyASM 툴체인으로 컴파일합니다.
 
-| 예제 | 배우는 내용 | 소스 |
+## 전체 예제
+
+| 명령 | 설명 | runner |
 | --- | --- | --- |
-| [XDP 패킷 필터](polyasm-xdp/README.md) | 패킷 길이 확인과 IPv4 차단 | [lib.rs](polyasm-xdp/guest/src/lib.rs) |
-| [FPGA 원자적 카운터](polyasm-atomic/README.md) | 값을 증가시키며 이전 값 얻기 | [lib.rs](polyasm-atomic/guest/src/lib.rs) |
-| [바이트 체크섬](polyasm-checksum/README.md) | 빈 버퍼도 처리하는 반복 | [lib.rs](polyasm-checksum/guest/src/lib.rs) |
-| [텐서·큐브·하이퍼큐브](tensor/README.md) | const/generic 타입, specialization, 타일 행렬곱과 Polytime 벤치마크 | [kernels.rs](tensor/guest/src/kernels.rs) |
-| [SwiGLU 신경망 추론](tensor/README.md#neural-network-inference) | 가중치 파일, 잔차 계층, 분류 헤드와 추론 측정 | [neural.rs](tensor/runner/src/neural.rs) |
-| [Polyverse 그라데이션](polyverse-gradient/README.md) | 곱셈 한 번으로 화면의 색 계산하기 | [lib.rs](polyverse-gradient/guest/src/lib.rs) |
-| [Polyverse 곡선](polyverse-curve/README.md) | 양 끝에서 부드러운 색 변화 | [lib.rs](polyverse-curve/guest/src/lib.rs) |
-| [Polyverse RGBA 팔레트](polyverse-palette/README.md) | 이름 붙인 색 채널 계산하기 | [lib.rs](polyverse-palette/guest/src/lib.rs) |
-| [Polyverse 가운데 띠](polyverse-pulse/README.md) | 조건문 없는 밝기 변화 | [lib.rs](polyverse-pulse/guest/src/lib.rs) |
+| `just example polyasm-examples` | 기본 체크섬 데모 및 PolyASM 툴체인 컴파일 실행 | [소스](polyasm-examples/runner/) |
+| `just example base` | 공통 clap 설정, guest 빌드와 설정 템플릿 렌더링 | [소스](base/runner/) |
+| `just example connectable-connected-experiment` | 생성한 로그로 로컬 connected 실행 실험 | [소스](connectable-connected-experiment/runner/) |
+| `just example cxl` | 실제 장치 없이 mmap 수명과 해제 동작 확인 | [소스](cxl/runner/) |
+| `just example cxl-experiments` | 소켓 쌍의 왕복 지연 측정 및 CXL 실험 도구 | [소스](cxl-experiments/runner/) |
+| `just example hello-world` | Wasm guest를 빌드하고 기본 작업 실행 | [소스](hello-world/runner/) |
+| `just example lakehouse-q6` | 생성한 Parquet 입력으로 Q6 guest 실행 | [소스](lakehouse-q6/runner/) |
+| `just example placement-cost` | 변경되는 관계의 조인 배치와 TCP 정확성 확인 | [소스](placement-cost/runner/) |
+| `just example placement-cost-parquet` | Parquet 입력 생성, 열 선택과 조인 스냅샷 작성 | [소스](placement-cost-parquet/runner/) |
+| `just example placement-online` | 생성한 데이터로 온라인 조인 배치 정책 실행 | [소스](placement-online/runner/) |
+| `just example polyasm-atomic` | 원자적 카운터 증가 | [소스](polyasm-atomic/runner/) |
+| `just example polyasm-bench` | guest를 빌드하고 native 실행 시간 측정 | [소스](polyasm-bench/runner/) |
+| `just example polyasm-checksum` | 기본 문자열 또는 입력 문자열의 체크섬 | [소스](polyasm-checksum/runner/) |
+| `just example polyasm-xdp` | 기본 Ethernet 헤더 또는 입력 패킷 필터링 | [소스](polyasm-xdp/runner/) |
+| `just example polyverse-curve` | 기본 좌표의 곡선 값 계산 | [소스](polyverse-curve/runner/) |
+| `just example polyverse-gradient` | 기본 좌표의 그라데이션 계산 | [소스](polyverse-gradient/runner/) |
+| `just example polyverse-palette` | 기본 좌표의 RGBA 팔레트 계산 | [소스](polyverse-palette/runner/) |
+| `just example polyverse-pulse` | 기본 좌표의 펄스 값 계산 | [소스](polyverse-pulse/runner/) |
+| `just example retention-copy` | 생성한 버퍼의 유지·복사 정책 비교 | [소스](retention-copy/runner/) |
+| `just example tensor` | 기본 텐서·신경망·attention 계산 실행 | [소스](tensor/runner/) |
+| `just example-web base` | 공통 HTTP 라이브러리의 로컬 서버 | [소스](web/base/runner/) |
+| `just example-web block-websocket` | 생성한 디스크 이미지의 WebSocket 블록 I/O 서버 | [소스](web/block-websocket/runner/) |
+| `just example-web converged-browser` | 브라우저 데모를 제공하는 로컬 HTTP 서버 | [소스](web/converged-browser/runner/) |
+| `just example-web converged-case` | CNV1 backend와 파일 필터 웹 데모 | [소스](web/converged-case/runner/) |
+| `just example-web converged-nvme-websocket` | Wasm guest와 생성한 파일 이미지로 CNV1 서버 실행 | [소스](web/converged-nvme-websocket/runner/) |
 
 ## 1. Rust 결과 확인
 
@@ -98,6 +132,6 @@ cargo test --locked --offline \
   -p polyasm-examples --features std,compiler-tests --test shaders
 ```
 
-브라우저의 WebGPU 계산과 canvas 표시도 [같은 예제의 브라우저 시험](../contrib/polyasm-examples/README.md#브라우저-webgpu)으로 확인할 수 있습니다.
+브라우저의 WebGPU 계산과 canvas 표시도 [같은 예제의 브라우저 시험](../examples/polyasm-examples/runner/README.md#브라우저-webgpu)으로 확인할 수 있습니다.
 
 기본 runner 구조는 [hello-world](hello-world), [CXL](cxl), [PolyASM 벤치마크](polyasm-bench)입니다.

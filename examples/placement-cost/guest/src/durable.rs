@@ -359,7 +359,7 @@ mod tests {
     use super::*;
     use crate::engine::{Change, Row};
     fn temp() -> PathBuf {
-        let p = PathBuf::from(std::env::temp_dir()).join(format!(
+        let p = PathBuf::from(example_runner::temporary_root()).join(format!(
             "durable-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -467,7 +467,7 @@ mod retention_tests {
     use super::*;
     use crate::engine::{Change, Row};
     fn root() -> PathBuf {
-        PathBuf::from(std::env::temp_dir()).join(format!(
+        PathBuf::from(example_runner::temporary_root()).join(format!(
             "retention-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

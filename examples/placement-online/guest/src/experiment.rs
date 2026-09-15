@@ -9,7 +9,7 @@ mod policy;
 use policy::{Credit, Path};
 use std::{
     collections::BTreeMap,
-    env,
+
     fs::{self, OpenOptions},
     io::{self, Write},
     net::TcpListener,
@@ -25,13 +25,13 @@ fn option<T: std::str::FromStr>(k: &str, d: T) -> Result<T, E>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
-    Ok(match env::var(k) {
+    Ok(match example_runner::setting(k) {
         Ok(v) => v.parse()?,
         Err(_) => d,
     })
 }
 pub fn run() -> Result<(), E> {
-    let root = PathBuf::from(env::var("ONLINE_OUTPUT")?);
+    let root = PathBuf::from(example_runner::setting("ONLINE_OUTPUT")?);
     fs::create_dir(&root)?;
     let result = execute(&root);
     fs::write(
@@ -49,8 +49,8 @@ fn execute(root: &std::path::Path) -> Result<(), E> {
     if n < 100 || queries < 2 || n > 200_000 || queries > 1000 {
         return Err(bad("fixture bounds").into());
     }
-    let strategy = env::var("ONLINE_POLICY")?;
-    let scenario = env::var("ONLINE_SCENARIO")?;
+    let strategy = example_runner::setting("ONLINE_POLICY")?;
+    let scenario = example_runner::setting("ONLINE_SCENARIO")?;
     if !["pull", "offload", "sync", "myopic", "credit"]
         .contains(&strategy.as_str())
     {

@@ -23,7 +23,7 @@ set -u -o pipefail
 # each carried a line that had never been compiled. It is a configuration no
 # release ships, which is exactly why nothing else answers for it.
 
-export TMPDIR="${TMPDIR:-/mnt/build/tmp}"
+export TMPDIR="${TMPDIR:-/tmp}"
 cd "$(dirname "$0")/../.."
 
 CONFIGS=(

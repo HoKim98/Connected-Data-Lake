@@ -6,7 +6,13 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, string::String};
+
+include!(concat!(env!("OUT_DIR"), "/dataset.rs"));
+
+fn configured(command: &str) -> String {
+    command.replace("@DATASET_DIR@", DATASET_DIR).replace("@EXPECTED@", EXPECTED)
+}
 use core::{cell::UnsafeCell, future::ready, hint::black_box};
 
 use serde::Deserialize;
@@ -30,16 +36,16 @@ use wasm_direct_core::{
 };
 
 // define a pipeline
-const COMMAND: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
-const COMMAND_WITH_CALL: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
-const COMMAND_WITH_CALL_GREP: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
-const COMMAND_WITH_CALL_SHA256SUM: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! call id=0";
-const COMMAND_WITH_NOP: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! nop ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
+const COMMAND: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum @EXPECTED@";
+const COMMAND_WITH_CALL: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum @EXPECTED@";
+const COMMAND_WITH_CALL_GREP: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum @EXPECTED@";
+const COMMAND_WITH_CALL_SHA256SUM: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! call id=0";
+const COMMAND_WITH_NOP: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! nop ! interpolate sep='\n' ! sha256sum @EXPECTED@";
 
-const COMMAND_WITH_CALL_QUEUE_PREFIX: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
-const COMMAND_WITH_CALL_QUEUE_SUFFIX: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! call id=0 ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
-const COMMAND_WITH_QUEUE_PREFIX: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! queue ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
-const COMMAND_WITH_QUEUE_SUFFIX: &str = "filesrc path=/opt/datasets/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! queue ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"";
+const COMMAND_WITH_CALL_QUEUE_PREFIX: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum @EXPECTED@";
+const COMMAND_WITH_CALL_QUEUE_SUFFIX: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! call id=0 ! interpolate sep='\n' ! sha256sum @EXPECTED@";
+const COMMAND_WITH_QUEUE_PREFIX: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! queue ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum @EXPECTED@";
+const COMMAND_WITH_QUEUE_SUFFIX: &str = "filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! queue ! interpolate sep='\n' ! sha256sum @EXPECTED@";
 
 const BUFFER_CHUNK_SIZE: usize = 1048576; // 1MiB
 const BUFFER_QUEUE_SIZE: usize = 32;
@@ -156,11 +162,11 @@ async fn bench_epipe() -> Result<()> {
     };
 
     // spawn
-    let command = COMMAND;
+    let command = configured(COMMAND);
     let graph_guest = unsafe { graph_host.to_guest() };
     let epipe = unsafe {
         spawn_unchecked(
-            command,
+            &command,
             &mut bufs_guest,
             &mut bufs_host,
             &graph_guest,
@@ -244,11 +250,11 @@ async fn bench_epipe_with_nop() -> Result<()> {
     let wq = LocalWorkTable::with_capacity(wq, ELEMENT_QUEUE_SIZE.to_u64());
 
     // spawn
-    let command = COMMAND_WITH_CALL;
+    let command = configured(COMMAND_WITH_CALL);
     let graph_guest = unsafe { graph_host.to_guest() };
     let epipe = unsafe {
         spawn_unchecked(
-            command,
+            &command,
             &mut bufs_guest,
             &mut bufs_host,
             &graph_guest,
@@ -333,11 +339,11 @@ async fn bench_epipe_with_grep() -> Result<()> {
     let wq = LocalWorkTable::with_capacity(wq, ELEMENT_QUEUE_SIZE.to_u64());
 
     // spawn
-    let command = COMMAND_WITH_CALL_GREP;
+    let command = configured(COMMAND_WITH_CALL_GREP);
     let graph_guest = unsafe { graph_host.to_guest() };
     let epipe = unsafe {
         spawn_unchecked(
-            command,
+            &command,
             &mut bufs_guest,
             &mut bufs_host,
             &graph_guest,
@@ -426,7 +432,7 @@ async fn bench_epipe_with_sha256sum() -> Result<()> {
     let graph_guest = unsafe { graph_host.to_guest() };
     let epipe = unsafe {
         spawn_unchecked(
-            command,
+            &command,
             &mut bufs_guest,
             &mut bufs_host,
             &graph_guest,
@@ -511,11 +517,11 @@ async fn bench_epipe_with_queue_prefix() -> Result<()> {
     let wq = LocalWorkTable::with_capacity(wq, ELEMENT_QUEUE_SIZE.to_u64());
 
     // spawn
-    let command = COMMAND_WITH_CALL_QUEUE_PREFIX;
+    let command = configured(COMMAND_WITH_CALL_QUEUE_PREFIX);
     let graph_guest = unsafe { graph_host.to_guest() };
     let epipe = unsafe {
         spawn_unchecked(
-            command,
+            &command,
             &mut bufs_guest,
             &mut bufs_host,
             &graph_guest,
@@ -600,11 +606,11 @@ async fn bench_epipe_with_queue_suffix() -> Result<()> {
     let wq = LocalWorkTable::with_capacity(wq, ELEMENT_QUEUE_SIZE.to_u64());
 
     // spawn
-    let command = COMMAND_WITH_CALL_QUEUE_SUFFIX;
+    let command = configured(COMMAND_WITH_CALL_QUEUE_SUFFIX);
     let graph_guest = unsafe { graph_host.to_guest() };
     let epipe = unsafe {
         spawn_unchecked(
-            command,
+            &command,
             &mut bufs_guest,
             &mut bufs_host,
             &graph_guest,
@@ -628,7 +634,8 @@ async fn bench_epipe_with_queue_suffix() -> Result<()> {
 async fn bench_native() -> Result<()> {
     // spawn
     let rt = EPipeInterpreter::<usize>::try_default()?;
-    let handle = rt.eval(COMMAND)?;
+    let command = configured(COMMAND);
+    let handle = rt.eval(&command)?;
 
     // wait
     handle.await?;
@@ -643,7 +650,8 @@ async fn bench_native_with_nop() -> Result<()> {
     // spawn
     let mut rt = EPipeInterpreter::<usize>::try_default()?;
     rt.register(NopBuilder::default());
-    let handle = rt.eval(COMMAND_WITH_NOP)?;
+    let command = configured(COMMAND_WITH_NOP);
+    let handle = rt.eval(&command)?;
 
     // wait
     handle.await?;
@@ -658,7 +666,8 @@ async fn bench_native_with_queue_prefix() -> Result<()> {
     // spawn
     let mut rt = EPipeInterpreter::<usize>::try_default()?;
     rt.register(NopBuilder::default());
-    let handle = rt.eval(COMMAND_WITH_QUEUE_PREFIX)?;
+    let command = configured(COMMAND_WITH_QUEUE_PREFIX);
+    let handle = rt.eval(&command)?;
 
     // wait
     handle.await?;
@@ -673,7 +682,8 @@ async fn bench_native_with_queue_suffix() -> Result<()> {
     // spawn
     let mut rt = EPipeInterpreter::<usize>::try_default()?;
     rt.register(NopBuilder::default());
-    let handle = rt.eval(COMMAND_WITH_QUEUE_SUFFIX)?;
+    let command = configured(COMMAND_WITH_QUEUE_SUFFIX);
+    let handle = rt.eval(&command)?;
 
     // wait
     handle.await?;
@@ -720,16 +730,16 @@ async fn bench_yield() -> Result<()> {
 // chunk-size parametrised command strings (one arm per pipeline shape)
 macro_rules! sweep_cmd {
     (base $c:literal) => {
-        concat!("filesrc path=/opt/datasets/Thunderbird.log chunk-size=", $c, " size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"")
+        concat!("filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=", $c, " size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum @EXPECTED@")
     };
     (call_before $c:literal) => {
-        concat!("filesrc path=/opt/datasets/Thunderbird.log chunk-size=", $c, " size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"")
+        concat!("filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=", $c, " size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum @EXPECTED@")
     };
     (call_grep $c:literal) => {
-        concat!("filesrc path=/opt/datasets/Thunderbird.log chunk-size=", $c, " size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"")
+        concat!("filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=", $c, " size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum @EXPECTED@")
     };
     (host_nop $c:literal) => {
-        concat!("filesrc path=/opt/datasets/Thunderbird.log chunk-size=", $c, " size=1GiB ! grep pattern='ERROR' ! nop ! interpolate sep='\n' ! sha256sum expect=\"af38ebccf2690020cec80098cd794f98865ed872dda9377117ffa254e5eb2d58\"")
+        concat!("filesrc path=@DATASET_DIR@/Thunderbird.log chunk-size=", $c, " size=1GiB ! grep pattern='ERROR' ! nop ! interpolate sep='\n' ! sha256sum @EXPECTED@")
     };
 }
 
@@ -785,11 +795,11 @@ macro_rules! def_epipe_scenario {
             let wq =
                 LocalWorkTable::with_capacity(wq, ELEMENT_QUEUE_SIZE.to_u64());
 
-            let command = $cmd;
+            let command = configured($cmd);
             let graph_guest = unsafe { graph_host.to_guest() };
             let epipe = unsafe {
                 spawn_unchecked(
-                    command,
+                    &command,
                     &mut bufs_guest,
                     &mut bufs_host,
                     &graph_guest,
@@ -847,11 +857,11 @@ macro_rules! def_epipe_base_scenario {
                 LocalWorkQueue::new(queue)
             };
 
-            let command = $cmd;
+            let command = configured($cmd);
             let graph_guest = unsafe { graph_host.to_guest() };
             let epipe = unsafe {
                 spawn_unchecked(
-                    command,
+                    &command,
                     &mut bufs_guest,
                     &mut bufs_host,
                     &graph_guest,
@@ -876,7 +886,8 @@ macro_rules! def_native_scenario {
         #[::wasm_direct_core::export(namespace = "scenario", name = $name)]
         async fn $fn() -> Result<()> {
             let rt = EPipeInterpreter::<usize>::try_default()?;
-            let handle = rt.eval($cmd)?;
+            let command = configured($cmd);
+    let handle = rt.eval(&command)?;
             handle.await?;
             Ok(())
         }
@@ -890,7 +901,8 @@ macro_rules! def_native_nop_scenario {
         async fn $fn() -> Result<()> {
             let mut rt = EPipeInterpreter::<usize>::try_default()?;
             rt.register(NopBuilder::default());
-            let handle = rt.eval($cmd)?;
+            let command = configured($cmd);
+    let handle = rt.eval(&command)?;
             handle.await?;
             Ok(())
         }
@@ -1012,7 +1024,7 @@ def_epipe_scenario!(
     NopBuilder::default(),
     "nop",
     "",
-    "filesrc path=/opt/datasets/BGL.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum",
+    "filesrc path=@DATASET_DIR@/BGL.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum",
     1048576
 );
 def_epipe_scenario!(
@@ -1021,18 +1033,18 @@ def_epipe_scenario!(
     GrepBuilder::default(),
     "grep",
     "pattern='ERROR'",
-    "filesrc path=/opt/datasets/BGL.log chunk-size=1MiB size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum",
+    "filesrc path=@DATASET_DIR@/BGL.log chunk-size=1MiB size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum",
     1048576
 );
 def_native_nop_scenario!(
     bench_native_with_nop_bgl,
     "bench-native-with-nop-bgl",
-    "filesrc path=/opt/datasets/BGL.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! nop ! interpolate sep='\n' ! sha256sum"
+    "filesrc path=@DATASET_DIR@/BGL.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! nop ! interpolate sep='\n' ! sha256sum"
 );
 def_epipe_base_scenario!(
     bench_epipe_base_bgl,
     "bench-epipe-base-bgl",
-    "filesrc path=/opt/datasets/BGL.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum"
+    "filesrc path=@DATASET_DIR@/BGL.log chunk-size=1MiB size=1GiB ! grep pattern='ERROR' ! interpolate sep='\n' ! sha256sum"
 );
 
 // Clean-ASCII BGL slice (lines before the embedded binary memory-dump region).
@@ -1042,7 +1054,7 @@ def_epipe_scenario!(
     NopBuilder::default(),
     "nop",
     "",
-    "filesrc path=/opt/datasets/BGL_clean.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='exited abnormally' ! interpolate sep='\n' ! sha256sum",
+    "filesrc path=@DATASET_DIR@/BGL_clean.log chunk-size=1MiB size=1GiB ! call id=0 ! grep pattern='exited abnormally' ! interpolate sep='\n' ! sha256sum",
     1048576
 );
 def_epipe_scenario!(
@@ -1051,16 +1063,16 @@ def_epipe_scenario!(
     GrepBuilder::default(),
     "grep",
     "pattern='exited abnormally'",
-    "filesrc path=/opt/datasets/BGL_clean.log chunk-size=1MiB size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum",
+    "filesrc path=@DATASET_DIR@/BGL_clean.log chunk-size=1MiB size=1GiB ! call id=0 ! interpolate sep='\n' ! sha256sum",
     1048576
 );
 def_native_nop_scenario!(
     bench_native_with_nop_bglc,
     "bench-native-with-nop-bglc",
-    "filesrc path=/opt/datasets/BGL_clean.log chunk-size=1MiB size=1GiB ! grep pattern='exited abnormally' ! nop ! interpolate sep='\n' ! sha256sum"
+    "filesrc path=@DATASET_DIR@/BGL_clean.log chunk-size=1MiB size=1GiB ! grep pattern='exited abnormally' ! nop ! interpolate sep='\n' ! sha256sum"
 );
 def_epipe_base_scenario!(
     bench_epipe_base_bglc,
     "bench-epipe-base-bglc",
-    "filesrc path=/opt/datasets/BGL_clean.log chunk-size=1MiB size=1GiB ! grep pattern='exited abnormally' ! interpolate sep='\n' ! sha256sum"
+    "filesrc path=@DATASET_DIR@/BGL_clean.log chunk-size=1MiB size=1GiB ! grep pattern='exited abnormally' ! interpolate sep='\n' ! sha256sum"
 );

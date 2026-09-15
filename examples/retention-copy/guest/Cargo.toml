@@ -1,0 +1,14 @@
+[package]
+name = "retention-copy-guest"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+[lib]
+crate-type = ["cdylib", "rlib"]
+test = false
+[features]
+default = []
+std = ["wasm-direct-core/std"]
+unwind = ["wasm-direct-core/unwind"]
+[dependencies]
+wasm-direct-core = { workspace = true, features = ["alloc", "macros", "epipe"] }
