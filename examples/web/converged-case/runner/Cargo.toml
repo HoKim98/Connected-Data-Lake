@@ -1,0 +1,8 @@
+[package]
+name = "converged-case-runner"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+converged-case-guest = { path = "../guest" }
+converged-nvme-websocket-runner = { path = "../../converged-nvme-websocket/runner" }
+example-web = { path = "../../base" }

@@ -4200,7 +4200,9 @@ fn last_integer_seat_survives_calls_with_invocation_private_storage() {
             })?;
             emission.emit_Ret(&carried::Ret {})
         })
-        .expect("a seven-seat callee with invocation-private spill and restore");
+        .expect(
+            "a seven-seat callee with invocation-private spill and restore",
+        );
         let mut callee_memory =
             VirtualMemory::anonymous(PAGE).expect("callee memory");
         for (cell, byte) in callee_memory.as_mut_slice().iter_mut().zip(callee)
@@ -4248,7 +4250,9 @@ fn last_integer_seat_survives_calls_with_invocation_private_storage() {
             })?;
             emission.emit_Ret(&carried::Ret {})
         })
-        .expect("an eight-seat loop calling a callee that owns private storage");
+        .expect(
+            "an eight-seat loop calling a callee that owns private storage",
+        );
         let mut caller_memory =
             VirtualMemory::anonymous(PAGE).expect("caller memory");
         for (cell, byte) in caller_memory.as_mut_slice().iter_mut().zip(caller)
@@ -4432,7 +4436,6 @@ fn counted_copies_preserve_twelve_floating_seats_across_calls_and_tails() {
 
 #[path = "eight_seats_tests.rs"]
 mod eight_seats_tests;
-
 
 #[path = "compare_tests.rs"]
 mod compare_tests;

@@ -3,6 +3,24 @@
 pub const SAFETENSORS_PREFIX_BYTES: usize = 8;
 pub const JSON_OBJECT_START: u8 = b'{';
 pub const BPE_MERGES_HEADER: &str = "#version: 0.2";
+/// Case-insensitive contractions in the Qwen3 pre-tokenizer.
+pub const QWEN_CONTRACTIONS: &[&str] =
+    &["'s", "'t", "'re", "'ve", "'m", "'ll", "'d", "'ſ"];
+pub const UNICODE_LETTER_CATEGORIES: &[&str] = &["Lu", "Ll", "Lt", "Lm", "Lo"];
+pub const UNICODE_NUMBER_CATEGORIES: &[&str] = &["Nd", "Nl", "No"];
+pub const UNICODE_MAX: u32 = 0x10ffff;
+pub const UNICODE_WHITE_SPACE: &[(u32, u32)] = &[
+    (0x0009, 0x000d),
+    (0x0020, 0x0020),
+    (0x0085, 0x0085),
+    (0x00a0, 0x00a0),
+    (0x1680, 0x1680),
+    (0x2000, 0x200a),
+    (0x2028, 0x2029),
+    (0x202f, 0x202f),
+    (0x205f, 0x205f),
+    (0x3000, 0x3000),
+];
 pub const JSON_HEX_DIGITS: usize = 4;
 pub const JSON_HEX_RADIX: u32 = 16;
 pub const JSON_DECIMAL_RADIX: usize = 10;
@@ -105,3 +123,19 @@ pub const QWEN_LAYER_NAMES: crate::layer::Names<'static> =
 pub const TOKEN_DIRECT_RANGES: [(u32, u32); 3] =
     [(33, 126), (161, 172), (174, 255)];
 pub const TOKEN_BYTE_COUNT: u32 = 256;
+
+pub const CHAT_ASSISTANT: &str = "assistant";
+pub const CHAT_SYSTEM: &str = "system";
+pub const CHAT_USER: &str = "user";
+pub const CHAT_NEWLINE: &str = "\n";
+pub const CHAT_PARAGRAPH: &str = "\n\n";
+pub const CHAT_NEWLINE_CHAR: char = '\n';
+pub const CHAT_EMPTY: &str = "";
+pub const QWEN_IM_START: usize = 151644;
+pub const QWEN_IM_END: usize = 151645;
+pub const QWEN_THINK_START: usize = 151667;
+pub const QWEN_THINK_END: usize = 151668;
+pub const QWEN_THINK_OPEN: &str = "<think>";
+pub const QWEN_THINK_CLOSE: &str = "</think>";
+pub const QWEN_TOOL_RESPONSE_OPEN: &str = "<tool_response>";
+pub const QWEN_TOOL_RESPONSE_CLOSE: &str = "</tool_response>";

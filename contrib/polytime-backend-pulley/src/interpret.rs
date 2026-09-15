@@ -584,14 +584,16 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                         error!(InvalidData, "a private slot exceeds u16")
                     })?,
                 };
-                let value = self.slots.get(&(self.depth, slot)).copied()
-                    .ok_or_else(|| {
-                        error!(
-                            InvalidData,
-                            "a restore reads undefined private slot {}",
-                            slot.index
-                        )
-                    })?;
+                let value =
+                    self.slots.get(&(self.depth, slot)).copied().ok_or_else(
+                        || {
+                            error!(
+                                InvalidData,
+                                "a restore reads undefined private slot {}",
+                                slot.index
+                            )
+                        },
+                    )?;
                 self.write(RegisterWriting {
                     register: step.regs[0],
                     value,

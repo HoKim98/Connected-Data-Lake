@@ -2343,9 +2343,8 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let placement = linked
-                .data_placement(DataOrdinal { ordinal: 1 })
-                .unwrap();
+            let placement =
+                linked.data_placement(DataOrdinal { ordinal: 1 }).unwrap();
 
             assert_eq!(operand, placement.start.address + 2 + 1);
             assert_ne!(operand, 1, "the operand kept the ordinal it held");

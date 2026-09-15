@@ -609,7 +609,7 @@ where
 type RawFileOptions = i32;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, KnownLayout, Immutable)]
-#[repr(C)]
+#[repr(transparent)]
 pub struct FileOptions {
     flags: RawFileOptions,
 }

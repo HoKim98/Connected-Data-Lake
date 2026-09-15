@@ -1657,7 +1657,9 @@ where
             record: None,
             address: step.address,
         };
-        if let Some(load) = floating_indexed_pair(bodies, scratch, &leaving, position) {
+        if let Some(load) =
+            floating_indexed_pair(bodies, scratch, &leaving, position)
+        {
             let next = &bodies.steps()[scratch[position + 1].0.to_usize()];
             held::<G>(&Holding {
                 step: next,
@@ -1904,8 +1906,10 @@ fn floating_indexed_pair(
     position: usize,
 ) -> Option<::polytime_core::machine::FloatingIndexedLoad> {
     let load = floating_indexed_adjacent(bodies, plan, position)?;
-    let through = bodies.steps().get(plan.get(position)?.0.to_usize())?.regs[0]?;
-    (leaving.get(position + 1)? & (1_u32 << through.number()) == 0).then_some(load)
+    let through =
+        bodies.steps().get(plan.get(position)?.0.to_usize())?.regs[0]?;
+    (leaving.get(position + 1)? & (1_u32 << through.number()) == 0)
+        .then_some(load)
 }
 
 fn floating_indexed_adjacent(
@@ -1921,15 +1925,22 @@ fn floating_indexed_adjacent(
     let step = bodies.steps().get(index.to_usize())?;
     let next = bodies.steps().get(next_index.to_usize())?;
     let (address_width, value_width, bitcast) = match step.opcode {
-        Opcode::XLoad32LeX32 => (Width::Low, Width::Low, Opcode::BitcastFloatFromInt32),
-        Opcode::XLoad64LeX32 => (Width::Low, Width::Whole, Opcode::BitcastFloatFromInt64),
-        Opcode::XLoad32LeX64 => (Width::Whole, Width::Low, Opcode::BitcastFloatFromInt32),
-        Opcode::XLoad64LeX64 => (Width::Whole, Width::Whole, Opcode::BitcastFloatFromInt64),
+        Opcode::XLoad32LeX32 => {
+            (Width::Low, Width::Low, Opcode::BitcastFloatFromInt32)
+        }
+        Opcode::XLoad64LeX32 => {
+            (Width::Low, Width::Whole, Opcode::BitcastFloatFromInt64)
+        }
+        Opcode::XLoad32LeX64 => {
+            (Width::Whole, Width::Low, Opcode::BitcastFloatFromInt32)
+        }
+        Opcode::XLoad64LeX64 => {
+            (Width::Whole, Width::Whole, Opcode::BitcastFloatFromInt64)
+        }
         _ => return None,
     };
     let through = step.regs[0]?;
-    if next.landed || next.opcode != bitcast || next.regs[1] != Some(through)
-    {
+    if next.landed || next.opcode != bitcast || next.regs[1] != Some(through) {
         return None;
     }
     Some(::polytime_core::machine::FloatingIndexedLoad {
@@ -2956,9 +2967,15 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
             Shape::FrameClose(framed) => match framed.banked() {
                 Some(restored) => {
                     let stack = 1_u32 << STACK_POINTER.number();
-                    Traffic { reads: stack, writes: stack | restored.word() }
+                    Traffic {
+                        reads: stack,
+                        writes: stack | restored.word(),
+                    }
                 }
-                None => Traffic { reads: EVERY_REGISTER, writes: 0 },
+                None => Traffic {
+                    reads: EVERY_REGISTER,
+                    writes: 0,
+                },
             },
             _ if surrenders(shape) => Traffic {
                 reads: EVERY_REGISTER,
@@ -12756,8 +12773,11 @@ fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
         let transient_write = floating_indexed_adjacent(bodies, plan, position)
             .and_then(|_| step.regs[0])
             .map_or(0, |register| 1_u32 << register.number());
-        let transient_read = position.checked_sub(1)
-            .and_then(|previous| floating_indexed_adjacent(bodies, plan, previous))
+        let transient_read = position
+            .checked_sub(1)
+            .and_then(|previous| {
+                floating_indexed_adjacent(bodies, plan, previous)
+            })
             .and_then(|_| step.regs[1])
             .map_or(0, |register| 1_u32 << register.number());
         let valued = Traffic {

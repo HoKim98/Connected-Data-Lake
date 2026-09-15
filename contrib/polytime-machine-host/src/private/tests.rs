@@ -22,8 +22,8 @@ use std::{
 
 mod bswap;
 mod function_address;
-mod loop_residence;
 mod indexed_float;
+mod loop_residence;
 
 const VALUE: u64 = 0xfedc_ba98_7654_322a;
 const SLOT: Slot = Slot { index: 0xffff };
@@ -701,7 +701,10 @@ fn guest_memory_and_frame_operations_cannot_alias_private_slots() {
 fn frame_address_tracks_reserved_guest_stack() {
     run(Running {
         records: vec![vec![
-            Row { opcode: Opcode::PushFrame, ..Row::returning() },
+            Row {
+                opcode: Opcode::PushFrame,
+                ..Row::returning()
+            },
             Row {
                 opcode: Opcode::StackAlloc32,
                 suffix: 32_u32.to_le_bytes().to_vec(),
@@ -722,7 +725,10 @@ fn frame_address_tracks_reserved_guest_stack() {
                 suffix: 32_u32.to_le_bytes().to_vec(),
                 ..Row::returning()
             },
-            Row { opcode: Opcode::PopFrame, ..Row::returning() },
+            Row {
+                opcode: Opcode::PopFrame,
+                ..Row::returning()
+            },
             Row {
                 opcode: Opcode::Xadd64U8,
                 registers: vec![Register::R0, Register::R0],

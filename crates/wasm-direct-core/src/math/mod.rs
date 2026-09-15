@@ -6,6 +6,7 @@ pub mod consts;
 pub mod contract;
 pub mod decoder;
 pub mod element;
+pub mod elementary;
 pub mod embedding;
 pub mod feedforward;
 pub mod learning;

@@ -1,0 +1,19 @@
+[package]
+name = "placement-cost-runner"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+default-run = "placement-cost-runner"
+
+[[bin]]
+name = "placement-cost-disk-client"
+path = "src/disk_client.rs"
+
+[[bin]]
+name = "placement-cost-disk-large-check"
+path = "src/disk_large_check.rs"
+
+[[test]]
+name = "durable"
+path = "tests/durable.rs"

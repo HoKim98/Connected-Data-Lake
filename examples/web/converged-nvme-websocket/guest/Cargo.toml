@@ -1,0 +1,15 @@
+[package]
+name = "converged-nvme-websocket-guest"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+std = ["wasm-direct-core/std"]
+
+[dependencies]
+wasm-direct-core = { path = "../../../../crates/wasm-direct-core", features = ["alloc", "panic", "macros", "builtins-socket", "builtins-stdio", "builtins-clock"] }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+sha1 = { version = "0.10", default-features = false }

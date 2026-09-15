@@ -1,0 +1,9 @@
+[package]
+name = "placement-online-runner"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "placement-online-analyze"
+path = "src/analyze.rs"

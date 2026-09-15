@@ -25,3 +25,9 @@ PolyASM 컴파일, WGSL 변환, wgpu 실행과 257개 입력의 결과 비교를
 ```sh
 cargo test -p polyasm-examples --features std,compiler-tests --test shaders
 ```
+
+## Rust runner
+
+```sh
+cargo run -p polyverse-pulse-runner -- 0.5
+```

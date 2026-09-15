@@ -46,13 +46,17 @@ macro_rules! integer_access {
             types::I32 => ::polytime_core::machine::Emitter::emit(
                 &mut $body,
                 &OpCode::$narrow(operands::$narrow {
-                    value: $value, base: $base, displacement: $displacement,
+                    value: $value,
+                    base: $base,
+                    displacement: $displacement,
                 }),
             ),
             types::I64 => ::polytime_core::machine::Emitter::emit(
                 &mut $body,
                 &OpCode::$wide(operands::$wide {
-                    value: $value, base: $base, displacement: $displacement,
+                    value: $value,
+                    base: $base,
+                    displacement: $displacement,
                 }),
             ),
             _ => bail!(Unsupported, "an integer address must be i32 or i64"),

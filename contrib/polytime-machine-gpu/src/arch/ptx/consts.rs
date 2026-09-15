@@ -8,7 +8,9 @@
 
 /// The canonical guest stack cell, derived from the frame instruction schema.
 pub(crate) const STACK_POINTER: polyasm_format::register::Register =
-    match polyasm_format::frame::frames_cell(polyasm_format::executable::Opcode::PushFrame) {
+    match polyasm_format::frame::frames_cell(
+        polyasm_format::executable::Opcode::PushFrame,
+    ) {
         Some(register) => register,
         None => panic!("PushFrame must name its stack cell"),
     };

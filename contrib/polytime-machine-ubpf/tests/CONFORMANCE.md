@@ -315,7 +315,10 @@ its template without changes. On Python 3.12 the unused Nose skip import was
 mapped to `unittest.SkipTest`, and the parser's old `thread` import was mapped
 to `_thread`; neither shim changes generated ELF bytes. The reordered-call
 ELF follows `custom_tests/srcs/ubpf_test_elf_unrelocated_local_call.cc` exactly.
-The additional `relocations.o` was compiled with Clang 18.1.3 from:
+The relocation fixtures are stored as C/assembly source and compiled into a
+temporary directory by the tests using `clang-18` (override with `BPF_CLANG`).
+`ubpf-unrelocated-call.s` preserves the four instructions and unrelocated
+local call of the upstream object. `relocations.c` contains:
 
 ```c
 volatile unsigned value = 11;

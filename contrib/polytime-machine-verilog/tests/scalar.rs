@@ -14,10 +14,78 @@ use polytime_machine_verilog::{
 #[test]
 fn typed_scalar_arms_preserve_widths_constants_and_register_aliases() {
     let operations = [
-        Opcode::Xadd32UoverflowTrap, Opcode::Xadd64UoverflowTrap,
-        Opcode::XaddBrIfXneq32I32, Opcode::XaddBrIfXneq64I32,
-        Opcode::Xacc32U32, Opcode::Xacc64U32, Opcode::Xand32U32, Opcode::Xand64U32,
-        Opcode::Xmadd32, Opcode::Xmadd64, Opcode::Xctz32, Opcode::Xctz64, Opcode::Xclz32, Opcode::Xclz64, Opcode::Xpopcnt32, Opcode::Xpopcnt64, Opcode::Xrotl32, Opcode::Xrotl64, Opcode::Xrotr32, Opcode::Xrotr64, Opcode::Xshl32, Opcode::Xshr32S, Opcode::Xshr32U, Opcode::Xshl64, Opcode::Xshr64S, Opcode::Xshr64U, Opcode::Xshl32U6, Opcode::Xshr32SU6, Opcode::Xshr32UU6, Opcode::Xshl64U6, Opcode::Xshr64SU6, Opcode::Xshr64UU6, Opcode::Xeq64, Opcode::Xneq64, Opcode::Xslt64, Opcode::Xslteq64, Opcode::Xult64, Opcode::Xulteq64, Opcode::Xeq32, Opcode::Xneq32, Opcode::Xslt32, Opcode::Xslteq32, Opcode::Xult32, Opcode::Xulteq32, Opcode::Zext8, Opcode::Zext16, Opcode::Zext32, Opcode::Sext8, Opcode::Sext16, Opcode::Sext32, Opcode::XAbs32, Opcode::XAbs64, Opcode::Xmin32U, Opcode::Xmin32S, Opcode::Xmax32U, Opcode::Xmax32S, Opcode::Xmin64U, Opcode::Xmin64S, Opcode::Xmax64U, Opcode::Xmax64S, Opcode::XSelect32, Opcode::XSelect64, Opcode::Xsgt32, Opcode::Xsgteq32, Opcode::Xugt32, Opcode::Xugteq32, Opcode::Xsgt64, Opcode::Xsgteq64, Opcode::Xugt64, Opcode::Xugteq64, Opcode::Xlowbits32U6, Opcode::Xlowbits64U6,
+        Opcode::Xadd32UoverflowTrap,
+        Opcode::Xadd64UoverflowTrap,
+        Opcode::XaddBrIfXneq32I32,
+        Opcode::XaddBrIfXneq64I32,
+        Opcode::Xacc32U32,
+        Opcode::Xacc64U32,
+        Opcode::Xand32U32,
+        Opcode::Xand64U32,
+        Opcode::Xmadd32,
+        Opcode::Xmadd64,
+        Opcode::Xctz32,
+        Opcode::Xctz64,
+        Opcode::Xclz32,
+        Opcode::Xclz64,
+        Opcode::Xpopcnt32,
+        Opcode::Xpopcnt64,
+        Opcode::Xrotl32,
+        Opcode::Xrotl64,
+        Opcode::Xrotr32,
+        Opcode::Xrotr64,
+        Opcode::Xshl32,
+        Opcode::Xshr32S,
+        Opcode::Xshr32U,
+        Opcode::Xshl64,
+        Opcode::Xshr64S,
+        Opcode::Xshr64U,
+        Opcode::Xshl32U6,
+        Opcode::Xshr32SU6,
+        Opcode::Xshr32UU6,
+        Opcode::Xshl64U6,
+        Opcode::Xshr64SU6,
+        Opcode::Xshr64UU6,
+        Opcode::Xeq64,
+        Opcode::Xneq64,
+        Opcode::Xslt64,
+        Opcode::Xslteq64,
+        Opcode::Xult64,
+        Opcode::Xulteq64,
+        Opcode::Xeq32,
+        Opcode::Xneq32,
+        Opcode::Xslt32,
+        Opcode::Xslteq32,
+        Opcode::Xult32,
+        Opcode::Xulteq32,
+        Opcode::Zext8,
+        Opcode::Zext16,
+        Opcode::Zext32,
+        Opcode::Sext8,
+        Opcode::Sext16,
+        Opcode::Sext32,
+        Opcode::XAbs32,
+        Opcode::XAbs64,
+        Opcode::Xmin32U,
+        Opcode::Xmin32S,
+        Opcode::Xmax32U,
+        Opcode::Xmax32S,
+        Opcode::Xmin64U,
+        Opcode::Xmin64S,
+        Opcode::Xmax64U,
+        Opcode::Xmax64S,
+        Opcode::XSelect32,
+        Opcode::XSelect64,
+        Opcode::Xsgt32,
+        Opcode::Xsgteq32,
+        Opcode::Xugt32,
+        Opcode::Xugteq32,
+        Opcode::Xsgt64,
+        Opcode::Xsgteq64,
+        Opcode::Xugt64,
+        Opcode::Xugteq64,
+        Opcode::Xlowbits32U6,
+        Opcode::Xlowbits64U6,
         Opcode::Xmov,
         Opcode::Xzero,
         Opcode::Xone,
@@ -92,16 +160,17 @@ fn typed_scalar_arms_preserve_widths_constants_and_register_aliases() {
                 for word in
                     [0, 1, 0x7f, 0x80, 0xff, 0x7fff_ffff, 0x8000_0000, u32::MAX]
                 {
-                    let auxiliary = if opcode.operand_layout() == OperandLayout::PackedU6 {
-                        word & 0x3f
-                    } else if matches!(
-                        opcode.operand_layout(),
-                        OperandLayout::RegisterImmediate8Target
-                    ) {
-                        word & 0xff
-                    } else {
-                        word
-                    };
+                    let auxiliary =
+                        if opcode.operand_layout() == OperandLayout::PackedU6 {
+                            word & 0x3f
+                        } else if matches!(
+                            opcode.operand_layout(),
+                            OperandLayout::RegisterImmediate8Target
+                        ) {
+                            word & 0xff
+                        } else {
+                            word
+                        };
                     let instruction = decoded(&Fields {
                         opcode,
                         registers: registers.map(Some),
@@ -128,7 +197,9 @@ fn typed_scalar_arms_preserve_widths_constants_and_register_aliases() {
                         arms: &[],
                         site: 0,
                     })
-                    .unwrap_or_else(|error| panic!("{opcode:?}, word={word:x}: {error:?}"));
+                    .unwrap_or_else(|error| {
+                        panic!("{opcode:?}, word={word:x}: {error:?}")
+                    });
                     let mut linear = vec![0; 65536];
                     let mut object = vec![0; 65536];
                     let bodies = [Body::default()];

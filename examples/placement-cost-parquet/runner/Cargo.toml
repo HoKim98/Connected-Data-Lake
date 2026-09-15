@@ -1,0 +1,12 @@
+[package]
+name = "placement-cost-parquet-runner"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+arrow-array = { version = "=58.1.0", default-features = false }
+arrow-schema = { version = "=58.1.0", default-features = false }
+parquet = { version = "=58.1.0", default-features = false, features = ["std", "arrow", "snap", "zstd", "flate2-zlib-rs"] }
+
+placement-cost-parquet-guest = { path = "../guest" }

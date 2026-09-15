@@ -50,7 +50,7 @@ const unsafe fn erase_lifetime<'a, Params, Results, H>(
 struct EngineSetBuilder {
     #[cfg(feature = "dylib-polytime")]
     #[command(flatten)]
-    polytime: polytime::PolytimeEngineBuilder,
+    polytime: polytime::PolytimeLaneBuilder,
 
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
@@ -69,7 +69,7 @@ impl EngineSetBuilder {
 
         Ok(EngineSet {
             #[cfg(feature = "dylib-polytime")]
-            polytime: polytime::PolytimeLane::hosted(polytime.build()?),
+            polytime: polytime.build()?,
             #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime: wasmtime.build()?,
         })
@@ -139,19 +139,8 @@ impl EngineSet {
         Ok(())
     }
 
-    /// Serves one PolyASM container, on the lane this gateway declared.
-    ///
-    /// Both lanes reach the same published works through
-    /// [`polytime::PolytimeLane`], so a gateway that emits an image and
-    /// one that enters the container in this process serve the same routes
-    /// from the same manifests. Before this the emitted lane was reachable
-    /// from no gateway at all: this door called the engine's in-process loader
-    /// whatever the run had declared.
-    ///
-    /// The work to serve is the one whose manifest is an HTTP route, published
-    /// data the container carries, and not a symbol named here. A container
-    /// publishes one work per offloadable graph unit, so a served module
-    /// carries more than one and the route is what picks between them.
+    /// Registers the first work with an HTTP route manifest from a PolyASM
+    /// container, using the configured [`polytime::PolytimeLane`].
     #[cfg(feature = "dylib-polytime")]
     async fn build_http_handle_polytime(
         &self,
@@ -165,8 +154,8 @@ impl EngineSet {
 
         // get a work
         let mut served = None;
-        for symbol in module.symbols() {
-            let template = module.get(&symbol)?;
+        for id in module.ids() {
+            let template = module.get_id(id)?;
             if let Ok(route) = template.manifest::<HttpRoutePatternOwned>() {
                 served = Some((template, route));
                 break;
@@ -192,6 +181,10 @@ impl EngineSet {
             // allocate
             let (virt, phy) =
                 work.alloc_uninit::<LazyHttpHandle<Arch>>().ok()?;
+
+            // SAFETY: the allocation has space and alignment for this handle;
+            // initialize its buffer before clone_from reads its state.
+            unsafe { phy.write(LazyHttpHandle::default()) };
 
             #[cfg(feature = "tracing")]
             ::tracing::debug!("Created a new handler instance: {key}");

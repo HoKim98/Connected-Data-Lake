@@ -4,7 +4,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use ::polyasm_format::{
     access::{AddressFamily, Direction, RunExtent, Span, Value},
-    bank::Bank,
+    bank::{Bank, SCHEMA_SLOTS},
     executable::{AtomicOperation, ByteOrder, Opcode, STACK_POINTER},
     frame::Frame,
     register::Register,
@@ -60,6 +60,36 @@ pub(crate) struct Pointer {
 pub(crate) struct Snapshot {
     pub(crate) pointer: Option<Pointer>,
     predicate: Option<Predicate>,
+}
+
+/// Operand provenance captured before an instruction changes registers.
+pub(crate) enum Captured {
+    Empty(Snapshot),
+    Operands {
+        registers: [Option<Register>; SCHEMA_SLOTS],
+        values: [Snapshot; SCHEMA_SLOTS],
+    },
+}
+
+impl core::ops::Index<usize> for Captured {
+    type Output = Snapshot;
+
+    #[inline]
+    fn index(&self, register: usize) -> &Self::Output {
+        let (registers, values) = match self {
+            Self::Empty(snapshot) => return snapshot,
+            Self::Operands { registers, values } => (registers, values),
+        };
+        let slot = registers
+            .iter()
+            .position(|candidate| {
+                candidate.is_some_and(|value| {
+                    usize::from(value.number()) == register
+                })
+            })
+            .expect("a captured instruction operand");
+        &values[slot]
+    }
 }
 
 /// The exact boundary check that produced one canonical boolean.
@@ -127,9 +157,23 @@ impl State {
     pub(crate) fn prepare<E: Environment + ?Sized>(
         &mut self,
         preparing: Preparing<'_, E>,
-    ) -> Result<[Snapshot; Register::WIDTH]> {
+    ) -> Result<Captured> {
+        // Every pointer and predicate descends from a boundary. Before the
+        // first boundary, registers, memory and private slots carry no proof.
+        if self.proofs.is_empty() {
+            return Ok(Captured::Empty(Snapshot::default()));
+        }
         let Preparing { step, environment } = preparing;
-        let before = self.registers;
+        let before = Captured::Operands {
+            registers: step.regs,
+            values: step.regs.map(|register| {
+                register
+                    .map(|register| {
+                        self.registers[usize::from(register.number())]
+                    })
+                    .unwrap_or_default()
+            }),
+        };
         let values = environment.registers();
         let value = |register: Option<Register>| -> Result<u64> {
             register
@@ -311,7 +355,8 @@ impl State {
                     Frame::Reserve => {
                         let address = stack.wrapping_add(displacement as u64);
                         self.invalidate(Range { address, length: 8 });
-                        let snapshot = held(Some(register));
+                        let snapshot =
+                            self.registers[usize::from(register.number())];
                         if snapshot != Snapshot::default() {
                             self.memory_values.insert(address, snapshot);
                         }

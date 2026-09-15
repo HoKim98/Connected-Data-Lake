@@ -200,8 +200,10 @@ fn check(case: &Case) {
         assert_eq!(named.effective_address, start + expected);
         assert_eq!(bodies.steps()[1].address, start + expected);
         assert_eq!(bodies.linked_address(site), Some(start + expected));
-        assert_eq!(Bodies::from_ir(&bodies).unwrap().linked_address(site),
-            Some(start + expected));
+        assert_eq!(
+            Bodies::from_ir(&bodies).unwrap().linked_address(site),
+            Some(start + expected)
+        );
     } else {
         assert!(original.is_empty());
         assert_eq!(bodies.linked_address(site), None);
@@ -406,8 +408,14 @@ fn actual_llvm_address_operands_equal_original_relocations() {
         // Provenance names the original image record. Program sites index
         // defined bodies, so imports may separate these two numberings.
         let site = Site {
-            record: u32::try_from(bodies.bodies().iter()
-                .position(|body| body.record == named.site.record).unwrap()).unwrap(),
+            record: u32::try_from(
+                bodies
+                    .bodies()
+                    .iter()
+                    .position(|body| body.record == named.site.record)
+                    .unwrap(),
+            )
+            .unwrap(),
             index: named.site.index,
         };
         assert_eq!(bodies.linked_address(site), Some(named.effective_address));

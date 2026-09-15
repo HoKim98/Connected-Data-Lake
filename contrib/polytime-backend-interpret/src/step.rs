@@ -83,7 +83,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Frame {
     /// The body it will come back to.
-    record: u32,
+    body: usize,
     /// The step of that body it will come back to.
     index: u32,
     /// The stack pointer it will come back with.
@@ -142,7 +142,13 @@ where
     let mut packets = packet::provenance::State::default();
     let mut slots = BTreeMap::new();
     let mut answer = Ran::default();
-    let mut here = entered(bodies, record)?;
+    let mut records = BTreeMap::new();
+    let mut counters = BTreeMap::new();
+    for (index, body) in bodies.bodies().iter().enumerate() {
+        records.entry(body.record).or_insert(index);
+        counters.entry(body.pc).or_insert(body.record);
+    }
+    let mut here = entered(&records, record)?;
     let mut index = 0_u32;
     loop {
         let Some(body) = bodies.bodies().get(here) else {
@@ -180,6 +186,7 @@ where
         }
         match taken(Taking {
             bodies,
+            counters: &counters,
             body,
             step,
             environment,
@@ -195,7 +202,7 @@ where
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
                 frames.push(Frame {
-                    record: body.record,
+                    body: here,
                     index: index + 1,
                     stack: read(environment, pointer)?,
                     slots: core::mem::take(&mut slots),
@@ -217,14 +224,14 @@ where
                 if reached > answer.depth {
                     answer.depth = reached;
                 }
-                here = entered(bodies, record)?;
+                here = entered(&records, record)?;
                 index = 0;
             }
             Next::Leave => {
                 let Some(frame) = frames.pop() else {
                     return Ok(answer);
                 };
-                here = entered(bodies, frame.record)?;
+                here = frame.body;
                 index = frame.index;
                 slots = frame.slots;
                 write(environment, pointer, frame.stack)?;
@@ -249,12 +256,8 @@ enum Next {
 }
 
 /// Answers the body one record ordinal names.
-fn entered(bodies: &Bodies, record: u32) -> Result<usize> {
-    let Some(at) = bodies
-        .bodies()
-        .iter()
-        .position(|body| body.record == record)
-    else {
+fn entered(records: &BTreeMap<u32, usize>, record: u32) -> Result<usize> {
+    let Some(&at) = records.get(&record) else {
         bail!(
             InvalidData,
             "a run entered record {record}, which is not here"
@@ -289,6 +292,7 @@ fn landing(bodies: &Bodies, body: &Body, target: u32) -> Result<u32> {
 /// One step, its owning record, and the state against which it executes.
 struct Taking<'a, E: ?Sized> {
     bodies: &'a Bodies,
+    counters: &'a BTreeMap<u32, u32>,
     body: &'a Body,
     step: &'a Step,
     environment: &'a mut E,
@@ -304,6 +308,7 @@ where
 {
     let Taking {
         bodies,
+        counters,
         body,
         step,
         environment,
@@ -464,7 +469,7 @@ where
             Next::Enter(record_of(bodies, step)?)
         }
         Opcode::CallIndirect => {
-            Next::Enter(counted(bodies, read(environment, step.regs[0])?)?)
+            Next::Enter(counted(counters, read(environment, step.regs[0])?)?)
         }
         Opcode::CallIndirectHost => {
             host::<E>(environment, step.aux, options)?;
@@ -1725,9 +1730,9 @@ where
             write(environment, step.regs[0], stack)?;
             Next::Onward
         }
-        Opcode::DataAddress => {
+        Opcode::DataAddress | Opcode::Xpcadd => {
             if !step.address_resolved {
-                bail!(InvalidData, "a data address has no linked placement")
+                bail!(InvalidData, "an address has no linked placement")
             }
             write(environment, step.regs[0], u64::from(step.address))?;
             Next::Onward
@@ -1978,10 +1983,11 @@ fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
     let Some(target) = bodies.live_within(step.target) else {
         bail!(InvalidData, "a call names nothing that survived")
     };
-    let Some(body) = bodies
-        .bodies()
-        .iter()
-        .find(|body| Bodies::range(body).contains(&target.to_usize()))
+    let after = bodies.bodies().partition_point(|body| body.first <= target);
+    let Some(body) = after
+        .checked_sub(1)
+        .and_then(|index| bodies.bodies().get(index))
+        .filter(|body| Bodies::range(body).contains(&target.to_usize()))
     else {
         bail!(InvalidData, "a call reaches outside every body")
     };
@@ -2007,17 +2013,16 @@ fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
 /// lane answers such a call with the trapped status for the same reason: a
 /// computed call whose counter names no body is a call to nowhere, and the
 /// one thing it must not do is enter whatever body stands nearest.
-fn counted(bodies: &Bodies, address: u64) -> Result<u32> {
+fn counted(counters: &BTreeMap<u32, u32>, address: u64) -> Result<u32> {
     let counter = low(address);
-    let Some(body) = bodies.bodies().iter().find(|body| body.pc == counter)
-    else {
+    let Some(&record) = counters.get(&counter) else {
         bail!(
             InvalidData,
             "a computed call names the counter {counter}, which begins no \
              record of this image"
         )
     };
-    Ok(body.record)
+    Ok(record)
 }
 
 /// Answers whether one row's operand schema is the atomic family's.
@@ -2608,17 +2613,7 @@ where
 
 /// Answers the value one constant-placing step names.
 ///
-/// `Xpcadd` is one of these and not a transfer. It carries a register and a
-/// target field, and what the target field holds by the time a run sees it is
-/// the address the linker resolved: a record's entry, or a datum a vtable
-/// names, and which of the two is the reader's question. So it places a
-/// number in a register exactly as `Xconst64` does, and a lane that read its
-/// operand schema and directed it as a branch would resolve a relocation that
-/// is already resolved.
-///
-/// A run that met it without this answered `Unsupported` at the end of the
-/// arithmetic path, naming a two-file register set it never asked about,
-/// because that refusal is where every step no arm above it claims arrives.
+/// Linked addresses use the address field and are handled separately.
 fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
     Some(match opcode {
         Opcode::Xzero => u64::ZERO,
@@ -2626,8 +2621,7 @@ fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
         Opcode::Xconst8
         | Opcode::Xconst16
         | Opcode::Xconst32
-        | Opcode::Xconst64
-        | Opcode::Xpcadd => unsigned(step.immediate),
+        | Opcode::Xconst64 => unsigned(step.immediate),
         _ => return None,
     })
 }

@@ -34,3 +34,9 @@ Rust → PolyASM → WGSL → 실제 wgpu 실행까지 확인하려면 소프트
 ```sh
 cargo test -p polyasm-examples --features std,compiler-tests --test shaders
 ```
+
+## Rust runner
+
+```sh
+cargo run -p polyverse-gradient-runner -- 0.5
+```

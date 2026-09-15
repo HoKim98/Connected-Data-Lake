@@ -73,6 +73,7 @@
 /**/*.swp
 /**/*.tmp
 /**/*.token
+/**/artifacts/
 /**/bigfile
 /**/smallfile
 /data/.minio.sys
@@ -83,3 +84,6 @@
 !/data/objects/admin-foo
 /data/warp-benchmark-bucket
 /3rd/contrib/
+
+# Web
+/**/node_modules/

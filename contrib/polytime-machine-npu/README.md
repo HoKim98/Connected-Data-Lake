@@ -65,7 +65,7 @@ cargo test -p polytime-machine-npu --no-default-features
 cargo test -p polytime-machine-npu --all-features
 cargo clippy -p polytime-machine-npu --all-features --all-targets --no-deps -- -D warnings
 cargo check -p polytime-machine-npu --no-default-features --target wasm32-unknown-unknown
-python3 hack/polytime/validate-npu-vm.py --kernel /path/to/readable/vmlinuz
+python3 hack/polytime/furiosa-npu/validate-npu-vm.py --kernel /path/to/readable/vmlinuz
 ```
 
 The VM script builds both NPU feature configurations and the relevant core

@@ -4730,7 +4730,9 @@ impl Assembler<'_> {
         }
         let taken = evened(Evening {
             banking: self.banking,
-            offered: seats.len().min(RESIDENCE.len() - usize::from(self.private_required)),
+            offered: seats
+                .len()
+                .min(RESIDENCE.len() - usize::from(self.private_required)),
         });
         for (offer, register) in seats.iter().take(taken).zip(RESIDENCE) {
             let written = match offer.unwritten {

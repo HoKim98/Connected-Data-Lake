@@ -160,16 +160,18 @@ impl JitTemplate {
     pub(crate) fn named(
         &self,
     ) -> Option<(alloc::string::String, alloc::string::String)> {
-        let carried = self.template.manifest_str()?;
-        let (namespace, name) = ::core::str::from_utf8(carried.to_bytes())
+        let manifest = self.template.manifest_str()?;
+        let (namespace, name) = manifest
+            .to_str()
             .ok()?
             .split_once(crate::consts::SYMBOL_SEPARATOR)?;
-        (!namespace.is_empty() && !name.is_empty()).then(|| {
-            (
-                alloc::string::String::from(namespace),
-                alloc::string::String::from(name),
-            )
-        })
+        if namespace.is_empty() || name.is_empty() {
+            return None;
+        }
+        Some((
+            alloc::string::String::from(namespace),
+            alloc::string::String::from(name),
+        ))
     }
 
     /// Creates one work over a newly allocated, permanently fixed memory.

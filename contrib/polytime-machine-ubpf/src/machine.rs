@@ -948,9 +948,12 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             }
             match selected.opcode()? {
                 Opcode::XMulHi64U | Opcode::XMulHi64S => {
-                    counting.reserve_temporaries(crate::product::SCRATCH_BYTES)?;
+                    counting
+                        .reserve_temporaries(crate::product::SCRATCH_BYTES)?;
                     let (_, length) = crate::product::words(
-                        [Register::R0; 3], 0, REGISTERS,
+                        [Register::R0; 3],
+                        0,
+                        REGISTERS,
                         selected.opcode()? == Opcode::XMulHi64S,
                     )?;
                     for _ in 0..length {
@@ -1244,7 +1247,12 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             bail!(OutOfMemory, "this machine wrote past what a step can count")
         };
         let Some(slot) = self.code.get_mut(self.written) else {
-            bail!(OutOfMemory, "uBPF instruction capacity {STEPS} exhausted at instruction {} in record {:?}", self.written, self.open)
+            bail!(
+                OutOfMemory,
+                "uBPF instruction capacity {STEPS} exhausted at instruction {} in record {:?}",
+                self.written,
+                self.open
+            )
         };
         *slot = instruction;
         let Some(next) = self.written.checked_add(1) else {
@@ -16682,12 +16690,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     })?;
                 }
                 Opcode::XMulHi64U | Opcode::XMulHi64S => {
-                    let [Some(into), Some(lhs), Some(rhs)] =
-                        [emit.registers[0], emit.registers[1], emit.registers[2]]
-                    else { bail!(InvalidData, "a high product lost a register") };
-                    let frame = assembler.reserve_temporaries(crate::product::SCRATCH_BYTES)?;
+                    let [Some(into), Some(lhs), Some(rhs)] = [
+                        emit.registers[0],
+                        emit.registers[1],
+                        emit.registers[2],
+                    ] else {
+                        bail!(InvalidData, "a high product lost a register")
+                    };
+                    let frame = assembler
+                        .reserve_temporaries(crate::product::SCRATCH_BYTES)?;
                     let (words, length) = crate::product::words(
-                        [into, lhs, rhs], frame, REGISTERS,
+                        [into, lhs, rhs],
+                        frame,
+                        REGISTERS,
                         emit.opcode()? == Opcode::XMulHi64S,
                     )?;
                     for word in &words[..length] {
@@ -16696,7 +16711,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 }
                 Opcode::MemoryCopy => {
                     let inputs = [
-                        emit.registers[0], emit.registers[1], emit.registers[2],
+                        emit.registers[0],
+                        emit.registers[1],
+                        emit.registers[2],
                     ];
                     let [Some(destination), Some(source), Some(count)] = inputs
                     else {
@@ -16705,15 +16722,32 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     let base = assembler
                         .reserve_temporaries(crate::copy::SCRATCH_BYTES)?;
                     for word in crate::copy::words(
-                        [destination, source, count], base, REGISTERS,
+                        [destination, source, count],
+                        base,
+                        REGISTERS,
                     )? {
                         assembler.put(word)?;
                     }
                 }
                 Opcode::XStore8Z => {
-                    let value = self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "store lost its value"))?)?;
-                    let base = self.guest(emit.registers[1].ok_or_else(|| error!(InvalidData, "store lost its base"))?)?;
-                    for word in Self::checked_store8(value, base, i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "store displacement exceeds its word"))?)? {
+                    let value =
+                        self.guest(emit.registers[0].ok_or_else(|| {
+                            error!(InvalidData, "store lost its value")
+                        })?)?;
+                    let base =
+                        self.guest(emit.registers[1].ok_or_else(|| {
+                            error!(InvalidData, "store lost its base")
+                        })?)?;
+                    for word in Self::checked_store8(
+                        value,
+                        base,
+                        i32::try_from(emit.immediate).map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "store displacement exceeds its word"
+                            )
+                        })?,
+                    )? {
                         assembler.put(word)?;
                     }
                 }

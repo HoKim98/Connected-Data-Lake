@@ -75,3 +75,9 @@ wasm-direct bench --oneshot --machine verilog --machine-register r0=8 \
 ```
 
 여기까지의 자동 시험 경계는 자체 에뮬레이터, Icarus/Verilator 시뮬레이션·lint, Yosys 합성입니다. 물리 FPGA의 bitstream 생성과 보드 프로그래밍은 벤더 도구와 연결된 별도 machine 실행기가 필요하며, 보드가 없는 환경에서는 검증되지 않습니다.
+
+## Rust runner
+
+```sh
+cargo run -p polyasm-atomic-runner
+```

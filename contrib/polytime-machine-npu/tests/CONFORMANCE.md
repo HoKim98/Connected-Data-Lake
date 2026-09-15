@@ -17,7 +17,7 @@ compiler or inference implementation.
 | VM inference using emitted Furiosa instructions | Not demonstrated |
 | Physical-device execution | Not demonstrated |
 
-`hack/polytime/validate-npu-vm.py` reproduces the guest checks, including the
+`hack/polytime/furiosa-npu/validate-npu-vm.py` reproduces the guest checks, including the
 core mmap regression tests. The success marker is printed by the guest only
 after all harnesses return success. Zero-test harnesses correspond to
 feature-gated targets; the positive counts above exclude them.

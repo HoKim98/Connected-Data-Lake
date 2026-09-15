@@ -242,6 +242,76 @@ fn a_body_of_arithmetic_leaves_its_answer_in_the_file() {
 }
 
 #[test]
+fn prepared_instructions_reuse_code_with_independent_invocation_state() {
+    let prepared = {
+        let mut body = Body::new(OPERAND_OFFSET);
+        let register = Banked {
+            register: Register::R0,
+            file: IntegerFile,
+        };
+        body.emit(&OpCode::Xadd64U32(operands::Xadd64U32 {
+            into: register,
+            from: register,
+            immediate: 1,
+        }))
+        .unwrap();
+        body.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+        let bytes = guest(body);
+        let bodies = Bodies::open(&bytes).unwrap();
+        InterpretBackend::default().prepare(&bodies).unwrap()
+    };
+    let mut first = Lent::default();
+    let mut second = Lent::default();
+    second.registers[0] = 100;
+    for expected in 1..=3 {
+        let ran = prepared.perform(Reach::Loaded, &mut first).unwrap();
+        assert_eq!(first.registers[0], expected);
+        assert_eq!(ran.depth, 0);
+        assert_eq!(ran.steps, 2);
+    }
+    assert!(prepared.perform(Reach::Entered(u32::MAX), &mut second).is_err());
+    prepared.perform(Reach::Loaded, &mut second).unwrap();
+    assert_eq!(second.registers[0], 101);
+    assert_eq!(first.registers[0], 3);
+}
+
+#[test]
+fn linked_pc_addresses_survive_portable_ir_conversion() {
+    use polytime_core::portable::{container, decode, link};
+
+    for expected in [0_u32, 2900, i32::MAX as u32] {
+        let mut body = Body::new(OPERAND_OFFSET);
+        body.emit(&OpCode::Xpcadd(operands::Xpcadd {
+            into: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+            address: expected,
+        }))
+        .unwrap();
+        body.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+        let bytes = guest(body);
+        let container = container::decode(&bytes).unwrap();
+        let linked = link::link(link::Linkable {
+            sections: &container.sections,
+            header: container.header,
+            heap_end: None,
+        })
+        .unwrap();
+        let program = decode::decode(&linked.functions).unwrap();
+        let mut lent = Lent::default();
+        lent.registers[usize::from(Register::R5.number())] = u64::MAX;
+        InterpretBackend::default()
+            .perform(&program, Reach::Entered(linked.entry.unwrap()), &mut lent)
+            .unwrap();
+        assert_eq!(
+            lent.registers[usize::from(Register::R5.number())],
+            u64::from(expected)
+        );
+    }
+}
+
+#[test]
 fn a_data_address_places_the_linked_object_address_in_its_register() {
     for (index, offset, expected) in [(0_u32, 0_u32, 1_u32), (1, 3, 11)] {
         let mut body = Body::new(OPERAND_OFFSET);
@@ -257,7 +327,8 @@ fn a_data_address_places_the_linked_object_address_in_its_register() {
             }),
         )
         .expect("a data address");
-        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
 
         let mut guest = Guest::default();
         let first = guest.data(Data {
@@ -301,7 +372,10 @@ fn a_data_address_places_the_linked_object_address_in_its_register() {
                 &mut lent,
             )
             .expect("a data address that will be placed");
-        assert_eq!(lent.registers[usize::from(Register::R5.number())], u64::from(expected));
+        assert_eq!(
+            lent.registers[usize::from(Register::R5.number())],
+            u64::from(expected)
+        );
     }
 }
 
@@ -335,8 +409,10 @@ fn a_function_address_places_the_linked_body_address_in_its_register() {
 
         let mut guest = Guest::default();
         let entry = guest.record("stepping/function-address-entry", entry_body);
-        let middle = guest.record("stepping/function-address-middle", middle_body);
-        let target = guest.record("stepping/function-address-target", target_body);
+        let middle =
+            guest.record("stepping/function-address-middle", middle_body);
+        let target =
+            guest.record("stepping/function-address-target", target_body);
         assert_eq!(entry, 0);
         assert_eq!(middle, 1);
         assert_eq!(target, 2);

@@ -554,7 +554,7 @@ pub(crate) struct Performing<'a, E: ?Sized> {
     pub(crate) step: &'a Step,
     pub(crate) environment: &'a mut E,
     pub(crate) packets: &'a crate::packet::provenance::State,
-    pub(crate) captured: [crate::packet::provenance::Snapshot; Register::WIDTH],
+    pub(crate) captured: crate::packet::provenance::Captured,
 }
 
 pub(crate) fn performed<E>(performing: Performing<'_, E>) -> Result<()>

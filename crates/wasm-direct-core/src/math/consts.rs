@@ -34,6 +34,44 @@ pub const BENCH_STACK_BASE: usize = BENCH_MEMORY_BYTES - BENCH_STACK_BYTES;
 /// Floating-point identities used by the neural-network examples.
 pub const F32_ZERO: f32 = 0.0;
 pub const F32_ONE: f32 = 1.0;
+pub const F64_ZERO: f64 = 0.0;
+pub const F64_ONE: f64 = 1.0;
+pub const F64_HALF: f64 = 0.5;
+pub const F64_TWO: f64 = 2.0;
+pub const ELEMENTARY_EXP_TERMS: usize = 18;
+pub const ELEMENTARY_LOG_TERMS: usize = 18;
+pub const ELEMENTARY_TRIG_TERMS: usize = 10;
+pub const ELEMENTARY_SQRT_STEPS: usize = 8;
+pub const ELEMENTARY_EXP_UPPER: f64 = 90.0;
+pub const ELEMENTARY_EXP_LOWER: f64 = -105.0;
+pub const ELEMENTARY_LN_2: f64 = core::f64::consts::LN_2;
+pub const ELEMENTARY_LOG2_E: f64 = core::f64::consts::LOG2_E;
+pub const ELEMENTARY_HALF_PI: f64 = core::f64::consts::FRAC_PI_2;
+pub const ELEMENTARY_QUARTER_PI: f64 = core::f64::consts::FRAC_PI_4;
+pub const ELEMENTARY_SQRT_2: f64 = core::f64::consts::SQRT_2;
+pub const ELEMENTARY_F32_BIAS: i32 = 127;
+pub const ELEMENTARY_F64_BIAS: i32 = 1023;
+pub const ELEMENTARY_F64_SHIFT: u32 = 52;
+pub const ELEMENTARY_F32_FRACTION: u32 = 0x007f_ffff;
+pub const ELEMENTARY_F32_HIDDEN: u32 = 0x0080_0000;
+pub const ELEMENTARY_SUBNORMAL_SCALE: f32 = 16_777_216.0;
+pub const ELEMENTARY_SUBNORMAL_SHIFT: i32 = 24;
+pub const ELEMENTARY_SQRT_SEED: u64 = 0x1ff8_0000_0000_0000;
+pub const ELEMENTARY_WORD_BITS: usize = 32;
+pub const ELEMENTARY_REDUCTION_BITS: usize = 256;
+pub const ELEMENTARY_FRACTION_BITS: usize = 80;
+pub const ELEMENTARY_QUADRANT_MASK: usize = 3;
+/// floor((2 / pi) * 2^256), least-significant word first.
+pub const ELEMENTARY_TWO_OVER_PI: [u32; 8] = [
+    0xdebb_c561,
+    0xfe51_63ab,
+    0x3c43_9041,
+    0xdb62_9599,
+    0xf534_ddc0,
+    0xfc27_57d1,
+    0x4e44_1529,
+    0xa2f9_836e,
+];
 /// Small residual SwiGLU classifier dimensions and fixture scale.
 pub const NN_WIDTH: usize = 16;
 pub const NN_HIDDEN: usize = 32;

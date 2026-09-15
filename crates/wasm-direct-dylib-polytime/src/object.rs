@@ -55,7 +55,7 @@ use crate::consts::{
     RELOCATION_EXTERNAL_ENTERED, RELOCATION_RELATIVE,
     RELOCATION_TLS_GENERAL_DYNAMIC, RUNTIME_WORK_ABORT_SYMBOL,
     RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
-    RUNTIME_WORK_WAKE_SYMBOL, SYMBOL_SEPARATOR, TLS_RESOLVER_SYMBOL,
+    RUNTIME_WORK_WAKE_SYMBOL, TLS_RESOLVER_SYMBOL,
 };
 
 #[cfg(target_arch = "aarch64")]
@@ -642,7 +642,7 @@ pub(crate) fn write(
             flags: SymbolFlags::None,
         });
         let read_only = object.section_id(StandardSection::ReadOnlyData);
-        object.add_symbol_data(held, read_only, carried, MANIFEST_ALIGNMENT);
+        object.add_symbol_data(held, read_only, &carried, MANIFEST_ALIGNMENT);
         let Some(length) = u32::try_from_usize(carried.len()) else {
             refuse!(InvalidData, "a manifest longer than a length can count")
         };
@@ -684,18 +684,19 @@ pub(crate) fn write(
             })?;
         }
         for role in Work::roles() {
+            let kind = Work::kind(role);
+            let record = work.function(role);
             // The same sentinel the allocator is refused for, asked of the
             // one work and the one role it stands against: a role the table
             // names no record for is a role this library cannot publish an
             // entry point for, and publishing one anyway hands a caller a
             // symbol that resolves and enters nothing.
-            let record = work.function(role);
             if record == ::polyasm_format::work::NO_FUNCTION {
                 refuse!(
                     InvalidData,
                     "the work entered as {namespace}::{name} names no record \
                      for its {:?} lifecycle role",
-                    Work::kind(role),
+                    kind,
                 )
             }
             let stub = image.machine.emit_entry_stub(NativeEntryStub {
@@ -705,11 +706,8 @@ pub(crate) fn write(
                 role,
                 stack_pointer: image.stack,
             })?;
-            let symbol = ::wasm_direct_core::dylib::get_symbol(
-                namespace,
-                name,
-                Work::kind(role),
-            );
+            let symbol =
+                ::wasm_direct_core::dylib::get_symbol(namespace, name, kind);
             let (_, base) = self::place(TextPlacement {
                 alignment: text_alignment,
                 code: &stub.code,
@@ -775,17 +773,14 @@ fn linker_program() -> ::std::ffi::OsString {
         .unwrap_or_else(|| LINKER_PROGRAM.into())
 }
 
-/// Answers the bytes of one work's manifest, without its terminator.
-///
-/// The image terminates it so that a reader with only a pointer can find its
-/// end; the dylib contract hands a host a pointer *and* a length, so the
-/// terminator is not part of what the length counts.
-fn manifest_of(work: &Work) -> &[u8] {
-    let carried = &work.manifest;
-    match carried.split_last() {
-        Some((0, rest)) => rest,
-        _ => carried,
+/// Includes the terminator in the native manifest's counted bytes.
+/// `GuestWorkHandle::manifest_str` searches for NUL within that count.
+fn manifest_of(work: &Work) -> Vec<u8> {
+    let mut carried = work.manifest.clone();
+    if carried.last() != Some(&0) {
+        carried.push(0);
     }
+    carried
 }
 
 /// Answers the namespace and the name one published work is entered under.
@@ -797,14 +792,10 @@ fn manifest_of(work: &Work) -> &[u8] {
 /// name instead would publish a library whose symbols name a work the image
 /// does not have.
 fn named(work: &Work) -> Option<(&str, &str)> {
-    let manifest = &work.manifest;
-    let bytes = match manifest.split_last() {
-        Some((0, rest)) => rest,
-        _ => manifest,
-    };
-    let (namespace, name) = ::core::str::from_utf8(bytes)
-        .ok()?
-        .split_once(SYMBOL_SEPARATOR)?;
+    let manifest = work.manifest.strip_suffix(&[0]).unwrap_or(&work.manifest);
+    let manifest = core::str::from_utf8(manifest).ok()?;
+    let (namespace, name) =
+        manifest.split_once(crate::consts::SYMBOL_SEPARATOR)?;
     (!namespace.is_empty() && !name.is_empty()).then_some((namespace, name))
 }
 

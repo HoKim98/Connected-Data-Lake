@@ -505,11 +505,6 @@ name = "tcp"
 required-features = ["builtins-socket", "edma-blocking", "runtime", "std"]
 
 [[test]]
-name = "tensor"
-path = "../../examples/tensor/check.rs"
-required-features = ["foreign-lang-items"]
-
-[[test]]
 name = "time"
 required-features = ["builtins-time", "edma-blocking", "runtime", "std"]
 

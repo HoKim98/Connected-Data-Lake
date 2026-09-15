@@ -74,6 +74,9 @@ members = [
     "crates/*",
     "examples/*/guest",
     "examples/*/runner",
+    "examples/web/base",
+    "examples/web/*/guest",
+    "examples/web/*/runner",
     "scenarios/*",
     "services/*/*",
 ]

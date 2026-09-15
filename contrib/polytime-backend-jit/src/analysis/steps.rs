@@ -10,11 +10,13 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use ::polyasm_format::SectionKind;
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::bank::SCHEMA_SLOTS;
-use ::polyasm_format::executable::{self, Opcode, Relocation, RelocationKind, RelocationTarget, STACK_POINTER};
+use ::polyasm_format::executable::{
+    self, Opcode, Relocation, RelocationKind, RelocationTarget, STACK_POINTER,
+};
 use ::polyasm_format::ir::Site;
-use ::polyasm_format::SectionKind;
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
@@ -375,7 +377,8 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    /// Input provenance at original sites; this does not describe later rewrites.
+    /// Input provenance at original sites; this does not describe later
+    /// rewrites.
     #[inline]
     pub fn address_relocations(&self) -> &[AddressRelocation] {
         &self.address_relocations
@@ -459,11 +462,16 @@ impl Bodies {
                 bail!(InvalidData, "the image will not link: {refused}")
             }
         };
-        let section = sections.iter().find(|section| {
-            section.standardized_kind() == SectionKind::PolytimeExecutable
-        }).ok_or_else(|| ::wasm_direct_core::error::Error::from_kind(
-            ::wasm_direct_core::error::ErrorKind::InvalidData,
-        ))?;
+        let section = sections
+            .iter()
+            .find(|section| {
+                section.standardized_kind() == SectionKind::PolytimeExecutable
+            })
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidData,
+                )
+            })?;
         let original = executable::decode(section).map_err(|_| {
             ::wasm_direct_core::error::Error::from_kind(
                 ::wasm_direct_core::error::ErrorKind::InvalidData,
@@ -487,10 +495,14 @@ impl Bodies {
             let Some(function) = decoded.function_by_record(raw.record) else {
                 bail!(InvalidData, "linked body the decoder never named")
             };
-            let source = original.functions().get(raw.record as usize)
-                .ok_or_else(|| ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::InvalidData,
-                ))?;
+            let source = original
+                .functions()
+                .get(raw.record as usize)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::Error::from_kind(
+                        ::wasm_direct_core::error::ErrorKind::InvalidData,
+                    )
+                })?;
             let mut originals = source.instructions();
             let first = opened.step_count()?;
             let name = opened.push_name(&raw.name)?;
@@ -536,25 +548,42 @@ impl Bodies {
                     _ => None,
                 };
                 if let Some(namespace) = namespace {
-                    let wire = original_instruction.operands().as_ptr().addr()
+                    let wire = original_instruction
+                        .operands()
+                        .as_ptr()
+                        .addr()
                         .checked_sub(source.code().as_ptr().addr())
                         .and_then(|offset| offset.checked_add(1))
                         .and_then(|offset| u32::try_from(offset).ok())
-                        .ok_or_else(|| ::wasm_direct_core::error::Error::from_kind(
+                        .ok_or_else(|| {
+                            ::wasm_direct_core::error::Error::from_kind(
                             ::wasm_direct_core::error::ErrorKind::InvalidData,
-                        ))?;
-                    if let Some(named) = source.relocations().iter()
+                        )
+                        })?;
+                    if let Some(named) = source
+                        .relocations()
+                        .iter()
                         .find(|named| named.offset == wire)
                     {
-                        if named.target != namespace || !matches!(named.kind,
-                            RelocationKind::Absolute32 | RelocationKind::Absolute64)
+                        if named.target != namespace
+                            || !matches!(
+                                named.kind,
+                                RelocationKind::Absolute32
+                                    | RelocationKind::Absolute64
+                            )
                         {
-                            bail!(InvalidData, "address operand has an incompatible relocation")
+                            bail!(
+                                InvalidData,
+                                "address operand has an incompatible relocation"
+                            )
                         }
                         let effective = i128::from(named.target_offset)
                             + i128::from(named.addend);
                         let Ok(effective) = u32::try_from(effective) else {
-                            bail!(InvalidData, "address displacement leaves its record")
+                            bail!(
+                                InvalidData,
+                                "address displacement leaves its record"
+                            )
                         };
                         address_resolved = true;
                         relocation = Relocated {
@@ -563,7 +592,10 @@ impl Bodies {
                             address: instruction.address_target_index,
                         };
                         opened.address_relocations.push(AddressRelocation {
-                            site: Site { record: raw.record, index: offset },
+                            site: Site {
+                                record: raw.record,
+                                index: offset,
+                            },
                             relocation: named.clone(),
                             effective_address: instruction.address_target_index,
                         });

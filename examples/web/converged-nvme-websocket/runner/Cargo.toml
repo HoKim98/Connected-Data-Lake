@@ -1,0 +1,12 @@
+[package]
+name = "converged-nvme-websocket-runner"
+version = "0.1.0"
+edition = "2024"
+default-run = "converged-nvme-websocket-runner"
+
+[dependencies]
+wasm-direct-core = { path = "../../../../crates/wasm-direct-core", features = ["std", "macros", "runtime", "edma-blocking", "builtins-socket", "builtins-stdio", "builtins-clock", "dylib-wasm-wasmtime", "nvme"] }
+libc = "0.2"
+
+
+example-web = { path = "../../base" }

@@ -1,0 +1,24 @@
+[package]
+name = "wasm-direct-service-ai-inference-protocol"
+
+authors = { workspace = true }
+description = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+tracing = ["dynmodel/tracing", "wasm-direct-core/tracing"]
+tracing-debug = ["tracing", "dynmodel/tracing-debug"]
+
+[dependencies]
+dynmodel = { workspace = true }
+wasm-direct-core = { workspace = true }
+
+[dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

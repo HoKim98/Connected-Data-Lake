@@ -3,18 +3,22 @@
 #![no_std]
 
 pub mod bpe;
+pub mod chat;
 pub mod consts;
+pub mod encode;
 mod external;
 pub mod gguf;
 pub mod index;
-mod json;
+pub mod json;
 pub mod layer;
 pub mod merges;
 pub mod onnx;
 pub mod payload;
+pub mod pretoken;
 mod protobuf;
 pub mod qwen3;
 pub mod safetensors;
 pub mod source;
 pub mod token;
+pub mod unicode;
 pub mod vocabulary;

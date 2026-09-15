@@ -60,3 +60,9 @@ cargo run -p wasm-direct --features tracing -- run \
 
 [브라우저 검증 문서](../../contrib/polyasm-examples/README.md#브라우저-webgpu)에서
 같은 함수를 WebGPU로 실행하고 실제 픽셀을 비교하는 방법을 따라 할 수 있습니다.
+
+## Rust runner
+
+```sh
+cargo run -p polyverse-palette-runner -- 0.5
+```

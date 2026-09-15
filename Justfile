@@ -10,8 +10,9 @@ set dotenv-load
 ## AI inference
 export AI_INFERENCE_ADDR := env('AI_INFERENCE_ADDR', '127.0.0.1:8000')
 export AI_INFERENCE_MODEL_DIR := env('AI_INFERENCE_MODEL_DIR', './data/ai-inference/Qwen3-0.6B')
+export AI_INFERENCE_TARGET := env('AI_INFERENCE_TARGET', 'polyasm32-unknown-unknown')
 export AI_INFERENCE_TARGET_DIR := env('AI_INFERENCE_TARGET_DIR', './target/ai-inference')
-export AI_INFERENCE_TOOLCHAIN := env('AI_INFERENCE_TOOLCHAIN', 'polyasm-tensor')
+export AI_INFERENCE_TOOLCHAIN := env('AI_INFERENCE_TOOLCHAIN', 'polyasm-ai-inference')
 
 ## Apache Kafka
 export APACHE_KAFKA_IMAGE := env('APACHE_KAFKA_IMAGE', 'docker.io/apache/kafka')
@@ -74,6 +75,13 @@ _ai-inference-model:
             mv "$AI_INFERENCE_MODEL_DIR/$name.part" "$AI_INFERENCE_MODEL_DIR/$name"; \
         fi; \
     done
+    @set -eu; if ! test -s "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt"; then \
+        curl --fail --location --show-error --retry 3 \
+            "https://www.unicode.org/Public/16.0.0/ucd/extracted/DerivedGeneralCategory.txt" \
+            --output "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt.part"; \
+        mv "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt.part" \
+            "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt"; \
+    fi
 
 _cargo COMMAND *ARGS:
     @# just _service_etcd
@@ -205,14 +213,16 @@ dev *ARGS: install-dev
 
 dev-ai-inference: _ai-inference-model
     rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
+        -p wasm-direct-service-ai-inference-chat \
         -p wasm-direct-service-ai-inference-models \
-        --target polyasm32-unknown-unknown --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
-        --profile nostd --no-default-features
-    cargo build -p wasm-direct --no-default-features --features dylib-polytime,runtime-jit \
+        --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
+        --profile nostd --no-default-features -Zbuild-std=core,alloc
+    cargo build -p wasm-direct --no-default-features --features dylib-polytime,runtime-jit,runtime-interpreter \
         --target-dir "$AI_INFERENCE_TARGET_DIR/host"
     "$AI_INFERENCE_TARGET_DIR/host/debug/wasm-direct" gateway \
         --addr "$AI_INFERENCE_ADDR" \
-        --watcher-dir "$AI_INFERENCE_TARGET_DIR/guest/polyasm32-unknown-unknown/nostd"
+        --polytime-mode jit --polytime-interpreter \
+        --watcher-dir "$AI_INFERENCE_TARGET_DIR/guest/$AI_INFERENCE_TARGET/nostd"
 
 dev-bench *ARGS: install-dev
     @clear
@@ -298,6 +308,18 @@ install-dev: install-dependencies
         sudo apt-get update && sudo apt-get install -y \
             "linux-tools-$(uname -r)" \
     )
+
+# Exampels
+
+# Run an example runner in release mode, forwarding all remaining arguments.
+[positional-arguments]
+example NAME *ARGS:
+    @name="$1"; shift; cargo run --release --manifest-path "examples/$name/runner/Cargo.toml" -- "$@"
+
+# Run a web example runner in release mode, forwarding all remaining arguments.
+[positional-arguments]
+example-web NAME *ARGS:
+    @name="$1"; shift; cargo run --release --manifest-path "examples/web/$name/runner/Cargo.toml" -- "$@"
 
 # Extended Functions
 

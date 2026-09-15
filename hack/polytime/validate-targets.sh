@@ -348,6 +348,7 @@ required = {
     "polytime-machine-ebpf",
     "polytime-machine-gpu",
     "polytime-machine-host",
+    "polytime-machine-npu",
     "polytime-machine-polyasm",
     "polytime-machine-ubpf",
     "polytime-machine-verilog",
@@ -415,6 +416,7 @@ readonly -a TEST_PACKAGES=(
     polytime-machine-ebpf
     polytime-machine-gpu
     polytime-machine-host
+    polytime-machine-npu
     polytime-machine-polyasm
     polytime-machine-ubpf
     polytime-machine-verilog
@@ -603,6 +605,12 @@ run_test_group verilog-icarus-vvp-verilator-yosys \
 run_test_group gpu-ptx-dpu \
     polytime-machine-gpu \
     polytime-machine-dpu
+run_test_group npu-furiosa polytime-machine-npu
+if [[ -n "${POLYTIME_QEMU_TEST_KERNEL:-}" ]]; then
+    npu_vm_arguments=(--kernel "$POLYTIME_QEMU_TEST_KERNEL")
+    run_logged npu-linux-vm python3 "$SCRIPT_DIR/furiosa-npu/validate-npu-vm.py" \
+        "${npu_vm_arguments[@]}"
+fi
 run_test_group frontends \
     polytime-frontend-c \
     polytime-frontend-cranelift \

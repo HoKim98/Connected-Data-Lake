@@ -1080,14 +1080,26 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
             !step.regs.contains(&Some(STACK_POINTER))
                 && matches!(
                     step.opcode,
-                    Opcode::Nop | Opcode::Xmov | Opcode::Xconst32 | Opcode::Xconst64
-                        | Opcode::Bswap16 | Opcode::Bswap32 | Opcode::Bswap64
-                        | Opcode::PushFrame | Opcode::PopFrame
-                        | Opcode::PushFrameSave | Opcode::PopFrameRestore
-                        | Opcode::StackAlloc32 | Opcode::StackFree32
-                        | Opcode::Call | Opcode::Call1 | Opcode::Call2
-                        | Opcode::Call3 | Opcode::Call4
-                        | Opcode::Ret | Opcode::Trap
+                    Opcode::Nop
+                        | Opcode::Xmov
+                        | Opcode::Xconst32
+                        | Opcode::Xconst64
+                        | Opcode::Bswap16
+                        | Opcode::Bswap32
+                        | Opcode::Bswap64
+                        | Opcode::PushFrame
+                        | Opcode::PopFrame
+                        | Opcode::PushFrameSave
+                        | Opcode::PopFrameRestore
+                        | Opcode::StackAlloc32
+                        | Opcode::StackFree32
+                        | Opcode::Call
+                        | Opcode::Call1
+                        | Opcode::Call2
+                        | Opcode::Call3
+                        | Opcode::Call4
+                        | Opcode::Ret
+                        | Opcode::Trap
                 )
         });
     let mut frame_slots = vec![[None; Register::WIDTH]; steps.len()];
@@ -1110,8 +1122,13 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         }
         let mut step = source_step.clone();
         if unobserved_frame
-            && matches!(step.opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore
-                | Opcode::StackAlloc32 | Opcode::StackFree32)
+            && matches!(
+                step.opcode,
+                Opcode::PushFrameSave
+                    | Opcode::PopFrameRestore
+                    | Opcode::StackAlloc32
+                    | Opcode::StackFree32
+            )
         {
             step.immediate = 0;
         }
@@ -1234,7 +1251,11 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                 // leave no unrelated caller frame pointer in a register the
                 // callee could otherwise observe or return.
                 for register in target.registers().iter().copied() {
-                    if callee.inputs.iter().any(|input| input.register == register) {
+                    if callee
+                        .inputs
+                        .iter()
+                        .any(|input| input.register == register)
+                    {
                         continue;
                     }
                     let mut cleared = source_step.clone();

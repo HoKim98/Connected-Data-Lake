@@ -399,6 +399,36 @@ fn equal_numeric_boundaries_from_different_contexts_never_grant_a_range() {
 }
 
 #[test]
+fn scalar_boundaries_cannot_create_the_first_packet_proof() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    for into in [START, END] {
+        body.emit(&OpCode::Xconst64(operands::Xconst64 {
+            into,
+            immediate: PACKET.storage.address.value as i64,
+        }))
+        .unwrap();
+    }
+    body.emit(&OpCode::PacketDataRange(operands::PacketDataRange {
+        answer: ANSWER,
+        start: START,
+        end: END,
+        length: 0,
+    }))
+    .unwrap();
+    let bodies = image(body);
+    for shape in [ShapeOptions::inert(), ShapeOptions::default()] {
+        assert!(
+            execute(Execution {
+                bodies: &bodies,
+                environment: &mut Lent::default(),
+                shape,
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn unavailable_context_and_scalar_forgery_are_environment_errors() {
     for forge in [false, true] {
         let mut body = boundaries();

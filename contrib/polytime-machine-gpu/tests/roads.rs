@@ -908,10 +908,14 @@ fn migrated_memory_keeps_legacy_bytes_and_refusals_across_address_and_scope_boun
         // These rows now add unaligned-access handling absent from the
         // legacy emitter. Their text intentionally differs; register and
         // buffer validation remains covered by the separate suite below.
-        if matches!(opcode,
-            Opcode::XLoad64LeO32 | Opcode::XStore64LeO32 |
-            Opcode::XLoad64LeZ | Opcode::XStore64LeZ |
-            Opcode::XLoad64LeX32 | Opcode::XStore64LeX32
+        if matches!(
+            opcode,
+            Opcode::XLoad64LeO32
+                | Opcode::XStore64LeO32
+                | Opcode::XLoad64LeZ
+                | Opcode::XStore64LeZ
+                | Opcode::XLoad64LeX32
+                | Opcode::XStore64LeX32
         ) {
             continue;
         }

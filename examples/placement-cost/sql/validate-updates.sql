@@ -1,0 +1,14 @@
+SET threads=1;
+CREATE TEMP TABLE l AS SELECT file_row_number AS id, l_orderkey AS key, CAST(l_extendedprice*100 AS BIGINT) AS value FROM read_parquet('/mnt/build/landscape/work/cost-input-validation-a2/lineitem.parquet',file_row_number=true);
+CREATE TEMP TABLE r AS SELECT file_row_number AS id, o_orderkey AS key, CAST(o_totalprice*100 AS BIGINT) AS value FROM read_parquet('/mnt/build/landscape/work/cost-input-validation-a2/orders.parquet',file_row_number=true);
+COPY (SELECT l.id AS left_id,r.id AS right_id,l.key,(l.value::HUGEINT*r.value::HUGEINT)::VARCHAR AS value FROM l JOIN r USING(key) ORDER BY left_id,right_id) TO '/mnt/build/landscape/work/cost-input-validation-a2/expected-0.csv' (HEADER,DELIMITER ',');
+UPDATE l SET value=105 WHERE id=0;
+UPDATE r SET value=200 WHERE id=0;
+COPY (SELECT l.id AS left_id,r.id AS right_id,l.key,(l.value::HUGEINT*r.value::HUGEINT)::VARCHAR AS value FROM l JOIN r USING(key) ORDER BY left_id,right_id) TO '/mnt/build/landscape/work/cost-input-validation-a2/expected-1.csv' (HEADER,DELIMITER ',');
+DELETE FROM l WHERE id=1;
+INSERT INTO l VALUES (60175,1,3333);
+UPDATE r SET value=12345 WHERE id=0;
+COPY (SELECT l.id AS left_id,r.id AS right_id,l.key,(l.value::HUGEINT*r.value::HUGEINT)::VARCHAR AS value FROM l JOIN r USING(key) WHERE l.value>=1000 ORDER BY left_id,right_id) TO '/mnt/build/landscape/work/cost-input-validation-a2/expected-2.csv' (HEADER,DELIMITER ',');
+UPDATE l SET key=2,value=54321 WHERE id=0;
+DELETE FROM r WHERE id=1;
+COPY (SELECT l.id AS left_id,r.id AS right_id,l.key,(l.value::HUGEINT*r.value::HUGEINT)::VARCHAR AS value FROM l JOIN r USING(key) WHERE l.value>=0 ORDER BY left_id,right_id) TO '/mnt/build/landscape/work/cost-input-validation-a2/expected-3.csv' (HEADER,DELIMITER ',');

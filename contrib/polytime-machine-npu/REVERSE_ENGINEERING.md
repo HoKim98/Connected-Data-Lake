@@ -112,13 +112,13 @@ remain required before this backend can be called complete.
 
 The extracted driver member has SHA256
 `32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049`.
-`hack/polytime/inspect-rngd-isa.py` verifies this fingerprint before parsing
+`hack/polytime/furiosa-npu/inspect-rngd-isa.py` verifies this fingerprint before parsing
 ELF64 sections, finding RIP-relative LEA candidates for field diagnostics,
 and resolving the relevant `R_X86_64_RELATIVE` relocation. It reads bytes
 only. Optional disassembly invokes `objdump`, never the inspected binary:
 
 ```sh
-python3 hack/polytime/inspect-rngd-isa.py /tmp/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu/furiosa-opt-driver --disassemble /tmp/rngd-isa.dis
+python3 hack/polytime/furiosa-npu/inspect-rngd-isa.py /tmp/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu/furiosa-opt-driver --disassemble /tmp/rngd-isa.dis
 ```
 
 The checked-in `tests/reference/rngd-static-analysis.json` records this
@@ -259,7 +259,7 @@ predicate evaluation and inference execution remain unverified.
 
 ## Isolated machine-code differential check
 
-`hack/polytime/verify-rngd-mode-fragment.py` uses Unicorn 2.1.4 and
+`hack/polytime/furiosa-npu/verify-rngd-mode-fragment.py` uses Unicorn 2.1.4 and
 pyelftools 0.30 to emulate the exact 54-byte x86-64 conversion function at
 `[0x6c8c660,0x6c8c696)`. This evaluates recovered machine code; it is a
 different operation from the static inspector and is explicitly recorded
@@ -277,7 +277,7 @@ The script checks that the function returns before accepting its result.
 ```sh
 python3 -m venv /tmp/rngd-re
 /tmp/rngd-re/bin/pip install unicorn==2.1.4 pyelftools==0.30
-/tmp/rngd-re/bin/python hack/polytime/verify-rngd-mode-fragment.py /tmp/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu/furiosa-opt-driver
+/tmp/rngd-re/bin/python hack/polytime/furiosa-npu/verify-rngd-mode-fragment.py /tmp/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu/furiosa-opt-driver
 ```
 
 For every internal tag other than 14, inputs 0–15 are compared against the
@@ -370,7 +370,7 @@ the final byte's upper five bits. Starting from all ones, selections
 produces `88 88 f8`. A separately declared C bitfield union checks the mixed
 case as `0xfffdcba9`, including the untouched fourth byte.
 
-`hack/polytime/verify-rngd-fxp-sources.py` additionally executes five isolated
+`hack/polytime/furiosa-npu/verify-rngd-fxp-sources.py` additionally executes five isolated
 x86 decoder fragments with Unicorn 2.1.4 and pyelftools 0.30. Each fragment
 has only its extracted code, read-only dispatch data, a three-byte input
 and private stack. Other code-page bytes trap; an execution hook rejects
@@ -385,7 +385,7 @@ values 6 and 7 take separate invalid-pattern formatting paths and are not
 claimed as tested here.
 
 ```sh
-/tmp/rngd-re/bin/python hack/polytime/verify-rngd-fxp-sources.py /tmp/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu/furiosa-opt-driver
+/tmp/rngd-re/bin/python hack/polytime/furiosa-npu/verify-rngd-fxp-sources.py /tmp/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu/furiosa-opt-driver
 ```
 
 Results are recorded in `tests/reference/rngd-fxp-sources.json`. The new
@@ -827,7 +827,7 @@ Reproduce the bounded fragment check using the pinned ELF and the same
 Unicorn/pyelftools environment described above:
 
 ```sh
-python hack/polytime/verify-rngd-sfr-fragments.py /path/to/furiosa-opt-driver
+python hack/polytime/furiosa-npu/verify-rngd-sfr-fragments.py /path/to/furiosa-opt-driver
 ```
 
 The script checks five selector values and 30 aligned length/offset
@@ -902,7 +902,7 @@ Reproduce the archive identification, object digests, exported symbols and
 bounded fast-path disassembly with:
 
 ```sh
-python hack/polytime/inspect-rngd-runtime.py /path/to/furiosa-opt-driver --disassemble
+python hack/polytime/furiosa-npu/inspect-rngd-runtime.py /path/to/furiosa-opt-driver --disassemble
 ```
 
 The script uses pyelftools and Capstone, verifies the pinned input digest,
@@ -914,7 +914,7 @@ implementation and device-model validation.
 
 ### AArch64 queue-write fragment verification
 
-`hack/polytime/verify-rngd-tuc-push.py` accepts the extracted `tuc.o`, whose
+`hack/polytime/furiosa-npu/verify-rngd-tuc-push.py` accepts the extracted `tuc.o`, whose
 SHA256 is `f158fbbd7df7e197ed6e5d72ff5229e7cbded488616fd16497c68af67db42e2b`.
 Extract the archive range identified above and use `ar x` to obtain that
 member, then run the script in the Unicorn/pyelftools environment. Only
@@ -1026,7 +1026,7 @@ completion test.
 
 ### Commit-to-handler state transition check
 
-`hack/polytime/verify-rngd-completion.py` executes the ordinary no-batch,
+`hack/polytime/furiosa-npu/verify-rngd-completion.py` executes the ordinary no-batch,
 no-core-command commit path and then explicitly invokes the corresponding
 interrupt-handler path. It uses the pinned `tuc.o` digest and copies only
 the listed COMMIT/HANDLER ranges into a trap-filled executable page. A
@@ -1048,7 +1048,7 @@ on this commit/handler path without assuming the same rule for `tuc_push`.
 Reproduce with the extracted object:
 
 ```sh
-python hack/polytime/verify-rngd-completion.py /path/to/03e7a3a1f2d70988-tuc.o
+python hack/polytime/furiosa-npu/verify-rngd-completion.py /path/to/03e7a3a1f2d70988-tuc.o
 ```
 
 `tests/reference/rngd-completion.json` records both phases' non-stack
@@ -1159,7 +1159,7 @@ establish the provenance and visibility of the producer values.
 
 ### Relocated batch-unblocking execution check
 
-`hack/polytime/verify-rngd-batch-unblock.py` executes the pinned function
+`hack/polytime/furiosa-npu/verify-rngd-batch-unblock.py` executes the pinned function
 `[0,0x1d4)` after validating its two `.rela.text` entries against types
 275 and 277, `.rodata` section symbol and zero addends. It maps `.rodata`
 at emulator address `0x2000`, changes the ADRP encoding to select that

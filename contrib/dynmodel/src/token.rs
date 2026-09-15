@@ -25,15 +25,16 @@ impl ByteLevel {
             return u8::try_from(code).ok();
         }
         let mut index = code.checked_sub(TOKEN_BYTE_COUNT)?;
-        for byte in u8::MIN..=u8::MAX {
-            if !Self::direct(u32::from(byte)) {
-                if index == u32::MIN {
-                    return Some(byte);
-                }
-                index -= ONE as u32;
+        let mut first = u32::MIN;
+        for &(start, end) in &TOKEN_DIRECT_RANGES {
+            let gap = start - first;
+            if index < gap {
+                return u8::try_from(first + index).ok();
             }
+            index -= gap;
+            first = end + ONE as u32;
         }
-        None
+        first.checked_add(index).and_then(|byte| u8::try_from(byte).ok())
     }
 
     /// Decodes into caller storage. Invalid pieces or insufficient capacity
@@ -61,9 +62,10 @@ impl ByteLevel {
         if Self::direct(code) {
             return char::from(byte);
         }
-        let preceding = (u8::MIN..byte)
-            .filter(|&value| !Self::direct(u32::from(value)))
-            .count() as u32;
+        let mut preceding = code;
+        for &(start, end) in &TOKEN_DIRECT_RANGES {
+            preceding -= code.min(end + ONE as u32).saturating_sub(start);
+        }
         // At most 256 additional characters, all below the surrogate range.
         char::from_u32(TOKEN_BYTE_COUNT + preceding).unwrap()
     }
@@ -75,8 +77,21 @@ mod tests {
 
     #[test]
     fn alphabet_is_bijective_and_rejects_every_other_character() {
+        let mut extended = TOKEN_BYTE_COUNT;
         let alphabet = core::array::from_fn::<_, 256, _>(|byte| {
-            ByteLevel::encode(byte as u8)
+            let code = byte as u32;
+            let expected = if TOKEN_DIRECT_RANGES
+                .iter()
+                .any(|&(start, end)| (start..=end).contains(&code))
+            {
+                char::from(byte as u8)
+            } else {
+                let character = char::from_u32(extended).unwrap();
+                extended += ONE as u32;
+                character
+            };
+            assert_eq!(ByteLevel::encode(byte as u8), expected);
+            expected
         });
         for (byte, &character) in alphabet.iter().enumerate() {
             assert_eq!(ByteLevel::decode(character), Some(byte as u8));

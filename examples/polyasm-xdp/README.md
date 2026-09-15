@@ -110,3 +110,9 @@ cargo test --locked --offline \
 실제 `filter`와 진입점의 `Always` 증명은 LLVM·Cranelift의 O0/O3에서
 확인했습니다. Cranelift 산출물의 해석기 실행도 통과했습니다.
 위 Linux 통합 시험은 native 레지스터 배치와 명령 선택을 연결해 검증 중입니다.
+
+## Rust runner
+
+```sh
+cargo run -p polyasm-xdp-runner -- FRAME.bin
+```

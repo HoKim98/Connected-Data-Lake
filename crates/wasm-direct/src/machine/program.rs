@@ -258,7 +258,8 @@ impl Program {
         let mut largest = 0_u32;
         for body in self.bodies.bodies() {
             let mut bytes = 0_u32;
-            for step in self.bodies.window(body).iter().filter(|step| step.live) {
+            for step in self.bodies.window(body).iter().filter(|step| step.live)
+            {
                 let reserved = match step.opcode {
                     polyasm_format::executable::Opcode::PushFrameSave => {
                         u32::try_from(step.immediate).map_err(|_| {
@@ -269,7 +270,10 @@ impl Program {
                     _ => continue,
                 };
                 bytes = bytes.checked_add(reserved).ok_or_else(|| {
-                    error!(InvalidData, "frame reservations exceed the guest address range")
+                    error!(
+                        InvalidData,
+                        "frame reservations exceed the guest address range"
+                    )
                 })?;
             }
             largest = largest.max(bytes);

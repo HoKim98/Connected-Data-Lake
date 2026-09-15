@@ -152,7 +152,8 @@ impl Bodies {
                     opcode: &opcode,
                     window: held,
                 })?;
-                step.address_resolved = step.opcode == ::polyasm_format::executable::Opcode::Xpcadd;
+                step.address_resolved =
+                    step.opcode == ::polyasm_format::executable::Opcode::Xpcadd;
                 if let Some(address) = program.linked_address(site) {
                     step.address = address;
                     step.address_resolved = true;
@@ -554,7 +555,8 @@ impl Program for Bodies {
             window,
         })?;
         if prior != (held.opcode, held.target_index, held.target_offset) {
-            held.address_resolved = held.opcode == ::polyasm_format::executable::Opcode::Xpcadd;
+            held.address_resolved =
+                held.opcode == ::polyasm_format::executable::Opcode::Xpcadd;
         }
         // The row handed in states its landing in the numbering this door
         // answers, which counts the standing steps; `written` rebased it
@@ -1162,16 +1164,26 @@ mod tests {
             recorder.record(0),
             Some(
                 [
-                    Directive::DataAddress(::polyasm_format::operands::DataAddress {
-                        into: Banked { register: Register::R3, file: IntegerFile },
-                        target_index: 101,
-                        target_offset: 202,
-                    }),
-                    Directive::FunctionAddress(::polyasm_format::operands::FunctionAddress {
-                        into: Banked { register: Register::R5, file: IntegerFile },
-                        target_index: 303,
-                        target_offset: 404,
-                    }),
+                    Directive::DataAddress(
+                        ::polyasm_format::operands::DataAddress {
+                            into: Banked {
+                                register: Register::R3,
+                                file: IntegerFile
+                            },
+                            target_index: 101,
+                            target_offset: 202,
+                        }
+                    ),
+                    Directive::FunctionAddress(
+                        ::polyasm_format::operands::FunctionAddress {
+                            into: Banked {
+                                register: Register::R5,
+                                file: IntegerFile
+                            },
+                            target_index: 303,
+                            target_offset: 404,
+                        }
+                    ),
                 ]
                 .as_slice(),
             ),
@@ -1353,7 +1365,8 @@ mod tests {
                 .filter_map(|directive| match directive {
                     Directive::Directed { opcode, .. } => Some(*opcode),
                     Directive::DataAddress(..) => Some(Opcode::DataAddress),
-                    Directive::FunctionAddress(..) => Some(Opcode::FunctionAddress),
+                    Directive::FunctionAddress(..) =>
+                        Some(Opcode::FunctionAddress),
                     Directive::Label { .. }
                     | Directive::Foreign { .. }
                     | Directive::Trap { .. }

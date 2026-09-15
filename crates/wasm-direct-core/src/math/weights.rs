@@ -29,6 +29,28 @@ pub trait Encoding {
         }
         Some(())
     }
+
+    /// Decodes complete blocks with one encoding selection per range.
+    /// Invalid lengths leave output unchanged; a decoder may fail after
+    /// writing an earlier block.
+    fn decode_into(&self, bytes: &[u8], output: &mut [f32]) -> Option<()> {
+        let width = self.bytes();
+        let elements = self.elements();
+        if width == ZERO
+            || elements == ZERO
+            || bytes.len() % width != ZERO
+            || (bytes.len() / width).checked_mul(elements)? != output.len()
+        {
+            return None;
+        }
+        for (bytes, output) in bytes
+            .chunks_exact(width)
+            .zip(output.chunks_exact_mut(elements))
+        {
+            self.decode_block(bytes, output)?;
+        }
+        Some(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +127,16 @@ pub enum Dtype {
 impl Encoding for Dtype {
     const BYTES: Option<usize> = None;
     const ELEMENTS: Option<usize> = None;
+
+    fn decode_into(&self, bytes: &[u8], output: &mut [f32]) -> Option<()> {
+        match self {
+            Self::F32 => Float32.decode_into(bytes, output),
+            Self::F16 => Float16.decode_into(bytes, output),
+            Self::BF16 => BFloat16.decode_into(bytes, output),
+            Self::Q4_0 => super::quantized::Q4_0.decode_into(bytes, output),
+            Self::Q8_0 => super::quantized::Q8_0.decode_into(bytes, output),
+        }
+    }
 
     fn decode_block(&self, bytes: &[u8], output: &mut [f32]) -> Option<()> {
         match self {
@@ -192,14 +224,7 @@ impl<'a, E: Encoding> Weights<'a, E> {
         if output.len() != self.len {
             return None;
         }
-        for (bytes, output) in self
-            .bytes
-            .chunks_exact(self.width)
-            .zip(output.chunks_exact_mut(self.elements))
-        {
-            self.encoding.decode_block(bytes, output)?;
-        }
-        Some(())
+        self.encoding.decode_into(self.bytes, output)
     }
 
     pub fn len(&self) -> usize {
@@ -219,17 +244,25 @@ impl<'a, E: Encoding> Weights<'a, E> {
         let mut written = ZERO;
         while index < end {
             let offset = index % self.elements;
-            let count = (self.elements - offset).min(end - index);
+            let remaining = end - index;
             let block = (index / self.elements) * self.width;
-            let bytes = &self.bytes[block..block + self.width];
-            let destination = &mut output[written..written + count];
-            if offset == ZERO && count == self.elements {
-                self.encoding.decode_block(bytes, destination)?;
+            let count = if offset == ZERO && remaining >= self.elements {
+                let blocks = remaining / self.elements;
+                let count = blocks * self.elements;
+                self.encoding.decode_into(
+                    &self.bytes[block..block + blocks * self.width],
+                    &mut output[written..written + count],
+                )?;
+                count
             } else {
+                let count = (self.elements - offset).min(remaining);
+                let bytes = &self.bytes[block..block + self.width];
+                let destination = &mut output[written..written + count];
                 for (lane, value) in destination.iter_mut().enumerate() {
                     *value = self.encoding.decode_at(bytes, offset + lane)?;
                 }
-            }
+                count
+            };
             index += count;
             written += count;
         }

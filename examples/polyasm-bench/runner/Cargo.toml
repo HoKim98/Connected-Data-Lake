@@ -38,3 +38,6 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
+
+polyasm-format = { workspace = true }
+polytime-core = { workspace = true }

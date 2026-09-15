@@ -1,0 +1,11 @@
+[package]
+name = "block-websocket-runner"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+block-websocket-guest = { path = "../guest" }
+example-web = { path = "../../base" }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

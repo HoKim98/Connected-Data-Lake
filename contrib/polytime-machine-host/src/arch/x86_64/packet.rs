@@ -12,16 +12,33 @@ pub(super) struct Exiting {
 
 impl super::Machine<'_> {
     /// Admission is tied to the original record and PC, never pointer bits.
-    pub(super) fn window_bound(&self) -> Result<crate::executable::packet::Bound> {
+    pub(super) fn window_bound(
+        &self,
+    ) -> Result<crate::executable::packet::Bound> {
         use wasm_direct_core::error::error;
         let location = crate::executable::window::Location {
-            record: self.opened.ok_or_else(|| error!(InvalidData, "packet window has no open record"))?.record,
-            pc: self.pc.ok_or_else(|| error!(InvalidData, "packet window has no PC"))?,
+            record: self
+                .opened
+                .ok_or_else(|| {
+                    error!(InvalidData, "packet window has no open record")
+                })?
+                .record,
+            pc: self.pc.ok_or_else(|| {
+                error!(InvalidData, "packet window has no PC")
+            })?,
         };
-        if !self.window.is_some_and(|proof| proof.operations.contains(&location)) {
-            return Err(error!(InvalidData, "packet window operation has no provenance proof at {location:?}"));
+        if !self
+            .window
+            .is_some_and(|proof| proof.operations.contains(&location))
+        {
+            return Err(error!(
+                InvalidData,
+                "packet window operation has no provenance proof at {location:?}"
+            ));
         }
-        self.packet.ok_or_else(|| error!(Unsupported, "packet window has no bound context"))
+        self.packet.ok_or_else(|| {
+            error!(Unsupported, "packet window has no bound context")
+        })
     }
 
     pub(super) fn packet_exit(&mut self, exit: Exiting) -> Result<()> {

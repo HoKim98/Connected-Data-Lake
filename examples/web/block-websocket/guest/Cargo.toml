@@ -1,0 +1,6 @@
+[package]
+name = "block-websocket-guest"
+version.workspace = true
+edition.workspace = true
+[lib]
+crate-type = ["rlib"]

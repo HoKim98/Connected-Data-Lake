@@ -25,3 +25,9 @@ require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
 ```sh
 cargo test -p polyasm-examples --features std,compiler-tests --test shaders
 ```
+
+## Rust runner
+
+```sh
+cargo run -p polyverse-curve-runner -- 0.5
+```

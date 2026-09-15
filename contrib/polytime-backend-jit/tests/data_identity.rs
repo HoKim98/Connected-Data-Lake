@@ -288,11 +288,16 @@ fn the_walk_issues_the_data_address_row() {
         recorder.record(0),
         Some(
             [
-                Directive::DataAddress(::polyasm_format::operands::DataAddress {
-                    into: Banked { register: Register::R2, file: IntegerFile },
-                    target_index: NAMED_ORDINAL,
-                    target_offset: NAMED_OFFSET,
-                }),
+                Directive::DataAddress(
+                    ::polyasm_format::operands::DataAddress {
+                        into: Banked {
+                            register: Register::R2,
+                            file: IntegerFile
+                        },
+                        target_index: NAMED_ORDINAL,
+                        target_offset: NAMED_OFFSET,
+                    }
+                ),
                 Directive::Directed {
                     opcode: Opcode::Ret,
                     reached: None,

@@ -1,4 +1,4 @@
-#[cfg(all(feature = "std", feature = "sys", unix))]
+#[cfg(all(feature = "sys", unix))]
 use crate::error::{Error, bail};
 use crate::result::Result;
 
@@ -30,23 +30,15 @@ pub const fn stack_align_upper(value: usize) -> usize {
     value.next_multiple_of(STACK_ALIGN)
 }
 
-/// How many bytes of stack this host lends one thread, where it says.
+/// Returns the process's soft stack resource limit in bytes.
 ///
-/// A figure and never a ceiling: two runs of one binary on one kernel answer
-/// differently, because the limit is inherited from whoever started the
-/// process and a thread spawned with its own attribute carries a third
-/// answer. So this is asked and never written down, and a caller that needs
-/// the number holds the answer this call hands it, never a constant that
-/// stands in for the host.
-///
-/// Absent where the host states no limit. That is one answer and not a
-/// failure: a stack the kernel lets grow until it meets another mapping has
-/// no length to report, and a figure invented for it would be a bound nothing
-/// enforces.
+/// Returns `None` for an unlimited resource or an unavailable platform query.
+/// Unix queries require `sys`. This is not the allocation size of a thread
+/// created with a separately configured stack.
 #[inline]
 pub fn stack_bytes() -> Result<Option<usize>> {
     cfg_select! {
-        all(feature = "std", feature = "sys", unix) => {
+        all(feature = "sys", unix) => {
             let mut limit = ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
             // SAFETY: the call fills the whole structure or answers a failure, and the
             // resource is one this platform defines.
@@ -72,18 +64,14 @@ pub fn stack_bytes() -> Result<Option<usize>> {
     }
 }
 
-/// The widest stack this host would lend if a caller raised its own limit.
+/// Returns the process's hard stack resource limit in bytes.
 ///
-/// The companion of [`stack_bytes`], which reports what is lent now. A caller
-/// that wants more asks this first, because a request past it is refused by
-/// the kernel rather than granted quietly at some smaller size.
-///
-/// Absent where the host states no ceiling, for the same reason
-/// [`stack_bytes`] is.
+/// Returns `None` for an unlimited resource or an unavailable platform query.
+/// Unix queries require `sys`.
 #[inline]
 pub fn stack_bytes_upper() -> Result<Option<usize>> {
     cfg_select! {
-        all(feature = "std", feature = "sys", unix) => {
+        all(feature = "sys", unix) => {
             let mut limit = ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
             // SAFETY: the call fills the whole structure or answers a failure, and the
             // resource is one this platform defines.

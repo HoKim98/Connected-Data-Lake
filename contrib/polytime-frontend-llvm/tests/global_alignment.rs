@@ -2,7 +2,9 @@
 
 #![feature(const_trait_impl)]
 
-use polyasm_format::{decode_container, decode_sections, executable, ir::Program};
+use polyasm_format::{
+    decode_container, decode_sections, executable, ir::Program,
+};
 use polytime_backend_interpret::{Calling, Environment, InterpretOptions};
 use polytime_backend_jit::analysis::Bodies;
 use polytime_core::{

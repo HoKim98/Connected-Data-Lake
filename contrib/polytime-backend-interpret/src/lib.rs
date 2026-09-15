@@ -61,12 +61,13 @@ pub mod consts;
 pub mod global;
 pub mod options;
 mod packet;
+mod prepared;
 pub mod step;
 pub mod vector;
 
 use ::polyasm_format::ir::Program;
 pub use ::polytime_backend_jit::analysis::{self, Metrics};
-use ::polytime_backend_jit::analysis::{shape, shape_ir};
+use ::polytime_backend_jit::analysis::shape;
 pub use ::polytime_core::{
     Result,
     backend::{
@@ -81,6 +82,7 @@ use ::wasm_direct_core::error::bail;
 
 pub use self::{
     options::InterpretOptions,
+    prepared::Prepared,
     step::{Ran, run},
 };
 
@@ -101,6 +103,14 @@ impl InterpretBackend {
     #[inline]
     pub const fn options(&self) -> &InterpretOptions {
         &self.options
+    }
+
+    /// Shapes an immutable program once for repeated record invocations.
+    pub fn prepare(
+        &self,
+        program: &(impl Program + ?Sized),
+    ) -> Result<Prepared> {
+        Prepared::new(program, self.options.clone())
     }
 
     /// Steps whatever `reach` names, and answers what the run did.
@@ -152,20 +162,7 @@ impl InterpretBackend {
         E: Environment + ?Sized,
         G: Guard + ?Sized,
     {
-        let mut metrics = Metrics::default();
-        let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
-        let record = match reach {
-            Reach::Loaded => match bodies.entry() {
-                Some(entry) => entry,
-                None => bail!(
-                    InvalidData,
-                    "a run is asked to begin at an entry this image does \
-                     not name"
-                ),
-            },
-            Reach::Entered(record) => record,
-        };
-        run::<E, G>(&bodies, record, environment, &self.options, plugin)
+        self.prepare(program)?.perform_under(reach, environment, plugin)
     }
 }
 

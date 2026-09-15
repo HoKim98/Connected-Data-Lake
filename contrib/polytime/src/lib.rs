@@ -853,6 +853,10 @@ where
 /// them.
 #[cfg(feature = "runtime-portable")]
 struct RuntimeInstance<H> {
+    /// Immutable instructions prepared on the first record invocation.
+    #[cfg(feature = "runtime-interpreter")]
+    execution: Option<::polytime_backend_interpret::Prepared>,
+
     /// The backend every record of this instance is entered through.
     ///
     /// Held rather than named at the call, because which backend ran a guest
@@ -955,6 +959,8 @@ where
             #[cfg(feature = "runtime-interpreter")]
             backend: template.backend.clone(),
             #[cfg(feature = "runtime-interpreter")]
+            execution: None,
+            #[cfg(feature = "runtime-interpreter")]
             capabilities,
             host,
             image,
@@ -1028,28 +1034,28 @@ where
             })
             .from_origin(entered));
         };
-        if self
-            .backend
-            .perform(
-                program,
-                ::polytime_core::backend::Reach::Entered(record),
-                &mut environment,
-            )
-            .is_err()
-        {
-            return Err(Error::in_function(InFunction {
-                function: record,
-                kind: ErrorKind::Trap,
-            })
-            .from_origin(entered));
-        }
-        environment.result(result).map_err(|_refused| {
+        let trapped = || {
             Error::in_function(InFunction {
                 function: record,
                 kind: ErrorKind::Trap,
             })
             .from_origin(entered)
-        })
+        };
+        if self.execution.is_none() {
+            self.execution =
+                Some(self.backend.prepare(program).map_err(|_| trapped())?);
+        }
+        let execution = self.execution.as_ref().ok_or_else(trapped)?;
+        if execution
+            .perform(
+                ::polytime_core::backend::Reach::Entered(record),
+                &mut environment,
+            )
+            .is_err()
+        {
+            return Err(trapped());
+        }
+        environment.result(result).map_err(|_| trapped())
     }
 
     /// Refuses, because this build compiled no lane that enters a record.

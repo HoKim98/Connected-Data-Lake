@@ -467,25 +467,21 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         if bound == 0 {
             return Ok(0);
         }
-        let resolved_count =
-            self.data_relocation_count.checked_add(bound).ok_or_else(
-                || {
-                    ::wasm_direct_core::error::error!(
-                        OutOfMemory,
-                        "linked-data relocation count overflow"
-                    )
-                },
-            )?;
+        let resolved_count = self
+            .data_relocation_count
+            .checked_add(bound)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "linked-data relocation count overflow"
+                )
+            })?;
         if resolved_count > STEPS {
-            bail!(
-                OutOfMemory,
-                "the eBPF linked-data relocation arena is full"
-            )
+            bail!(OutOfMemory, "the eBPF linked-data relocation arena is full")
         }
         let mut kept = 0_usize;
         for index in 0..self.symbol_relocation_count {
-            let Some(site) = self.symbol_relocations.get(index).copied()
-            else {
+            let Some(site) = self.symbol_relocations.get(index).copied() else {
                 break;
             };
             if site.target_index != binding.target_index {
@@ -26573,11 +26569,19 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         }
         let mut addresses = [false; STEPS];
         for at in self.data_relocations[..self.data_relocation_count]
-            .iter().map(|site| site.at)
-            .chain(self.symbol_relocations[..self.symbol_relocation_count].iter().map(|site| site.at))
+            .iter()
+            .map(|site| site.at)
+            .chain(
+                self.symbol_relocations[..self.symbol_relocation_count]
+                    .iter()
+                    .map(|site| site.at),
+            )
         {
             let slot = addresses.get_mut(at as usize).ok_or_else(|| {
-                ::wasm_direct_core::error::error!(InvalidData, "a data address leaves its instruction arena")
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "a data address leaves its instruction arena"
+                )
             })?;
             *slot = true;
         }

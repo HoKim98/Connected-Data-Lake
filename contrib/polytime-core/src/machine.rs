@@ -1547,7 +1547,10 @@ pub trait Emitter: Environment {
     /// every floating cell except the named destination, including all 64
     /// destination bits (a 32-bit read clears the upper half).
     #[inline]
-    fn floating_indexed_load(&mut self, _load: FloatingIndexedLoad) -> Result<bool> {
+    fn floating_indexed_load(
+        &mut self,
+        _load: FloatingIndexedLoad,
+    ) -> Result<bool> {
         Ok(false)
     }
 
@@ -11946,7 +11949,10 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     }
 
     #[inline]
-    fn floating_indexed_load(&mut self, load: FloatingIndexedLoad) -> Result<bool> {
+    fn floating_indexed_load(
+        &mut self,
+        load: FloatingIndexedLoad,
+    ) -> Result<bool> {
         (**self).floating_indexed_load(load)
     }
 
@@ -17098,7 +17104,10 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     }
 
     #[inline]
-    fn floating_indexed_load(&mut self, load: FloatingIndexedLoad) -> Result<bool> {
+    fn floating_indexed_load(
+        &mut self,
+        load: FloatingIndexedLoad,
+    ) -> Result<bool> {
         (**self).floating_indexed_load(load)
     }
 

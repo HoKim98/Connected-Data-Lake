@@ -1101,16 +1101,27 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
          FConst32 and FConst64 are supported and must be judged: {refused:?}"
     );
     let mut expected_refusals = vec![
-        Opcode::Fmaximum32, Opcode::Fminimum32, Opcode::Fmaximum64,
-        Opcode::Fminimum64, Opcode::Ftrunc32, Opcode::Ffloor32,
-        Opcode::Fceil32, Opcode::Fnearest32, Opcode::Fsqrt32,
-        Opcode::Ftrunc64, Opcode::Ffloor64, Opcode::Fceil64,
-        Opcode::Fnearest64, Opcode::Fsqrt64,
+        Opcode::Fmaximum32,
+        Opcode::Fminimum32,
+        Opcode::Fmaximum64,
+        Opcode::Fminimum64,
+        Opcode::Ftrunc32,
+        Opcode::Ffloor32,
+        Opcode::Fceil32,
+        Opcode::Fnearest32,
+        Opcode::Fsqrt32,
+        Opcode::Ftrunc64,
+        Opcode::Ffloor64,
+        Opcode::Fceil64,
+        Opcode::Fnearest64,
+        Opcode::Fsqrt64,
     ];
     refused_opcodes.sort_by_key(|opcode| format!("{opcode:?}"));
     expected_refusals.sort_by_key(|opcode| format!("{opcode:?}"));
-    assert_eq!(refused_opcodes, expected_refusals,
-        "support changes must identify the affected floating rows");
+    assert_eq!(
+        refused_opcodes, expected_refusals,
+        "support changes must identify the affected floating rows"
+    );
     assert!(
         unwritten.is_empty(),
         "of {asked_rows} rows both machines spell, these leave their answer \

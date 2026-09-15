@@ -621,6 +621,37 @@ enum Held {
 }
 
 impl PolytimeModule {
+    /// Returns the numeric identities addressable on this lane.
+    /// The emitted lane exposes works with published native entry points.
+    #[must_use]
+    pub fn ids(&self) -> Vec<u32> {
+        match &self.held {
+            Held::Aot { .. } => self.works.iter().map(|(_, id)| *id).collect(),
+            Held::Jit(module) => module.ids(),
+        }
+    }
+
+    /// Selects a work by its container identity without interpreting its
+    /// application manifest as a symbol name.
+    pub fn get_id(&self, id: u32) -> Result<PolytimeTemplate> {
+        match &self.held {
+            Held::Aot { .. } => {
+                let Some((symbol, _)) =
+                    self.works.iter().find(|(_, candidate)| *candidate == id)
+                else {
+                    refuse!(
+                        NotFound,
+                        "no emitted entry points for work {id:#010x}"
+                    )
+                };
+                self.get(symbol)
+            }
+            Held::Jit(module) => Ok(PolytimeTemplate {
+                held: TemplateHeld::Jit(module.get(id)?),
+            }),
+        }
+    }
+
     /// Answers which lane this container was opened on.
     ///
     /// Read off what the open left standing rather than off a flag a caller
@@ -773,21 +804,13 @@ impl PolytimeWork {
     /// first and the host writes through the second. The in-process lane
     /// reaches the container's own allocator record for it.
     ///
-    /// The emitted lane has no such door and says so. An image publishes one
-    /// entry point per lifecycle role of a work, and the allocator record its
-    /// entry stubs reserve a work's state through is internal to the image:
-    /// nothing a host links can enter it, so there is no address in that
-    /// guest's heap a host may write to. A caller told that here is told which
-    /// lane serves it; a caller left to discover it is handed a pointer into
-    /// memory the guest's allocator never lent.
+    /// The emitted lane does not expose guest heap allocation to the host.
     pub fn alloc_uninit<V>(&mut self) -> Result<(u32, *mut V)> {
         match &mut self.held {
-            WorkHeld::Aot(_) => refuse!(
+            WorkHeld::Aot(_) => Err(wasm_direct_core::error::error!(
                 Unsupported,
-                "an emitted PolyASM image publishes no door onto its guest's \
-                 heap, so a host places no request inside one: serve this \
-                 container on the in-process lane",
-            ),
+                "an emitted PolyASM image publishes no door onto its guest's heap"
+            )),
             WorkHeld::Jit(work) => crate::map_result(work.alloc_uninit::<V>()),
         }
     }

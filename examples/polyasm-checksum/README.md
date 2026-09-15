@@ -47,3 +47,9 @@ cargo run -p polyasm-examples --features std -- checksum \
 ```
 
 산출물은 `target/polyasm-examples/polyasm_checksum_example.poly`입니다. 반복과 바이트 읽기를 PolyASM 명령으로 바꾸는 일은 툴체인이 담당합니다.
+
+## Rust runner
+
+```sh
+cargo run -p polyasm-checksum-runner -- hello-world
+```

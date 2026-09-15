@@ -98,8 +98,7 @@ impl<'a, B: AsRef<[Option<Piece<'a>>]>> Vocabulary<'a, B> {
             let right = right.as_ref().unwrap();
             left.piece
                 .0
-                .chars()
-                .cmp(right.piece.0.chars())
+                .cmp(&right.piece.0)
                 .then_with(|| left.id.cmp(&right.id))
         });
         Some(Index {

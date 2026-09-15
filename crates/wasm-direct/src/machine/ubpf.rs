@@ -1,7 +1,7 @@
 //! Execute independent instruction artifacts with their owned guest memory.
 
-use super::*;
 use super::consts::UBPF_INSTRUCTION_CAPACITY;
+use super::*;
 use polytime_backend_jit::allocation::{self, Allocating};
 
 pub(super) struct ProgramExecution<'a> {
@@ -23,7 +23,11 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
             || Error::from_kind(ErrorKind::Unsupported)
         )?
     ];
-    let mut machine = polytime_machine_ubpf::UbpfMachine::<10, UBPF_INSTRUCTION_CAPACITY, 64>::new(
+    let mut machine = polytime_machine_ubpf::UbpfMachine::<
+        10,
+        UBPF_INSTRUCTION_CAPACITY,
+        64,
+    >::new(
         &mut memory,
         polytime_machine_ubpf::UbpfMachineOptions::default(),
     );
@@ -157,11 +161,14 @@ impl Selection {
                 || Error::from_kind(ErrorKind::Unsupported)
             )?
         ];
-        let mut machine =
-            polytime_machine_ubpf::UbpfMachine::<10, UBPF_INSTRUCTION_CAPACITY, 64>::new(
-                &mut memory,
-                polytime_machine_ubpf::UbpfMachineOptions::default(),
-            );
+        let mut machine = polytime_machine_ubpf::UbpfMachine::<
+            10,
+            UBPF_INSTRUCTION_CAPACITY,
+            64,
+        >::new(
+            &mut memory,
+            polytime_machine_ubpf::UbpfMachineOptions::default(),
+        );
         machine.bind_stack(polytime_machine_ubpf::Stack {
             address: polytime_core::geometry::stack_base()
                 .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?,
@@ -241,11 +248,14 @@ impl Selection {
             .map(|bytes| self.packet.context(bytes))
             .into_iter()
             .collect();
-        let mut machine =
-            polytime_machine_ubpf::UbpfMachine::<10, UBPF_INSTRUCTION_CAPACITY, 64>::new(
-                &mut memory,
-                polytime_machine_ubpf::UbpfMachineOptions::default(),
-            );
+        let mut machine = polytime_machine_ubpf::UbpfMachine::<
+            10,
+            UBPF_INSTRUCTION_CAPACITY,
+            64,
+        >::new(
+            &mut memory,
+            polytime_machine_ubpf::UbpfMachineOptions::default(),
+        );
         machine.bind_stack(polytime_machine_ubpf::Stack {
             address: polytime_core::geometry::stack_base()
                 .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?,

@@ -84,7 +84,11 @@ fn retained_compiler_data_references_name_their_carrier() {
         data_relocations.len(),
         bodies.address_relocations().len(),
         bodies.steps().len(),
-        if data_relocations.is_empty() { "absent" } else { "present" },
+        if data_relocations.is_empty() {
+            "absent"
+        } else {
+            "present"
+        },
     );
     for placement in &linked.data_placements {
         report.push_str(&format!(

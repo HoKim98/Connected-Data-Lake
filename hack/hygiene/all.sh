@@ -21,6 +21,7 @@ set -u -o pipefail
 
 JUDGES=(
     'check'
+    'examples'
     'features'
     'lints'
 )
@@ -49,6 +50,7 @@ for judge in "${JUDGES[@]}"; do
     printf '\n== %s.sh ==\n' "${judge}"
     case "${judge}" in
     check) timeout 3000 "${here}/${judge}.sh" "$@" ;;
+    examples) python3 "${here}/examples.py" ;;
     *) timeout 72000 "${here}/${judge}.sh" ;;
     esac
     code="$?"

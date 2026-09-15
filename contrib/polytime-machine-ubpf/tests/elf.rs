@@ -81,10 +81,10 @@ fn all_upstream_elf_objects_reach_their_expected_boundary() {
 
 #[test]
 fn upstream_unrelocated_local_call_survives_named_entry_placement() {
-    let bytes = include_bytes!("fixtures/ubpf-unrelocated-call.o");
+    let bytes = object_fixture("ubpf-unrelocated-call.s");
     let mut instructions = [Insn::EMPTY; 16];
     let linked = Elf {
-        bytes,
+        bytes: &bytes,
         entry: Some("entry"),
         helpers: &[],
         data: &[],
@@ -106,7 +106,7 @@ fn upstream_unrelocated_local_call_survives_named_entry_placement() {
 
 #[test]
 fn clang_call_and_data_relocations_use_guest_addresses() {
-    let bytes = include_bytes!("fixtures/relocations.o");
+    let bytes = object_fixture("relocations.c");
     let mut instructions = [Insn::EMPTY; 32];
     let data = [DataSymbol {
         section: ".data",
@@ -114,7 +114,7 @@ fn clang_call_and_data_relocations_use_guest_addresses() {
         address: 8,
     }];
     let linked = Elf {
-        bytes,
+        bytes: &bytes,
         entry: Some("entry"),
         helpers: &[],
         data: &data,
@@ -136,7 +136,7 @@ fn clang_call_and_data_relocations_use_guest_addresses() {
 
 #[test]
 fn every_truncated_object_and_overflowing_section_table_is_refused() {
-    let bytes = include_bytes!("fixtures/ubpf-unrelocated-call.o");
+    let bytes = object_fixture("ubpf-unrelocated-call.s");
     for length in 0..bytes.len() {
         let mut instructions = [Insn::EMPTY; 16];
         assert!(
@@ -166,4 +166,31 @@ fn every_truncated_object_and_overflowing_section_table_is_refused() {
             .is_err()
         );
     }
+}
+
+// Compile source fixtures into a temporary directory, never into the source
+// tree.
+fn object_fixture(source: &str) -> Vec<u8> {
+    let directory =
+        tempfile::tempdir().expect("temporary ELF fixture directory");
+    let output = directory.path().join("fixture.o");
+    let compiler =
+        std::env::var_os("BPF_CLANG").unwrap_or_else(|| "clang-18".into());
+    let result = std::process::Command::new(compiler)
+        .args(["-target", "bpf", "-O2", "-c"])
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/source")
+                .join(source),
+        )
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .expect("BPF Clang is required for ELF source fixtures");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::read(output).expect("compiled ELF fixture")
 }

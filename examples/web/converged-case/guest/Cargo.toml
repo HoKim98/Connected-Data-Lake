@@ -1,0 +1,6 @@
+[package]
+name = "converged-case-guest"
+version.workspace = true
+edition.workspace = true
+[lib]
+crate-type = ["rlib"]

@@ -1,0 +1,6 @@
+[package]
+name = "converged-browser-guest"
+version.workspace = true
+edition.workspace = true
+[lib]
+crate-type = ["rlib"]

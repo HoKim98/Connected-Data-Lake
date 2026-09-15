@@ -196,7 +196,10 @@ impl Selection {
         if !self.machine_register.is_empty()
             && !matches!(
                 target,
-                Target::Ubpf | Target::Verilog | Target::Shader | Target::X86_64
+                Target::Ubpf
+                    | Target::Verilog
+                    | Target::Shader
+                    | Target::X86_64
             )
         {
             bail!(
@@ -205,7 +208,10 @@ impl Selection {
             )
         }
         if self.machine_memory.is_some()
-            && !matches!(target, Target::Ubpf | Target::Verilog | Target::Ptx | Target::Cuda)
+            && !matches!(
+                target,
+                Target::Ubpf | Target::Verilog | Target::Ptx | Target::Cuda
+            )
         {
             bail!(
                 InvalidInput,
@@ -215,7 +221,10 @@ impl Selection {
         if self.machine_memory_output.is_some()
             && !matches!(target, Target::Ubpf | Target::Verilog)
         {
-            bail!(InvalidInput, "linear memory output requires ubpf or verilog")
+            bail!(
+                InvalidInput,
+                "linear memory output requires ubpf or verilog"
+            )
         }
         if (target.cpu() || target == Target::Dpu)
             && !self.machine_expect.is_empty()
@@ -331,11 +340,12 @@ impl Selection {
                 }
                 (None, None) => named,
             };
-            self.packet.validate_artifact_output(packet::ArtifactOutput {
-                output: &output,
-                sources: files,
-                memory: self.machine_memory.as_deref(),
-            })?;
+            self.packet
+                .validate_artifact_output(packet::ArtifactOutput {
+                    output: &output,
+                    sources: files,
+                    memory: self.machine_memory.as_deref(),
+                })?;
             if target == Target::P4 {
                 self.device.build_p4(source, &output)?;
                 continue;
@@ -394,19 +404,33 @@ impl Selection {
                 let mut object = vec![0; 16 * 1024 * 1024];
                 let mut memory = program.memory.clone();
                 let mut machine =
-                    polytime_machine_verilog::VerilogMachine::<32>::new(::polytime_machine_verilog::machine::Creating { code: &program.code, bodies: &program.records, linear: &mut memory, object: &mut object, options: self.verilog_options() })?;
+                    polytime_machine_verilog::VerilogMachine::<32>::new(
+                        ::polytime_machine_verilog::machine::Creating {
+                            code: &program.code,
+                            bodies: &program.records,
+                            linear: &mut memory,
+                            object: &mut object,
+                            options: self.verilog_options(),
+                        },
+                    )?;
                 program.emit(&mut machine)?;
                 machine.emit_top()?;
                 Ok(machine.emitted().to_vec())
             }
             Target::Ptx | Target::Cuda => {
                 let mut object = vec![0; 16 * 1024 * 1024];
-                let mut options = polytime_machine_gpu::GpuMachineOptions::default();
+                let mut options =
+                    polytime_machine_gpu::GpuMachineOptions::default();
                 let frame_bytes = program.frame_bytes()?;
                 let stack_top = (program.memory.len() as u64)
                     & !(consts::GPU_STACK_ALIGNMENT - 1);
-                if stack_top.saturating_sub(program.linked_data_bytes as u64) < u64::from(frame_bytes) {
-                    bail!(InvalidInput, "PTX linear memory has insufficient stack space; supply --machine-memory with room for guest data and call frames")
+                if stack_top.saturating_sub(program.linked_data_bytes as u64)
+                    < u64::from(frame_bytes)
+                {
+                    bail!(
+                        InvalidInput,
+                        "PTX linear memory has insufficient stack space; supply --machine-memory with room for guest data and call frames"
+                    )
                 }
                 options.frame_bytes = options.frame_bytes.max(frame_bytes);
                 let mut machine =
@@ -414,8 +438,10 @@ impl Selection {
                         &mut object,
                         options,
                     )?;
-                let stack_pointer = polyasm_format::frame::frames_cell(polyasm_format::executable::Opcode::PushFrame)
-                    .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+                let stack_pointer = polyasm_format::frame::frames_cell(
+                    polyasm_format::executable::Opcode::PushFrame,
+                )
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
                 machine.registers()[usize::from(stack_pointer.number())] =
                     stack_top;
                 program.emit(&mut machine)?;
@@ -578,7 +604,15 @@ impl Selection {
             Target::Verilog => {
                 let mut object = vec![0; 16 * 1024 * 1024];
                 let mut machine =
-                    polytime_machine_verilog::VerilogMachine::<32>::new(::polytime_machine_verilog::machine::Creating { code: &program.code, bodies: &program.records, linear: &mut memory, object: &mut object, options: self.verilog_options() })?;
+                    polytime_machine_verilog::VerilogMachine::<32>::new(
+                        ::polytime_machine_verilog::machine::Creating {
+                            code: &program.code,
+                            bodies: &program.records,
+                            linear: &mut memory,
+                            object: &mut object,
+                            options: self.verilog_options(),
+                        },
+                    )?;
                 let measured = self.measure(Measuring {
                     machine: &mut machine,
                     entry: program.entry,

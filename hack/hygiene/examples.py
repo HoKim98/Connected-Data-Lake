@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Check owned example layout and the browser-only JavaScript policy."""
+from pathlib import Path
+import os
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLES = ROOT / "examples"
+errors = []
+
+
+def check_example(directory):
+    for side in ("guest", "runner"):
+        manifest = directory / side / "Cargo.toml"
+        if not manifest.is_file():
+            errors.append(f"{manifest.relative_to(ROOT)}: missing {side} package")
+        if not (directory / side / "src").is_dir():
+            errors.append(f"{directory.relative_to(ROOT)}: missing {side}/src")
+    for source in directory.glob("*.rs"):
+        errors.append(f"{source.relative_to(ROOT)}: Rust belongs in guest/ or runner/")
+
+
+for directory in sorted(EXAMPLES.iterdir()):
+    if directory.is_dir() and directory.name != "web":
+        check_example(directory)
+    elif directory.suffix == ".rs":
+        errors.append(f"{directory.relative_to(ROOT)}: loose Rust example")
+for directory in sorted((EXAMPLES / "web").iterdir()):
+    if directory.name == "base":
+        if not (directory / "Cargo.toml").is_file() or not (directory / "src/lib.rs").is_file():
+            errors.append("examples/web/base: missing shared library")
+    elif directory.is_dir():
+        check_example(directory)
+
+# Do not follow external research/data symlinks or inspect third-party sources.
+for base, directories, files in os.walk(ROOT, followlinks=False):
+    directories[:] = [d for d in directories if d not in (".git", "3rd", "target", "build")
+                      and not (Path(base) / d).is_symlink()]
+    for name in directories:
+        if name in ("artifacts", "node_modules", "__pycache__", ".cache"):
+            errors.append(f"{(Path(base) / name).relative_to(ROOT)}: generated output in source tree")
+    for name in files:
+        path = Path(base) / name
+        if path.is_symlink():
+            continue
+        relative = path.relative_to(ROOT)
+        if relative.parts[0] == "examples" and (path.suffix in (".sh", ".bash", ".zsh", ".py", ".pl", ".rb", ".ps1") or name in ("Makefile", "Justfile")):
+            errors.append(f"{relative}: automation belongs in the Rust runner")
+        if relative.parts[0] == "examples" and path.suffix == ".sql" and path.parent.name != "sql":
+            errors.append(f"{relative}: SQL belongs in the example sql/ directory")
+        if path.suffix in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"):
+            if relative.parts[:2] != ("examples", "web") or any(p in ("guest", "runner") for p in relative.parts):
+                errors.append(f"{relative}: JavaScript is allowed only in a web frontend")
+            elif re.search(r"\bnode:|\brequire\s*\(|\bprocess\.|\bchild_process\b|\bfrom\s+['\"](?:fs|net|http|https|ws|playwright)['\"]", path.read_text()):
+                errors.append(f"{relative}: server or runner JavaScript is forbidden")
+        if path.suffix in (".o", ".bc", ".so", ".a", ".wasm", ".poly", ".rlib", ".rmeta", ".pyc"):
+            errors.append(f"{relative}: compiled artifact in source tree")
+        if name in ("package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"):
+            errors.append(f"{relative}: JavaScript package tooling is forbidden")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+print("PASS: guest/runner layout, web placement, browser-only JavaScript, clean source tree")
