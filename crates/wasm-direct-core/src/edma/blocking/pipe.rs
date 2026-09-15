@@ -5,24 +5,68 @@ use crate::{
     result::Result,
 };
 
-#[cfg_attr(feature = "std", thread_local)]
-static MAX_PIPE_SIZE: LazyCell<i32> = LazyCell::new({
-    /// Return the system's max pipe size.
-    ///
-    /// This function **does not** cache the output.
-    /// You may store the value to reuse it.
-    #[cfg(all(feature = "std", unix))]
-    fn get_max_pipe_size() -> i32 {
-        extern crate std;
+#[thread_local]
+static MAX_PIPE_SIZE: LazyCell<Result<i32>> = LazyCell::new(read_max_pipe_size);
 
-        let path = "/proc/sys/fs/pipe-max-size";
-        let size =
-            std::fs::read_to_string(path).expect("Failed to get max pipe size");
-        size.trim().parse().expect("Failed to parse max pipe size")
+fn max_pipe_size() -> Result<i32> {
+    MAX_PIPE_SIZE.as_ref().copied().map_err(Clone::clone)
+}
+
+fn read_max_pipe_size() -> Result<i32> {
+    use crate::error::{Error, ErrorKind};
+    // SAFETY: a static NUL-terminated path and read-only flags.
+    let fd = unsafe {
+        ::libc::open(
+            c"/proc/sys/fs/pipe-max-size".as_ptr(),
+            ::libc::O_RDONLY | ::libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(Error::last_os_error());
     }
-
-    get_max_pipe_size
-});
+    let result = (|| {
+        let mut bytes = [0; super::consts::PIPE_SIZE_TEXT_BYTES];
+        let mut length = 0;
+        loop {
+            if length == bytes.len() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            // SAFETY: the remaining slice is writable and fd is still open.
+            let count = unsafe {
+                ::libc::read(
+                    fd,
+                    bytes[length..].as_mut_ptr().cast(),
+                    bytes.len() - length,
+                )
+            };
+            if count < 0 {
+                let error = Error::last_os_error();
+                if error.kind() == &ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if count == 0 {
+                break;
+            }
+            length += count as usize;
+        }
+        let size: i32 = core::str::from_utf8(&bytes[..length])?
+            .trim()
+            .parse()
+            .map_err(|_| ErrorKind::InvalidData)?;
+        if size <= 0 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(size)
+    })();
+    // SAFETY: fd was opened above and is closed exactly once, on every path.
+    let closed = unsafe { ::libc::close(fd) };
+    if closed < 0 && result.is_ok() {
+        return Err(Error::last_os_error());
+    }
+    result
+}
 
 #[::wasm_direct_bindgen::attribute_blocking]
 impl crate::builtins::pipe::Pipe for super::Blocking {
@@ -62,7 +106,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         }
 
         // Create a pipe pair
-        let chunk_size = *MAX_PIPE_SIZE;
+        let chunk_size = max_pipe_size()?;
         let Pipe2 { rx, tx } = self::pipe2_raw(chunk_size).await?;
 
         // Splice
@@ -141,7 +185,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
     ))]
     #[inline]
     async fn get_max_pipe_size(&self) -> Result<i32> {
-        Ok(*MAX_PIPE_SIZE)
+        Ok(max_pipe_size()?)
     }
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
@@ -162,7 +206,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
             },
             _ => {
                 let _ = fd; // no-op
-                Ok(*MAX_PIPE_SIZE)
+                Ok(max_pipe_size()?)
             },
         }
     }
@@ -194,8 +238,8 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
 
                 // Select a proper pipe size
                 let size = if size == 0 {
-                    *MAX_PIPE_SIZE
-                } else if size > *MAX_PIPE_SIZE {
+                    max_pipe_size()?
+                } else if size > max_pipe_size()? {
                     bail!(InvalidData, "too large pipe size")
                 } else {
                     size.to_unsigned().next_power_of_two().to_signed()

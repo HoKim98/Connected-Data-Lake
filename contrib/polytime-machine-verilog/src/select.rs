@@ -19,11 +19,24 @@ use ::wasm_direct_core::error::bail;
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selected {
     pub(crate) instruction: Option<OpCode<'static>>,
+    pub(crate) table: Option<TableArm>,
+}
+
+/// One owned landing in a selected table, without borrowing the caller's arms.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableArm {
+    pub index:
+        ::polyasm_format::register::Banked<::polyasm_format::bank::IntegerFile>,
+    pub count: usize,
+    pub landing: u32,
 }
 
 impl Selected {
     /// The selected opcode, refusing an uninitialised selection slot.
     pub fn opcode(&self) -> Result<Opcode> {
+        if self.table.is_some() {
+            return Ok(Opcode::BrTable32);
+        }
         match &self.instruction {
             Some(instruction) => Ok(instruction.opcode()),
             None => {
@@ -33,22 +46,20 @@ impl Selected {
     }
 }
 
-// Only jump tables borrow data. This design already refuses that operation;
-// reject it explicitly instead of losing its landings or inventing a lifetime.
+// Jump tables are retained as one owned selection per arm by Emitter::select.
+// They cannot be squeezed into a single static operand value here.
 macro_rules! retained {
     ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$parameter:ident: $kind:ty = $source:tt,
          $borrowed:ident: $borrowed_kind:ty = (arms)]) => {{
         let _ = $row;
-        bail!(
-            Unsupported,
-            "this Verilog design has no jump-table selector"
-        )
+        bail!(Unsupported, "a jump table needs one selection per arm")
     }};
     ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
         Ok(Selected {
             instruction: Some(OpCode::$name(*$row)),
+            table: None,
         })
     };
 }
@@ -219,5 +230,33 @@ pub(crate) fn framed(auxiliary: u32, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return 0;
     }
-    auxiliary
+    match opcode.operand_layout() {
+        OperandLayout::TwoU16 => ::polyasm_format::saved::extent(auxiliary),
+        _ => auxiliary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::framed;
+    use ::polyasm_format::{
+        executable::Opcode,
+        saved::{self, FrameSave},
+    };
+
+    #[test]
+    fn saved_bank_is_not_part_of_frame_extent() {
+        for extent in [0, 64, u32::from(u16::MAX)] {
+            let word = saved::carried(FrameSave {
+                extent_bytes: extent,
+                preserved_mask: saved::every(),
+            })
+            .unwrap();
+            assert_eq!(framed(word, Opcode::PushFrameSave), extent);
+            assert_eq!(framed(word, Opcode::PopFrameRestore), extent);
+        }
+        assert_eq!(framed(u32::MAX, Opcode::StackAlloc32), u32::MAX);
+        assert_eq!(framed(u32::MAX, Opcode::StackFree32), u32::MAX);
+        assert_eq!(framed(u32::MAX, Opcode::Nop), 0);
+    }
 }

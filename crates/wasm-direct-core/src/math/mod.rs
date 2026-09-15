@@ -1,0 +1,20 @@
+//! Allocation-free, shape-checked tensor operations for portable kernels.
+
+pub mod attention;
+pub mod block;
+pub mod consts;
+pub mod contract;
+pub mod decoder;
+pub mod element;
+pub mod embedding;
+pub mod feedforward;
+pub mod learning;
+pub mod linear;
+pub mod neural;
+pub mod quantized;
+pub mod sampling;
+pub mod shape;
+mod storage;
+pub mod tensor;
+pub mod transformer;
+pub mod weights;

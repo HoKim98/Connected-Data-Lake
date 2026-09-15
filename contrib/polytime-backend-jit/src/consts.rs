@@ -74,6 +74,7 @@ pub const FIELDS: usize = 20;
 /// The table is walked on every access, so this is a tuning choice and not a
 /// fact: sixteen is the width at which the walk still costs less than the
 /// reloads it removes on the bodies this crate is measured against.
+#[cfg(feature = "clap")]
 pub const FORWARD_CELLS: usize = 16;
 
 /// How many rounds one register's liveness may take to settle.
@@ -145,6 +146,7 @@ pub const SAVES_NOTHING: ::polyasm_format::register::RegisterSet =
 /// body carrying four turns needs four sweeps. A fixed three then left a form
 /// a fourth sweep still changed, which is a compilation whose answer depends
 /// on how many times somebody happened to ask.
+#[cfg(feature = "clap")]
 pub const SWEEPS: usize = 3;
 
 /// The most times the pass list is run over one body.
@@ -161,6 +163,7 @@ pub const SWEEP_CEILING: usize = 64;
 /// terminate without first proving it does not. Thirty-two is far past any
 /// chain a frontend emits and still short enough to be walked at every
 /// transfer.
+#[cfg(feature = "clap")]
 pub const THREAD_LIMIT: usize = 32;
 
 /// How many registers a whole-vector step names.

@@ -1,6 +1,7 @@
 //! Execute independent instruction artifacts with their owned guest memory.
 
 use super::*;
+use super::consts::UBPF_INSTRUCTION_CAPACITY;
 use polytime_backend_jit::allocation::{self, Allocating};
 
 pub(super) struct ProgramExecution<'a> {
@@ -22,7 +23,7 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
             || Error::from_kind(ErrorKind::Unsupported)
         )?
     ];
-    let mut machine = polytime_machine_ubpf::UbpfMachine::<10, 4096, 64>::new(
+    let mut machine = polytime_machine_ubpf::UbpfMachine::<10, UBPF_INSTRUCTION_CAPACITY, 64>::new(
         &mut memory,
         polytime_machine_ubpf::UbpfMachineOptions::default(),
     );
@@ -157,7 +158,7 @@ impl Selection {
             )?
         ];
         let mut machine =
-            polytime_machine_ubpf::UbpfMachine::<10, 4096, 64>::new(
+            polytime_machine_ubpf::UbpfMachine::<10, UBPF_INSTRUCTION_CAPACITY, 64>::new(
                 &mut memory,
                 polytime_machine_ubpf::UbpfMachineOptions::default(),
             );
@@ -241,7 +242,7 @@ impl Selection {
             .into_iter()
             .collect();
         let mut machine =
-            polytime_machine_ubpf::UbpfMachine::<10, 4096, 64>::new(
+            polytime_machine_ubpf::UbpfMachine::<10, UBPF_INSTRUCTION_CAPACITY, 64>::new(
                 &mut memory,
                 polytime_machine_ubpf::UbpfMachineOptions::default(),
             );

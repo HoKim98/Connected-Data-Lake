@@ -38,8 +38,8 @@ Device arguments can describe networking or VFIO passthrough when the host
 and guest provide the corresponding hardware, drivers and firmware.
 [QEMU system documentation](https://www.qemu.org/docs/master/system/invocation.html)
 
-QEMU CPU execution does not emulate CUDA GPUs, BlueField DPA engines, FPGA
-boards or P4 switches. Those targets need their machine runtimes or actual
+QEMU CPU execution does not emulate CUDA GPUs, Furiosa NPUs, BlueField DPA
+engines, FPGA boards or P4 switches. Those targets need their machine runtimes or actual
 device access inside the guest. A Linux kernel guest can run kernel eBPF/XDP;
 Linux user emulation alone still uses the host's kernel and its permissions.
 

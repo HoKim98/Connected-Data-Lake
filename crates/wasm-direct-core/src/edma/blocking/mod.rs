@@ -1,5 +1,7 @@
 #[cfg_attr(not(feature = "builtins-full"), allow(dead_code))]
 mod asyncify;
+#[cfg(feature = "builtins-pipe")]
+mod consts;
 #[cfg_attr(not(feature = "builtins-full"), allow(dead_code))]
 mod io;
 pub mod ioctl;

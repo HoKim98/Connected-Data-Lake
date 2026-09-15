@@ -21,6 +21,11 @@ pub(crate) enum Change {
         count: usize,
         first: usize,
     },
+    Scratch {
+        bytes: u32,
+        first: usize,
+        end: usize,
+    },
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -75,6 +80,40 @@ pub(crate) fn resolve<const CAPACITY: usize>(
             error!(InvalidData, "a frame path has no incoming extent")
         })?;
         let after = match step.change {
+            Change::Scratch { bytes, first, end } => {
+                use ::polytime_machine_ebpf::consts::{
+                    FRAME_POINTER, LDX, MODE_MEM, SIZE_DW, STX,
+                };
+                let held = before.checked_add(bytes).ok_or_else(|| {
+                    error!(InvalidInput, "temporary storage exceeds the frame")
+                })?;
+                peak = peak.max(held);
+                for instruction in
+                    code.get_mut(first..end).ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "temporary instructions leave the record"
+                        )
+                    })?
+                {
+                    if (instruction.opcode == (STX | MODE_MEM | SIZE_DW)
+                        && instruction.destination() == FRAME_POINTER)
+                        || (instruction.opcode == (LDX | MODE_MEM | SIZE_DW)
+                            && instruction.source() == FRAME_POINTER)
+                    {
+                        instruction.offset = i16::try_from(
+                            i64::from(instruction.offset) - i64::from(before),
+                        )
+                        .map_err(|_| {
+                            error!(
+                                InvalidInput,
+                                "temporary storage exceeds a BPF displacement"
+                            )
+                        })?;
+                    }
+                }
+                before
+            }
             Change::Unchanged => before,
             Change::Address { instruction } => {
                 code.get_mut(instruction)

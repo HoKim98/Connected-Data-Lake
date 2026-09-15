@@ -105,6 +105,34 @@ macro_rules! define_error_kind {
             }
         }
 
+        #[cfg(all(not(feature = "std"), feature = "sys", target_os = "linux"))]
+        impl Error {
+            /// Converts Linux errno without linking the standard library.
+            pub fn from_raw_os_error(code: i32) -> Self {
+                // Some semantic categories share an errno in the wire table.
+                // Prefer the category used by the operating-system API.
+                if code == ::libc::EINVAL {
+                    return ErrorKind::InvalidInput.into();
+                }
+                if code == ::libc::EACCES {
+                    return ErrorKind::PermissionDenied.into();
+                }
+                if code == ::libc::EOPNOTSUPP {
+                    return ErrorKind::Unsupported.into();
+                }
+                $(if code == ::libc::$libc {
+                    return ErrorKind::$kind.into();
+                })*
+                ErrorKind::Other.into()
+            }
+
+            /// Reads the calling thread's errno before another syscall runs.
+            pub fn last_os_error() -> Self {
+                // SAFETY: libc returns a live thread-local errno pointer.
+                Self::from_raw_os_error(unsafe { *::libc::__errno_location() })
+            }
+        }
+
         impl Error { $(
             #[expect(
                 non_snake_case,

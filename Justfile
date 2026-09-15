@@ -7,6 +7,12 @@ set dotenv-load
 
 # Configure environment variables
 
+## AI inference
+export AI_INFERENCE_ADDR := env('AI_INFERENCE_ADDR', '127.0.0.1:8000')
+export AI_INFERENCE_MODEL_DIR := env('AI_INFERENCE_MODEL_DIR', './data/ai-inference/Qwen3-0.6B')
+export AI_INFERENCE_TARGET_DIR := env('AI_INFERENCE_TARGET_DIR', './target/ai-inference')
+export AI_INFERENCE_TOOLCHAIN := env('AI_INFERENCE_TOOLCHAIN', 'polyasm-tensor')
+
 ## Apache Kafka
 export APACHE_KAFKA_IMAGE := env('APACHE_KAFKA_IMAGE', 'docker.io/apache/kafka')
 export APACHE_KAFKA_TAG := env('APACHE_KAFKA_TAG', '4.1.0')
@@ -57,6 +63,17 @@ export POOL_MAX_PIPE_SIZE := env('POOL_MAX_PIPE_SIZE', '1048576')
 export CARGO_HOME := env('CARGO_HOME', x"${HOME}/.cargo")
 
 # Internal functions
+
+_ai-inference-model:
+    @mkdir -p "$AI_INFERENCE_MODEL_DIR"
+    @set -eu; for name in config.json generation_config.json merges.txt tokenizer.json tokenizer_config.json vocab.json model.safetensors; do \
+        if ! test -s "$AI_INFERENCE_MODEL_DIR/$name"; then \
+            curl --fail --location --show-error --retry 3 \
+                "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/$name" \
+                --output "$AI_INFERENCE_MODEL_DIR/$name.part"; \
+            mv "$AI_INFERENCE_MODEL_DIR/$name.part" "$AI_INFERENCE_MODEL_DIR/$name"; \
+        fi; \
+    done
 
 _cargo COMMAND *ARGS:
     @# just _service_etcd
@@ -185,6 +202,17 @@ check:
 dev *ARGS: install-dev
     @just build-s3-services --target 'wasm32-unknown-unknown'
     @numactl -N 0 just _cargo_run "run --package 'wasm-direct'" {{ ARGS }}
+
+dev-ai-inference: _ai-inference-model
+    rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
+        -p wasm-direct-service-ai-inference-models \
+        --target polyasm32-unknown-unknown --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
+        --profile nostd --no-default-features
+    cargo build -p wasm-direct --no-default-features --features dylib-polytime,runtime-jit \
+        --target-dir "$AI_INFERENCE_TARGET_DIR/host"
+    "$AI_INFERENCE_TARGET_DIR/host/debug/wasm-direct" gateway \
+        --addr "$AI_INFERENCE_ADDR" \
+        --watcher-dir "$AI_INFERENCE_TARGET_DIR/guest/polyasm32-unknown-unknown/nostd"
 
 dev-bench *ARGS: install-dev
     @clear

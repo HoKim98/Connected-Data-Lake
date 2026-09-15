@@ -31,6 +31,7 @@
 extern crate std;
 
 pub mod consts;
+mod copy;
 pub mod elf;
 mod frame;
 mod global;
@@ -38,6 +39,7 @@ pub mod machine;
 pub mod options;
 mod packet;
 mod private;
+mod product;
 pub mod run;
 mod selection;
 

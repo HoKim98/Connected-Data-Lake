@@ -2,7 +2,7 @@
 
 use super::*;
 use polyasm_format::executable::{
-    InstructionRecord, InstructionStream, instructions,
+    InstructionRecord, InstructionStream, OperandLayout, instructions,
 };
 use polyasm_format::ir::{Program as _, Site};
 use polyasm_format::plugin::Role;
@@ -15,6 +15,7 @@ use polytime_core::{
     plugin::{Guard, Refused},
     portable::{container, link},
 };
+use wasm_direct_core::error::error;
 
 pub(super) struct Opening<'a> {
     pub source: &'a Path,
@@ -164,6 +165,25 @@ impl Program {
             let mut normalized = Vec::new();
             for (index, frame) in frames.enumerate() {
                 let mut operands = frame.operands().to_vec();
+                // This stream uses record-local program counters. Preserve
+                // the linked address of a PC-relative constant when its
+                // instruction is moved from the linked image into a record.
+                if frame.opcode().operand_layout()
+                    == OperandLayout::RegisterDisplacement
+                {
+                    let word =
+                        operands.last_chunk_mut::<4>().ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "an address has no displacement"
+                            )
+                        })?;
+                    let displacement = i64::from(i32::from_le_bytes(*word))
+                        + i64::from(function.start);
+                    *word = i32::try_from(displacement).map_err(|_| {
+                        error!(Unsupported, "a linked address cannot be represented relative to its record")
+                    })?.to_le_bytes();
+                }
                 // Linking resolves a direct call to a global program counter,
                 // while this machine enters callees through record ordinals.
                 // Bodies is the typed resolution shared with the lowering
@@ -202,7 +222,11 @@ impl Program {
             }
             let length = u32::try_from(stream.bytes().len())
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
-            records.push(::polytime_machine_verilog::machine::Body { offset: offset, length: length, code_size: stream.code_size() });
+            records.push(::polytime_machine_verilog::machine::Body {
+                offset: offset,
+                length: length,
+                code_size: stream.code_size(),
+            });
             code.extend_from_slice(stream.bytes());
         }
         Ok(Self {
@@ -227,6 +251,30 @@ impl Program {
     #[inline]
     pub(super) const fn bodies(&self) -> &Bodies {
         &self.bodies
+    }
+
+    /// Conservatively bounds one invocation's statically reserved frame.
+    pub(super) fn frame_bytes(&self) -> Result<u32> {
+        let mut largest = 0_u32;
+        for body in self.bodies.bodies() {
+            let mut bytes = 0_u32;
+            for step in self.bodies.window(body).iter().filter(|step| step.live) {
+                let reserved = match step.opcode {
+                    polyasm_format::executable::Opcode::PushFrameSave => {
+                        u32::try_from(step.immediate).map_err(|_| {
+                            error!(InvalidData, "frame extent is outside the guest address range")
+                        })?
+                    }
+                    polyasm_format::executable::Opcode::StackAlloc32 => step.aux,
+                    _ => continue,
+                };
+                bytes = bytes.checked_add(reserved).ok_or_else(|| {
+                    error!(InvalidData, "frame reservations exceed the guest address range")
+                })?;
+            }
+            largest = largest.max(bytes);
+        }
+        Ok(largest)
     }
 
     #[inline]

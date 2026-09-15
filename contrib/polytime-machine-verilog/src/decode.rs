@@ -263,6 +263,22 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             };
         }
         OperandLayout::Register => fields.regs[0] = operands.register()?,
+        OperandLayout::CountedCopy => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.regs[2] = operands.register()?;
+        }
+        OperandLayout::JumpTable => {
+            fields.regs[0] = operands.register()?;
+            fields.aux = operands.u32()?;
+            if fields.aux == 0 {
+                bail!(InvalidData, "a jump table has no default arm")
+            }
+        }
+        OperandLayout::RegisterDisplacement => {
+            fields.regs[0] = operands.register()?;
+            fields.immediate = i64::from(target(&mut operands)?);
+        }
         OperandLayout::TwoRegisters => {
             fields.regs[0] = operands.register()?;
             fields.regs[1] = operands.register()?;
@@ -395,7 +411,9 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             };
             fields.target = target(&mut operands)?;
         }
-        OperandLayout::U32 => fields.aux = operands.u32()?,
+        OperandLayout::U32 | OperandLayout::TwoU16 => {
+            fields.aux = operands.u32()?;
+        }
         OperandLayout::SyscallId => {
             fields.aux = u32::from(operands.byte()?);
         }
@@ -430,6 +448,38 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
         layout => bail!(Unsupported, "this design has no {layout:?} operand"),
     }
     Ok(fields)
+}
+
+/// Resolves a jump table's low-word index, including its final default arm.
+pub fn table(frame: Instruction<'_>, pc: u32, index: u32) -> Result<u32> {
+    let mut operands = Operands::new(frame.operands());
+    let _ = operands.register()?;
+    let count = operands.u32()?;
+    let last = count.checked_sub(1).ok_or_else(|| {
+        error!(InvalidData, "a jump table has no default arm")
+    })?;
+    let selected = index.min(last);
+    let mut landing = None;
+    for arm in 0..count {
+        let displacement = operands.i32()?;
+        if arm == selected {
+            let origin = i64::from(pc)
+                + i64::from(frame.operand_offset())
+                + 5
+                + i64::from(arm) * 4;
+            landing =
+                Some(u32::try_from(origin + i64::from(displacement)).map_err(
+                    |_| {
+                        error!(
+                            InvalidData,
+                            "a jump table arm leaves the program counter"
+                        )
+                    },
+                )?);
+        }
+    }
+    landing
+        .ok_or_else(|| error!(InvalidData, "a jump table has no selected arm"))
 }
 
 /// Answers the access one load or store tag names.

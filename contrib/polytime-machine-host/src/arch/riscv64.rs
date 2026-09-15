@@ -10,6 +10,9 @@ mod executable;
 mod private;
 mod stub;
 
+#[cfg(test)]
+mod branch_tests;
+
 #[cfg(all(test, target_arch = "riscv64"))]
 mod emission_tests;
 
@@ -1015,17 +1018,17 @@ impl Assembler<'_> {
             lhs,
             rhs,
         } = branched;
-        let patch = self.written;
+        // Invert the relation and skip a JAL when the original condition is
+        // false. The relocatable JAL reaches beyond the B-type +/-4 KiB range
+        // without reserving a scratch register or changing fallthrough state.
         self.word(
             (rhs.bits() << 20)
                 | (lhs.bits() << 15)
-                | (condition.funct3() << 12)
+                | ((condition.funct3() ^ 1) << 12)
+                | (4 << 8)
                 | 0x63,
         )?;
-        Ok(Transfer {
-            patch,
-            after: self.written,
-        })
+        self.pending_jump(Link::No)
     }
 
     #[inline]

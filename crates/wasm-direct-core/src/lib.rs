@@ -1,8 +1,8 @@
 #![expect(
     incomplete_features,
-    reason = "`adt_const_params` and `generic_const_exprs` below carry \
-the compiler's unfinished mark, and the const-generic shapes this crate \
-builds its typed rings from rest on both"
+    reason = "`adt_const_params`, `generic_const_exprs` and `specialization` carry \
+the compiler's unfinished mark; typed rings and specialized tensor access \
+use these features"
 )]
 #![cfg_attr(
     all(not(feature = "std"), not(feature = "sys")),
@@ -58,6 +58,7 @@ either `std` or `sys` leaves both alone"
 #![feature(generic_const_exprs)]
 #![feature(never_type)]
 #![feature(pin_coerce_unsized_trait)]
+#![feature(specialization)]
 #![feature(step_trait)]
 #![feature(tuple_trait)]
 #![feature(unboxed_closures)]
@@ -90,6 +91,7 @@ pub mod cpu;
 pub mod default;
 pub mod dylib;
 pub mod intrinsics;
+pub mod math;
 pub mod mem;
 pub mod net;
 pub mod page;

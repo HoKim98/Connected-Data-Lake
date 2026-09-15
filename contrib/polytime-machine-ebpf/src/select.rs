@@ -1968,6 +1968,20 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Ok(())
     }
 
+    /// Reserves instruction-local scratch space below the open guest frame.
+    /// The following instruction sees the same frame depth; the peak includes
+    /// the temporary slots so they cannot silently exceed the stack budget.
+    pub fn reserve_temporaries(&mut self, bytes: u32) -> Result<u32> {
+        let (_, peak) = reserved(
+            self.frame_bytes,
+            self.frame_peak,
+            bytes,
+            self.options.stack_bytes,
+        )?;
+        self.frame_peak = peak;
+        Ok(self.frame_bytes)
+    }
+
     /// Writes a widening, a negation or a byte swap as eBPF spells it.
     pub fn unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let opcode = named(operation)?;

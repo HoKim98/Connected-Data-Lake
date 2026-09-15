@@ -8013,9 +8013,15 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XmovFp(&mut self, operands: &carried::XmovFp<'_>) -> Result<()> {
         let carried::XmovFp { into } = *operands;
+        // X21 is the saved unwind position, not the reserved guest frame.
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: ::polyasm_format::register::Register::R30,
+            width: Width::Doubleword,
+        })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
-            source: super::Register::X21,
+            source: scratch(),
             width: Width::Doubleword,
         })
     }

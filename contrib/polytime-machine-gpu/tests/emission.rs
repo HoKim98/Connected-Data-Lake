@@ -22,6 +22,72 @@ const OBJECT_BYTES: usize = 1 << 20;
 type TestMachine<'a> = NativeMachine<'a, REGISTERS, RECORDS>;
 
 #[test]
+fn immediate_shifts_mask_counts_and_keep_word_results_unsigned() {
+    macro_rules! check {
+        ($opcode:ident, $instruction:literal, $bits:literal) => {
+            for by in 0..64_u8 {
+                let mut object = vec![0; OBJECT_BYTES];
+                let mut machine = machine(&mut object);
+                machine.open(0).unwrap();
+                machine
+                    .emit(&OpCode::$opcode(carried::$opcode {
+                        into: integer(Register::R1),
+                        from: integer(Register::R1),
+                        by,
+                    }))
+                    .unwrap();
+                let text = written(&machine);
+                let registers = if $bits == 32 {
+                    "%bits, %word"
+                } else {
+                    "%r1, %r1"
+                };
+                assert!(text.contains(&format!(
+                    "{} {}, {};",
+                    $instruction,
+                    registers,
+                    by & ($bits - 1)
+                )));
+                if $bits == 32 {
+                    assert!(text.contains("cvt.u32.u64 %word, %r1;"));
+                    assert!(text.contains("cvt.u64.u32 %r1, %bits;"));
+                }
+            }
+        };
+    }
+    check!(Xshl32U6, "shl.b32", 32);
+    check!(Xshr32SU6, "shr.s32", 32);
+    check!(Xshr32UU6, "shr.u32", 32);
+    check!(Xshl64U6, "shl.b64", 64);
+    check!(Xshr64SU6, "shr.s64", 64);
+    check!(Xshr64UU6, "shr.u64", 64);
+}
+
+#[test]
+fn data_addresses_preserve_the_unsigned_guest_offset() {
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    let address = carried::Xpcadd {
+        into: integer(Register::R1),
+        address: u32::MAX,
+    };
+    assert!(machine.emit_Xpcadd(&address).is_err());
+    machine.open(0).unwrap();
+    machine.emit_Xpcadd(&address).unwrap();
+    assert!(written(&machine).contains("mov.u64 %r1, 4294967295;"));
+    let before = machine.emitted().to_vec();
+    assert!(
+        machine
+            .emit_Xpcadd(&carried::Xpcadd {
+                into: integer(Register::R31),
+                ..address
+            })
+            .is_err()
+    );
+    assert_eq!(machine.emitted(), before);
+}
+
+#[test]
 fn call_abi_rejects_missing_return_and_argument_registers_transactionally() {
     let mut object = vec![0xa5; OBJECT_BYTES];
     assert!(NativeMachine::<0, 1>::new(&mut object, options()).is_err());
@@ -433,6 +499,46 @@ fn atomics_keep_their_width_scope_and_compare_value_distinct() {
     assert!(text.contains("neg.s64 %r11, %r13;"));
     assert!(text.contains("atom.global.gpu.add.u64 %r11, [%addr], %r11;"));
     assert!(text.contains("membar.gl;"));
+}
+
+#[test]
+fn alternative_returns_keep_their_own_frame_depth() {
+    let rows = [
+        OpCode::StackAlloc32(carried::StackAlloc32 { word: 64 }),
+        OpCode::BrIf(carried::BrIf {
+            condition: integer(Register::R0),
+            target: 4,
+        }),
+        OpCode::StackFree32(carried::StackFree32 { word: 64 }),
+        OpCode::Ret(carried::Ret {}),
+        OpCode::StackFree32(carried::StackFree32 { word: 64 }),
+        OpCode::Ret(carried::Ret {}),
+    ];
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    machine.open(0).unwrap();
+    let first = machine.emitted().len();
+    let mut selected = [Selected::default(); 6];
+    for (index, row) in rows.iter().enumerate() {
+        if index == 4 {
+            machine.emit_label(Labeled { step: 4 }).unwrap();
+        }
+        machine.emit(row).unwrap();
+        machine
+            .select(Selecting {
+                into: &mut selected[index..],
+                opcode: row,
+            })
+            .unwrap();
+    }
+    let mut selected_bytes = vec![0; OBJECT_BYTES];
+    let count = machine
+        .finish(Finishing {
+            emits: &selected,
+            into: &mut selected_bytes,
+        })
+        .unwrap();
+    assert_eq!(&machine.emitted()[first..], &selected_bytes[..count]);
 }
 
 #[test]

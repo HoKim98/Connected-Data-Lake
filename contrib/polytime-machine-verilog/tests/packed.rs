@@ -41,6 +41,31 @@ const HIGH_REGISTER: u8 = 2;
 /// thirty-three. No smaller number separates the two readings.
 const AMOUNT: u8 = 33;
 
+#[test]
+fn saved_frame_decoder_retains_both_halves() {
+    use polyasm_format::executable::{InstructionRecord, InstructionStream};
+    use polyasm_format::saved::{self, FrameSave};
+    let word = saved::carried(FrameSave {
+        extent_bytes: 992,
+        preserved_mask: saved::every(),
+    })
+    .unwrap();
+    for opcode in [Opcode::PushFrameSave, Opcode::PopFrameRestore] {
+        let stream = InstructionStream::try_encoded(&[InstructionRecord {
+            opcode,
+            advance: 6,
+            operand_offset: 2,
+            operands: word.to_le_bytes().to_vec(),
+        }])
+        .unwrap();
+        let frame = instructions(stream.bytes(), stream.code_size())
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(fields(frame, 0).unwrap().aux, word);
+    }
+}
+
 /// Writes one instruction frame carrying one packed operand word.
 ///
 /// The header is the format's: the tag, how many operand bytes follow, how

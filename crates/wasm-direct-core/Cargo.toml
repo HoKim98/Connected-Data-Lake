@@ -190,7 +190,7 @@ object = ["dep:object"]
 
 # eDMA
 edma-full = ["edma-blocking", "edma-io-uring", "edma-tokio"]
-edma-blocking = ["runtime", "std"]
+edma-blocking = ["runtime", "sys"]
 edma-io-uring = [
     "dep:io-uring",
     "edma-blocking",
@@ -503,6 +503,11 @@ required-features = ["edma-blocking", "runtime", "std"]
 [[test]]
 name = "tcp"
 required-features = ["builtins-socket", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "tensor"
+path = "../../examples/tensor/check.rs"
+required-features = ["foreign-lang-items"]
 
 [[test]]
 name = "time"

@@ -18,6 +18,7 @@ version = { workspace = true }
 workspace = true
 
 [features]
+clap = ["dep:clap", "wasm-direct-core/foreign-lang-items", "polytime-backend-jit/clap"]
 default = []
 # `foreign-lang-items` hands `panic_impl` and the global allocator over to the
 # linked `std`. Without it `wasm-direct-core` defines `panic_impl` itself, and
@@ -46,17 +47,12 @@ tracing-debug = [
 ]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }
+clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, optional = true, features = ["attributes"] }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+wasm-direct-core = { workspace = true }
 
 # What a conversion *answers* is one question and two machines answer it, so
 # the fixture that asks it has to hold both. This is the only place the host
@@ -66,3 +62,4 @@ wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 [dev-dependencies]
 polytime-machine-host = { workspace = true }
 polytime-machine-polyasm = { workspace = true }
+

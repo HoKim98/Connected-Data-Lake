@@ -148,22 +148,29 @@ impl Build<'_> {
                 }
             }
         }
-        // Packet executables need an independently reserved guest stack even
+        // Standalone executables need an independently reserved guest stack even
         // when the container declares only data memory. Bound it by the sum
         // of reachable frame reservations; the proof refuses paths exceeding it.
-        let stack_bottom = if packet.is_some() { memory_bytes.checked_next_multiple_of(16).ok_or_else(|| error!(OutOfMemory, "packet stack alignment overflow"))? } else { 0 };
+        let stack_bottom = memory_bytes.checked_next_multiple_of(16)
+            .ok_or_else(|| error!(OutOfMemory, "guest stack alignment overflow"))?;
         let mut stack_bytes = 0_u64;
-        if packet.is_some() {
-            for &record in &records { for index in 0..bodies.length(record) {
-                let extent = match bodies.at(Site {record,index}) {
-                    Some(OpCode::PushFrameSave(row)) => row.extent.map(|n| n.get()).unwrap_or(0),
+        for &record in &records {
+            for index in 0..bodies.length(record) {
+                let extent = match bodies.at(Site { record, index }) {
+                    Some(OpCode::PushFrameSave(row)) => {
+                        row.extent.map(|n| n.get()).unwrap_or(0)
+                    }
                     Some(OpCode::StackAlloc32(row)) => row.word,
                     _ => 0,
                 };
-                stack_bytes = stack_bytes.checked_add(u64::from(extent)).ok_or_else(|| error!(OutOfMemory, "packet stack extent overflow"))?;
-            }}
+                stack_bytes = stack_bytes.checked_add(u64::from(extent))
+                    .ok_or_else(|| error!(OutOfMemory, "guest stack extent overflow"))?;
+            }
         }
-        let stack_top = if packet.is_some() {stack_bottom.checked_add(stack_bytes).and_then(|n|n.checked_next_multiple_of(16)).filter(|n|*n<=i64::MAX as u64).ok_or_else(||error!(OutOfMemory,"packet stack address overflow"))?} else {memory_bytes & !15};
+        let stack_top = stack_bottom.checked_add(stack_bytes)
+            .and_then(|n| n.checked_next_multiple_of(16))
+            .filter(|n| *n <= i64::MAX as u64)
+            .ok_or_else(|| error!(OutOfMemory, "guest stack address overflow"))?;
         let plan = Plan {
             stack_bottom, stack_top,
             bodies,

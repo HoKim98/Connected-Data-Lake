@@ -42,7 +42,7 @@ tracing-debug = [
 
 [dependencies]
 polyasm-format = { workspace = true }
-polytime-backend-jit = { workspace = true }
+polytime-backend-jit = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
 tracing = { workspace = true, optional = true, features = ["attributes"] }
 # `clap` below is not optional and links `std`, which owns `panic_impl` and the

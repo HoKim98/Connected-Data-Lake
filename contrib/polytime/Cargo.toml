@@ -25,10 +25,8 @@ workspace = true
 [features]
 default = []
 
-# Gates no item here. The crates below carry `clap` option structs
-# unconditionally, so this exists for a consumer that spells the feature on
-# the whole graph rather than to turn anything on in this crate.
-clap = []
+# Forward command-line parsing only when requested by a host consumer.
+clap = ["polytime-backend-interpret?/clap"]
 
 # Gates no item here. A check is reached through `polytime-core`'s `Guard`,
 # so naming one links the crate that answers it and decides nothing else. A

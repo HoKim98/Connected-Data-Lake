@@ -53,6 +53,7 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(any(feature = "clap", feature = "std"))]
 extern crate std;
 
 mod address;

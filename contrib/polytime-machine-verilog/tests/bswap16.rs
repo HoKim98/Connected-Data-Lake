@@ -120,7 +120,19 @@ fn all_integer_register_pairs_preserve_every_unwritten_register() {
                 let mut expected = [0x0123_4567_89ab_cdef; 32];
                 expected[usize::from(from.number())] = poison | 0x12ab;
                 machine.registers().copy_from_slice(&expected);
-                expected[usize::from(into.number())] = 0xab12;
+                // Invocation initializes the ABI stack pointer from memory,
+                // before the first instruction reads its source register.
+                let stack = polyasm_format::frame::frames_cell(
+                    polyasm_format::executable::Opcode::PushFrame,
+                )
+                .unwrap();
+                expected[usize::from(stack.number())] = 0;
+                let source = u16::try_from(
+                    expected[usize::from(from.number())] & u64::from(u16::MAX),
+                )
+                .unwrap();
+                expected[usize::from(into.number())] =
+                    u64::from(source.swap_bytes());
                 machine.enter(0).unwrap();
                 assert_eq!(machine.registers(), expected);
             }

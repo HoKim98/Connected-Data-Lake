@@ -19,18 +19,19 @@ use ::polytime_backend_jit::analysis::ShapeOptions;
 use crate::consts::{HOST_ARGUMENTS, NAME};
 
 /// The policy one interpreted run is asked for.
-#[derive(Clone, Debug, ::clap::Args)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Args))]
 pub struct InterpretOptions {
     /// What the passes are asked to decide before anything is stepped.
-    #[command(flatten)]
+    #[cfg_attr(feature = "clap", command(flatten))]
     pub shape: ShapeOptions,
 
     /// Names how this backend reaches a body.
-    #[arg(
+    #[cfg_attr(feature = "clap", arg(
         long = "polytime-interpret-name",
         env = "POLYTIME_INTERPRET_NAME",
         default_value = NAME
-    )]
+    ))]
     pub name: String,
 
     /// How many registers one host call is handed.
@@ -38,11 +39,11 @@ pub struct InterpretOptions {
     /// The PolyASM calling convention passes integer arguments in the lowest
     /// registers, so a host call reads this many of them and writes its
     /// answers back over the same ones.
-    #[arg(
+    #[cfg_attr(feature = "clap", arg(
         long = "polytime-interpret-host-arguments",
         env = "POLYTIME_INTERPRET_HOST_ARGUMENTS",
         default_value_t = HOST_ARGUMENTS
-    )]
+    ))]
     pub host_arguments: u32,
 }
 

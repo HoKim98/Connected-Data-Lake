@@ -22,27 +22,22 @@ name = "emission"
 harness = false
 
 [features]
+clap = ["dep:clap", "wasm-direct-core/foreign-lang-items"]
 default = []
-# `std` gates no item: the options struct is a `clap` one, so the crate reads
-# `std` whether or not this is on. It stays for the workspace's sake, and
-# forwards to the crates below rather than deciding anything here.
 std = ["polytime-core/std", "wasm-direct-core/std"]
 # Every span this crate opens stands behind this gate, so a build that leaves
 # it off links no subscriber machinery and pays no event cost. The
 # benchmarking lane is such a build, which is why the dependency is optional.
 tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
+tracing-debug = ["tracing"]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }
+clap = { workspace = true, features = ["derive", "env", "std"], optional = true }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, features = ["attributes"], optional = true }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+wasm-direct-core = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

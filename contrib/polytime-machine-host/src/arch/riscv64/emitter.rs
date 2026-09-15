@@ -10082,9 +10082,16 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XmovFp(&mut self, operands: &carried::XmovFp<'_>) -> Result<()> {
         let carried::XmovFp { into } = *operands;
+        // The guest frame address includes the current reservation; S0 only
+        // remembers the pre-reservation position for unwinding.
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: ::polyasm_format::register::Register::R30,
+            width: Width::Doubleword,
+        })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
-            source: Register::S0,
+            source: scratch(),
             width: Width::Doubleword,
         })
     }

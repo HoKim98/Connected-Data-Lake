@@ -13,6 +13,7 @@ use wasm_direct_core::{
 };
 
 mod bpf;
+mod consts;
 mod cpu;
 mod device;
 mod packet;
@@ -203,14 +204,18 @@ impl Selection {
                 "initial register values require ubpf, verilog, shader or an x86_64 packet invocation"
             )
         }
-        if (self.machine_memory.is_some()
-            || self.machine_memory_output.is_some())
-            && !matches!(target, Target::Ubpf | Target::Verilog)
+        if self.machine_memory.is_some()
+            && !matches!(target, Target::Ubpf | Target::Verilog | Target::Ptx | Target::Cuda)
         {
             bail!(
                 InvalidInput,
-                "linear memory input/output requires ubpf or verilog"
+                "linear memory input requires ubpf, verilog, ptx or cuda"
             )
+        }
+        if self.machine_memory_output.is_some()
+            && !matches!(target, Target::Ubpf | Target::Verilog)
+        {
+            bail!(InvalidInput, "linear memory output requires ubpf or verilog")
         }
         if (target.cpu() || target == Target::Dpu)
             && !self.machine_expect.is_empty()
@@ -396,11 +401,23 @@ impl Selection {
             }
             Target::Ptx | Target::Cuda => {
                 let mut object = vec![0; 16 * 1024 * 1024];
+                let mut options = polytime_machine_gpu::GpuMachineOptions::default();
+                let frame_bytes = program.frame_bytes()?;
+                let stack_top = (program.memory.len() as u64)
+                    & !(consts::GPU_STACK_ALIGNMENT - 1);
+                if stack_top.saturating_sub(program.linked_data_bytes as u64) < u64::from(frame_bytes) {
+                    bail!(InvalidInput, "PTX linear memory has insufficient stack space; supply --machine-memory with room for guest data and call frames")
+                }
+                options.frame_bytes = options.frame_bytes.max(frame_bytes);
                 let mut machine =
                     polytime_machine_gpu::GpuMachine::<32, 1024>::new(
                         &mut object,
-                        polytime_machine_gpu::GpuMachineOptions::default(),
+                        options,
                     )?;
+                let stack_pointer = polyasm_format::frame::frames_cell(polyasm_format::executable::Opcode::PushFrame)
+                    .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+                machine.registers()[usize::from(stack_pointer.number())] =
+                    stack_top;
                 program.emit(&mut machine)?;
                 machine.emit_entry()?;
                 Ok(machine.emitted().to_vec())

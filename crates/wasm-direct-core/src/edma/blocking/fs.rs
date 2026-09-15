@@ -96,10 +96,46 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
 
         // Handle recursive mkdir
         if recursive {
-            // TODO: To be implemented!
-            extern crate std;
-            let path: std::path::PathBuf = path.to_str()?.into();
-            std::fs::create_dir_all(&path)?;
+            extern crate alloc;
+            use crate::error::{Error, ErrorKind};
+
+            let mut prefix = alloc::vec::Vec::new();
+            let bytes = path.to_bytes();
+            for (index, &byte) in bytes.iter().enumerate() {
+                prefix.push(byte);
+                if byte != b'/' && index + 1 != bytes.len() {
+                    continue;
+                }
+                if prefix.iter().all(|&byte| byte == b'/') {
+                    continue;
+                }
+                prefix.push(0);
+                let name = prefix.as_ptr().cast();
+                // SAFETY: prefix owns the NUL-terminated path for this call.
+                let result = unsafe { ::libc::mkdir(name, mode & 0o0777) };
+                if result != 0 {
+                    let error = Error::last_os_error();
+                    if error.kind() != &ErrorKind::AlreadyExists {
+                        return Err(error);
+                    }
+                    let mut metadata =
+                        mem::MaybeUninit::<::libc::stat>::uninit();
+                    // SAFETY: both pointers remain live and stat initializes
+                    // metadata.
+                    if unsafe { ::libc::stat(name, metadata.as_mut_ptr()) } != 0
+                    {
+                        return Err(Error::last_os_error());
+                    }
+                    // SAFETY: stat succeeded.
+                    if unsafe { metadata.assume_init() }.st_mode
+                        & ::libc::S_IFMT
+                        != ::libc::S_IFDIR
+                    {
+                        return Err(ErrorKind::NotADirectory.into());
+                    }
+                }
+                prefix.pop();
+            }
             return Ok(());
         }
 

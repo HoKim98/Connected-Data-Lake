@@ -35,14 +35,12 @@
 //! it again. Nothing in this crate invents a second way for a record to end
 //! and resume, because the format already has one.
 //!
-//! # It allocates nothing
+//! # Storage
 //!
-//! Every buffer is a const-generic array or a slice the caller lends. There
-//! is no `extern crate alloc` here.
-//!
-//! The crate does name `std`, and for one reason: the policy is a `clap`
-//! struct, as every policy in this tree is. Nothing outside [`options`]
-//! touches it.
+//! Emission buffers are const-generic arrays or slices the caller lends.
+//! Policy strings and control-flow frame constraints use `alloc`.
+//! Command-line parsing is an optional `clap`
+//! feature; default emission uses only `core`, `alloc` and core builtins.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Anything said is said through `tracing`, behind the `tracing` and
@@ -51,6 +49,8 @@
 #![feature(const_trait_impl)]
 #![no_std]
 
+extern crate alloc;
+#[cfg(feature = "clap")]
 extern crate std;
 
 mod arch;

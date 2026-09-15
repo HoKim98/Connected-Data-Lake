@@ -133,6 +133,7 @@ enum MmapFile {
 pub struct MmapBuilder {
     addr: *mut c_void,
     capacity: usize,
+    exact_capacity: bool,
     file: Option<MmapFile>,
     flags: MmapFlags,
     paging: MmapPaging,
@@ -147,6 +148,7 @@ impl MmapBuilder {
         Self {
             addr: ptr::null_mut(),
             capacity: 0,
+            exact_capacity: false,
             file: None,
             flags: MmapFlags::Anonymous,
             paging: MmapPaging::Default,
@@ -161,6 +163,7 @@ impl MmapBuilder {
         Self {
             addr: ptr::null_mut(),
             capacity: 0,
+            exact_capacity: false,
             file: Some(MmapFile::Path(path)),
             flags: MmapFlags::empty(),
             paging: MmapPaging::Default,
@@ -175,6 +178,7 @@ impl MmapBuilder {
         Self {
             addr: ptr::null_mut(),
             capacity,
+            exact_capacity: false,
             file: None,
             flags: MmapFlags::empty(),
             paging: MmapPaging::Default,
@@ -209,6 +213,15 @@ impl MmapBuilder {
     #[inline]
     pub const fn capacity(mut self, capacity: usize) -> Self {
         self.capacity = capacity;
+        self
+    }
+
+    /// Maps the requested capacity without rounding up to a power of two.
+    /// Device drivers may reject a mapping that extends past a BAR region.
+    /// The kernel still rounds the allocation to its page boundary.
+    #[inline]
+    pub const fn exact_capacity(mut self) -> Self {
+        self.exact_capacity = true;
         self
     }
 
@@ -305,6 +318,7 @@ impl MmapBuilder {
         let Self {
             addr,
             mut capacity,
+            exact_capacity,
             file,
             flags,
             paging,
@@ -371,7 +385,11 @@ impl MmapBuilder {
         if capacity == 0 {
             bail!(InvalidInput, "Mmap capacity should be positive")
         }
-        let mut len = capacity.next_power_of_two().max(page_size);
+        let mut len = if exact_capacity {
+            capacity
+        } else {
+            capacity.next_power_of_two().max(page_size)
+        };
 
         // Validate the flags
         if flags.contains(MmapFlags::Anonymous) && offset != 0 {
@@ -393,7 +411,11 @@ impl MmapBuilder {
         };
 
         if ptr == ::libc::MAP_FAILED && paging != MmapPaging::Default {
-            len = capacity.next_power_of_two().max(PAGE_SIZE);
+            len = if exact_capacity {
+                capacity
+            } else {
+                capacity.next_power_of_two().max(PAGE_SIZE)
+            };
             ptr = unsafe {
                 let prot = prot.bits();
                 let flags = flags.bits();
@@ -408,7 +430,7 @@ impl MmapBuilder {
         // the memory space must be freed.
         let unmap = || {
             // SAFETY: Valid address and length
-            unsafe { ::libc::munmap(addr, len) };
+            unsafe { ::libc::munmap(ptr, len) };
         };
 
         // Lock
@@ -579,15 +601,18 @@ impl Drop for Mmap {
             }
         }
 
-        if fd == -1 {
-            // Free the mmap
-            let addr = ptr.cast();
-            let ret = unsafe { ::libc::munmap(addr, len) };
-            if ret < 0 {
-                let error = Error::last_os_error();
-                panic!("Failed to free a mmap: {error}")
-            }
-        } else if let Some(path) = path.as_ref() {
+        // File-backed mappings outlive their file descriptors, so closing a
+        // file does not release its mapping. Borrowed-fd mappings need this
+        // too. SAFETY: this is the address and length returned by
+        // mmap64 above.
+        let ret = unsafe { ::libc::munmap(ptr.cast(), len) };
+        if ret < 0 {
+            let error = Error::last_os_error();
+            panic!("Failed to free a mmap: {error}")
+        }
+        if fd != -1
+            && let Some(path) = path.as_ref()
+        {
             // Close the file
             let _ = unsafe { ::libc::close(fd) };
 

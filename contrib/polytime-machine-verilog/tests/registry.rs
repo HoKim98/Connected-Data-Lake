@@ -143,11 +143,19 @@ fn registry() -> Vec<Opcode> {
 /// Answers one row-specific instruction, filled so nothing is refused for
 /// the shape of its named operands.
 fn instruction_of(opcode: Opcode) -> Option<OpCode<'static>> {
+    // This census has eight registers, so its frame cannot name the upper bank.
+    // Complete saved banks are exercised by the 32-register ABI tests.
+    let auxiliary =
+        if matches!(opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore) {
+            0
+        } else {
+            auxiliary()
+        };
     decoded(&OperandFields {
         opcode,
         registers: SLOTS,
         immediate: IMMEDIATE,
-        auxiliary: auxiliary(),
+        auxiliary,
         step: 1,
         mask: 0,
         landing: Some(1),
@@ -459,9 +467,8 @@ fn the_rows_this_design_writes_and_does_not_walk_are_these() {
 /// [`::polyasm_format::access::run`] is the other half of the memory column
 /// and states two answers. Four rows receive a byte count from their own
 /// register operand, while two dedicated copy rows fix their own extent.
-/// Either kind needs an engine behind the port. This design has one port and
-/// no such engine, so both groups are refused under separate registry-owned
-/// extents rather than a shared memory-only operand convention.
+/// The single-port engine currently implements counted forward copies.
+/// Remaining operations are grouped by their registry-owned extents.
 ///
 /// What is left over is the finding. Those rows name the integer file only,
 /// address no memory, reach nothing this design has not got, and are still
@@ -565,26 +572,17 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
     );
     assert_eq!(
         counted,
-        [
-            Opcode::MemoryCopy,
-            Opcode::MemoryMove,
-            Opcode::MemorySet,
-            Opcode::MemoryCompare,
-        ],
-        "these rows move a counted run of bytes, which this design has no \
-         engine behind its one memory port to walk",
+        [Opcode::MemoryMove, Opcode::MemorySet, Opcode::MemoryCompare,],
+        "these counted operations remain unsupported by the memory engine",
     );
     assert_eq!(
         fixed,
         [Opcode::MemoryCopy8, Opcode::MemoryCopy64],
-        "these dedicated rows move their own fixed byte extent, which this \
-         design has no engine behind its one memory port to walk",
+        "these fixed-extent operations remain unsupported by the memory engine",
     );
     assert_eq!(
         rest,
         [
-            Opcode::BrTable32,
-            Opcode::Xpcadd,
             Opcode::XmovLr,
             Opcode::XMulHi64S,
             Opcode::XMulHi64U,

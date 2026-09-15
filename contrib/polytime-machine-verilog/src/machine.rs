@@ -123,6 +123,10 @@ enum Port {
     None,
     /// The memory port is driven.
     Memory,
+    /// One checked frame update and its serialized saved-register accesses.
+    Frame(usize),
+    /// Each copied byte requires a load and a store after one setup cycle.
+    Copy(u64),
     /// The memory port is held for one indivisible transaction.
     Atomic,
     /// The host handshake is driven.
@@ -376,6 +380,19 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
 
     /// Answers what one instruction costs on the board lane it drove.
     fn cost(&self, port: Port) -> u64 {
+        if let Port::Copy(count) = port {
+            return self.cost(Port::None).saturating_add(
+                count
+                    .saturating_mul(2)
+                    .saturating_mul(self.cost(Port::Memory)),
+            );
+        }
+        if let Port::Frame(count) = port {
+            return self.cost(Port::None)
+                + u64::try_from(count)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(self.cost(Port::Memory));
+        }
         let class = match port {
             Port::None => InstructionClass::Integer,
             Port::Memory => InstructionClass::Memory,
@@ -383,6 +400,8 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             Port::Host => InstructionClass::Call,
             Port::Call => InstructionClass::Call,
             Port::Taken => InstructionClass::Control,
+            Port::Frame(_) => InstructionClass::Integer,
+            Port::Copy(_) => InstructionClass::Integer,
         };
         u64::from(self.board.cycles(class))
     }
@@ -391,6 +410,73 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     fn floor(&self) -> Result<u64> {
         let length = linear_length(self.linear)?;
         Ok(length - self.options.stack_bytes.min(length))
+    }
+
+    fn saved_frame(
+        &mut self,
+        word: u32,
+        direction: crate::frame::Direction,
+    ) -> Result<usize> {
+        use crate::frame::{Direction, Frame};
+        let frame = Frame::new(
+            ::polyasm_format::saved::extent(word),
+            ::polyasm_format::saved::preserved(word),
+            REGISTERS,
+            self.options.register_bits,
+        )?;
+        let floor = self.floor()?;
+        let (base, next) = match direction {
+            Direction::Reserve => (
+                self.stack,
+                self.stack
+                    .checked_sub(u64::from(frame.extent))
+                    .filter(|value| *value >= floor)
+                    .ok_or_else(|| {
+                        error!(OutOfMemory, "the guest stack ran out")
+                    })?,
+            ),
+            Direction::Release => {
+                let next = self
+                    .stack
+                    .checked_add(u64::from(frame.extent))
+                    .filter(|value| *value <= self.frame_ceiling)
+                    .ok_or_else(|| {
+                        error!(InvalidInput, "the guest freed what it had not")
+                    })?;
+                (next, next)
+            }
+        };
+        if base > linear_length(self.linear)? {
+            bail!(InvalidInput, "the saved frame leaves linear memory")
+        }
+        for (ordinal, register) in frame.slots().enumerate() {
+            let start = usize::try_from(
+                base.checked_sub(frame.offset(ordinal)?).ok_or_else(|| {
+                    error!(InvalidData, "a saved slot underflows")
+                })?,
+            )
+            .map_err(|_| error!(InvalidData, "saved slot exceeds the host"))?;
+            match direction {
+                Direction::Reserve => {
+                    let value = self.register(register)?.to_le_bytes();
+                    self.linear[start..start + size_of::<u64>()]
+                        .copy_from_slice(&value);
+                }
+                Direction::Release => {
+                    let bytes = self.linear[start..start + size_of::<u64>()]
+                        .try_into()
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "saved slot has the wrong width"
+                            )
+                        })?;
+                    self.set_register(register, u64::from_le_bytes(bytes))?;
+                }
+            }
+        }
+        self.stack = next;
+        Ok(frame.count)
     }
 
     fn body(&self, record: u32) -> Result<(&'a [u8], u32)> {
@@ -422,10 +508,17 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
 
     #[inline]
     fn register(&self, index: Register) -> Result<u64> {
-        self.registers
+        let value = self
+            .registers
             .get(usize::from(index.number()))
             .copied()
-            .ok_or_else(|| error!(InvalidInput, "no register {index:?}"))
+            .ok_or_else(|| error!(InvalidInput, "no register {index:?}"))?;
+        if Some(index)
+            == ::polyasm_format::frame::frames_cell(Opcode::PushFrame)
+        {
+            return Ok(self.stack);
+        }
+        Ok(value)
     }
 
     fn set_register(&mut self, index: Register, value: u64) -> Result<()> {
@@ -434,6 +527,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             .get_mut(usize::from(index.number()))
             .ok_or_else(|| error!(InvalidInput, "no register {index:?}"))? =
             value & bit_mask(self.options.register_bits);
+        if Some(index)
+            == ::polyasm_format::frame::frames_cell(Opcode::PushFrame)
+        {
+            self.stack = value & bit_mask(self.options.register_bits);
+        }
         Ok(())
     }
 
@@ -634,6 +732,54 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             }
         };
         match frame.opcode() {
+            Opcode::MemoryCopy => {
+                let count = self.register(third)?;
+                if count != 0 {
+                    let from = self.register(second)?;
+                    let to = self.register(first)?;
+                    let length = linear_length(self.linear)?;
+                    if [from, to].into_iter().any(|base| {
+                        base.checked_add(count).is_none_or(|end| end > length)
+                    }) {
+                        bail!(
+                            InvalidInput,
+                            "a counted copy leaves linear memory"
+                        )
+                    }
+                    for offset in 0..count {
+                        let source =
+                            usize::try_from(from + offset).map_err(|_| {
+                                error!(
+                                    InvalidInput,
+                                    "copy source exceeds the host"
+                                )
+                            })?;
+                        let destination = usize::try_from(to + offset)
+                            .map_err(|_| {
+                                error!(
+                                    InvalidInput,
+                                    "copy destination exceeds the host"
+                                )
+                            })?;
+                        self.linear[destination] = self.linear[source];
+                    }
+                }
+                Ok((Edge::Pc(next), Port::Copy(count)))
+            }
+            Opcode::BrTable32 => Ok((
+                Edge::Pc(crate::decode::table(
+                    frame,
+                    pc,
+                    u32::try_from(self.register(first)? & u64::from(u32::MAX))
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "a jump-table index exceeds its low word"
+                            )
+                        })?,
+                )?),
+                Port::Taken,
+            )),
             Opcode::Nop => Ok((Edge::Pc(next), Port::None)),
             Opcode::Ret => {
                 let answered = self.register(RESULT_REGISTER)?;
@@ -655,6 +801,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             }
             Opcode::Xone => {
                 self.set_register(first, 1)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xpcadd => {
+                self.set_register(first, fields.immediate.cast_unsigned())?;
                 Ok((Edge::Pc(next), Port::None))
             }
             Opcode::Bswap16 => {
@@ -752,9 +902,21 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     Port::Call,
                 ))
             }
-            row @ (Opcode::StackAlloc32
-            | Opcode::PushFrame
-            | Opcode::PushFrameSave) => {
+            Opcode::PushFrameSave => {
+                let count = self.saved_frame(
+                    fields.aux,
+                    crate::frame::Direction::Reserve,
+                )?;
+                Ok((Edge::Pc(next), Port::Frame(count)))
+            }
+            Opcode::PopFrameRestore => {
+                let count = self.saved_frame(
+                    fields.aux,
+                    crate::frame::Direction::Release,
+                )?;
+                Ok((Edge::Pc(next), Port::Frame(count)))
+            }
+            row @ (Opcode::StackAlloc32 | Opcode::PushFrame) => {
                 let floor = self.floor()?;
                 self.stack = self
                     .stack
@@ -765,9 +927,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     })?;
                 Ok((Edge::Pc(next), Port::None))
             }
-            row @ (Opcode::StackFree32
-            | Opcode::PopFrame
-            | Opcode::PopFrameRestore) => {
+            row @ (Opcode::StackFree32 | Opcode::PopFrame) => {
                 let ceiling = self.frame_ceiling;
                 self.stack = self
                     .stack
@@ -1073,6 +1233,15 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
+        if let Some(register) =
+            ::polyasm_format::frame::frames_cell(Opcode::PushFrame)
+        {
+            if let Some(value) =
+                self.registers.get_mut(usize::from(register.number()))
+            {
+                *value = self.stack;
+            }
+        }
         &mut self.registers
     }
 
@@ -4334,6 +4503,20 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         }
     );
 
+    crate::rtl::assignment!(
+        emit_Xpcadd,
+        Xpcadd,
+        [into],
+        |operands, sink, options| {
+            crate::rtl::constant(
+                sink,
+                i64::from(operands.address),
+                options.register_bits,
+                false,
+            )?;
+        }
+    );
+
     #[inline]
     fn select(
         &self,
@@ -4342,6 +4525,30 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         let Selecting { into, opcode } = selecting;
         select::banked(opcode.opcode())?;
         select::reached(opcode.opcode())?;
+        if let ::polyasm_format::operands::OpCode::BrTable32(table) = opcode {
+            if table.arms.is_empty() || table.arms.iter().any(Option::is_none) {
+                bail!(
+                    InvalidData,
+                    "a selected table must have complete arms and a default"
+                )
+            }
+            let Some(slots) = into.get_mut(..table.arms.len()) else {
+                bail!(OutOfMemory, "selection has no room for every table arm")
+            };
+            for (slot, landing) in slots.iter_mut().zip(table.arms) {
+                *slot = Selected {
+                    instruction: None,
+                    table: Some(select::TableArm {
+                        index: table.index,
+                        count: table.arms.len(),
+                        landing: landing.ok_or_else(|| {
+                            error!(InvalidData, "absent table arm")
+                        })?,
+                    }),
+                };
+            }
+            return Ok(slots.len());
+        }
         let Some(slot) = into.first_mut() else {
             bail!(
                 OutOfMemory,
@@ -4381,18 +4588,41 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             retired: 0,
             stack: self.stack,
         };
-        for (index, selected) in emits.iter().enumerate() {
-            writer.position = u32::try_from(index).map_err(|_| {
-                error!(InvalidData, "a selection holds too many steps")
-            })?;
-            let instruction =
-                selected.instruction.as_ref().ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "an empty selection is not an instruction"
-                    )
+        let mut remaining = emits;
+        while let Some((selected, rest)) = remaining.split_first() {
+            if let Some(table) = selected.table {
+                let group = remaining.get(..table.count).ok_or_else(|| {
+                    error!(InvalidData, "a selected table is incomplete")
                 })?;
-            writer.emit(instruction)?;
+                let mut arms = Vec::with_capacity(table.count);
+                for selected in group {
+                    let arm = selected.table.ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "a selected table contains another instruction"
+                        )
+                    })?;
+                    if arm.index != table.index || arm.count != table.count {
+                        bail!(InvalidData, "selected table arms disagree")
+                    }
+                    arms.push(Some(arm.landing));
+                }
+                writer.emit_BrTable32(&carried::BrTable32 {
+                    index: table.index,
+                    arms: &arms,
+                })?;
+                remaining = &remaining[table.count..];
+            } else {
+                let instruction =
+                    selected.instruction.as_ref().ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "an empty selection is not an instruction"
+                        )
+                    })?;
+                writer.emit(instruction)?;
+                remaining = rest;
+            }
         }
         Ok(writer.emitted)
     }
@@ -4888,11 +5118,51 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no jump-table selector"
-        )
+        let Some((default, arms)) = operands.arms.split_last() else {
+            bail!(InvalidData, "a jump table has no default arm")
+        };
+        if operands.arms.iter().any(Option::is_none) {
+            bail!(InvalidData, "a jump table has an absent arm")
+        }
+        self.arm(|sink, options, position| {
+            crate::rtl::arm(sink, options, position)?;
+            sink.text("case (")?;
+            crate::rtl::register(
+                sink,
+                operands.index.register,
+                32,
+                options.register_bits,
+                false,
+            )?;
+            sink.text(")\n")?;
+            for (index, target) in arms.iter().enumerate() {
+                sink.sized_decimal(
+                    32,
+                    u64::try_from(index).map_err(|_| {
+                        error!(InvalidData, "too many table arms")
+                    })?,
+                )?;
+                sink.text(": ")?;
+                crate::rtl::transfer(
+                    sink,
+                    options,
+                    0,
+                    target.ok_or_else(|| {
+                        error!(InvalidData, "absent table arm")
+                    })?,
+                )?;
+            }
+            sink.text("default: ")?;
+            crate::rtl::transfer(
+                sink,
+                options,
+                0,
+                default
+                    .ok_or_else(|| error!(InvalidData, "absent default arm"))?,
+            )?;
+            sink.text("endcase\n")?;
+            crate::rtl::arm_end(sink)
+        })
     }
 
     #[inline]
@@ -5181,42 +5451,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let frame = crate::frame::Frame::new(
+            operands.extent.map(NonZeroU32::get).unwrap_or(0),
+            operands.preserved,
+            REGISTERS,
+            self.options.register_bits,
+        )?;
         self.arm(|sink, options, position| {
-            crate::rtl::arm(sink, options, position)?;
-            sink.indent(crate::consts::ARM + 1)?;
-            sink.text("if ((sp < ")?;
-            sink.sized_decimal(
-                options.address_bits,
-                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
-            )?;
-
-            sink.text(") || (sp - ")?;
-            sink.sized_decimal(
-                options.address_bits,
-                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
-            )?;
-            sink.text(" < STACK_FLOOR)) begin\n")?;
-            sink.text(
-        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
-    )?;
-            sink.indent(crate::consts::ARM + 1)?;
-            sink.text("sp <= sp")?;
-            sink.text(" - ")?;
-            sink.sized_decimal(
-                options.address_bits,
-                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
-            )?;
-            sink.text(";")?;
-            sink.newline()?;
-            crate::rtl::transfer(
+            frame.emit(
                 sink,
                 options,
-                crate::consts::ARM + 1,
-                position + 1,
-            )?;
-            sink.text("end\n")?;
-            crate::rtl::arm_end(sink)
+                position,
+                crate::frame::Direction::Reserve,
+            )
         })
     }
 
@@ -5225,37 +5472,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let frame = crate::frame::Frame::new(
+            operands.extent.map(NonZeroU32::get).unwrap_or(0),
+            operands.preserved,
+            REGISTERS,
+            self.options.register_bits,
+        )?;
         self.arm(|sink, options, position| {
-            crate::rtl::arm(sink, options, position)?;
-            sink.indent(crate::consts::ARM + 1)?;
-            sink.text("if ((frame_ceiling < sp) || (frame_ceiling - sp < ")?;
-            sink.sized_decimal(
-                options.address_bits,
-                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
-            )?;
-
-            sink.text(")) begin\n")?;
-            sink.text(
-        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
-    )?;
-            sink.indent(crate::consts::ARM + 1)?;
-            sink.text("sp <= sp")?;
-            sink.text(" + ")?;
-            sink.sized_decimal(
-                options.address_bits,
-                u64::from(operands.extent.map(NonZeroU32::get).unwrap_or(0)),
-            )?;
-            sink.text(";")?;
-            sink.newline()?;
-            crate::rtl::transfer(
+            frame.emit(
                 sink,
                 options,
-                crate::consts::ARM + 1,
-                position + 1,
-            )?;
-            sink.text("end\n")?;
-            crate::rtl::arm_end(sink)
+                position,
+                crate::frame::Direction::Release,
+            )
         })
     }
 
@@ -5423,15 +5652,6 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             sink.newline()?;
             crate::rtl::arm_end(sink)
         })
-    }
-
-    #[inline]
-    fn emit_Xpcadd(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Xpcadd unit")
     }
 
     #[inline]
@@ -8151,8 +8371,23 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no MemoryCopy unit")
+        for register in [
+            operands.destination.register,
+            operands.source.register,
+            operands.count.register,
+        ] {
+            self.register(register)?;
+        }
+        self.arm(|sink, options, position| {
+            crate::bulk::copy(
+                sink,
+                options,
+                position,
+                operands.destination.register,
+                operands.source.register,
+                operands.count.register,
+            )
+        })
     }
 
     #[inline]

@@ -788,3 +788,44 @@ fn stack_pointer_spills_preserve_packet_proofs_and_partial_writes_erase_them() {
         }
     }
 }
+
+#[test]
+fn null_checked_byte_stores_test_the_low_base_before_displacement() {
+    for selected in [false, true] {
+        for base in [0_u64, 8, 0xffff_ffff_0000_0000, 0xffff_ffff_0000_0008] {
+            let null = base & u64::from(u32::MAX) == 0;
+            let mut memory = [0xa5; 64];
+            let mut machine =
+                UbpfMachine::<10, 32, 2>::new(&mut memory, Default::default());
+            let program = [
+                OpCode::XStore8Z(operands::XStore8Z {
+                    value: integer(Register::R2),
+                    base: integer(Register::R1),
+                    displacement: if null { 8 } else { -8 },
+                }),
+                OpCode::Ret(operands::Ret {}),
+            ];
+            install(
+                &mut machine,
+                Installing {
+                    program: &program,
+                    selected,
+                },
+            );
+            machine.registers()[1] = base;
+            machine.registers()[2] = 0x1234_5678_9abc_def0;
+            let status = machine.enter(0).unwrap();
+            if null {
+                assert_eq!(
+                    status,
+                    polytime_machine_ebpf::consts::REFUSED_STATUS
+                );
+                assert_eq!(machine.linear(), [0xa5; 64]);
+            } else {
+                assert_eq!(status, 0);
+                assert_eq!(machine.linear()[0], 0xf0);
+                assert_eq!(&machine.linear()[1..], &[0xa5; 63]);
+            }
+        }
+    }
+}

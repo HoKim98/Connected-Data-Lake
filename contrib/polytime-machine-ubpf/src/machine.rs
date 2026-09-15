@@ -862,6 +862,78 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         Ok(())
     }
 
+    fn high_product(
+        &mut self,
+        inputs: [Register; 3],
+        signed: bool,
+    ) -> Result<()> {
+        let first = self.written;
+        let (words, length) =
+            crate::product::words(inputs, 0, REGISTERS, signed)?;
+        for word in &words[..length] {
+            self.encode(*word)?;
+        }
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(OutOfMemory, "product frame exceeds capacity")
+            })?
+            .change = crate::frame::Change::Scratch {
+            bytes: crate::product::SCRATCH_BYTES,
+            first,
+            end: self.written,
+        };
+        self.steps = self
+            .steps
+            .checked_add(1)
+            .ok_or_else(|| error!(OutOfMemory, "too many record steps"))?;
+        Ok(())
+    }
+
+    /// Refuses a null low-word base before applying the store displacement.
+    fn checked_store8(
+        value: BpfRegister,
+        base: BpfRegister,
+        displacement: i32,
+    ) -> Result<[Insn; 4]> {
+        Ok([
+            Insn {
+                opcode: JMP32 | OP_JNE | SOURCE_IMMEDIATE,
+                registers: RegisterPair {
+                    destination: base,
+                    source: BpfRegister::R0,
+                }
+                .byte(),
+                offset: 2,
+                immediate: 0,
+            },
+            Insn {
+                opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+                registers: 0,
+                offset: 0,
+                immediate: i32::try_from(REFUSED_STATUS).map_err(|_| {
+                    error!(InvalidInput, "refusal status exceeds BPF")
+                })?,
+            },
+            Insn {
+                opcode: JMP | OP_EXIT,
+                registers: 0,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x12,
+                registers: RegisterPair {
+                    destination: value,
+                    source: base,
+                }
+                .byte(),
+                offset: Opcode::XStore8O32.tag().cast_signed(),
+                immediate: displacement,
+            },
+        ])
+    }
+
     /// Counts physical words without assuming the kernel packet lowering size.
     fn selected_slot(&self, position: SelectionPosition<'_>) -> Result<u32> {
         let before = position.emits.get(..position.upto).ok_or_else(|| {
@@ -875,6 +947,33 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 continue;
             }
             match selected.opcode()? {
+                Opcode::XMulHi64U | Opcode::XMulHi64S => {
+                    counting.reserve_temporaries(crate::product::SCRATCH_BYTES)?;
+                    let (_, length) = crate::product::words(
+                        [Register::R0; 3], 0, REGISTERS,
+                        selected.opcode()? == Opcode::XMulHi64S,
+                    )?;
+                    for _ in 0..length {
+                        counting.put(Insn::EMPTY)?;
+                    }
+                    continue;
+                }
+
+                Opcode::MemoryCopy => {
+                    counting.reserve_temporaries(crate::copy::SCRATCH_BYTES)?;
+                    for _ in 0..crate::copy::WORDS {
+                        counting.put(Insn::EMPTY)?;
+                    }
+                    continue;
+                }
+
+                Opcode::XStore8Z => {
+                    for _ in 0..4 {
+                        counting.put(Insn::EMPTY)?;
+                    }
+                    continue;
+                }
+
                 Opcode::DataAddress => {
                     counting.put(Insn::EMPTY)?;
                     counting.put(Insn::EMPTY)?;
@@ -1145,7 +1244,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             bail!(OutOfMemory, "this machine wrote past what a step can count")
         };
         let Some(slot) = self.code.get_mut(self.written) else {
-            bail!(OutOfMemory, "this machine holds no further instruction")
+            bail!(OutOfMemory, "uBPF instruction capacity {STEPS} exhausted at instruction {} in record {:?}", self.written, self.open)
         };
         *slot = instruction;
         let Some(next) = self.written.checked_add(1) else {
@@ -16582,6 +16681,42 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                         immediate: halves.high,
                     })?;
                 }
+                Opcode::XMulHi64U | Opcode::XMulHi64S => {
+                    let [Some(into), Some(lhs), Some(rhs)] =
+                        [emit.registers[0], emit.registers[1], emit.registers[2]]
+                    else { bail!(InvalidData, "a high product lost a register") };
+                    let frame = assembler.reserve_temporaries(crate::product::SCRATCH_BYTES)?;
+                    let (words, length) = crate::product::words(
+                        [into, lhs, rhs], frame, REGISTERS,
+                        emit.opcode()? == Opcode::XMulHi64S,
+                    )?;
+                    for word in &words[..length] {
+                        assembler.put(*word)?;
+                    }
+                }
+                Opcode::MemoryCopy => {
+                    let inputs = [
+                        emit.registers[0], emit.registers[1], emit.registers[2],
+                    ];
+                    let [Some(destination), Some(source), Some(count)] = inputs
+                    else {
+                        bail!(InvalidData, "a copy lost a register operand")
+                    };
+                    let base = assembler
+                        .reserve_temporaries(crate::copy::SCRATCH_BYTES)?;
+                    for word in crate::copy::words(
+                        [destination, source, count], base, REGISTERS,
+                    )? {
+                        assembler.put(word)?;
+                    }
+                }
+                Opcode::XStore8Z => {
+                    let value = self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "store lost its value"))?)?;
+                    let base = self.guest(emit.registers[1].ok_or_else(|| error!(InvalidData, "store lost its base"))?)?;
+                    for word in Self::checked_store8(value, base, i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "store displacement exceeds its word"))?)? {
+                        assembler.put(word)?;
+                    }
+                }
                 Opcode::XLoad8U32O32 => {
                     assembler.put(Insn {
                         opcode: 0x12,
@@ -23644,12 +23779,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::XStore8Z {
-            value: _,
-            base: _,
-            displacement: _,
-        } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XStore8Z` encoding")
+        for word in Self::checked_store8(
+            self.guest(operands.value.register)?,
+            self.guest(operands.base.register)?,
+            operands.displacement,
+        )? {
+            self.encode(word)?;
+        }
+        self.steps = self
+            .steps
+            .checked_add(1)
+            .ok_or_else(|| error!(OutOfMemory, "too many record steps"))?;
+        Ok(())
     }
 
     #[inline]
@@ -25792,12 +25933,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::XMulHi64S {
-            into: _,
-            lhs: _,
-            rhs: _,
-        } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XMulHi64S` encoding")
+        self.high_product(
+            [
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+            ],
+            true,
+        )
     }
 
     #[inline]
@@ -25805,12 +25948,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::XMulHi64U {
-            into: _,
-            lhs: _,
-            rhs: _,
-        } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XMulHi64U` encoding")
+        self.high_product(
+            [
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+            ],
+            false,
+        )
     }
 
     #[inline]
@@ -31610,12 +31755,33 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::MemoryCopy {
-            destination: _,
-            source: _,
-            count: _,
-        } = *operands;
-        bail!(Unsupported, "eBPF has no native `MemoryCopy` instruction")
+        let first = self.written;
+        for word in crate::copy::words(
+            [
+                operands.destination.register,
+                operands.source.register,
+                operands.count.register,
+            ],
+            0,
+            REGISTERS,
+        )? {
+            self.encode(word)?;
+        }
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(OutOfMemory, "copy frame exceeds the record capacity")
+            })?
+            .change = crate::frame::Change::Scratch {
+            bytes: crate::copy::SCRATCH_BYTES,
+            first,
+            end: self.written,
+        };
+        self.steps = self
+            .steps
+            .checked_add(1)
+            .ok_or_else(|| error!(OutOfMemory, "too many record steps"))?;
+        Ok(())
     }
 
     #[inline]

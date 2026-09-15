@@ -46,6 +46,20 @@ pub struct RegisterMap {
 }
 
 impl RegisterMap {
+    /// Views registers in an existing device mapping without taking ownership.
+    ///
+    /// # Safety
+    /// `base` must describe a live device mapping of `len` bytes. The owner
+    /// must retain that mapping while this map or any copy is used. Each
+    /// access must satisfy the register's alignment, width and device rules.
+    #[inline]
+    pub const unsafe fn from_raw_parts(
+        base: *mut mem::MaybeUninit<u8>,
+        len: usize,
+    ) -> Self {
+        Self { phy: base, len }
+    }
+
     /// Reads a register from the map.
     ///
     /// # Safety

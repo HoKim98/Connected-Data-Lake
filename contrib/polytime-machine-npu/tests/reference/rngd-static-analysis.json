@@ -1,0 +1,1583 @@
+{
+  "execution_field_types": {
+    "context": {
+      "wrapper": "UnsignedImmediateValue1",
+      "name_address": "0x1350e3f"
+    },
+    "main_context_id": {
+      "wrapper": "UnsignedImmediateValue8",
+      "name_address": "0x1350e6d"
+    },
+    "subunit_bitmap": {
+      "wrapper": "UnsignedImmediateValue16",
+      "name_address": "0x136207f"
+    }
+  },
+  "instruction_dispatch_candidates": [
+    {
+      "candidate_address": "0x1809dec",
+      "table": "0x134bd20",
+      "entry_11_target": "0x1809dff",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1814345",
+      "table": "0x134c528",
+      "entry_11_target": "0x181595c",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1877de4",
+      "table": "0x134cadc",
+      "entry_11_target": "0x187af99",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x187aed4",
+      "table": "0x134cafc",
+      "entry_11_target": "0x187b248",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18811cf",
+      "table": "0x134cbc4",
+      "entry_11_target": "0x18813d6",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x188a42b",
+      "table": "0x134d0f8",
+      "entry_11_target": "0x18a5a47",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18a6b4a",
+      "table": "0x134d130",
+      "entry_11_target": "0x18a6d01",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18aa2e8",
+      "table": "0x134d1e0",
+      "entry_11_target": "0x18aa4a6",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18ab8da",
+      "table": "0x134d27c",
+      "entry_11_target": "0x18ad4cb",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18bc255",
+      "table": "0x134d3c8",
+      "entry_11_target": "0x18bca6d",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18cf7f1",
+      "table": "0x134d624",
+      "entry_11_target": "0x18cf8ae",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18cf88a",
+      "table": "0x134d5d4",
+      "entry_11_target": "0x18d0119",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18cfafe",
+      "table": "0x134d5c0",
+      "entry_11_target": "0x18cfaba",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18db595",
+      "table": "0x134d7f8",
+      "entry_11_target": "0x18db99a",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18db654",
+      "table": "0x134d808",
+      "entry_11_target": "0x18dbb10",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18db6e9",
+      "table": "0x134d808",
+      "entry_11_target": "0x18dbb10",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18dbbad",
+      "table": "0x134d838",
+      "entry_11_target": "0x18dbf8a",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18dc19d",
+      "table": "0x134d878",
+      "entry_11_target": "0x18de859",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18e8cdc",
+      "table": "0x134dc2c",
+      "entry_11_target": "0x18e8cef",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x18efb05",
+      "table": "0x134df84",
+      "entry_11_target": "0x18f3b36",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x191c05a",
+      "table": "0x134e13c",
+      "entry_11_target": "0x191c929",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x191c0df",
+      "table": "0x134e13c",
+      "entry_11_target": "0x191c929",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x191c311",
+      "table": "0x134e14c",
+      "entry_11_target": "0x191cf58",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x191c3c5",
+      "table": "0x134e14c",
+      "entry_11_target": "0x191cf58",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19283f7",
+      "table": "0x134e1b0",
+      "entry_11_target": "0x19284e4",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x194345b",
+      "table": "0x134e3d4",
+      "entry_11_target": "0x1943cf6",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1943848",
+      "table": "0x134e41c",
+      "entry_11_target": "0x19459c6",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1944314",
+      "table": "0x134e42c",
+      "entry_11_target": "0x1946188",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x194da97",
+      "table": "0x134e53c",
+      "entry_11_target": "0x194db77",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x194dd48",
+      "table": "0x134e5d4",
+      "entry_11_target": "0x194e941",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x194dd81",
+      "table": "0x134e608",
+      "entry_11_target": "0x194f89c",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19587e4",
+      "table": "0x134e894",
+      "entry_11_target": "0x1959008",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x195bc8f",
+      "table": "0x134e920",
+      "entry_11_target": "0x195be96",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19640bb",
+      "table": "0x134ed80",
+      "entry_11_target": "0x1966479",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1968d15",
+      "table": "0x134ee20",
+      "entry_11_target": "0x196952d",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x196f9ce",
+      "table": "0x134ef4c",
+      "entry_11_target": "0x196fa33",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1973a22",
+      "table": "0x134f054",
+      "entry_11_target": "0x1973ae0",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1973abc",
+      "table": "0x134f004",
+      "entry_11_target": "0x197435d",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x1973d30",
+      "table": "0x134eff0",
+      "entry_11_target": "0x1973cec",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19bb5ec",
+      "table": "0x13516c0",
+      "entry_11_target": "0x19bb5ff",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19c2b75",
+      "table": "0x1351a3c",
+      "entry_11_target": "0x19cf1a6",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19d6084",
+      "table": "0x1351cdc",
+      "entry_11_target": "0x19d6738",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19dc37f",
+      "table": "0x1351de0",
+      "entry_11_target": "0x19dc586",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19e727b",
+      "table": "0x1352214",
+      "entry_11_target": "0x19e8eba",
+      "instruction_boundaries_verified": false
+    },
+    {
+      "candidate_address": "0x19f6585",
+      "table": "0x13522f8",
+      "entry_11_target": "0x19f6d9d",
+      "instruction_boundaries_verified": false
+    }
+  ],
+  "execute_tensor_unit_internal_tag": 11,
+  "single_operand_helper": {
+    "file_range": [
+      "0x1365d99",
+      "0x1365f64"
+    ],
+    "sha256": "ee9e3c7eeec59be8e40c89b6d9d4c0b4d1ad54be643828842cb7a659a13f0083"
+  },
+  "verified_opcode_names": {
+    "4": "LoadSfrFromMemory",
+    "16": "ExecuteTensorUnit",
+    "17": "Wait",
+    "18": "Interrupt",
+    "22": "DmaWide"
+  },
+  "sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "fields": {
+    "VectorUnitOpMode.op_mode": [
+      {
+        "string_address": "0x136f25c",
+        "lea_candidates": [
+          "0x1d14c1c",
+          "0x1d14c7c",
+          "0x1d14cdc",
+          "0x1d14d3c",
+          "0x1d14d9c",
+          "0x1d14e01",
+          "0x1d14e61",
+          "0x1d14ec1",
+          "0x1d14f1c",
+          "0x1d14f7c",
+          "0x1d14fe1",
+          "0x1d1503c",
+          "0x1d1509c",
+          "0x1d15101",
+          "0x1d15161",
+          "0x1d151bc",
+          "0x1d1521c",
+          "0x1d1527c",
+          "0x1d152e1",
+          "0x1d1533c",
+          "0x1d1539c",
+          "0x1d15401",
+          "0x1d1545c",
+          "0x1d154bc",
+          "0x1d1551c",
+          "0x1d15579",
+          "0x1d15664",
+          "0x1d156a7",
+          "0x1d2fed2",
+          "0x1d302a8",
+          "0x1d303f2",
+          "0x1d30522",
+          "0x1d30652",
+          "0x1d307b3",
+          "0x1d3089f",
+          "0x1d65496",
+          "0x1d654bb",
+          "0x1d66b53"
+        ]
+      },
+      {
+        "string_address": "0x158750e",
+        "lea_candidates": [
+          "0x64203b7"
+        ]
+      }
+    ],
+    "VectorUnitOpMode.reg0_cmp_op": [
+      {
+        "string_address": "0x15aa57f",
+        "lea_candidates": [
+          "0x6c88cb4"
+        ]
+      }
+    ],
+    "VectorUnitOpMode.reg1_cmp_op": [
+      {
+        "string_address": "0x15aa63e",
+        "lea_candidates": [
+          "0x6c890a5"
+        ]
+      }
+    ],
+    "VectorUnitOpMode.reg2_cmp_op": [
+      {
+        "string_address": "0x15aa6fd",
+        "lea_candidates": [
+          "0x6c89045"
+        ]
+      }
+    ],
+    "VectorUnitOpMode.rhs_or_rf_cmp_op": [
+      {
+        "string_address": "0x15aa878",
+        "lea_candidates": [
+          "0x6c88f79"
+        ]
+      }
+    ],
+    "VectorUnitOpMode.acc_cmp_op": [
+      {
+        "string_address": "0x15aa7bc",
+        "lea_candidates": [
+          "0x6c88fdf"
+        ]
+      }
+    ],
+    "LoadSfrArg0.fetch_base": [
+      {
+        "string_address": "0x134fa6c",
+        "lea_candidates": [
+          "0x1923e79"
+        ]
+      }
+    ],
+    "LoadSfrArg0.fetch_limit": [
+      {
+        "string_address": "0x134faa0",
+        "lea_candidates": [
+          "0x1923e8e"
+        ]
+      }
+    ],
+    "LoadRegisterFileArg0.fetch_base": [
+      {
+        "string_address": "0x1584e77",
+        "lea_candidates": [
+          "0x63ab8a5",
+          "0x63af21d"
+        ]
+      },
+      {
+        "string_address": "0x1587e3d",
+        "lea_candidates": [
+          "0x63da5db"
+        ]
+      }
+    ],
+    "LoadRegisterFileArg2.register_file_write_row_base": [
+      {
+        "string_address": "0x1584f0a",
+        "lea_candidates": [
+          "0x63ab8ef",
+          "0x63af2e7"
+        ]
+      },
+      {
+        "string_address": "0x1587f1f",
+        "lea_candidates": [
+          "0x63da6bf"
+        ]
+      }
+    ],
+    "LoadRegisterFileArg2.register_file_write_row_count": [
+      {
+        "string_address": "0x1584f59",
+        "lea_candidates": [
+          "0x63ab914",
+          "0x63af30c"
+        ]
+      },
+      {
+        "string_address": "0x1587f6e",
+        "lea_candidates": [
+          "0x63da6e4"
+        ]
+      }
+    ],
+    "LoadRegisterFileArg2.register_file_write_mac_rows": [
+      {
+        "string_address": "0x1584fa9",
+        "lea_candidates": [
+          "0x63ab939",
+          "0x63af331"
+        ]
+      },
+      {
+        "string_address": "0x1587fbe",
+        "lea_candidates": [
+          "0x63da709"
+        ]
+      }
+    ],
+    "LoadRegisterFileArg2.register_file_write_flits_per_period": [
+      {
+        "string_address": "0x1584ff8",
+        "lea_candidates": [
+          "0x63ab95e",
+          "0x63af356"
+        ]
+      },
+      {
+        "string_address": "0x158800d",
+        "lea_candidates": [
+          "0x63da72e"
+        ]
+      }
+    ],
+    "LoadRegisterFileArg2.register_file_write_valid_flits_per_period": [
+      {
+        "string_address": "0x158504f",
+        "lea_candidates": [
+          "0x63ab983",
+          "0x63af37b"
+        ]
+      },
+      {
+        "string_address": "0x1588064",
+        "lea_candidates": [
+          "0x63da753"
+        ]
+      }
+    ]
+  },
+  "relocations": {
+    "0x6f959e0": "0x195b550",
+    "0x6f95a00": "0x195b5b0",
+    "0x6f95a20": "0x1bf66b0",
+    "0x71e2318": "0x6c79f50",
+    "0x71e53f0": "0x6c79800",
+    "0x7232940": "0x1924350",
+    "0x72333f8": "0x1d4eed0",
+    "0x7233448": "0x1d50540",
+    "0x7233458": "0x1d65740",
+    "0x7233850": "0x1f99040",
+    "0x7241ea8": "0x6c75040",
+    "0x7241f20": "0x6c79c50",
+    "0x7242198": "0x6c7ef60",
+    "0x7242288": "0x6c88c00",
+    "0x72422e8": "0x6c8c660",
+    "0x72422f0": "0x6c89270",
+    "0x7242300": "0x6c891f0",
+    "0x7242360": "0x6c8d480",
+    "0x72424a0": "0x6c9ed40",
+    "0x72424c0": "0x6c9f370",
+    "0x72424c8": "0x6c9f400",
+    "0x72424d0": "0x6c9f4a0"
+  },
+  "external_symbols": {
+    "0x72468a8": "memcpy"
+  },
+  "indirect_call_or_jump_candidates": {
+    "0x7232940": [
+      "0x18d9417",
+      "0x19314a0",
+      "0x19a4106"
+    ],
+    "0x7233850": [
+      "0x18dc564",
+      "0x18dc6bf",
+      "0x18dc840",
+      "0x18dc9d5",
+      "0x18dcb0b",
+      "0x1924000",
+      "0x19240f3",
+      "0x19241df",
+      "0x19242cb",
+      "0x19275a8",
+      "0x1928334",
+      "0x1929f66",
+      "0x1932980",
+      "0x1932b8c"
+    ],
+    "0x72424a0": [
+      "0x192a869",
+      "0x53a6135"
+    ],
+    "0x72422e8": [
+      "0x1d14bfd",
+      "0x1d14c5d",
+      "0x1d14cbd",
+      "0x1d14d1d",
+      "0x1d14d7d",
+      "0x1d14de2",
+      "0x1d14e42",
+      "0x1d14ea2",
+      "0x1d14efd",
+      "0x1d14f5d",
+      "0x1d14fc2",
+      "0x1d1501d",
+      "0x1d1507d",
+      "0x1d150e2",
+      "0x1d15142",
+      "0x1d1519d",
+      "0x1d151fd",
+      "0x1d1525d",
+      "0x1d152c2",
+      "0x1d1531d",
+      "0x1d1537d",
+      "0x1d153e2",
+      "0x1d1543d",
+      "0x1d1549d",
+      "0x1d154fd",
+      "0x1d1555a",
+      "0x1d1563d",
+      "0x1d15698",
+      "0x1d2fe11",
+      "0x1d30195",
+      "0x1d3033d",
+      "0x1d3046d",
+      "0x1d3059d",
+      "0x1d306fe",
+      "0x1d30816",
+      "0x1d64ad0",
+      "0x1d64c78",
+      "0x1d65132",
+      "0x1d6539e",
+      "0x1d663ab",
+      "0x6420070",
+      "0x6420128",
+      "0x64201d6",
+      "0x642024c"
+    ],
+    "0x72422f0": [
+      "0x1d30730",
+      "0x1d3d6d4",
+      "0x1d3da5f",
+      "0x1d3db05",
+      "0x1d3e068",
+      "0x1d3e101",
+      "0x1d3e19a",
+      "0x1d3e836",
+      "0x1d3e9b9",
+      "0x1d3ead2",
+      "0x1d3eebb",
+      "0x1d3efc6",
+      "0x1d3f52f",
+      "0x1d3f6f2",
+      "0x1d3f8b5",
+      "0x1d3faa7",
+      "0x1d40666",
+      "0x1d40a98",
+      "0x1d64b13",
+      "0x1d64cbb",
+      "0x1d653d9",
+      "0x1d66e42"
+    ],
+    "0x7242300": [
+      "0x1d30758",
+      "0x1d3d707",
+      "0x1d3eeee",
+      "0x1d3eff9",
+      "0x1d40acb",
+      "0x1d64b3d",
+      "0x1d64ce5",
+      "0x1d65403",
+      "0x1d66e6f"
+    ],
+    "0x72333f8": [
+      "0x1d317bb"
+    ],
+    "0x7242360": [
+      "0x1d3d3bc",
+      "0x1d66167",
+      "0x1d66d2d",
+      "0x1d66f1b",
+      "0x1d6718d"
+    ],
+    "0x7233448": [
+      "0x1d4f14e",
+      "0x1d50139"
+    ],
+    "0x7233458": [
+      "0x1d51339"
+    ],
+    "0x72424c0": [
+      "0x1d51b79"
+    ],
+    "0x72424c8": [
+      "0x1d51f6f"
+    ],
+    "0x72424d0": [
+      "0x1d51f7f"
+    ],
+    "0x7241ea8": [
+      "0x1d66149",
+      "0x1d66d0f",
+      "0x1d6716f"
+    ],
+    "0x7242288": [
+      "0x6c75400",
+      "0x6c75498",
+      "0x6c89200"
+    ],
+    "0x7241f20": [
+      "0x6c79803"
+    ]
+  },
+  "source_locations": {
+    "0x6fb33a0": {
+      "file": "crates/npu-isa/src/sfr/renegade/vector_common_unit.rs",
+      "line": 104,
+      "column": 5
+    },
+    "0x71affb8": {
+      "file": "crates/npu-isa/src/sfr/renegade/tuc.rs",
+      "line": 404,
+      "column": 9
+    }
+  },
+  "vector_mode_dispatch": [
+    {
+      "internal_tag": 0,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 1,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 2,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 3,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 4,
+      "target": "0x6c8c679"
+    },
+    {
+      "internal_tag": 5,
+      "target": "0x6c8c679"
+    },
+    {
+      "internal_tag": 6,
+      "target": "0x6c8c679"
+    },
+    {
+      "internal_tag": 7,
+      "target": "0x6c8c679"
+    },
+    {
+      "internal_tag": 8,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 9,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 10,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 11,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 12,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 13,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 14,
+      "target": "0x6c8c682"
+    },
+    {
+      "internal_tag": 15,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 16,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 17,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 18,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 19,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 20,
+      "target": "0x6c8c674"
+    },
+    {
+      "internal_tag": 21,
+      "target": "0x6c8c679"
+    }
+  ],
+  "vector_mode_conversion_table": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "internal_name_tables": [
+    {
+      "formatter": "0x6c791a0",
+      "length_table": "0x15a8e28",
+      "relative_string_table": "0x15a8e60",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Hang"
+        },
+        {
+          "internal_tag": 1,
+          "name": "ToAnd"
+        },
+        {
+          "internal_tag": 2,
+          "name": "ToOr"
+        },
+        {
+          "internal_tag": 3,
+          "name": "ToXor"
+        },
+        {
+          "internal_tag": 4,
+          "name": "ToLshift"
+        },
+        {
+          "internal_tag": 5,
+          "name": "ToRshift"
+        },
+        {
+          "internal_tag": 6,
+          "name": "ToClusterIo"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c79f50",
+      "length_table": "0x15a8e80",
+      "relative_string_table": "0x15a8eb0",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Hang"
+        },
+        {
+          "internal_tag": 1,
+          "name": "ToAdd"
+        },
+        {
+          "internal_tag": 2,
+          "name": "ToLshift"
+        },
+        {
+          "internal_tag": 3,
+          "name": "ToMul"
+        },
+        {
+          "internal_tag": 4,
+          "name": "ToRshift"
+        },
+        {
+          "internal_tag": 5,
+          "name": "ToClusterIo"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c79f80",
+      "length_table": "0x15a8ec8",
+      "relative_string_table": "0x15a8f00",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Hang"
+        },
+        {
+          "internal_tag": 1,
+          "name": "ToFma"
+        },
+        {
+          "internal_tag": 2,
+          "name": "ToFpu"
+        },
+        {
+          "internal_tag": 3,
+          "name": "ToExp"
+        },
+        {
+          "internal_tag": 4,
+          "name": "ToMul0"
+        },
+        {
+          "internal_tag": 5,
+          "name": "ToMul1"
+        },
+        {
+          "internal_tag": 6,
+          "name": "ToClusterIo"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7a670",
+      "length_table": "0x15a8f20",
+      "relative_string_table": "0x15a8f38",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "RoundAwayFromZero"
+        },
+        {
+          "internal_tag": 1,
+          "name": "RoundToNearestEven"
+        },
+        {
+          "internal_tag": 2,
+          "name": "KeepStickyBit"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7a6a0",
+      "length_table": "0x15a8f48",
+      "relative_string_table": "0x15a8f78",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "IntAdd"
+        },
+        {
+          "internal_tag": 1,
+          "name": "IntMax"
+        },
+        {
+          "internal_tag": 2,
+          "name": "IntMin"
+        },
+        {
+          "internal_tag": 3,
+          "name": "FloatAdd"
+        },
+        {
+          "internal_tag": 4,
+          "name": "FloatMax"
+        },
+        {
+          "internal_tag": 5,
+          "name": "FloatMin"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7a940",
+      "length_table": "0x15a8fa0",
+      "relative_string_table": "0x15a8fc8",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Hang"
+        },
+        {
+          "internal_tag": 1,
+          "name": "ToAdd"
+        },
+        {
+          "internal_tag": 2,
+          "name": "ToMax"
+        },
+        {
+          "internal_tag": 3,
+          "name": "ToMin"
+        },
+        {
+          "internal_tag": 4,
+          "name": "ToClusterIo"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7a970",
+      "length_table": "0x15a8fe0",
+      "relative_string_table": "0x15a8ff8",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Nop"
+        },
+        {
+          "internal_tag": 1,
+          "name": "Write"
+        },
+        {
+          "internal_tag": 2,
+          "name": "OperandWrite"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7aa70",
+      "length_table": "0x15a9018",
+      "relative_string_table": "0x15a9040",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Nop"
+        },
+        {
+          "internal_tag": 1,
+          "name": "AccWithReset"
+        },
+        {
+          "internal_tag": 2,
+          "name": "AccWithoutReset"
+        },
+        {
+          "internal_tag": 3,
+          "name": "ReadRow"
+        },
+        {
+          "internal_tag": 4,
+          "name": "ReadBroadcast"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7ac10",
+      "length_table": "0x15a9058",
+      "relative_string_table": "0x15a9090",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Nop"
+        },
+        {
+          "internal_tag": 1,
+          "name": "Equal"
+        },
+        {
+          "internal_tag": 2,
+          "name": "Less"
+        },
+        {
+          "internal_tag": 3,
+          "name": "Greater"
+        },
+        {
+          "internal_tag": 4,
+          "name": "LessUnsigned"
+        },
+        {
+          "internal_tag": 5,
+          "name": "GreaterUnsigned"
+        },
+        {
+          "internal_tag": 6,
+          "name": "RegisterValue"
+        }
+      ]
+    },
+    {
+      "formatter": "0x6c7ad00",
+      "length_table": "0x15a90b0",
+      "relative_string_table": "0x15a91a8",
+      "entries": [
+        {
+          "internal_tag": 0,
+          "name": "Branch"
+        },
+        {
+          "internal_tag": 1,
+          "name": "LogicAnd"
+        },
+        {
+          "internal_tag": 2,
+          "name": "LogicOr"
+        },
+        {
+          "internal_tag": 3,
+          "name": "LogicXor"
+        },
+        {
+          "internal_tag": 4,
+          "name": "LogicLshift"
+        },
+        {
+          "internal_tag": 5,
+          "name": "LogicRshift"
+        },
+        {
+          "internal_tag": 6,
+          "name": "FxpAdd"
+        },
+        {
+          "internal_tag": 7,
+          "name": "FxpLshift"
+        },
+        {
+          "internal_tag": 8,
+          "name": "FxpMul"
+        },
+        {
+          "internal_tag": 9,
+          "name": "FxpRshift"
+        },
+        {
+          "internal_tag": 10,
+          "name": "FpFma"
+        },
+        {
+          "internal_tag": 11,
+          "name": "FpFpu"
+        },
+        {
+          "internal_tag": 12,
+          "name": "FpExp"
+        },
+        {
+          "internal_tag": 13,
+          "name": "FpMul0"
+        },
+        {
+          "internal_tag": 14,
+          "name": "FpMul1"
+        },
+        {
+          "internal_tag": 15,
+          "name": "ReduceFpDiv"
+        },
+        {
+          "internal_tag": 16,
+          "name": "ClipAdd"
+        },
+        {
+          "internal_tag": 17,
+          "name": "ClipMax"
+        },
+        {
+          "internal_tag": 18,
+          "name": "ClipMin"
+        },
+        {
+          "internal_tag": 19,
+          "name": "SplitLayer"
+        },
+        {
+          "internal_tag": 20,
+          "name": "GReduceMul"
+        },
+        {
+          "internal_tag": 21,
+          "name": "GReduceAdd"
+        },
+        {
+          "internal_tag": 22,
+          "name": "GReduceMax"
+        },
+        {
+          "internal_tag": 23,
+          "name": "GReduceMin"
+        },
+        {
+          "internal_tag": 24,
+          "name": "ReduceAccTree"
+        },
+        {
+          "internal_tag": 25,
+          "name": "WriteCache"
+        },
+        {
+          "internal_tag": 26,
+          "name": "FxpToFp"
+        },
+        {
+          "internal_tag": 27,
+          "name": "FpToFxp"
+        },
+        {
+          "internal_tag": 28,
+          "name": "Filter"
+        },
+        {
+          "internal_tag": 29,
+          "name": "WriteVrf"
+        },
+        {
+          "internal_tag": 30,
+          "name": "ConcatLayer"
+        }
+      ]
+    }
+  ],
+  "fixed_point_cluster_sources": [
+    {
+      "field": "add_source",
+      "low_bit": 0,
+      "width": 3,
+      "jump_table": "0x15a8310",
+      "decoded_internal_tags": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "field": "lshift_source",
+      "low_bit": 4,
+      "width": 3,
+      "jump_table": "0x15a8328",
+      "decoded_internal_tags": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "field": "mul_source",
+      "low_bit": 8,
+      "width": 3,
+      "jump_table": "0x15a8340",
+      "decoded_internal_tags": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "field": "rshift_source",
+      "low_bit": 12,
+      "width": 3,
+      "jump_table": "0x15a8358",
+      "decoded_internal_tags": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "field": "cluster_io_source",
+      "low_bit": 16,
+      "width": 3,
+      "jump_table": "0x15a8370",
+      "decoded_internal_tags": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    }
+  ],
+  "vector_arithmetic_unit_object_fields": [
+    {
+      "name": "fxp_destination",
+      "object_offset": "0xa0",
+      "address_calculation": "0x6ca4d71"
+    },
+    {
+      "name": "fxp_add",
+      "object_offset": "0xa8",
+      "address_calculation": "0x6ca4d7d"
+    },
+    {
+      "name": "fxp_lshift",
+      "object_offset": "0xc0",
+      "address_calculation": "0x6ca4d89"
+    },
+    {
+      "name": "fxp_mul",
+      "object_offset": "0xd8",
+      "address_calculation": "0x6ca4d95"
+    },
+    {
+      "name": "fxp_rshift",
+      "object_offset": "0xf0",
+      "address_calculation": "0x6ca4da1"
+    }
+  ],
+  "vector_arithmetic_unit_slot_dispatch": [
+    {
+      "internal_tag": 1,
+      "branch": "0x6c7505f",
+      "object_offset": "0x28"
+    },
+    {
+      "internal_tag": 2,
+      "branch": "0x6c75106",
+      "object_offset": "0x40"
+    },
+    {
+      "internal_tag": 3,
+      "branch": "0x6c750a7",
+      "object_offset": "0x58"
+    },
+    {
+      "internal_tag": 4,
+      "branch": "0x6c750bb",
+      "object_offset": "0x70"
+    },
+    {
+      "internal_tag": 5,
+      "branch": "0x6c750ec",
+      "object_offset": "0x88"
+    },
+    {
+      "internal_tag": 6,
+      "branch": "0x6c750d2",
+      "object_offset": "0xa8"
+    },
+    {
+      "internal_tag": 7,
+      "branch": "0x6c7511a",
+      "object_offset": "0xc0"
+    },
+    {
+      "internal_tag": 8,
+      "branch": "0x6c7508d",
+      "object_offset": "0xd8"
+    },
+    {
+      "internal_tag": 9,
+      "branch": "0x6c7514e",
+      "object_offset": "0xf0"
+    },
+    {
+      "internal_tag": 10,
+      "branch": "0x6c75182",
+      "object_offset": null
+    },
+    {
+      "internal_tag": 11,
+      "branch": "0x6c75182",
+      "object_offset": null
+    },
+    {
+      "internal_tag": 12,
+      "branch": "0x6c75182",
+      "object_offset": null
+    },
+    {
+      "internal_tag": 13,
+      "branch": "0x6c75182",
+      "object_offset": null
+    },
+    {
+      "internal_tag": 14,
+      "branch": "0x6c75182",
+      "object_offset": null
+    },
+    {
+      "internal_tag": 15,
+      "branch": "0x6c75182",
+      "object_offset": null
+    },
+    {
+      "internal_tag": 16,
+      "branch": "0x6c75134",
+      "object_offset": "0x1d0"
+    },
+    {
+      "internal_tag": 17,
+      "branch": "0x6c75168",
+      "object_offset": "0x1e8"
+    },
+    {
+      "internal_tag": 18,
+      "branch": "0x6c75073",
+      "object_offset": "0x200"
+    }
+  ],
+  "fixed_point_unit_mode_links": [
+    {
+      "unit_tag": 6,
+      "mode_tag": 9,
+      "mode_assignment": "0x1d670bb"
+    },
+    {
+      "unit_tag": 7,
+      "mode_tag": 10,
+      "mode_assignment": "0x1d670d1"
+    },
+    {
+      "unit_tag": 8,
+      "mode_tag": 11,
+      "mode_assignment": "0x1d670e8"
+    },
+    {
+      "unit_tag": 9,
+      "mode_tag": 12,
+      "mode_assignment": "0x1d67111"
+    }
+  ],
+  "lowered_fixed_point_record_dispatch": [
+    {
+      "record_tag": 0,
+      "target": "0x1d670a3"
+    },
+    {
+      "record_tag": 1,
+      "target": "0x1d670bf"
+    },
+    {
+      "record_tag": 2,
+      "target": "0x1d670d5"
+    },
+    {
+      "record_tag": 3,
+      "target": "0x1d670ec"
+    }
+  ],
+  "parent_object_is_wire_layout_verified": false,
+  "disassembly_ranges": [
+    [
+      "0x195b550",
+      "0x195b579"
+    ],
+    [
+      "0x195b5b0",
+      "0x195b5d9"
+    ],
+    [
+      "0x1bf66b0",
+      "0x1bf66dc"
+    ],
+    [
+      "0x196f9c0",
+      "0x196f9e1"
+    ],
+    [
+      "0x196fa33",
+      "0x196fa9d"
+    ],
+    [
+      "0x1971860",
+      "0x1971884"
+    ],
+    [
+      "0x18d9613",
+      "0x18d9628"
+    ],
+    [
+      "0x18dc512",
+      "0x18dc576"
+    ],
+    [
+      "0x1924350",
+      "0x19243f2"
+    ],
+    [
+      "0x6c9ed40",
+      "0x6c9ed7e"
+    ],
+    [
+      "0x6ca6f30",
+      "0x6ca6f50"
+    ],
+    [
+      "0x192a848",
+      "0x192a977"
+    ],
+    [
+      "0x18d93e0",
+      "0x18d94d0"
+    ],
+    [
+      "0x6c7ef60",
+      "0x6c7f020"
+    ],
+    [
+      "0x6c88c00",
+      "0x6c89153"
+    ],
+    [
+      "0x19236b0",
+      "0x1923ef1"
+    ],
+    [
+      "0x1d14bf0",
+      "0x1d14c41"
+    ],
+    [
+      "0x6c8c660",
+      "0x6c8c696"
+    ],
+    [
+      "0x63ab500",
+      "0x63ab9a8"
+    ],
+    [
+      "0x6c891f0",
+      "0x6c89222"
+    ],
+    [
+      "0x6c89270",
+      "0x6c89297"
+    ],
+    [
+      "0x6c8c630",
+      "0x6c8c658"
+    ],
+    [
+      "0x6c7ad00",
+      "0x6c7ad28"
+    ],
+    [
+      "0x6c79c50",
+      "0x6c79f43"
+    ],
+    [
+      "0x6ca4d00",
+      "0x6ca515b"
+    ],
+    [
+      "0x6c75040",
+      "0x6c751bf"
+    ],
+    [
+      "0x1d670a3",
+      "0x1d67175"
+    ],
+    [
+      "0x1d3018d",
+      "0x1d301b5"
+    ],
+    [
+      "0x1d66194",
+      "0x1d661c2"
+    ],
+    [
+      "0x1d66735",
+      "0x1d66796"
+    ],
+    [
+      "0x1d67005",
+      "0x1d67030"
+    ],
+    [
+      "0x1d51325",
+      "0x1d5147d"
+    ],
+    [
+      "0x1d51b3f",
+      "0x1d51b84"
+    ],
+    [
+      "0x1d51fbb",
+      "0x1d51fe0"
+    ],
+    [
+      "0x1d51fe0",
+      "0x1d52029"
+    ],
+    [
+      "0x1d50120",
+      "0x1d5017f"
+    ],
+    [
+      "0x1d50238",
+      "0x1d50299"
+    ],
+    [
+      "0x1d31792",
+      "0x1d31813"
+    ],
+    [
+      "0x1d3215e",
+      "0x1d3219f"
+    ],
+    [
+      "0x1d30992",
+      "0x1d30a7f"
+    ],
+    [
+      "0x1fb3823",
+      "0x1fb387e"
+    ]
+  ],
+  "executes_vendor_code": false,
+  "native_inference_verified": false
+}

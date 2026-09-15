@@ -58,9 +58,10 @@
 //! assembly for each instruction" cannot answer "these instructions are one
 //! instruction, executed many times over".
 //!
-//! Nothing here allocates: the object buffer is a slice the caller lends and
-//! the record table is a const-generic array.
+//! The object buffer is a slice the caller lends and the record table is a
+//! const-generic array. Frame constraints grow with the emitted control flow.
 
+use super::{frame::Frame, memory, stack};
 use polyasm_format::ir::Program;
 use polytime_core::{
     Result,
@@ -111,7 +112,8 @@ pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     finalized: bool,
     called: [Option<u32>; RECORDS],
     selected_prefix: Option<&'a str>,
-    frame_bytes: u32,
+    temporary_labels: u64,
+    frame: Frame,
     linear: [u8; 0],
     object: &'a mut [u8],
     open: Option<u32>,
@@ -129,6 +131,195 @@ pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
 impl<'a, const REGISTERS: usize, const RECORDS: usize>
     GpuMachine<'a, REGISTERS, RECORDS>
 {
+    fn multiply_high<const SIGNED: bool>(
+        &mut self,
+        into: ::polyasm_format::register::Register,
+        lhs: ::polyasm_format::register::Register,
+        rhs: ::polyasm_format::register::Register,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        for register in [into, lhs, rhs] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "high product names an unavailable register"
+                    )
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text(if SIGNED {
+            "    mul.hi.s64 "
+        } else {
+            "    mul.hi.u64 "
+        })?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.register(lhs)?;
+        sink.text(", ")?;
+        sink.register(rhs)?;
+        sink.text(";\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    fn multiply_add<const WORD: bool>(
+        &mut self,
+        into: ::polyasm_format::register::Register,
+        lhs: ::polyasm_format::register::Register,
+        rhs: ::polyasm_format::register::Register,
+        addend: ::polyasm_format::register::Register,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        for register in [into, lhs, rhs, addend] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "multiply-add names an unavailable register"
+                    )
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        if WORD {
+            for (name, register) in
+                [("%word", lhs), ("%bits", rhs), ("%shift", addend)]
+            {
+                sink.text("    cvt.u32.u64 ")?;
+                sink.text(name)?;
+                sink.text(", ")?;
+                sink.register(register)?;
+                sink.text(";\n")?;
+            }
+            sink.text(
+                "    mad.lo.u32 %bits, %word, %bits, %shift;\n    cvt.u64.u32 ",
+            )?;
+            sink.register(into)?;
+            sink.text(", %bits;\n")?;
+        } else {
+            sink.text("    mul.lo.u64 %addr, ")?;
+            sink.register(lhs)?;
+            sink.text(", ")?;
+            sink.register(rhs)?;
+            sink.text(";\n    add.u64 ")?;
+            sink.register(into)?;
+            sink.text(", %addr, ")?;
+            sink.register(addend)?;
+            sink.text(";\n")?;
+        }
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    fn select_integer<const WORD: bool>(
+        &mut self,
+        into: ::polyasm_format::register::Register,
+        condition: ::polyasm_format::register::Register,
+        if_true: ::polyasm_format::register::Register,
+        if_false: ::polyasm_format::register::Register,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        for register in [into, condition, if_true, if_false] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "select names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        if WORD {
+            sink.text("    cvt.u32.u64 %word, ")?;
+            sink.register(condition)?;
+            sink.text(";\n    setp.ne.u32 %p0, %word, 0;\n")?;
+        } else {
+            sink.text("    setp.ne.u64 %p0, ")?;
+            sink.register(condition)?;
+            sink.text(", 0;\n")?;
+        }
+        sink.text("    selp.b64 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.register(if_true)?;
+        sink.text(", ")?;
+        sink.register(if_false)?;
+        sink.text(", %p0;\n")?;
+        if WORD {
+            sink.text("    cvt.u32.u64 %word, ")?;
+            sink.register(into)?;
+            sink.text(";\n    cvt.u64.u32 ")?;
+            sink.register(into)?;
+            sink.text(", %word;\n")?;
+        }
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    /// Masks the count before PTX's saturating shift and widens word results.
+    fn shift_immediate<const BITS: u8>(
+        &mut self,
+        into: ::polyasm_format::register::Register,
+        from: ::polyasm_format::register::Register,
+        by: u8,
+        operation: &str,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        for register in [into, from] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "shift names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        if BITS == u32::BITS as u8 {
+            sink.text("    cvt.u32.u64 %word, ")?;
+            sink.register(from)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    ")?;
+        sink.text(operation)?;
+        sink.text(" ")?;
+        if BITS == u32::BITS as u8 {
+            sink.text("%bits, %word")?;
+        } else {
+            sink.register(into)?;
+            sink.text(", ")?;
+            sink.register(from)?;
+        }
+        sink.text(", ")?;
+        sink.decimal(u64::from(by & (BITS - 1)))?;
+        sink.text(";\n")?;
+        if BITS == u32::BITS as u8 {
+            sink.text("    cvt.u64.u32 ")?;
+            sink.register(into)?;
+            sink.text(", %bits;\n")?;
+        }
+        self.emitted += sink.written();
+        Ok(())
+    }
+
     /// `REGISTERS` in the width every directive and capability states it in.
     ///
     /// A register number is thirty-two bits wherever this machine writes or
@@ -207,7 +398,8 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             finalized: false,
             called: [None; RECORDS],
             selected_prefix: None,
-            frame_bytes: 0,
+            temporary_labels: 0,
+            frame: Frame::new(options.frame_bytes),
             linear: [],
             object,
             open: None,
@@ -495,7 +687,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
         let mut sink = Sink::new(into);
-        let mut frame_bytes = 0_u32;
+        let mut frame = Frame::new(self.options.frame_bytes);
+        let mut temporary_labels = 0;
         let mut private_slots =
             [::polyasm_format::spill::Slot { index: 0 }; 128];
         let mut private_count = 0;
@@ -507,6 +700,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             };
             if select::landed(emits, at) {
+                frame.land(at).ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "inconsistent frame depth at label {at}"
+                    )
+                })?;
                 emit::landing(&mut sink, at)?;
             }
             select::banked(selected.opcode()?)?;
@@ -517,7 +716,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 finalized: false,
                 called: [None],
                 selected_prefix: Some(&self.options.module_prefix),
-                frame_bytes,
+                temporary_labels,
+                frame,
                 linear: [],
                 object: sink.remaining(),
                 open: Some(0),
@@ -529,9 +729,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 options: GpuMachineOptions {
                     divergent_branches: self.options.divergent_branches,
                     frame_bytes: self.options.frame_bytes,
-                    module_prefix: ::std::string::String::new(),
-                    scope: ::std::string::String::new(),
-                    target: ::std::string::String::new(),
+                    module_prefix: ::alloc::string::String::new(),
+                    scope: ::alloc::string::String::new(),
+                    target: ::alloc::string::String::new(),
                     threads: self.options.threads,
                 },
                 atomic_scope: self.atomic_scope,
@@ -541,7 +741,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 registers: [0; REGISTERS],
             };
             body.emit(&named)?;
-            frame_bytes = body.frame_bytes;
+            frame = body.frame;
+            temporary_labels = body.temporary_labels;
             private_count = body.private_count;
             private_slots = body.private_slots;
             let written = body.emitted;
@@ -575,7 +776,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             bail!(OutOfMemory, "this machine holds no further record")
         }
         self.opened_at = self.emitted;
-        self.frame_bytes = 0;
+        self.frame = Frame::new(self.options.frame_bytes);
+        self.temporary_labels = 0;
         self.private_count = 0;
         let held_registers = Self::held_registers();
         let Self {
@@ -653,6 +855,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )?);
         sink.label(labeled.step)?;
         sink.text(":\n")?;
+        self.frame.land(labeled.step).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "inconsistent frame depth at label {}", labeled.step
+            )
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -678,6 +886,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
         sink.text("    trap;\n")?;
+        self.frame.stop();
         self.emitted += sink.written();
         Ok(())
     }
@@ -722,6 +931,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             }
         }
         sink.text("    st.param.b64 [answer], %r0;\n    ret;\n")?;
+        self.frame.stop();
         self.emitted += sink.written();
         Ok(())
     }
@@ -1195,6 +1405,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("    bra.uni ")?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
+        self.frame.stop();
         self.emitted += sink.written();
         Ok(())
     }
@@ -1232,6 +1446,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1269,6 +1486,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1320,6 +1540,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1374,6 +1597,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1428,6 +1654,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1482,6 +1711,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1536,6 +1768,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1590,6 +1825,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1635,6 +1873,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1683,6 +1924,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1731,6 +1975,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1779,6 +2026,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1827,6 +2077,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1875,6 +2128,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1918,6 +2174,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -1961,6 +2220,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2004,6 +2266,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2047,6 +2312,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2090,6 +2358,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2133,6 +2404,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2176,6 +2450,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2219,6 +2496,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2262,6 +2542,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2305,6 +2588,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2348,6 +2634,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2391,6 +2680,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2434,6 +2726,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2477,6 +2772,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2520,6 +2818,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2563,6 +2864,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2606,6 +2910,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2649,6 +2956,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2692,6 +3002,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2735,6 +3048,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2775,6 +3091,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2815,6 +3134,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2855,6 +3177,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2895,6 +3220,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2935,6 +3263,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -2975,6 +3306,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3015,6 +3349,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3055,6 +3392,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3095,6 +3435,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3135,6 +3478,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3175,6 +3521,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3215,6 +3564,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3255,6 +3607,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3295,6 +3650,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3335,6 +3693,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3375,6 +3736,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3415,6 +3779,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3455,6 +3822,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3495,6 +3865,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -3535,6 +3908,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
+        self.frame.branch(target).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {target}")
+        })?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -4049,13 +4425,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xmadd32: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::Xmadd32 {
+            into,
+            lhs,
+            rhs,
+            addend,
+        } = *operands;
+        self.multiply_add::<true>(
+            into.register,
+            lhs.register,
+            rhs.register,
+            addend.register,
         )
     }
 
@@ -4064,13 +4444,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xmadd64: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::Xmadd64 {
+            into,
+            lhs,
+            rhs,
+            addend,
+        } = *operands;
+        self.multiply_add::<false>(
+            into.register,
+            lhs.register,
+            rhs.register,
+            addend.register,
         )
     }
 
@@ -5353,14 +5737,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xshl32U6: this GPU does not lower the packed shift-count operand layout"
-        )
+        let ::polyasm_format::operands::carried::Xshl32U6 { into, from, by } =
+            *operands;
+        self.shift_immediate::<32>(into.register, from.register, by, "shl.b32")
     }
 
     #[inline]
@@ -5368,14 +5747,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xshr32SU6: this GPU does not lower the packed shift-count operand layout"
-        )
+        let ::polyasm_format::operands::carried::Xshr32SU6 { into, from, by } =
+            *operands;
+        self.shift_immediate::<32>(into.register, from.register, by, "shr.s32")
     }
 
     #[inline]
@@ -5383,14 +5757,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xshr32UU6: this GPU does not lower the packed shift-count operand layout"
-        )
+        let ::polyasm_format::operands::carried::Xshr32UU6 { into, from, by } =
+            *operands;
+        self.shift_immediate::<32>(into.register, from.register, by, "shr.u32")
     }
 
     #[inline]
@@ -5398,14 +5767,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xshl64U6: this GPU does not lower the packed shift-count operand layout"
-        )
+        let ::polyasm_format::operands::carried::Xshl64U6 { into, from, by } =
+            *operands;
+        self.shift_immediate::<64>(into.register, from.register, by, "shl.b64")
     }
 
     #[inline]
@@ -5413,14 +5777,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xshr64SU6: this GPU does not lower the packed shift-count operand layout"
-        )
+        let ::polyasm_format::operands::carried::Xshr64SU6 { into, from, by } =
+            *operands;
+        self.shift_immediate::<64>(into.register, from.register, by, "shr.s64")
     }
 
     #[inline]
@@ -5428,14 +5787,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xshr64UU6: this GPU does not lower the packed shift-count operand layout"
-        )
+        let ::polyasm_format::operands::carried::Xshr64UU6 { into, from, by } =
+            *operands;
+        self.shift_immediate::<64>(into.register, from.register, by, "shr.u64")
     }
 
     #[inline]
@@ -6658,9 +7012,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(
             "    cvt.u64.u32 %addr, %word;\n    add.u64 %addr, %base, %addr;\n",
         )?;
-        sink.text("    ld.global.u64 ")?;
-        sink.register(value.register)?;
-        sink.text(", [%addr];\n")?;
+        memory::integer64::<false>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -6879,9 +7235,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(
             "    cvt.u64.u32 %addr, %word;\n    add.u64 %addr, %base, %addr;\n",
         )?;
-        sink.text("    st.global.u64 [%addr], ")?;
-        sink.register(value.register)?;
-        sink.text(";\n")?;
+        memory::integer64::<true>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -7218,9 +7576,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(
             "    cvt.u64.u32 %addr, %word;\n    add.u64 %addr, %base, %addr;\n",
         )?;
-        sink.text("    ld.global.u64 ")?;
-        sink.register(value.register)?;
-        sink.text(", [%addr];\n")?;
+        memory::integer64::<false>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -7443,9 +7803,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(
             "    cvt.u64.u32 %addr, %word;\n    add.u64 %addr, %base, %addr;\n",
         )?;
-        sink.text("    st.global.u64 [%addr], ")?;
-        sink.register(value.register)?;
-        sink.text(";\n")?;
+        memory::integer64::<true>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -8540,28 +8902,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             error!(InvalidInput, "an instruction needs an open record")
         })?;
         let bytes = 0_u32;
-        let frame_bytes =
-            self.frame_bytes.checked_add(bytes).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "PushFrame exceeds the open frame byte range"
-                )
-            })?;
-        (frame_bytes <= self.options.frame_bytes
-            && bytes <= self.options.frame_bytes)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(InvalidInput, "PushFrame exceeds the configured frame")
-            })?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        sink.text("    sub.s64 %sp, %sp, ")?;
-        sink.decimal(u64::from(bytes))?;
-        sink.text(";\n")?;
+        stack::adjust::<REGISTERS>(&mut sink, "sub", bytes)?;
+        self.frame.change(i64::from(bytes)).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "stack operation exceeds the configured frame bounds"
+            )
+        })?;
         self.emitted += sink.written();
-        self.frame_bytes = frame_bytes;
         Ok(())
     }
 
@@ -8575,28 +8927,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             error!(InvalidInput, "an instruction needs an open record")
         })?;
         let bytes = 0_u32;
-        let frame_bytes =
-            self.frame_bytes.checked_sub(bytes).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "PopFrame exceeds the open frame byte range"
-                )
-            })?;
-        (frame_bytes <= self.options.frame_bytes
-            && bytes <= self.options.frame_bytes)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(InvalidInput, "PopFrame exceeds the configured frame")
-            })?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        sink.text("    add.s64 %sp, %sp, ")?;
-        sink.decimal(u64::from(bytes))?;
-        sink.text(";\n")?;
+        stack::adjust::<REGISTERS>(&mut sink, "add", bytes)?;
+        self.frame.change(-i64::from(bytes)).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "stack operation exceeds the configured frame bounds"
+            )
+        })?;
         self.emitted += sink.written();
-        self.frame_bytes = frame_bytes;
         Ok(())
     }
 
@@ -8613,22 +8955,6 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             error!(InvalidInput, "an instruction needs an open record")
         })?;
         let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
-        let frame_bytes =
-            self.frame_bytes.checked_add(bytes).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "PushFrameSave exceeds the open frame byte range"
-                )
-            })?;
-        (frame_bytes <= self.options.frame_bytes
-            && bytes <= self.options.frame_bytes)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "PushFrameSave exceeds the configured frame"
-                )
-            })?;
         ::polyasm_format::saved::banked(preserved).ok_or_else(|| {
             error!(
                 InvalidInput,
@@ -8657,11 +8983,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        sink.text("    sub.s64 %sp, %sp, ")?;
-        sink.decimal(u64::from(bytes))?;
-        sink.text(";\n")?;
+        stack::bank::<REGISTERS, false>(&mut sink, preserved)?;
+        stack::adjust::<REGISTERS>(&mut sink, "sub", bytes)?;
+        self.frame.change(i64::from(bytes)).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "stack operation exceeds the configured frame bounds"
+            )
+        })?;
         self.emitted += sink.written();
-        self.frame_bytes = frame_bytes;
         Ok(())
     }
 
@@ -8678,22 +9008,6 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             error!(InvalidInput, "an instruction needs an open record")
         })?;
         let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
-        let frame_bytes =
-            self.frame_bytes.checked_sub(bytes).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "PopFrameRestore exceeds the open frame byte range"
-                )
-            })?;
-        (frame_bytes <= self.options.frame_bytes
-            && bytes <= self.options.frame_bytes)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "PopFrameRestore exceeds the configured frame"
-                )
-            })?;
         ::polyasm_format::saved::banked(preserved).ok_or_else(|| {
             error!(
                 InvalidInput,
@@ -8722,11 +9036,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        sink.text("    add.s64 %sp, %sp, ")?;
-        sink.decimal(u64::from(bytes))?;
-        sink.text(";\n")?;
+        stack::adjust::<REGISTERS>(&mut sink, "add", bytes)?;
+        stack::bank::<REGISTERS, true>(&mut sink, preserved)?;
+        self.frame.change(-i64::from(bytes)).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "stack operation exceeds the configured frame bounds"
+            )
+        })?;
         self.emitted += sink.written();
-        self.frame_bytes = frame_bytes;
         Ok(())
     }
 
@@ -8741,31 +9059,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             error!(InvalidInput, "an instruction needs an open record")
         })?;
         let bytes = word;
-        let frame_bytes =
-            self.frame_bytes.checked_add(bytes).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "StackAlloc32 exceeds the open frame byte range"
-                )
-            })?;
-        (frame_bytes <= self.options.frame_bytes
-            && bytes <= self.options.frame_bytes)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "StackAlloc32 exceeds the configured frame"
-                )
-            })?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        sink.text("    sub.s64 %sp, %sp, ")?;
-        sink.decimal(u64::from(bytes))?;
-        sink.text(";\n")?;
+        stack::adjust::<REGISTERS>(&mut sink, "sub", bytes)?;
+        self.frame.change(i64::from(bytes)).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "stack operation exceeds the configured frame bounds"
+            )
+        })?;
         self.emitted += sink.written();
-        self.frame_bytes = frame_bytes;
         Ok(())
     }
 
@@ -8780,28 +9085,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             error!(InvalidInput, "an instruction needs an open record")
         })?;
         let bytes = word;
-        let frame_bytes =
-            self.frame_bytes.checked_sub(bytes).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "StackFree32 exceeds the open frame byte range"
-                )
-            })?;
-        (frame_bytes <= self.options.frame_bytes
-            && bytes <= self.options.frame_bytes)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(InvalidInput, "StackFree32 exceeds the configured frame")
-            })?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        sink.text("    add.s64 %sp, %sp, ")?;
-        sink.decimal(u64::from(bytes))?;
-        sink.text(";\n")?;
+        stack::adjust::<REGISTERS>(&mut sink, "add", bytes)?;
+        self.frame.change(-i64::from(bytes)).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "stack operation exceeds the configured frame bounds"
+            )
+        })?;
         self.emitted += sink.written();
-        self.frame_bytes = frame_bytes;
         Ok(())
     }
 
@@ -10603,13 +10898,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XSelect32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "XSelect32: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::XSelect32 {
+            into,
+            condition,
+            if_true,
+            if_false,
+        } = *operands;
+        self.select_integer::<true>(
+            into.register,
+            condition.register,
+            if_true.register,
+            if_false.register,
         )
     }
 
@@ -10618,13 +10917,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XSelect64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "XSelect64: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::XSelect64 {
+            into,
+            condition,
+            if_true,
+            if_false,
+        } = *operands;
+        self.select_integer::<false>(
+            into.register,
+            condition.register,
+            if_true.register,
+            if_false.register,
         )
     }
 
@@ -10642,6 +10945,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
         sink.text("    trap;\n")?;
+        self.frame.stop();
         self.emitted += sink.written();
         Ok(())
     }
@@ -10663,14 +10967,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xpcadd: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xpcadd { into, address } =
+            *operands;
+        // Loads add the launch's linear-memory base. Keep the resolved
+        // guest address unsigned here, including its upper bit.
+        self.emit_Xconst64(&::polyasm_format::operands::carried::Xconst64 {
+            into,
+            immediate: i64::from(address),
+        })
     }
 
     #[inline]
@@ -10696,7 +11000,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )?);
         sink.text("    mov.u64 ")?;
         sink.register(into.register)?;
-        sink.text(", %sp;\n")?;
+        sink.text(", ")?;
+        stack::pointer::<REGISTERS>(&mut sink)?;
+        sink.text(";\n")?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -10966,14 +11272,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "XMulHi64S: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::XMulHi64S { into, lhs, rhs } =
+            *operands;
+        self.multiply_high::<true>(into.register, lhs.register, rhs.register)
     }
 
     #[inline]
@@ -10981,14 +11282,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "XMulHi64U: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::XMulHi64U { into, lhs, rhs } =
+            *operands;
+        self.multiply_high::<false>(into.register, lhs.register, rhs.register)
     }
 
     #[inline]
@@ -20734,9 +21030,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(", ")?;
         sink.signed(i64::from(displacement))?;
         sink.text(";\n    add.u64 %addr, %base, %addr;\n")?;
-        sink.text("    ld.global.u64 ")?;
-        sink.register(value.register)?;
-        sink.text(", [%addr];\n")?;
+        memory::integer64::<false>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -20923,9 +21221,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(", ")?;
         sink.signed(i64::from(displacement))?;
         sink.text(";\n    add.u64 %addr, %base, %addr;\n")?;
-        sink.text("    st.global.u64 [%addr], ")?;
-        sink.register(value.register)?;
-        sink.text(";\n")?;
+        memory::integer64::<true>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -22308,9 +22608,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(
             "    cvt.u64.u32 %addr, %word;\n    add.u64 %addr, %base, %addr;\n",
         )?;
-        sink.text("    ld.global.u64 ")?;
-        sink.register(value.register)?;
-        sink.text(", [%addr];\n")?;
+        memory::integer64::<false>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -22710,9 +23012,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(
             "    cvt.u64.u32 %addr, %word;\n    add.u64 %addr, %base, %addr;\n",
         )?;
-        sink.text("    st.global.u64 [%addr], ")?;
-        sink.register(value.register)?;
-        sink.text(";\n")?;
+        memory::integer64::<true>(
+            &mut sink,
+            value.register,
+            &mut self.temporary_labels,
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -23228,14 +23532,55 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::MemoryCopy {
+            destination,
+            source,
+            count,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "MemoryCopy: this GPU has no native spelling for this opcode"
-        )
+        for register in [destination.register, source.register, count.register]
+        {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "copy names an unavailable register")
+                })?;
+        }
+        let label = self.temporary_labels;
+        let next_label = label.checked_add(1).ok_or_else(|| {
+            error!(InvalidInput, "the internal PTX label range is exhausted")
+        })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    {\n    .reg .b64 %copy_source, %copy_destination, %copy_count;\n    .reg .b32 %copy_byte;\n    .reg .pred %copy_done;\n")?;
+        for (name, register) in [
+            ("%copy_source", source.register),
+            ("%copy_destination", destination.register),
+        ] {
+            sink.text("    add.u64 ")?;
+            sink.text(name)?;
+            sink.text(", %base, ")?;
+            sink.register(register)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    mov.u64 %copy_count, ")?;
+        sink.register(count.register)?;
+        sink.text(";\n$copy_loop_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    setp.eq.u64 %copy_done, %copy_count, 0;\n    @%copy_done bra $copy_end_")?;
+        sink.decimal(label)?;
+        sink.text(";\n    ld.global.u8 %copy_byte, [%copy_source];\n    st.global.u8 [%copy_destination], %copy_byte;\n    add.u64 %copy_source, %copy_source, 1;\n    add.u64 %copy_destination, %copy_destination, 1;\n    sub.u64 %copy_count, %copy_count, 1;\n    bra $copy_loop_")?;
+        sink.decimal(label)?;
+        sink.text(";\n$copy_end_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    }\n")?;
+        self.emitted += sink.written();
+        self.temporary_labels = next_label;
+        Ok(())
     }
 
     #[inline]

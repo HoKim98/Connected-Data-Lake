@@ -28,6 +28,7 @@ exclude = [
 ]
 members = [
     "contrib/cxl-experiments",
+    "contrib/dynmodel",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
     "contrib/gstreamer-derive",
@@ -53,6 +54,7 @@ members = [
     "contrib/polytime-machine-gpu",
     "contrib/polytime-machine-host",
     "contrib/polytime-machine-linux",
+    "contrib/polytime-machine-npu",
     "contrib/polytime-machine-polyasm",
     "contrib/polytime-machine-qemu",
     "contrib/polytime-machine-shader",
@@ -141,6 +143,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 [workspace.dependencies]
 cdl = { path = "crates/cdl" }
 cdl-model-s3 = { path = "models/s3" }
+dynmodel = { path = "contrib/dynmodel" }
 dynstat = { path = "crates/dynstat" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
@@ -158,6 +161,7 @@ polytime-machine-ebpf = { path = "contrib/polytime-machine-ebpf" }
 polytime-machine-gpu = { path = "contrib/polytime-machine-gpu" }
 polytime-machine-host = { path = "contrib/polytime-machine-host" }
 polytime-machine-linux = { path = "contrib/polytime-machine-linux" }
+polytime-machine-npu = { path = "contrib/polytime-machine-npu" }
 polytime-machine-polyasm = { path = "contrib/polytime-machine-polyasm" }
 polytime-machine-qemu = { path = "contrib/polytime-machine-qemu" }
 polytime-machine-shader = { path = "contrib/polytime-machine-shader" }

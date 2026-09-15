@@ -13,6 +13,82 @@ use polytime_machine_verilog::{
 };
 
 #[test]
+fn selected_tables_own_all_arms_and_remain_one_instruction() {
+    use polyasm_format::{
+        bank::IntegerFile,
+        operands::{
+            OpCode,
+            carried::{BrTable32, Ret},
+        },
+        register::Banked,
+    };
+    let arms = [Some(3); 17];
+    let table = OpCode::BrTable32(BrTable32 {
+        index: Banked {
+            register: Register::R1,
+            file: IntegerFile,
+        },
+        arms: &arms,
+    });
+    let mut object = [0; 16384];
+    let bodies = [Body::default()];
+    let mut machine = VerilogMachine::<32>::new(Creating {
+        code: &[],
+        bodies: &bodies,
+        linear: &mut [],
+        object: &mut object,
+        options: VerilogMachineOptions::default(),
+    })
+    .unwrap();
+    let mut short = [Selected::default(); 16];
+    assert!(
+        machine
+            .select(Selecting {
+                into: &mut short,
+                opcode: &table
+            })
+            .is_err()
+    );
+    assert!(short.iter().all(|slot| slot.opcode().is_err()));
+    let mut selected = [Selected::default(); 18];
+    assert_eq!(
+        machine
+            .select(Selecting {
+                into: &mut selected,
+                opcode: &table
+            })
+            .unwrap(),
+        17
+    );
+    machine
+        .select(Selecting {
+            into: &mut selected[17..],
+            opcode: &OpCode::Ret(Ret {}),
+        })
+        .unwrap();
+    let mut expected = [0; 16384];
+    let length = machine
+        .finish(Finishing {
+            emits: &selected,
+            into: &mut expected,
+        })
+        .unwrap();
+    machine.open(0).unwrap();
+    let start = machine.emitted().len();
+    machine.emit(&table).unwrap();
+    machine.emit(&OpCode::Ret(Ret {})).unwrap();
+    assert_eq!(&machine.emitted()[start..], &expected[..length]);
+    assert!(
+        machine
+            .finish(Finishing {
+                emits: &selected[..16],
+                into: &mut expected
+            })
+            .is_err()
+    );
+}
+
+#[test]
 fn typed_branches_preserve_signed_immediates_widths_and_register_aliases() {
     let branches: Vec<_> = (0..=u16::MAX)
         .filter_map(Opcode::from_tag)

@@ -107,6 +107,13 @@ impl<'a> Sink<'a> {
     /// Appends one register file reference.
     #[inline]
     pub fn register(&mut self, index: Register) -> Result<()> {
+        if Some(index)
+            == ::polyasm_format::frame::frames_cell(
+                ::polyasm_format::executable::Opcode::PushFrame,
+            )
+        {
+            return self.text("sp");
+        }
         self.text("x[")?;
         self.decimal(u64::from(index.number()))?;
         self.text("]")

@@ -40,6 +40,11 @@ have not all passed. The [QEMU machine](contrib/polytime-machine-qemu/README.md)
 owns CPU VM and bare-metal execution, with explicit guest architecture and
 transport requests.
 
+The [Furiosa NPU machine](contrib/polytime-machine-npu/README.md) compiles and
+runs Warboy ENF models through the vendor SDK and discovers Warboy/RNGD PCI
+devices. Its Linux VM tests cover the SDK boundary; it does not yet emit
+PolyASM directly as NPU instructions.
+
 [Example verification](contrib/polyasm-examples/README.md) covers real guest
 compilation, native wgpu calculations and pixels, and actual browser WebGPU
 and canvas presentation. Software-GPU and QEMU results establish those execution

@@ -24,6 +24,16 @@ pub const MACHINE_REGISTERS: usize = {
     ::polytime_machine_ebpf::consts::REGISTERS.to_usize()
 };
 
+/// Fixed native word count of the counted forward-copy expansion.
+pub(crate) const COPY_WORDS: usize = 21;
+/// Three argument snapshots and four preserved working registers.
+pub(crate) const COPY_SCRATCH_BYTES: u32 = 7 * 8;
+
+/// Upper bound for a preserved signed high-product expansion.
+pub(crate) const PRODUCT_CAPACITY: usize = 96;
+/// Two input snapshots, six working registers and one result.
+pub(crate) const PRODUCT_SCRATCH_BYTES: u32 = 9 * 8;
+
 /// How many registers a suspended caller has to have kept for it.
 ///
 /// Four, `r6` through `r9`, and it is the distance between the two ends the

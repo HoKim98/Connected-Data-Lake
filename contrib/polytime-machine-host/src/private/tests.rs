@@ -595,6 +595,12 @@ fn full_slot_identity_space_is_dense_and_capacity_is_admitted_before_execution()
 fn guest_memory_and_frame_operations_cannot_alias_private_slots() {
     run(Running {
         records: vec![vec![
+            Row {
+                opcode: Opcode::Xadd64U8,
+                registers: vec![Register::R6, Register::R30],
+                suffix: vec![0],
+                ..Row::returning()
+            },
             constant(Constant {
                 register: Register::R0,
                 value: VALUE,
@@ -668,13 +674,9 @@ fn guest_memory_and_frame_operations_cannot_alias_private_slots() {
                 registers: vec![Register::R0, Register::R0, Register::R5],
                 ..Row::returning()
             },
-            constant(Constant {
-                register: Register::R4,
-                value: 256,
-            }),
             Row {
                 opcode: Opcode::Xeq64,
-                registers: vec![Register::R5, Register::R30, Register::R4],
+                registers: vec![Register::R5, Register::R30, Register::R6],
                 ..Row::returning()
             },
             Row {
@@ -692,6 +694,45 @@ fn guest_memory_and_frame_operations_cannot_alias_private_slots() {
         ]],
         expected: Some(42),
         name: "guest memory and frame isolation",
+    });
+}
+
+#[test]
+fn frame_address_tracks_reserved_guest_stack() {
+    run(Running {
+        records: vec![vec![
+            Row { opcode: Opcode::PushFrame, ..Row::returning() },
+            Row {
+                opcode: Opcode::StackAlloc32,
+                suffix: 32_u32.to_le_bytes().to_vec(),
+                ..Row::returning()
+            },
+            Row {
+                opcode: Opcode::XmovFp,
+                registers: vec![Register::R1],
+                ..Row::returning()
+            },
+            Row {
+                opcode: Opcode::Xeq64,
+                registers: vec![Register::R0, Register::R1, Register::R30],
+                ..Row::returning()
+            },
+            Row {
+                opcode: Opcode::StackFree32,
+                suffix: 32_u32.to_le_bytes().to_vec(),
+                ..Row::returning()
+            },
+            Row { opcode: Opcode::PopFrame, ..Row::returning() },
+            Row {
+                opcode: Opcode::Xadd64U8,
+                registers: vec![Register::R0, Register::R0],
+                suffix: vec![41],
+                ..Row::returning()
+            },
+            Row::returning(),
+        ]],
+        expected: Some(42),
+        name: "frame address after reservation",
     });
 }
 

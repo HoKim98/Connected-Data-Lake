@@ -13,17 +13,21 @@ use alloc::string::{String, ToString};
 use crate::analysis::ShapeOptions;
 
 /// The policy one compilation is asked for.
-#[derive(Clone, Debug, ::clap::Args)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Args))]
 pub struct JitOptions {
     /// What the passes are asked to decide before anything is directed.
-    #[command(flatten)]
+    #[cfg_attr(feature = "clap", command(flatten))]
     pub shape: ShapeOptions,
 
     /// Names how this backend reaches a body.
-    #[arg(
-        long = "polytime-jit-name",
-        env = "POLYTIME_JIT_NAME",
-        default_value = "lazy"
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-jit-name",
+            env = "POLYTIME_JIT_NAME",
+            default_value = "lazy"
+        )
     )]
     pub name: String,
 
@@ -32,12 +36,12 @@ pub struct JitOptions {
     /// Opening it costs one compilation that nothing has asked for yet, and
     /// saves the first entry the wait. Everything past it is still opened
     /// only when something enters it.
-    #[arg(
+    #[cfg_attr(feature = "clap", arg(
         long = "polytime-jit-open-entry-at-load",
         env = "POLYTIME_JIT_OPEN_ENTRY_AT_LOAD",
         default_value_t = false,
         action = ::clap::ArgAction::Set
-    )]
+    ))]
     pub open_entry_at_load: bool,
 }
 

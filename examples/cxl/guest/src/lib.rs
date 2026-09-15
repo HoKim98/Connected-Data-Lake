@@ -2,7 +2,7 @@
 //!
 //! This crate is a guest sandbox module (like [`hello-world`]): `#![no_std]`,
 //! built as a native `.so` or to `wasm32`, exposing a single `#[export] async`
-//! entry point. It is loaded and driven by `demo-cxl-guest-runner` (the host).
+//! entry point. It is loaded and driven by `cxl-runner` (the host).
 //!
 //! The demo realizes the task end-to-end:
 //!

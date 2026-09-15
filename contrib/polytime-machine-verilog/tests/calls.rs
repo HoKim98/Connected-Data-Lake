@@ -78,6 +78,7 @@ fn streams(
                 .expect("the canonical body encoder accepts the opcode");
         }
         let emitted = encoder.finish().expect("the body encodes");
+        let mut pc = 0_u32;
         let instructions: Vec<InstructionRecord> =
             instructions(emitted.stream.bytes(), emitted.stream.code_size())
                 .expect("the canonical body is one instruction stream")
@@ -96,6 +97,15 @@ fn streams(
                         let at = operands.len() - size_of::<u32>();
                         operands[at..].copy_from_slice(&record.to_le_bytes());
                     }
+                    if let OpCode::Xpcadd(address) = opcode {
+                        // The fixture has no container linker. Resolve the
+                        // typed absolute address into the wire displacement.
+                        let displacement =
+                            i64::from(address.address) - i64::from(pc);
+                        *operands.last_chunk_mut::<4>().unwrap() =
+                            i32::try_from(displacement).unwrap().to_le_bytes();
+                    }
+                    pc += u32::from(instruction.advance());
                     InstructionRecord {
                         advance: instruction.advance(),
                         opcode: instruction.opcode(),
@@ -165,7 +175,11 @@ fn evaluate(case: Case) {
             .open(u32::try_from(index).unwrap())
             .expect("the record opens");
         for opcode in record {
-            let mut selected = [Selected::default()];
+            let count = match opcode {
+                OpCode::BrTable32(table) => table.arms.len(),
+                _ => 1,
+            };
+            let mut selected = vec![Selected::default(); count];
             machine
                 .select(Selecting {
                     into: &mut selected,
@@ -310,6 +324,25 @@ endmodule
         );
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn linked_addresses_are_values_in_software_and_rtl() {
+    for board in FPGA_BOARDS {
+        evaluate(Case {
+            expected: Some(40),
+            target: board.target(),
+            records: vec![vec![
+                OpCode::Nop(Nop {}),
+                OpCode::Xpcadd(Xpcadd {
+                    into: integer(Register::R0),
+                    address: 40,
+                }),
+                OpCode::Ret(Ret {}),
+            ]],
+            ..Default::default()
+        });
+    }
 }
 
 #[test]
@@ -491,6 +524,213 @@ fn an_atomic_callee_keeps_the_borrowed_address_and_returns_the_old_value() {
                         OpCode::Ret(Ret {}),
                     ],
                 ],
+                target: board.target(),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[test]
+fn counted_copies_check_ranges_and_preserve_neighboring_bytes() {
+    for board in FPGA_BOARDS {
+        for bits in [32, 64] {
+            for (source, destination, count, valid) in [
+                (u64::MAX, u64::MAX, 0, true),
+                (3, 128, 1, true),
+                (3, 128, 7, true),
+                (3, 128, 8, true),
+                (3, 128, 9, true),
+                (200, 1, 31, true),
+                (0, 192, 64, true),
+                (128, 128, 64, true),
+                (250, 0, 7, false),
+                (0, 250, 7, false),
+                (0, 0, u64::MAX, false),
+            ] {
+                let memory =
+                    std::array::from_fn(|index| u8::try_from(index).unwrap());
+                let mut expected = memory;
+                if valid {
+                    for offset in 0..count {
+                        expected
+                            [usize::try_from(destination + offset).unwrap()] =
+                            memory[usize::try_from(source + offset).unwrap()];
+                    }
+                }
+                let mut initial = [0; REGISTERS];
+                initial[1] = destination;
+                initial[2] = source;
+                initial[3] = count;
+                evaluate(Case {
+                    bits,
+                    initial,
+                    memory,
+                    expected_memory: Some(expected),
+                    expected: valid.then_some(0),
+                    target: board.target(),
+                    records: vec![vec![
+                        OpCode::MemoryCopy(MemoryCopy {
+                            destination: integer(Register::R1),
+                            source: integer(Register::R2),
+                            count: integer(Register::R3),
+                        }),
+                        OpCode::Ret(Ret {}),
+                    ]],
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn saved_frames_preserve_sparse_banks_in_canonical_memory_slots() {
+    use polyasm_format::saved;
+    use std::num::NonZeroU32;
+    let first = saved::naming(Register::R16).unwrap();
+    let last = saved::naming(Register::R31).unwrap();
+    for board in FPGA_BOARDS {
+        for mask in [0, first, last, first | last, saved::every()] {
+            let mut initial = [0; REGISTERS];
+            let mut memory = [0xa5; MEMORY];
+            let mut expected = 0;
+            let mut record = vec![OpCode::PushFrameSave(PushFrameSave {
+                extent: NonZeroU32::new(128),
+                preserved: mask,
+            })];
+            let mut registers = Vec::new();
+            for bit in 0..u32::BITS {
+                if mask & (1_u32 << bit) == 0 {
+                    continue;
+                }
+                let register = saved::named(bit).unwrap();
+                let value =
+                    0x1234_5678_0000_0000 | u64::from(register.number());
+                initial[usize::from(register.number())] = value;
+                expected ^= value;
+                let offset =
+                    saved::slot(u32::try_from(registers.len()).unwrap())
+                        .unwrap()
+                        .unsigned_abs();
+                let start = MEMORY - usize::try_from(offset).unwrap();
+                memory[start..start + 8].copy_from_slice(&value.to_le_bytes());
+                registers.push(register);
+                record.push(OpCode::Xconst64(Xconst64 {
+                    into: integer(register),
+                    immediate: -1,
+                }));
+            }
+            record.push(OpCode::PopFrameRestore(PopFrameRestore {
+                extent: NonZeroU32::new(128),
+                preserved: mask,
+            }));
+            for register in registers {
+                record.push(OpCode::XBxor64(XBxor64 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R0),
+                    rhs: integer(register),
+                }));
+            }
+            record.push(OpCode::Ret(Ret {}));
+            evaluate(Case {
+                initial,
+                memory: [0xa5; MEMORY],
+                expected_memory: Some(memory),
+                expected: Some(expected),
+                records: vec![record],
+                target: board.target(),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[test]
+fn jump_tables_use_the_low_word_and_final_default_arm() {
+    for board in FPGA_BOARDS {
+        for (index, expected) in [
+            (0, 11),
+            (1, 22),
+            (2, 33),
+            (u64::from(u32::MAX), 33),
+            (1_u64 << 32, 11),
+        ] {
+            let mut initial = [0; REGISTERS];
+            initial[1] = index;
+            evaluate(Case {
+                initial,
+                expected: Some(expected),
+                records: vec![vec![
+                    OpCode::Nop(Nop {}),
+                    OpCode::BrTable32(BrTable32 {
+                        index: integer(Register::R1),
+                        arms: &[Some(2), Some(4), Some(6)],
+                    }),
+                    OpCode::Xconst64(Xconst64 {
+                        into: integer(Register::R0),
+                        immediate: 11,
+                    }),
+                    OpCode::Ret(Ret {}),
+                    OpCode::Xconst64(Xconst64 {
+                        into: integer(Register::R0),
+                        immediate: 22,
+                    }),
+                    OpCode::Ret(Ret {}),
+                    OpCode::Xconst64(Xconst64 {
+                        into: integer(Register::R0),
+                        immediate: 33,
+                    }),
+                    OpCode::Ret(Ret {}),
+                ]],
+                target: board.target(),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[test]
+fn frame_pointer_is_the_abi_integer_register() {
+    let stack = polyasm_format::frame::frames_cell(
+        polyasm_format::executable::Opcode::PushFrame,
+    )
+    .unwrap();
+    for board in FPGA_BOARDS {
+        for bits in [32, 64] {
+            evaluate(Case {
+                bits,
+                expected: Some(u64::try_from(MEMORY - 16).unwrap()),
+                records: vec![vec![
+                    OpCode::StackAlloc32(StackAlloc32 { word: 16 }),
+                    OpCode::Xmov(Xmov {
+                        into: integer(Register::R0),
+                        from: integer(stack),
+                    }),
+                    OpCode::StackFree32(StackFree32 { word: 16 }),
+                    OpCode::Ret(Ret {}),
+                ]],
+                target: board.target(),
+                ..Default::default()
+            });
+            let mut initial = [0; REGISTERS];
+            initial[1] = u64::try_from(MEMORY - 16).unwrap();
+            evaluate(Case {
+                bits,
+                initial,
+                expected: Some(u64::try_from(MEMORY).unwrap()),
+                records: vec![vec![
+                    OpCode::Xmov(Xmov {
+                        into: integer(stack),
+                        from: integer(Register::R1),
+                    }),
+                    OpCode::StackFree32(StackFree32 { word: 16 }),
+                    OpCode::Xmov(Xmov {
+                        into: integer(Register::R0),
+                        from: integer(stack),
+                    }),
+                    OpCode::Ret(Ret {}),
+                ]],
                 target: board.target(),
                 ..Default::default()
             });

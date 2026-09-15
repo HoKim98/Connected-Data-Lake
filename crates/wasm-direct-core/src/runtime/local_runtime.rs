@@ -25,7 +25,7 @@ use super::{
 };
 
 /// A reference to the runtime that has control of the thread.
-#[cfg_attr(feature = "std", thread_local)]
+#[cfg_attr(any(feature = "std", feature = "sys"), thread_local)]
 static LOCAL_RUNTIME: LocalRuntimeRef = LocalRuntimeRef::null();
 
 struct LocalRuntimeRef(UnsafeCell<*const LocalRuntime>);

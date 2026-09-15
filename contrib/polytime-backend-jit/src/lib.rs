@@ -22,7 +22,11 @@
 //! Anything said is said through `tracing`, behind the `tracing` and
 //! `tracing-debug` features. Nothing here prints.
 
+#![no_std]
+
 extern crate alloc;
+#[cfg(feature = "clap")]
+extern crate std;
 
 pub mod allocation;
 pub mod analysis;
