@@ -178,6 +178,37 @@ pub trait Filesystem {
         unsafe { self.rmdir_raw(path_ptr, path_len).await }
     }
 
+    /// Atomically replaces the destination with a file on the same filesystem.
+    #[inline]
+    async fn rename(&self, source: &Path, destination: &Path) -> Result<()> {
+        let source_ptr = source.as_ptr();
+        let source_len = source.len_with_nul().to_u64();
+        let destination_ptr = destination.as_ptr();
+        let destination_len = destination.len_with_nul().to_u64();
+
+        // Call
+        unsafe {
+            self.rename_raw(
+                source_ptr,
+                source_len,
+                destination_ptr,
+                destination_len,
+            )
+            .await
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Both pointers must describe valid NUL-terminated paths in guest memory.
+    async unsafe fn rename_raw(
+        &self,
+        source_ptr: *const c_char,
+        source_len: u64,
+        destination_ptr: *const c_char,
+        destination_len: u64,
+    ) -> Result<()>;
+
     /// # Safety
     ///
     /// The pointer's position, alignment, and size must be valid. Otherwise, it

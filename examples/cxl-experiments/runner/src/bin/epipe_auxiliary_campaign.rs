@@ -795,10 +795,15 @@ fn parse_final_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
             ));
         }
         let resolved;
-        let value = if let Some(variable) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-            resolved = example_runner::setting(variable).map_err(|e| e.to_string())?;
+        let value = if let Some(variable) =
+            value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
+        {
+            resolved =
+                example_runner::setting(variable).map_err(|e| e.to_string())?;
             resolved.as_str()
-        } else { value };
+        } else {
+            value
+        };
         if values.insert(key.into(), value.into()).is_some() {
             return Err(format!("duplicate contract key {key:?}"));
         }
@@ -2556,8 +2561,10 @@ fn canonical_command_stdout(
     label: &str,
 ) -> AppResult<String> {
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let stdout = example_runner::temporary_root().join(format!("epipe-{label}-{nonce}.stdout"));
-    let stderr = example_runner::temporary_root().join(format!("epipe-{label}-{nonce}.stderr"));
+    let stdout = example_runner::temporary_root()
+        .join(format!("epipe-{label}-{nonce}.stdout"));
+    let stderr = example_runner::temporary_root()
+        .join(format!("epipe-{label}-{nonce}.stderr"));
     let mut command = Command::new(program);
     command
         .current_dir(repo)
@@ -3014,8 +3021,10 @@ fn locked_cargo_metadata(
     }
     toolchain.validate()?;
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let stdout = example_runner::temporary_root().join(format!("epipe-metadata-{nonce}.json"));
-    let stderr = example_runner::temporary_root().join(format!("epipe-metadata-{nonce}.stderr"));
+    let stdout = example_runner::temporary_root()
+        .join(format!("epipe-metadata-{nonce}.json"));
+    let stderr = example_runner::temporary_root()
+        .join(format!("epipe-metadata-{nonce}.stderr"));
     let mut command = Command::new(&toolchain.cargo_pinned.executable_path);
     command
         .current_dir(repo)
@@ -3212,9 +3221,7 @@ fn owned_package_inputs(package: &Path) -> AppResult<BTreeSet<PathBuf>> {
     let mut inputs = BTreeSet::new();
     fn visit(path: &Path, inputs: &mut BTreeSet<PathBuf>) -> AppResult<()> {
         let mut entries: Vec<_> = fs::read_dir(path)
-            .map_err(|e| {
-                format!("read owned package {}: {e}", path.display())
-            })?
+            .map_err(|e| format!("read owned package {}: {e}", path.display()))?
             .collect::<Result<_, _>>()
             .map_err(|e| format!("read owned package entry: {e}"))?;
         entries.sort_by_key(|entry| entry.file_name());
@@ -4255,7 +4262,8 @@ fn validate_config(config: &mut Config) -> AppResult<()> {
             validate_cgroup_v2_memory_environment()?;
         }
         if requested.contains(&Phase::Futex) {
-            if example_runner::OS != "linux" || example_runner::ARCH != "x86_64" {
+            if example_runner::OS != "linux" || example_runner::ARCH != "x86_64"
+            {
                 return Err("futex phase supports and validates the Linux x86_64 futex and futex_waitv syscall set; time64 is native on this ABI".into());
             }
             require_command(&config.strace_tool, "--strace-tool")?;
@@ -6481,7 +6489,10 @@ fn write_provenance_start(config: &Config, path: &Path) -> AppResult<()> {
     writeln!(
         out,
         "command_line={}",
-        example_runner::arguments().into_iter().collect::<Vec<_>>().join("\u{1f}")
+        example_runner::arguments()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("\u{1f}")
     )
     .map_err(|e| e.to_string())?;
     writeln!(
@@ -6615,7 +6626,8 @@ fn append_provenance(path: &Path, entries: &[(&str, String)]) -> AppResult<()> {
 }
 
 fn main() {
-    let args: Vec<String> = example_runner::arguments().into_iter().skip(1).collect();
+    let args: Vec<String> =
+        example_runner::arguments().into_iter().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("__profile-arm") => hidden_profile_arm(&args[1..]),
         Some("__epipe-pair") => hidden_epipe_pair(&args[1..]),
@@ -8116,10 +8128,10 @@ fn replay_sweep_semantics(config: &Config) -> AppResult<(usize, usize)> {
         return Err("sweep run replay cardinality differs".into());
     }
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let summary_replay =
-        example_runner::temporary_root().join(format!("epipe-aux-summary-replay-{nonce}.csv"));
-    let host_replay =
-        example_runner::temporary_root().join(format!("epipe-aux-host-replay-{nonce}.csv"));
+    let summary_replay = example_runner::temporary_root()
+        .join(format!("epipe-aux-summary-replay-{nonce}.csv"));
+    let host_replay = example_runner::temporary_root()
+        .join(format!("epipe-aux-host-replay-{nonce}.csv"));
     let replay_result = (|| -> AppResult<(usize, usize)> {
         let mut summary =
             CsvWriter::create_new(&summary_replay, &PRIMARY_SUMMARY_HEADER)?;
@@ -10058,7 +10070,8 @@ fn external_cargo_config_candidates(
             }
         }
         None => PathBuf::from(
-            example_runner::setting_os("HOME").ok_or("HOME and CARGO_HOME are both unset")?,
+            example_runner::setting_os("HOME")
+                .ok_or("HOME and CARGO_HOME are both unset")?,
         )
         .join(".cargo"),
     };
@@ -11370,9 +11383,9 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 fn verify_embedded_self_source(
     config: &Config,
 ) -> AppResult<(PathBuf, String)> {
-    let path = config
-        .repo
-        .join("examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs");
+    let path = config.repo.join(
+        "examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs",
+    );
     let metadata = fs::symlink_metadata(&path).map_err(|e| {
         format!("stat auxiliary driver source {}: {e}", path.display())
     })?;
@@ -17481,7 +17494,9 @@ fn validate_nested_primary_evidence(
     expect_provenance(&values, "driver_source_byte_exact", "1")?;
     let primary_source = config
         .repo
-        .join("examples/cxl-experiments/runner/src/bin/epipe_primary_campaign.rs")
+        .join(
+            "examples/cxl-experiments/runner/src/bin/epipe_primary_campaign.rs",
+        )
         .canonicalize()
         .map_err(|e| format!("canonicalize primary driver source: {e}"))?;
     expect_provenance(&values, "driver_source", path_arg(&primary_source)?)?;
@@ -19557,15 +19572,17 @@ mod tests {
     fn landlock_scope_launcher_enforces_direct_cgroup_file_write_control() {
         const CHILD_MODE: &str = "EPIPE_TEST_LANDLOCK_SCOPE_CHILD";
         if example_runner::setting(CHILD_MODE).ok().as_deref() == Some("1") {
-            let expected =
-                PathBuf::from(example_runner::setting("EPIPE_TEST_EXPECTED_SCOPE").unwrap());
+            let expected = PathBuf::from(
+                example_runner::setting("EPIPE_TEST_EXPECTED_SCOPE").unwrap(),
+            );
             let observed = parse_unified_cgroup_path(
                 &fs::read_to_string("/proc/self/cgroup").unwrap(),
             )
             .unwrap();
             assert_eq!(observed, expected);
-            let probe =
-                PathBuf::from(example_runner::setting("EPIPE_TEST_ALLOWED_PROBE").unwrap());
+            let probe = PathBuf::from(
+                example_runner::setting("EPIPE_TEST_ALLOWED_PROBE").unwrap(),
+            );
             fs::write(&probe, b"allowed\n").unwrap();
             let uid = unsafe { ::libc::geteuid() };
             let root = Path::new("/sys/fs/cgroup");
@@ -21013,8 +21030,10 @@ mod tests {
 
     #[test]
     fn locked_metadata_closure_is_reachable_and_avoids_whole_wasmtime_tree() {
-        let repo =
-            discover_workspace_root(&example_runner::working_directory().unwrap()).unwrap();
+        let repo = discover_workspace_root(
+            &example_runner::working_directory().unwrap(),
+        )
+        .unwrap();
         let toolchain = ToolchainIdentity::capture(&repo).unwrap();
         let closure = locked_metadata_closure(&repo, &toolchain).unwrap();
         assert!(closure

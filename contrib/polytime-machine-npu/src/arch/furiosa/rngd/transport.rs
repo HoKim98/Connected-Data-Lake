@@ -7,6 +7,38 @@ pub const SUBMISSION_RING: usize = 127;
 pub const COMPLETION_RING: usize = 255;
 pub const MAX_PAYLOAD_WORDS: u8 = 125;
 
+/// Installed RNGD driver PE IPC command. The driver adds its own ring header
+/// and replaces the buffer contents with the firmware response before CQE.
+/// The CQE result is status, not the response length; decode the firmware frame
+/// to determine its length. Keep the writable buffer alive until completion.
+///
+/// Requiring whole words prevents the driver from padding a partial final
+/// word with unspecified allocation contents. Capacity must cover the largest
+/// expected response as well as the input; that protocol-specific bound is the
+/// caller's responsibility.
+pub fn ipc_command(
+    buffer: u64,
+    capacity: u16,
+    input: u16,
+) -> Result<(u32, [u8; 16])> {
+    if buffer == 0
+        || !buffer.is_multiple_of(8)
+        || input == 0
+        || !input.is_multiple_of(8)
+        || !capacity.is_multiple_of(8)
+        || capacity < input
+        || input > u16::from(MAX_PAYLOAD_WORDS) * 8
+        || buffer.checked_add(u64::from(capacity)).is_none()
+    {
+        return Err(Error::Invalid("invalid RNGD PE IPC buffer"));
+    }
+    let mut command = [0; 16];
+    command[..8].copy_from_slice(&buffer.to_le_bytes());
+    command[8..10].copy_from_slice(&capacity.to_le_bytes());
+    command[10..12].copy_from_slice(&input.to_le_bytes());
+    Ok((0, command))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub id: u32,

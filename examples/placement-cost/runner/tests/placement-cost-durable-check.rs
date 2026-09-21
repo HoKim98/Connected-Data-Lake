@@ -46,7 +46,8 @@ fn transaction() -> Delta {
 
 #[test]
 fn process_actor() {
-    let Some(path) = example_runner::setting_os("PLACEMENT_PROCESS_ACTOR") else {
+    let Some(path) = example_runner::setting_os("PLACEMENT_PROCESS_ACTOR")
+    else {
         return;
     };
     let mut replica =

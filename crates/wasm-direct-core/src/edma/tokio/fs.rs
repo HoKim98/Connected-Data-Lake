@@ -80,6 +80,25 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     }
 
     #[inline]
+    async unsafe fn rename_raw(
+        &self,
+        source_ptr: *const c_char,
+        source_len: u64,
+        destination_ptr: *const c_char,
+        destination_len: u64,
+    ) -> Result<()> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::rename_raw(
+                source_ptr,
+                source_len,
+                destination_ptr,
+                destination_len,
+            )
+        })
+        .await
+    }
+
+    #[inline]
     async unsafe fn rmdir_raw(
         &self,
         path_ptr: *const c_char,

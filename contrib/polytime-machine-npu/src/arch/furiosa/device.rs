@@ -44,7 +44,12 @@ impl Device {
                 "management device is not a FuriosaAI platform",
             ));
         }
-        if read(&mgmt.join(architecture.health_attribute()))?.trim() != "1" {
+        // RNGD reports an error flag (0 = OK); Warboy reports alive (1).
+        let ready = match architecture {
+            Architecture::Warboy => "1",
+            Architecture::Rngd => "0",
+        };
+        if read(&mgmt.join(architecture.health_attribute()))?.trim() != ready {
             return Err(Error::Unavailable("Furiosa device is not ready"));
         }
         let address = read(&mgmt.join("busname"))?

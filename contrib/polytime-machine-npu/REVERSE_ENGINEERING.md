@@ -2,7 +2,7 @@
 
 ## Scope and result
 
-The RNGD `tuc` module emits DMA_W controller words, the tag-zero WAIT word,
+The RNGD `tuc` module emits ExecuteTensorUnit and DMA_W controller words, the tag-zero WAIT word,
 DMA_W operand zero, and TensorLoop DMA descriptors. These are device-side
 controller encodings, distinct from host IPC and PCI DMA encodings. Tensor
 arithmetic mode fields, predicates, cluster routing and register-file fields
@@ -27,6 +27,307 @@ independent checks and limits for each claim. Isolated x86 fragment execution
 validates recovered transformations; it does not execute NPU inference.
 
 ## Input and identification
+
+### Authorization, provenance and handling
+
+The user explicitly authorized reverse engineering and supplied the
+`furiosa-npu-sandbox` SSH account for work on its RNGD devices. Hardware
+experiments use that account, the installed driver interfaces and ordinary
+device-node permissions. No credentials were extracted, access controls
+bypassed, or firmware signature checks disabled. The signed bootloader
+authenticates the original firmware image through its existing digest check.
+
+Public inputs come from Furiosa's official `furiosa-ai/furiosa-opt` repository
+and its v0.8.1 release asset, with revisions and hashes recorded below. The
+pinned repository contains an
+[Apache-2.0 LICENSE](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/LICENSE).
+The downloaded tool archive also includes `THIRD-PARTY-LICENSES`; those
+dependency notices are recorded as such, rather than treated as a separate
+license grant for every embedded component. Bootstrap and service firmware
+were taken from the repository's `furiosa-opt-rt/prebuilt` directory.
+
+The installed driver source was read from the sandbox's
+`/usr/src/furiosa-driver-rngd-2026.3.1` directory. Its source headers carry
+Furiosa proprietary/confidential and reproduction-restriction notices.
+Inspected files were copied to a temporary local analysis directory; they
+are not vendored or redistributed in this repository. The implementation
+records interface facts such as descriptor widths, ioctl numbers, state
+values and observed responses, with independently written serializers and
+probes. Vendor compiler and firmware binaries likewise remain external
+inputs and are not included as crate assets.
+
+Methods comprise source inspection, ELF/archive parsing, disassembly,
+isolated instruction-fragment emulation, independent encoding checks, and
+authorized hardware experiments. The same investigator analyzed the inputs
+and wrote the implementation; this is not represented as a separate-team
+clean-room process. Weaver and the vendor compiler pipeline were not invoked.
+The public host runtime was built only for the explicitly identified
+compatibility reference experiment.
+
+### Hardware discovery ABI
+
+The sandbox exposes four PCI devices with vendor/device `1ed2:0001`, bound to
+`furiosa_rngd`, driver package `2026.3.1`, and firmware `2026.2.2` (`c96cc0d`).
+Read-only inspection uses `inspect-npu-host.py`; the Rust `discover` example
+independently checks management attributes and PCI configuration headers.
+It successfully enumerates BDFs `0000:81:00.0`, `0000:9d:00.0`, `0000:9e:00.0`
+and `0000:e4:00.0`. This validates discovery only.
+
+The installed source file
+`/usr/src/furiosa-driver-rngd-2026.3.1/src/npu_mgmt_ncdev.c`, SHA256
+`dd95fe9c69b0593dcfc5d6f1831042fa200129094fd5e935f139d86fa7037cd8`,
+provides the health attribute semantics. Inspection of `device_state_show`
+establishes that a hardware error returns one, otherwise the successful
+device-alive response is negated: zero means healthy. The hardware reports
+zero. Consequently RNGD discovery must not reuse Warboy's `alive == 1` test.
+The regression fixture checks both architectures and rejects nonzero or
+malformed RNGD health values. No vendor source is copied into the crate.
+
+### Installed driver and reference runtime compatibility
+
+A standalone host program linked only the pinned public `furiosa-opt-rt` and
+Tokio, then requested `Device::builder((1, 1)).among([3]).open()`. Its intended
+test allocated 4096 bytes, wrote the pattern `(index * 73 + 19) & 255`, read it
+back and compared all bytes. It did not load a tensor model or invoke a
+compiler pipeline. The unmodified reference failed before boot with
+`asking PDMA capabilities: EINVAL`. A temporary diagnostic change bypassed
+only that capability check for this pageable-memory test; the next failure
+was `asking for the usable window: EINVAL`. Neither attempt reached the DMA
+roundtrip. Subsequent sysfs inspection reported every npu3 PE unoccupied and
+`device_state` zero.
+
+Inspection of the installed driver explains these failures and identifies a
+further incompatibility:
+
+| Interface | Pinned public runtime requirement | Installed driver 2026.3.1 |
+| --- | --- | --- |
+| PDMA capability query | ioctl type `N`, number 0 | Not in the PDMA ioctl dispatch table |
+| BAR4 available window | ioctl type `N`, number 2 | BAR information is number 0; number 2 is absent |
+| PE completion mapping | Dedicated completion-queue mapping region | `npu_pe_ncdev_mmap` permits only offset zero and maps allocation status |
+
+Changing ioctl numbers alone is insufficient: BAR physical geometry is not
+automatically the runtime's usable allocation window, and an allocation-status
+page cannot serve as a completion queue. The installed PE driver instead
+exposes `NPU_PE_URING_CMD_IPC`; the transport probe below verifies that path.
+A general tensor execution runtime still needs integration. Existing mapped-file
+ring tests establish their modeled ABI, not compatibility with this driver.
+
+The inspected installed-source inputs have these SHA256 hashes:
+
+- `include/npu_pdma_uapi.h`:
+  `5fa4e0a9104ac7ed0ba5969811b53b7e774f5ec10550e15abd0baaba57344733`
+- `include/npu_bar_uapi.h`:
+  `a400cd5dd04bd420b9685d94b9f831738226c8568c4787e91242c2940353c326`
+- `src/npu_pe_ncdev.c`:
+  `aa648ba54d18d121b675fd0d14049416c22a98c9d8da25fdd09565be78dcaece`
+
+### Live PE IPC, DMA and firmware bootstrap
+
+`examples/rngd-boot.rs` implements the installed ABI without linking the
+upstream host runtime. It uses `wasm-direct-core`'s blocking ioctl primitive
+and `io-uring::UringCmd16` for the kernel command; the core's generic io_uring
+submission functions are private. `transport::ipc_command` emits the command
+descriptor directly: buffer pointer at byte 0, capacity at 8, input length at
+10, and zero reserved bytes 12–15. Command opcode is zero. The driver adds
+the ring header with opcode one and its own request ID. Maximum input is 1000
+bytes, since the 127-slot ring reserves one slot and an eight-byte header.
+CQE result zero indicates successful delivery; response bytes carry the
+firmware status. The driver does not return response length in the CQE.
+
+The probe stages the signed bootloader through PDMA ioctl `N/4`, opens PE0,
+and sends three zero words. Actual npu3 returns `[1, 0, 0]` (`BadRange`),
+establishing a device-produced reply without reading a candidate HBM address.
+For a full bootstrap it configures the PE HBM window through management
+ioctl `N/3`, transfers the firmware through PDMA ioctl `N/2`, and reads all
+53,248 bytes back through PDMA ioctl `N/3`. Every byte must match before boot.
+
+The validated sandbox address pair is PDMA address `0xc020100000` and PE
+boot address `0xc010100000`, with configured HBM base `0xc020000000` and size
+`48 GiB - 512 MiB`. Neither identical addresses nor subtracting 512 MiB
+produced the image magic; subtracting 256 MiB produced `Booted` and a valid
+firmware initialization response. This is an experimentally established
+translation for this PF/driver configuration, not a universal VF address rule.
+The driver source distinguishes the PF's 256 MiB DRAM offset from the VF's
+zero offset; future discovery must select the appropriate mapping.
+
+The boot request is `[PE address, image length, token=0]`. The actual response
+is `[0, 0, 0]`. To verify execution beyond the bootloader acknowledgment, the
+probe directly emits an ABI-v1 `Initialize` frame for chip 3, rank 0, one
+member, column 0, five-second timeout and log level zero. The returned words
+are `[0x0000000200020001, 0x0000000000010003, 0]`, encoding `Initialized` for
+that identity. Both CQEs return zero and their host tags match. Post-exit
+management attributes show all eight PEs unoccupied and healthy state zero.
+
+Images are the pinned source checkout's `furiosa-opt-rt/prebuilt` files:
+
+- `furiosa-opt-bootloader.signed`, SHA256
+  `b415bdedd9e886f1a411e37af61471129efed2fb370bb1b2cf43cded83df8543`
+- `furiosa-opt-firmware.bin`, SHA256
+  `f3220fc409407cc197cda14d0f77f30e38cfc8ef6c42e1f93d3df4b771dc4486`
+
+These are bootstrap/service firmware, not compiled tensor models. No Weaver
+or vendor compiler is invoked. This verifies real hardware transport and
+firmware service operation; it does not verify native tensor inference or VM
+passthrough inference. Reproduce with the `rngd-boot` command in the README.
+
+### Task entry, exit and negative controls
+
+The optional `task-probe` argument to `rngd-boot` tests the transition from a
+running firmware service to a task supplied by this crate. It uses `Image`
+to encode one chunk and one PE, no weight, stacks or user slots. The task
+bytes in the raw-return negative control are
+`00 00 80 52 c0 03 5f d6`: AArch64 `mov w0, #0; ret`, emitted
+literally, without a compiler. This is an entry/return probe, not tensor code.
+The image is copied to PDMA address `0xc020200000`; its corresponding PE
+address `0xc010200000` is placed in a direct ABI-v1 `Launch` frame with two
+zero static arguments, token one, and profiling disabled. The command uses
+64 input bytes and a 1000-byte response buffer.
+
+On the sandbox, boot and initialization completed but this launch produced
+no CQE before an external 25-second `timeout` terminated the process with
+status 124. The firmware had been configured with a five-second launch
+limit; that setting did not yield an observable completion for this probe.
+All PE occupancy flags returned to zero, device health remained zero, and
+an independent subsequent boot/initialization probe succeeded. These results
+alone do not establish that the task bytes were executed. The coroutine
+inspection below explains why ordinary `ret` does not constitute task exit.
+
+The `image-probe` control changes only the image's first magic byte to zero,
+using the same staging address and Launch frame. Hardware immediately returns
+CQE status zero with words `[0x0000000100030001, 7, 0]`: ABI-v1 `Launched`
+with `BAD_IMAGE`, as defined by the pinned `ipc/src/status.rs`. This is not
+the `Failed` variant, which carries a task panic message. The successful
+control establishes delivery of Launch requests and access to the staged
+image parser at the chosen address. It narrows the raw-return probe's stall
+to the path taken after accepting the image, without proving instruction
+execution. Only the three response words are inspected; remaining buffer
+bytes can still contain the original request.
+
+The public [runtime design](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/furiosa-opt-rt/DESIGN.md)
+describes tasks yielding through firmware syscalls and then exiting, but does
+not specify their encoding. Static inspection of the pinned 53,248-byte
+firmware with Capstone, decoding aligned AArch64 words at load base `0x10000`,
+finds an indirect callback at `0x154c0` loaded from pointer slot `0xffff8`.
+Its surrounding code drains a hardware event counter and calls with `w0=0`;
+there is no evidence identifying it as the task entry. It must not be used
+as an inferred task ABI.
+
+Following the image parser at `0x12d50` from its call at `0x17c98` reaches
+the actual coroutine setup and dispatch:
+
+| Firmware address | Recovered operation |
+| --- | --- |
+| `0x183e4`–`0x18414` | Zero 88 bytes at `0x35ffa0`, put the task entry at `0x35fff8`, select that frame with `SP_EL0` |
+| `0x184cc` | Call switch routine `0x110c0` |
+| `0x110c0`–`0x11100` | Save x19–x30 in 96 bytes, toggle `SPSel`, restore x19–x30 from the other stack, return through restored x30 |
+| `0x184d0`–`0x18578` | Decode the task's returned x0; a value with only its low eight bits set selects exit |
+| `0x18ab8`–`0x18ac4` | Extract those eight bits as the launch status |
+
+At first entry x30 still names the task's entry, explaining why an ordinary
+return re-enters the task instead of switching back. `task::exit(status)`
+therefore emits `mov x0, #status; mov w9, #0x10c0; movk w9, #1, lsl #16;
+br x9`. The zero-status encoding is
+`00 00 80 d2 09 18 82 52 29 00 a0 72 20 01 1f d6`.
+On npu2 it produces CQE status zero and response words
+`[0x0000000100030001, 0, 0]`, a successful `Launched` frame. The normal
+`task-probe` now uses this emitter; a supplied file can reproduce the raw-ret
+negative control. This establishes direct control-code execution on RNGD,
+not tensor arithmetic.
+As a nonzero control, the Rust emitter's `exit(37)` returns
+`[0x0000000100030001, 37, 0]` on npu2. The probe deliberately exits with an
+error for that result because it accepts only successful launches; the CQE
+itself is successful and carries the chosen task status. This distinguishes
+the executed instruction's result from the parser's fixed `BAD_IMAGE` code.
+
+`verify-rngd-task-exit.py` independently executes the emitted 16 bytes and
+the pinned firmware slice `[0x110c0, 0x11104)` under Unicorn. Instruction and
+write guards restrict execution to those two fragments and writes to the
+96-byte task save area. It checks all 12 saved registers, all 12 restored
+registers, the restored stack pointer, exit status and return PC. The zero
+and status-37 cases each complete in 21 instructions. Rust tests bind the emitter to the
+hardware-tested bytes and check the full eight-bit status field. The example
+checks the firmware hash before using this version-specific switch address.
+
+Reproduction after building the example:
+
+```sh
+timeout 25 ./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin task-probe
+timeout 25 ./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin image-probe
+```
+
+### Direct TUC DMA task and hardware readback
+
+`task::dma_copy_32` emits 192 bytes of AArch64 instructions followed by
+padding and a 256-byte TensorLoop descriptor. The task uses PC-relative ADR
+to locate the descriptor at offset 256. It requires the firmware's aligned
+task placement, an idle TUC queue and exclusive use of TUC registers 0–3.
+The embedded `run_tdma_and_wait` implementation establishes the register
+operands: the local descriptor address, three `0xffffffff` inactive-PE
+sentinels, DMA_W and a tag-zero WAIT. The emitted command words are
+`0x2c002106` and `0x22010000`. No vendor compiler pipeline generates these
+instructions or descriptors.
+
+The task reads MMIO head/tail, rejects a nonempty queue with status 1,
+writes the operands and two queue entries, performs `DSB SY`, and publishes
+the wrapped tail. It polls for head equality for at most `0x100000`
+iterations, returning status 2 on exhaustion and status 0 on completion.
+This bounded diagnostic owns the entire queue; it is not a replacement for
+the shared-runtime register allocator or interrupt completion protocol.
+
+The `rngd-boot dma-probe` hardware check on npu2 initializes a 32-byte source
+with `(index * 7 + 19) mod 256` and a separate destination with `0xa5` using
+host PDMA. Device-visible source/destination addresses are `0xc010300000`
+and `0xc010400000`; their installed-driver PDMA addresses are
+`0xc020300000` and `0xc020400000`. The directly generated task returns a
+successful Launched frame. A subsequent PDMA destination readback matches
+all 32 source bytes, beginning `13 1a 21 28` and ending `d7 de e5 ec`.
+The task does not perform ARM loads/stores of the payload: the TUC submits
+the Tensor DMA transfer. This establishes hardware DMA execution, not
+native tensor arithmetic or inference.
+
+`verify-rngd-dma-task.py --task FILE` executes the emitted Rust task in
+Unicorn with synthetic MMIO for tails 0, 1, 62 and 63. Completion, busy and
+timeout cases all pass. The checker verifies the exact seven writes,
+descriptor relocation, wraparound, no writes on rejection and exit status.
+It does not emulate DMA; hardware readback supplies that separate evidence.
+The Rust descriptor/exit tests also pass in an actual QEMU Linux guest.
+`validate-npu-vm.py --test-binary FILE` supports prebuilt test harnesses and
+uses a distinct selected-tests marker, never the full-suite marker. This
+allows fresh tests to run while unrelated missing workspace members prevent
+Cargo from loading the workspace; it does not establish a fresh full-suite
+Cargo run. Direct `rustc` builds of the current crate's ten integration
+harnesses in both minimal and full (`std,linux,tracing`) configurations pass
+25 and 32 tests respectively on the host and in QEMU Linux. Debug sections
+were stripped from the temporary executables to fit the 1 GiB guest's
+initramfs; the initial unstripped package exhausted guest memory and failed
+to unpack. These 57 passing tests cover this crate, not a fresh run of the
+separate `wasm-direct-core` Cargo test target.
+
+Reproduction of the hardware check:
+
+```sh
+timeout 25 ./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin dma-probe
+```
+
+### Hardware error and recovery boundary
+
+After repeated raw-return probes and a read-only BAR2 scratchpad-address
+experiment, npu3 failed PE open with an administrative-command timeout and
+reported `device_state=1`. The BAR2 read at offset `0x10000` returned all
+ones; it did not establish access to scratchpad contents. The available
+evidence does not isolate which operation caused the error.
+
+Using the supplied account's existing Docker service, a root container read
+the relevant kernel messages and reset only idle PCI function `0000:e4:00.0`.
+The recovery attempts unbound that function, issued FLR, and rebound it;
+then tried a secondary-bus reset after verifying it was the bridge's sole
+endpoint. Both reset calls completed, but device health remained one. The
+original `flr bus` method list was restored. No other PCI endpoint was reset,
+and no host reboot or power cycle was performed. npu3 remains unavailable to
+these probes; npu2 completed the direct coroutine-exit validation. The example
+now checks the selected device's health before staging a bootloader.
+
+### Compiler analysis input
 
 The input is the official [v0.8.1 release archive](https://github.com/furiosa-ai/furiosa-opt/releases/download/v0.8.1/cargo-furiosa-opt-v0.8.1-x86_64-unknown-linux-gnu.tgz).
 Its SHA256 is
@@ -1197,9 +1498,8 @@ object offsets, not established TUC bit positions.
 The static inspector records the opcode name and this bounded formatter
 branch. An immediate-value search for `0x20000000` alone also finds lock
 state code, demonstrating why a matching integer is insufficient evidence
-for an execution-command constructor. The next encoding boundary is the
-conversion of these named execution fields into the command word; no
-inferred execution-bit serializer is added solely from the formatter.
+for an execution-command constructor. The conversion evidence below establishes the command word separately
+from this formatter; the formatter alone cannot establish the bit layout.
 
 The instruction-object formatter begins at `0x196f9c0`: it loads the
 first byte as an internal tag and dispatches through signed relative
@@ -1210,8 +1510,8 @@ This tag is distinct from hardware opcode 16 and must not be serialized
 as though it were the opcode. Nearby constructors handling larger
 code-generation objects and matches for the constant `0x20000000` include
 allocation and lock code; they do not establish this tag's bit conversion.
-The remaining search must follow this instruction representation's consumer,
-not assign bits from internal offsets or unrelated immediate constants.
+The verified consumer below takes this eight-byte instruction representation
+by value, rather than taking a pointer as the formatter does.
 
 The inspector's `instruction_dispatch_candidates` narrows further tracing
 within driver addresses `[0x1800000,0x1a00000)`. It searches for the observed
@@ -1241,5 +1541,236 @@ interpreted as evidence of a 32-bit bitmap field.
 The inspector verifies the three wrapper strings, resolves the vtable
 relocations and includes their formatter code ranges. The sum of widths
 matches 25 non-opcode bits, but that arithmetic does not establish which
-field occupies the high or low bits. A serializer must still be supported
-by the conversion's shifts/stores or a separate authoritative declaration.
+field occupies the high or low bits. The conversion below provides the
+required shift/store evidence.
+
+
+### Verified execution-word serialization
+
+The ELF unwind range `[0x6c80200,0x6c81582)` contains the instruction-word
+serializer. It was located by searching all of `.text` for the known
+six-bit-operand placement shift of 19 bits, then disassembling the enclosing
+function. Restricting candidates to `[0x1800000,0x1a00000)` misses this
+function. The serializer receives the eight-byte internal instruction in
+RDI. It extracts bytes 1, 2, 3, 4 and 5 by shifting copies of RDI, saves the
+input at stack offset `0x68`, and dispatches by its low-byte enum tag using
+the signed-relative table at `0x15a9a10`. Entry 11 targets `0x6c8028e`.
+
+The execution branch `[0x6c8028e,0x6c802bd)` masks input byte 1 to one bit
+and shifts it left 24, shifts input byte 2 left 16, and combines input
+bytes 4–5 into the low 16 bits. Its result is R13D and its bit width is
+R14D=25. The common staging code shifts that result left `32 - width`,
+writes a temporary u32, then shifts the loaded value right seven. Since
+width=25, this preserves all 25 execution payload bits. The opcode loop
+loads a string pointer from table `0x71e2ae8` indexed by the saved enum tag.
+For tag 11, relative relocation at `0x71e2b40` resolves to `0x15a9b6b`, whose
+seven bytes are `0010000`. The loop explicitly sets or clears bits 31 down
+to 25 from those ASCII digits. Thus the complete word is:
+
+```text
+(16 << 25) | (context << 24) | (main_context_id << 16) | subunit_bitmap
+```
+
+`verify-rngd-execute-word.py` validates the pinned driver hash and the exact
+dispatch target, relocation and opcode bytes. It executes the original
+argument-extraction/dispatch and execution-packing fragments under Unicorn,
+then the original opcode-insertion loop. Forty combinations cover both
+contexts, IDs 0, 1, 60 and 255, and bitmaps 0, 1, 0x8000, 0xa55a and 0xffff.
+All match the recovered formula. Instruction guards reject jumps outside
+the identified fragments, and each stage has a finite instruction budget.
+The allocation and output helpers are excluded: the script supplies the
+intermediate temporary word established by the inspected shifts/stores.
+It does not invoke a compiler pipeline or execute tensor operations.
+Results are in `tests/reference/rngd-execute-word.json`.
+
+`tuc::execute_tensor_unit` emits the four little-endian command bytes
+without dependencies or allocation. Rust tests cover mixed-field values,
+maximum fields and each bitmap bit. All four TUC integration tests pass
+on the host and in a QEMU Linux guest with the new encoder. This establishes the execution command
+encoding; valid SFR configuration, subunit selection, tensor arithmetic
+and VM inference remain separate, unfinished requirements.
+
+
+### Execution and DMA completion waits
+
+The same serializer's dispatch table at `0x15a9a10` maps internal tag 12
+to `0x6c8028e`, sharing the 25-bit field-packing branch with execution.
+The formatter's tag-12 branch at `0x196fadf` identifies this variant as
+`Wait` and names fields at offsets 1, 2 and 4 `context`, `exec_or_dma` and
+`dma_id`. The strings are respectively at `0x1351074`, `0x1351098` and
+`0x13510a3`; `Wait` is at `0x1625960`. The opcode-pointer relocation for
+tag 12 resolves to seven ASCII bytes `0010001` at `0x15a9b72`, establishing
+opcode 17 independently of the shared payload path.
+
+The word is `(17 << 25) | (context << 24) | (exec_or_dma << 16) | dma_id`.
+The embedded `run_tdma_and_wait` explicitly sets `command.raw = 1 << 16`
+for DMA ID zero before setting opcode 17, confirming selector 1 for DMA.
+`wait_tensor_unit(context)` sets selector 0 and the unused DMA ID to zero.
+`wait_dma(tag)` uses selector 1 and rejects tags outside the runtime's
+32 completion IDs; `wait_dma_zero()` retains the hardware-tested zero-tag
+encoding. These APIs distinguish tensor completion from DMA completion.
+
+The isolated serializer verifier accepts `--tag 12`. Its 40 raw-field
+combinations pass and are recorded in `tests/reference/rngd-wait-word.json`.
+Large selector/ID values in this fixture test the serializer's field widths;
+they are not claimed to be valid device requests. The Rust API exposes only
+the execution selector or a supported DMA tag. All five TUC integration
+tests pass on the host and in QEMU Linux. No tensor execution or inference
+is established by these completion-word checks.
+
+### SFR pointer-expression evidence
+
+The load-helper format record at `0x134f15d`, consumed at `0x18d95d1`,
+contains the expression fragment ` | (uintptr_t)(uint8_t *)`. Its two
+arguments are the previously constructed zero-source argument word and the
+named buffer, as shown by stores at `0x18d9580`–`0x18d95b5`. This establishes
+that this generated C path ORs a byte-pointer cast into the argument rather
+than dividing the pointer by the SFR word size. It is not yet a hardware
+verification of the chosen task buffer address, SFR mapping or configuration.
+
+
+## Arithmetic block initialization
+
+The lowering function calls `0x1d88310` with its arithmetic output buffer
+at `0x1d65f5f` and `0x1d6600d`, before the per-operation setters. The
+initializer occupies `[0x1d88310,0x1d88432)` and writes exactly `0x2f8`
+bytes. Most stores clear the destination, but four eight-byte routing
+words come from constant-return helpers:
+
+| Arithmetic offset | Relocation slot | Helper | Default word |
+| --- | --- | --- | --- |
+| 0x20 | 0x7241ef8 | 0x6c79190 | 0x600000 |
+| 0xa0 | 0x7241f40 | 0x6c79fb0 | 0x50000 |
+| 0x108 | 0x7241f50 | 0x6c79190 | 0x600000 |
+| 0x1c8 | 0x7241f48 | 0x6c7acf0 | 0x4000 |
+
+Each helper consists of `mov eax, immediate; ret`. The initializer stores
+the results at `0x1d88359`, `0x1d88374`, `0x1d88393` and `0x1d883ca`.
+The last four-byte zero store at `0x1d88419` ends at offset `0x2f8`, agreeing
+with the separately traced arithmetic copy extent. A fully zeroed buffer
+therefore differs from the recovered default and must not replace it.
+
+`verify-rngd-vector-default.py` checks the pinned driver SHA256, verifies
+all four relative relocations and the exact constant-return leaf bytes,
+and extracts only the initializer and its three distinct leaves. It builds
+a small C test harness using the system C compiler; this compiler builds
+only the x86 test harness, never NPU code or a model. The harness maps these
+fragments at their original addresses, makes code read/execute and slots
+read-only, and calls the initializer under `qemu-x86_64 -cpu max` with a
+10-second process timeout. The vendor ELF is not loaded by a dynamic
+loader, no ELF initialization executes, and no compiler pipeline runs.
+Unicorn 2.1.4 rejected the initializer's 256-bit store at `0x1d88355`, so
+QEMU executes the original AVX instructions without rewriting them.
+
+The destination ends at a guard page. A protected page precedes the writable
+allocation; all bytes before the destination are checked for preservation.
+The harness repeats with poison bytes 0xa5 and 0x5a and requires identical
+outputs, detecting unwritten destination bytes. The full 760-byte result
+matches zeros plus the four words above; SHA256 is
+`5d6482d0db272b37e99d5835aaf6d717901b236571739056a2d2b71097ff6e17`.
+The JSON result and hexadecimal output are in
+`tests/reference/rngd-vector-default.{json,hex}`. No extracted executable
+bytes are stored in the repository.
+
+`vector::arithmetic_defaults()` directly emits this default block. The
+Rust test compares every byte to the independently obtained fixture.
+All seven vector integration tests pass on the host and in a QEMU Linux
+guest. The result initializes only the arithmetic region: addresses,
+sequencing, operation selection and the remainder of the 0x528-byte SFR
+configuration still require construction. The x86 initializer check does
+not execute NPU arithmetic or establish VM inference.
+
+
+## Named MainRegisterMap component layout
+
+The formatter at `0x6ca01a0` identifies its object as `MainRegisterMap`
+using the string at `0x15ab9eb`. Its named field calls establish the
+following component offsets independently of the lowering function's
+aggregate copies:
+
+| Field | Offset | Field-pointer instruction |
+| --- | --- | --- |
+| fetch_unit | 0x000 | 0x6ca01e4 |
+| data_path_route_main_context | 0x080 | 0x6ca01ea |
+| data_path_route_channel_config | 0x084 | 0x6ca020d |
+| dot_product_engine | 0x088 | 0x6ca0296 |
+| transpose_engine | 0x0f8 | 0x6ca027c |
+| commit_unit | 0x100 | 0x6ca0339 |
+| vector_route_unit | 0x160 | 0x6ca0371 |
+| vector_reduce_unit | 0x1c8 | 0x6ca04b8 |
+| vector_arithmetic_unit | 0x230 | 0x6ca0bfc |
+
+The arithmetic pointer agrees with the copy into aggregate offset `0x230`
+and its subsequent raw SFR byte-slice consumer. The route and reduce
+components preceding it are distinct from the arithmetic block; similarly
+named defaults or fields must not be moved between those components.
+Some formatter branches print a disabled label instead of a component;
+the table uses the branches passing pointers into the actual object.
+
+The fetch field's Debug vtable method relocation at `0x71e50d8` resolves
+to `0x6ca4790`; the commit field's at `0x71e5138` resolves to `0x6c9ff00`;
+the vector-route field's at `0x71e5158` resolves to `0x6ca4170`.
+The fetch formatter constructs direct field pointers at offsets 0x08,
+0x10, 0x18, 0x1c, 0x20, 0x30, 0x50, 0x54, 0x56, 0x58, 0x59, 0x5a,
+0x5b, 0x5c and 0x5e. Its named scalar field calls identify `base` at 0x18,
+`size` at 0x1c, `flit_count` at 0x50 and `words_per_packet` at 0x54.
+The commit formatter identifies `base` at 0x08, `in_size` at 0x0c and
+`size` at 0x0d, with further field pointers at 0x10 and 0x20.
+These names locate the input/output configuration boundary; they do not
+establish whether addresses count bytes, SRAM words or another unit.
+
+`inspect-rngd-main-register-map.py` verifies the driver hash, exact name
+strings, field-pointer instruction bytes and three formatter relocations.
+Its result is recorded in `tests/reference/rngd-main-register-map.json`.
+The script is static and invokes neither a compiler nor vendor code.
+Array formatting has conditional temporary representations, so a linear
+scan of its calls must not treat every temporary pointer as an object
+field. The inspector checks the original prologue pointers instead.
+Complete field-value encodings and a runnable SFR image remain unfinished.
+
+
+### Scalar widths in fetch and commit components
+
+The fetch and commit formatters pass the scalar field pointers through
+three shared Debug vtables. Each method dereferences the field-reference
+wrapper and dispatches to a dynamically linked Rust numeric formatter.
+These are `R_X86_64_GLOB_DAT` relocations (type 6), so interpreting them
+as relative relocation addends would lose the type evidence.
+
+| Debug vtable | Wrapper | Decimal Display slot | Demangled scalar type |
+| --- | --- | --- | --- |
+| 0x71e5020 | 0x6c82a50 | 0x72461c0 | u16 |
+| 0x71e5040 | 0x6c829f0 | 0x7245fc0 | u32 |
+| 0x71e5060 | 0x6c82960 | 0x7245850 | u8 |
+
+The default-format tail branches are at `0x6c82a64`, `0x6c82a04` and
+`0x6c82974`. Their RIP-relative jumps resolve to the slots above.
+The linked dynamic symbol names demangle with `c++filt -s rust` to
+`<u16 as core::fmt::Display>::fmt`, `<u32 as core::fmt::Display>::fmt`
+and `<u8 as core::fmt::Display>::fmt` (with the pinned crate disambiguator).
+The inspector checks the exact mangled names, relocation types, wrapper
+bytes and jump displacements, and records them in its JSON result.
+
+Combining these types with the named field-pointer calls establishes:
+
+| Component | Field | Relative offset | Scalar width |
+| --- | --- | --- | --- |
+| fetch | base | 0x18 | u32 |
+| fetch | size | 0x1c | u8 |
+| fetch | flit_count | 0x50 | u32 |
+| fetch | words_per_packet | 0x54 | u16 |
+| fetch | zero_point_fetch_limit | 0x56 | u16 |
+| fetch | outer_size_log | 0x59 | u8 |
+| fetch | outer_dim0_size_log | 0x5a | u8 |
+| fetch | outer_dim1_size_log | 0x5b | u8 |
+| fetch | outer_dim0_chunk_size | 0x5c | u16 |
+| fetch | outer_dim1_chunk_size | 0x5e | u16 |
+| commit | type_conversion | 0x00 | u16 |
+| commit | base | 0x08 | u32 |
+| commit | in_size | 0x0c | u8 |
+| commit | size | 0x0d | u8 |
+
+These are storage widths, not validated hardware value ranges. In
+particular, a u32 base does not establish byte addressing, and u8 size
+fields do not establish linear versus logarithmic size encoding. The
+address and size conversion paths must supply that remaining evidence.

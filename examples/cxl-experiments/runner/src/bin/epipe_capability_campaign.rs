@@ -634,7 +634,8 @@ fn resolve_cargo_tool(
     requested: Option<PathBuf>,
 ) -> AnyResult<ResolvedCargo> {
     let using_default = requested.is_none();
-    let default_cargo = default_cargo_invocation_path(example_runner::setting_os("HOME"))?;
+    let default_cargo =
+        default_cargo_invocation_path(example_runner::setting_os("HOME"))?;
     let invocation_path = match requested {
         Some(path) => make_absolute(repo, path),
         None => default_cargo.clone(),
@@ -1044,7 +1045,10 @@ impl Config {
         }
         validate_current_build_environment()?;
         let external_cargo_config_candidates =
-            external_cargo_config_candidates(&repo, example_runner::setting_os("HOME"))?;
+            external_cargo_config_candidates(
+                &repo,
+                example_runner::setting_os("HOME"),
+            )?;
         validate_absent_external_cargo_configs(
             &external_cargo_config_candidates,
         )?;
@@ -1305,7 +1309,9 @@ where
 }
 
 fn validate_current_build_environment() -> AnyResult<()> {
-    validate_clean_build_environment(example_runner::environment().map(|(name, _value)| name))
+    validate_clean_build_environment(
+        example_runner::environment().map(|(name, _value)| name),
+    )
 }
 
 fn forbidden_build_environment_names<I>(names: I) -> Vec<String>
@@ -2415,7 +2421,8 @@ impl Campaign {
         let campaign_path = artifact_dir.join("epipe-capability-campaign");
         let runner_path = artifact_dir.join("cxl-guest-runner");
         let wasm_path = artifact_dir.join("guest.wasm");
-        let current_exe = example_runner::current_executable()?.canonicalize()?;
+        let current_exe =
+            example_runner::current_executable()?.canonicalize()?;
         ensure_regular_executable(&current_exe, "campaign executable")?;
         freeze_copy(&current_exe, &campaign_path, 0o555)?;
         freeze_copy(&config.runner_source, &runner_path, 0o555)?;
@@ -7340,7 +7347,8 @@ mod tests {
     const INHERITED_FD_SHA256: &str = "EPIPE_INHERITED_FD_SHA256";
 
     fn run_supervisor_helper_if_requested() -> bool {
-        let Some(mode) = example_runner::setting_os(SUPERVISOR_HELPER_MODE) else {
+        let Some(mode) = example_runner::setting_os(SUPERVISOR_HELPER_MODE)
+        else {
             return false;
         };
         let mode = mode.to_string_lossy();
@@ -7408,7 +7416,8 @@ mod tests {
         mode: &str,
         pid_file: &Path,
     ) -> Command {
-        let mut command = Command::new(example_runner::current_executable().unwrap());
+        let mut command =
+            Command::new(example_runner::current_executable().unwrap());
         command
             .arg("--exact")
             .arg(test_name)
@@ -7587,7 +7596,8 @@ mod tests {
     #[test]
     fn pinned_rustc_descriptor_is_inherited_only_by_configured_cargo_child() {
         if let Some(path) = example_runner::setting_os(INHERITED_FD_PATH) {
-            let expected = example_runner::setting(INHERITED_FD_SHA256).unwrap();
+            let expected =
+                example_runner::setting(INHERITED_FD_SHA256).unwrap();
             assert_eq!(hash_file(Path::new(&path)).unwrap(), expected);
             return;
         }
@@ -7603,7 +7613,8 @@ mod tests {
             unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
         assert_ne!(flags_before & ::libc::FD_CLOEXEC, 0);
 
-        let mut command = Command::new(example_runner::current_executable().unwrap());
+        let mut command =
+            Command::new(example_runner::current_executable().unwrap());
         command
             .arg("--exact")
             .arg("tests::pinned_rustc_descriptor_is_inherited_only_by_configured_cargo_child")

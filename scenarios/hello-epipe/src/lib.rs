@@ -11,7 +11,9 @@ use alloc::{boxed::Box, string::String};
 include!(concat!(env!("OUT_DIR"), "/dataset.rs"));
 
 fn configured(command: &str) -> String {
-    command.replace("@DATASET_DIR@", DATASET_DIR).replace("@EXPECTED@", EXPECTED)
+    command
+        .replace("@DATASET_DIR@", DATASET_DIR)
+        .replace("@EXPECTED@", EXPECTED)
 }
 use core::{cell::UnsafeCell, future::ready, hint::black_box};
 
@@ -887,7 +889,7 @@ macro_rules! def_native_scenario {
         async fn $fn() -> Result<()> {
             let rt = EPipeInterpreter::<usize>::try_default()?;
             let command = configured($cmd);
-    let handle = rt.eval(&command)?;
+            let handle = rt.eval(&command)?;
             handle.await?;
             Ok(())
         }
@@ -902,7 +904,7 @@ macro_rules! def_native_nop_scenario {
             let mut rt = EPipeInterpreter::<usize>::try_default()?;
             rt.register(NopBuilder::default());
             let command = configured($cmd);
-    let handle = rt.eval(&command)?;
+            let handle = rt.eval(&command)?;
             handle.await?;
             Ok(())
         }

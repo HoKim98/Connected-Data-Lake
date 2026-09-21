@@ -49,3 +49,32 @@ fn sfr_load_uses_operand_zero() {
     assert_eq!(tuc::load_sfr_from_memory(63).unwrap(), [0, 0, 0xf8, 9]);
     assert!(tuc::load_sfr_from_memory(64).is_err());
 }
+
+#[test]
+fn execute_word_matches_recovered_serializer() {
+    // Independent x86 serializer fragments produce these mixed-field cases.
+    assert_eq!(tuc::execute_tensor_unit(false, 0, 0), [0, 0, 0, 0x20]);
+    assert_eq!(
+        tuc::execute_tensor_unit(true, 0x3c, 0xa55a),
+        [0x5a, 0xa5, 0x3c, 0x21]
+    );
+    assert_eq!(
+        tuc::execute_tensor_unit(true, 255, 65535),
+        [0xff, 0xff, 0xff, 0x21]
+    );
+    for bit in 0..16 {
+        let word =
+            u32::from_le_bytes(tuc::execute_tensor_unit(false, 0, 1 << bit));
+        assert_eq!(word ^ 0x2000_0000, 1 << bit);
+    }
+}
+
+#[test]
+fn waits_distinguish_execution_context_and_dma_tag() {
+    assert_eq!(tuc::wait_tensor_unit(false), [0, 0, 0, 0x22]);
+    assert_eq!(tuc::wait_tensor_unit(true), [0, 0, 0, 0x23]);
+    assert_eq!(tuc::wait_dma(0).unwrap(), tuc::wait_dma_zero());
+    assert_eq!(tuc::wait_dma(31).unwrap(), [31, 0, 1, 0x22]);
+    assert!(tuc::wait_dma(32).is_err());
+    assert!(tuc::wait_dma(255).is_err());
+}

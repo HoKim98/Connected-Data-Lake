@@ -66,8 +66,8 @@ pub mod step;
 pub mod vector;
 
 use ::polyasm_format::ir::Program;
-pub use ::polytime_backend_jit::analysis::{self, Metrics};
 use ::polytime_backend_jit::analysis::shape;
+pub use ::polytime_backend_jit::analysis::{self, Metrics};
 pub use ::polytime_core::{
     Result,
     backend::{
@@ -162,7 +162,8 @@ impl InterpretBackend {
         E: Environment + ?Sized,
         G: Guard + ?Sized,
     {
-        self.prepare(program)?.perform_under(reach, environment, plugin)
+        self.prepare(program)?
+            .perform_under(reach, environment, plugin)
     }
 }
 

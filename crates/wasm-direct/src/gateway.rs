@@ -147,7 +147,10 @@ impl EngineSet {
         server: &HttpServerPool<HttpRouter>,
         filename: PathBuf,
     ) -> Result<()> {
-        type Arch = u32;
+        use wasm_direct_core::{
+            dylib::handle::GuestWorkHandle, edma::result::Return,
+            futures::future::Either,
+        };
 
         // load
         let module = self.polytime.open(filename.to_std())?;
@@ -169,33 +172,48 @@ impl EngineSet {
         #[cfg(feature = "tracing")]
         let key = filename.to_string();
         let handler = move || {
-            // cast
-            //
-            // The work is cut here, on the thread that will serve with it,
-            // because the lane that emits reserves this thread's guest memory
-            // as it instantiates and a guest runs against the mapping its own
-            // thread made.
-            let mut work: TypedGuestWork<(Arch,), (), _> =
-                template.instantiate().ok()?.typed().ok()?;
-
-            // allocate
-            let (virt, phy) =
-                work.alloc_uninit::<LazyHttpHandle<Arch>>().ok()?;
-
-            // SAFETY: the allocation has space and alignment for this handle;
-            // initialize its buffer before clone_from reads its state.
-            unsafe { phy.write(LazyHttpHandle::default()) };
+            // Instantiate on the serving thread that owns the guest mapping.
+            let work = template.instantiate().ok()?;
+            macro_rules! delegate {
+                ($arch:ty) => {{
+                    let mut work: TypedGuestWork<($arch,), (), _> =
+                        work.typed().ok()?;
+                    let (virt, phy) =
+                        work.alloc_uninit::<LazyHttpHandle<$arch>>().ok()?;
+                    // SAFETY: initialize the allocated handle before cloning
+                    // reads its buffer state.
+                    unsafe { phy.write(LazyHttpHandle::default()) };
+                    move |mut handle: HttpHandle| {
+                        // SAFETY: the allocation belongs to the captured work.
+                        unsafe {
+                            phy.as_mut_unchecked().clone_from(&mut handle)
+                        };
+                        // SAFETY: the closure retains the work for this call.
+                        unsafe { erase_lifetime(work(<$arch>::from(virt))) }
+                    }
+                }};
+            }
+            let mut delegate =
+                if work.layout().validate_typed::<(u32,), Return<()>>().is_ok()
+                {
+                    Either::Left(delegate!(u32))
+                } else if work
+                    .layout()
+                    .validate_typed::<(u64,), Return<()>>()
+                    .is_ok()
+                {
+                    Either::Right(delegate!(u64))
+                } else {
+                    return None;
+                };
 
             #[cfg(feature = "tracing")]
             ::tracing::debug!("Created a new handler instance: {key}");
 
             // delegate
-            Some(move |mut handle: HttpHandle| {
-                // Clone
-                unsafe { phy.as_mut_unchecked().clone_from(&mut handle) };
-
-                // SAFETY: The work must be captured in this closure.
-                unsafe { erase_lifetime(work(virt)) }
+            Some(move |handle: HttpHandle| match &mut delegate {
+                Either::Left(delegate) => Either::Left(delegate(handle)),
+                Either::Right(delegate) => Either::Right(delegate(handle)),
             })
         };
 

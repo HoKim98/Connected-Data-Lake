@@ -269,7 +269,11 @@ fn prepared_instructions_reuse_code_with_independent_invocation_state() {
         assert_eq!(ran.depth, 0);
         assert_eq!(ran.steps, 2);
     }
-    assert!(prepared.perform(Reach::Entered(u32::MAX), &mut second).is_err());
+    assert!(
+        prepared
+            .perform(Reach::Entered(u32::MAX), &mut second)
+            .is_err()
+    );
     prepared.perform(Reach::Loaded, &mut second).unwrap();
     assert_eq!(second.registers[0], 101);
     assert_eq!(first.registers[0], 3);

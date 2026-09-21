@@ -35,7 +35,10 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 }
 
 fn main() {
-    let path = example_runner::arguments().into_iter().nth(1).expect("usage: mmapfold <file>");
+    let path = example_runner::arguments()
+        .into_iter()
+        .nth(1)
+        .expect("usage: mmapfold <file>");
     let f = File::open(&path).expect("open");
     let len = f.metadata().expect("stat").len() as usize;
     let p = unsafe {

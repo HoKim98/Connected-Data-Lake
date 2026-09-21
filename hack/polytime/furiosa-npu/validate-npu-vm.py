@@ -25,7 +25,10 @@ def main():
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--busybox", default="/usr/bin/busybox", type=Path)
     parser.add_argument("--timeout", default=90, type=int)
+    parser.add_argument("--test-binary", action="append", default=[], type=Path,
+                        help="Run supplied prebuilt harnesses instead of building the full suite")
     args = parser.parse_args()
+    marker = "POLYTIME_NPU_VM_SELECTED_TESTS_PASSED" if args.test_binary else "POLYTIME_NPU_VM_ALL_TESTS_PASSED"
     repo = Path(__file__).resolve().parents[3]
     kernel = args.kernel.resolve(strict=True)
     with kernel.open("rb") as stream:
@@ -67,7 +70,13 @@ def main():
             ["-p", "wasm-direct-core", "--no-default-features", "--features",
              "mmap,runtime,std,edma-blocking", "--test", "mmap"],
         ]
-        for configuration in configurations:
+        for binary in args.test_binary:
+            binary = binary.resolve(strict=True)
+            name = f"/tests/{len(tests)}-{binary.name}"
+            copy_file(binary, name)
+            copy_libraries(binary)
+            tests.append(name)
+        for configuration in ([] if args.test_binary else configurations):
             print(f"Building tests: {' '.join(configuration)}", flush=True)
             built = command([os.environ.get("CARGO", "cargo"), "test", "--locked",
                              *configuration, "--no-run", "--message-format=json"],
@@ -90,7 +99,7 @@ def main():
         run = "#!/bin/sh\nset -eu\nexport PATH=/bin:/usr/bin\nexport TMPDIR=/tmp\n"
         for test in tests:
             run += f"'{test}' --nocapture\n"
-        run += "echo POLYTIME_NPU_VM_ALL_TESTS_PASSED\n"
+        run += f"echo {marker}\n"
         (root / "run-tests").write_text(run)
         (root / "run-tests").chmod(0o755)
         (root / "init").write_text("""#!/bin/sh
@@ -132,7 +141,7 @@ poweroff -f
             "-append", "console=ttyS0 panic=-1 rdinit=/init quiet",
         ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=args.timeout)
         print(result.stdout)
-        if result.returncode or "POLYTIME_NPU_VM_ALL_TESTS_PASSED" not in result.stdout or "POLYTIME_NPU_VM_TESTS_FAILED" in result.stdout:
+        if result.returncode or marker not in result.stdout or "POLYTIME_NPU_VM_TESTS_FAILED" in result.stdout:
             raise RuntimeError("NPU VM validation failed")
 
 

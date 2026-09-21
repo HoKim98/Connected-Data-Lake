@@ -3,7 +3,7 @@
 use crate::engine::{self, Change, Delta, Joined, Row, Store};
 use std::{
     collections::BTreeMap,
- fs,
+    fs,
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
@@ -43,7 +43,9 @@ pub(crate) struct Config {
 impl Config {
     pub(crate) fn get() -> Result<Self, E> {
         fn n(k: &str, d: usize) -> Result<usize, E> {
-            Ok(example_runner::setting(k).map(|s| s.parse()).unwrap_or(Ok(d))?)
+            Ok(example_runner::setting(k)
+                .map(|s| s.parse())
+                .unwrap_or(Ok(d))?)
         }
         let c = Self {
             left: n("PLACEMENT_LEFT", 10_000)?,
@@ -482,7 +484,8 @@ pub fn run_from_environment() -> Result<(), E> {
     let c = Config::get()?;
     let records =
         run(&c, false).inspect_err(|e| eprintln!("placement-cost: {e}"))?;
-    let output = PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
+    let output =
+        PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
     fs::create_dir_all(&output)?;
     let mut i = 0;
     loop {

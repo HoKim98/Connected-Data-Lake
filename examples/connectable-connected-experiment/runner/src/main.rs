@@ -32,11 +32,28 @@ fn main() {
 fn run() -> AppResult<()> {
     let mut arguments = example_runner::arguments();
     if arguments.len() == 1 {
-        let root = example_runner::work_dir("connectable-connected").map_err(|e| e.to_string())?;
+        let root = example_runner::work_dir("connectable-connected")
+            .map_err(|e| e.to_string())?;
         let input = root.join("input.log");
-        let fixture = Options::parse(["--output".to_owned(), input.to_string_lossy().into_owned(), "--records".into(), "100".into()].into_iter())?;
+        let fixture = Options::parse(
+            [
+                "--output".to_owned(),
+                input.to_string_lossy().into_owned(),
+                "--records".into(),
+                "100".into(),
+            ]
+            .into_iter(),
+        )?;
         command_fixture(fixture)?;
-        arguments.extend(["campaign".into(), "--dataset".into(), input.to_string_lossy().into_owned(), "--output-dir".into(), root.join("output").to_string_lossy().into_owned(), "--trials".into(), "1".into()]);
+        arguments.extend([
+            "campaign".into(),
+            "--dataset".into(),
+            input.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            root.join("output").to_string_lossy().into_owned(),
+            "--trials".into(),
+            "1".into(),
+        ]);
     }
     let mut args = arguments.into_iter();
     let _program = args.next();
@@ -3299,13 +3316,15 @@ mod tests {
         }
         .validate()
         .unwrap();
-        assert!(StreamCounters {
-            payload_bytes: 10,
-            wire_bytes: 21,
-            frames: 2,
-        }
-        .validate()
-        .is_err());
+        assert!(
+            StreamCounters {
+                payload_bytes: 10,
+                wire_bytes: 21,
+                frames: 2,
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

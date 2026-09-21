@@ -9,7 +9,6 @@ mod policy;
 use policy::{Credit, Path};
 use std::{
     collections::BTreeMap,
-
     fs::{self, OpenOptions},
     io::{self, Write},
     net::TcpListener,

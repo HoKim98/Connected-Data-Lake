@@ -1,0 +1,252 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "serializer": "0x6c80200",
+  "execution_branch": "0x6c8028e",
+  "opcode": 16,
+  "cases_passed": 40,
+  "cases": [
+    {
+      "context": 0,
+      "main_context_id": 0,
+      "subunit_bitmap": 0,
+      "word": "0x20000000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 0,
+      "subunit_bitmap": 1,
+      "word": "0x20000001"
+    },
+    {
+      "context": 0,
+      "main_context_id": 0,
+      "subunit_bitmap": 32768,
+      "word": "0x20008000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 0,
+      "subunit_bitmap": 42330,
+      "word": "0x2000a55a"
+    },
+    {
+      "context": 0,
+      "main_context_id": 0,
+      "subunit_bitmap": 65535,
+      "word": "0x2000ffff"
+    },
+    {
+      "context": 0,
+      "main_context_id": 1,
+      "subunit_bitmap": 0,
+      "word": "0x20010000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 1,
+      "subunit_bitmap": 1,
+      "word": "0x20010001"
+    },
+    {
+      "context": 0,
+      "main_context_id": 1,
+      "subunit_bitmap": 32768,
+      "word": "0x20018000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 1,
+      "subunit_bitmap": 42330,
+      "word": "0x2001a55a"
+    },
+    {
+      "context": 0,
+      "main_context_id": 1,
+      "subunit_bitmap": 65535,
+      "word": "0x2001ffff"
+    },
+    {
+      "context": 0,
+      "main_context_id": 60,
+      "subunit_bitmap": 0,
+      "word": "0x203c0000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 60,
+      "subunit_bitmap": 1,
+      "word": "0x203c0001"
+    },
+    {
+      "context": 0,
+      "main_context_id": 60,
+      "subunit_bitmap": 32768,
+      "word": "0x203c8000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 60,
+      "subunit_bitmap": 42330,
+      "word": "0x203ca55a"
+    },
+    {
+      "context": 0,
+      "main_context_id": 60,
+      "subunit_bitmap": 65535,
+      "word": "0x203cffff"
+    },
+    {
+      "context": 0,
+      "main_context_id": 255,
+      "subunit_bitmap": 0,
+      "word": "0x20ff0000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 255,
+      "subunit_bitmap": 1,
+      "word": "0x20ff0001"
+    },
+    {
+      "context": 0,
+      "main_context_id": 255,
+      "subunit_bitmap": 32768,
+      "word": "0x20ff8000"
+    },
+    {
+      "context": 0,
+      "main_context_id": 255,
+      "subunit_bitmap": 42330,
+      "word": "0x20ffa55a"
+    },
+    {
+      "context": 0,
+      "main_context_id": 255,
+      "subunit_bitmap": 65535,
+      "word": "0x20ffffff"
+    },
+    {
+      "context": 1,
+      "main_context_id": 0,
+      "subunit_bitmap": 0,
+      "word": "0x21000000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 0,
+      "subunit_bitmap": 1,
+      "word": "0x21000001"
+    },
+    {
+      "context": 1,
+      "main_context_id": 0,
+      "subunit_bitmap": 32768,
+      "word": "0x21008000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 0,
+      "subunit_bitmap": 42330,
+      "word": "0x2100a55a"
+    },
+    {
+      "context": 1,
+      "main_context_id": 0,
+      "subunit_bitmap": 65535,
+      "word": "0x2100ffff"
+    },
+    {
+      "context": 1,
+      "main_context_id": 1,
+      "subunit_bitmap": 0,
+      "word": "0x21010000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 1,
+      "subunit_bitmap": 1,
+      "word": "0x21010001"
+    },
+    {
+      "context": 1,
+      "main_context_id": 1,
+      "subunit_bitmap": 32768,
+      "word": "0x21018000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 1,
+      "subunit_bitmap": 42330,
+      "word": "0x2101a55a"
+    },
+    {
+      "context": 1,
+      "main_context_id": 1,
+      "subunit_bitmap": 65535,
+      "word": "0x2101ffff"
+    },
+    {
+      "context": 1,
+      "main_context_id": 60,
+      "subunit_bitmap": 0,
+      "word": "0x213c0000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 60,
+      "subunit_bitmap": 1,
+      "word": "0x213c0001"
+    },
+    {
+      "context": 1,
+      "main_context_id": 60,
+      "subunit_bitmap": 32768,
+      "word": "0x213c8000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 60,
+      "subunit_bitmap": 42330,
+      "word": "0x213ca55a"
+    },
+    {
+      "context": 1,
+      "main_context_id": 60,
+      "subunit_bitmap": 65535,
+      "word": "0x213cffff"
+    },
+    {
+      "context": 1,
+      "main_context_id": 255,
+      "subunit_bitmap": 0,
+      "word": "0x21ff0000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 255,
+      "subunit_bitmap": 1,
+      "word": "0x21ff0001"
+    },
+    {
+      "context": 1,
+      "main_context_id": 255,
+      "subunit_bitmap": 32768,
+      "word": "0x21ff8000"
+    },
+    {
+      "context": 1,
+      "main_context_id": 255,
+      "subunit_bitmap": 42330,
+      "word": "0x21ffa55a"
+    },
+    {
+      "context": 1,
+      "main_context_id": 255,
+      "subunit_bitmap": 65535,
+      "word": "0x21ffffff"
+    }
+  ],
+  "compiler_pipeline_invoked": false,
+  "native_inference_verified": false,
+  "limitations": "Allocation/output helpers skipped; no SFR configuration or hardware execution."
+}

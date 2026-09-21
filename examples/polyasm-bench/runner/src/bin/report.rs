@@ -295,7 +295,10 @@ fn compare(args: &[std::ffi::OsString]) -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = example_runner::arguments().into_iter().map(std::ffi::OsString::from).collect();
+    let args: Vec<_> = example_runner::arguments()
+        .into_iter()
+        .map(std::ffi::OsString::from)
+        .collect();
     if args.get(1).is_some_and(|arg| arg == "--compare") {
         return compare(&args);
     }

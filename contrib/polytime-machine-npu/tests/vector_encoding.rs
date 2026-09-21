@@ -122,3 +122,19 @@ fn invalid_vector_predicate_leaves_word_unchanged() {
         assert_eq!(word, original);
     }
 }
+
+#[test]
+fn arithmetic_defaults_match_independent_initializer_output() {
+    use polytime_machine_npu::arch::furiosa::rngd::vector::arithmetic_defaults;
+    let hex: String = include_str!("reference/rngd-vector-default.hex")
+        .split_whitespace()
+        .collect();
+    let expected: Vec<u8> = hex
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+        })
+        .collect();
+    assert_eq!(arithmetic_defaults().as_slice(), expected);
+}

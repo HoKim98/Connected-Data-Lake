@@ -160,6 +160,29 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
         skip(),
+        err(Display),
+    ))]
+    async unsafe fn rename_raw(
+        &self,
+        source_ptr: *const c_char,
+        source_len: u64,
+        destination_ptr: *const c_char,
+        destination_len: u64,
+    ) -> Result<()> {
+        unsafe {
+            crate::edma::blocking::fs::rename_raw(
+                source_ptr,
+                source_len,
+                destination_ptr,
+                destination_len,
+            )
+            .await
+        }
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
     ))]
     #[inline]
     async unsafe fn rmdir_raw(

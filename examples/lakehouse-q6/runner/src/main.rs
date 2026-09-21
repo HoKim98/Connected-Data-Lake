@@ -369,7 +369,11 @@ fn main() -> Result<()> {
         verbose,
         runtime,
     } = Args::parse();
-    if verbose { tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).init(); }
+    if verbose {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .init();
+    }
     let module = match module {
         Some(path) => path,
         None => example_runner::wasm("lakehouse-q6", "lakehouse_q6_guest")?

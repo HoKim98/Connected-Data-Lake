@@ -13,7 +13,8 @@
 use std::{hint::black_box, time::Instant};
 
 fn main() {
-    let trials: usize = example_runner::arguments().into_iter()
+    let trials: usize = example_runner::arguments()
+        .into_iter()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(40);

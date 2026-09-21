@@ -3,6 +3,29 @@
 
 use crate::{Error, Result};
 
+/// Byte extent of the arithmetic block in the recovered SFR configuration.
+pub const ARITHMETIC_BYTES: usize = 0x2f8;
+
+/// Emit the pinned implementation's default arithmetic block.
+///
+/// Four routing words are nonzero; a zero-filled block is not equivalent.
+/// This initializes the arithmetic region only. Tensor addresses, sequencing,
+/// operation modes and the rest of the SFR configuration must be supplied
+/// before execution. See `verify-rngd-vector-default.py` for the independent
+/// full-buffer comparison with the recovered initializer.
+pub fn arithmetic_defaults() -> [u8; ARITHMETIC_BYTES] {
+    let mut bytes = [0; ARITHMETIC_BYTES];
+    for (offset, value) in [
+        (0x20, 0x60_0000_u64),
+        (0xa0, 0x05_0000),
+        (0x108, 0x60_0000),
+        (0x1c8, 0x4000),
+    ] {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 /// Native mode for the fixed-point left-shift unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxpLeftShiftMode {

@@ -108,7 +108,10 @@ fn enter_privileged(root: &Path) -> bool {
     );
     let output = Command::new("sudo")
         .args(["-n", "env", &format!("{CHILD}=1")])
-        .arg(example_runner::current_executable().expect("the XDP test has a path"))
+        .arg(
+            example_runner::current_executable()
+                .expect("the XDP test has a path"),
+        )
         .args([TEST, "--exact", "--nocapture"])
         .output()
         .expect("the privileged XDP test starts");

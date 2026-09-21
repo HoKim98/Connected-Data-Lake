@@ -1084,9 +1084,11 @@ fn validate_final_build_environment(config: &Config) -> AppResult<()> {
         .into());
     }
 
-    let home = example_runner::setting_os("HOME").map(PathBuf::from).ok_or(
-        "transport-confirmatory fresh builds require an absolute HOME",
-    )?;
+    let home = example_runner::setting_os("HOME")
+        .map(PathBuf::from)
+        .ok_or(
+            "transport-confirmatory fresh builds require an absolute HOME",
+        )?;
     if !home.is_absolute() {
         return Err(
             "transport-confirmatory fresh builds require an absolute HOME"
@@ -1225,10 +1227,15 @@ fn parse_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
             .into());
         }
         let resolved;
-        let value = if let Some(variable) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-            resolved = example_runner::setting(variable).map_err(|e| e.to_string())?;
+        let value = if let Some(variable) =
+            value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
+        {
+            resolved =
+                example_runner::setting(variable).map_err(|e| e.to_string())?;
             resolved.as_str()
-        } else { value };
+        } else {
+            value
+        };
         if values.insert(key.to_owned(), value.to_owned()).is_some() {
             return Err(format!("duplicate contract key {key:?}").into());
         }
@@ -5111,9 +5118,7 @@ fn include_ancestor_cargo_inputs(
     Ok(())
 }
 
-fn assert_owned_source_scope(
-    entries: &[(PathBuf, PathBuf)],
-) -> AppResult<()> {
+fn assert_owned_source_scope(entries: &[(PathBuf, PathBuf)]) -> AppResult<()> {
     for (relative, _) in entries {
         let owned_authored =
             relative.starts_with("contrib") || relative.starts_with("crates");
@@ -5121,9 +5126,7 @@ fn assert_owned_source_scope(
             .extension()
             .and_then(OsStr::to_str)
             .map(str::to_ascii_lowercase);
-        if owned_authored
-            && matches!(extension.as_deref(), Some("sh" | "py"))
-        {
+        if owned_authored && matches!(extension.as_deref(), Some("sh" | "py")) {
             return Err(format!(
                 "legacy owned script entered Rust evidence scope: {}",
                 relative.display()
@@ -5196,7 +5199,8 @@ fn collect_graph_source_files(
             }
         }
         let relative_manifest = manifest.strip_prefix(&config.repo)?;
-        if relative_manifest == Path::new("examples/cxl-experiments/runner/Cargo.toml")
+        if relative_manifest
+            == Path::new("examples/cxl-experiments/runner/Cargo.toml")
         {
             insert_repo_file(config, &manifest, &mut files)?;
             for source in [
@@ -9564,7 +9568,9 @@ fn real_main() -> AppResult<bool> {
 }
 
 fn main() {
-    if example_runner::arguments_os().any(|argument| argument == "--help" || argument == "-h") {
+    if example_runner::arguments_os()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
         print_help();
         return;
     }
@@ -10685,11 +10691,14 @@ mod tests {
                   observe it, and the test reaps it through the marker"
     )]
     fn process_tree_helper() {
-        let Some(marker) = example_runner::setting_os("EPIPE_PRIMARY_TREE_HELPER") else {
+        let Some(marker) =
+            example_runner::setting_os("EPIPE_PRIMARY_TREE_HELPER")
+        else {
             return;
         };
         let escape_session =
-            example_runner::setting_os("EPIPE_PRIMARY_ESCAPE_SESSION").is_some();
+            example_runner::setting_os("EPIPE_PRIMARY_ESCAPE_SESSION")
+                .is_some();
         let mut command = Command::new("/bin/sleep");
         command.arg("30");
         if escape_session {
@@ -10718,9 +10727,9 @@ mod tests {
 
     #[test]
     fn inherited_listener_fd_exec_helper() {
-        let Some(raw_fd) =
-            example_runner::setting_os("EPIPE_PRIMARY_INHERITED_LISTENER_HELPER")
-        else {
+        let Some(raw_fd) = example_runner::setting_os(
+            "EPIPE_PRIMARY_INHERITED_LISTENER_HELPER",
+        ) else {
             return;
         };
         let fd = raw_fd
@@ -10745,7 +10754,8 @@ mod tests {
         let fd = listener.as_raw_fd();
         assert!(fd > ::libc::STDERR_FILENO);
 
-        let mut command = Command::new(example_runner::current_executable().unwrap());
+        let mut command =
+            Command::new(example_runner::current_executable().unwrap());
         command
             .arg("--exact")
             .arg("tests::inherited_listener_fd_exec_helper")
@@ -10805,7 +10815,8 @@ mod tests {
         assert_eq!(subreaper, 0);
         let root = temporary_root("process-tree");
         let marker = root.join("descendant.pid");
-        let mut command = Command::new(example_runner::current_executable().unwrap());
+        let mut command =
+            Command::new(example_runner::current_executable().unwrap());
         command
             .args(["--exact", "tests::process_tree_helper", "--nocapture"])
             .env("EPIPE_PRIMARY_TREE_HELPER", &marker)
@@ -10853,7 +10864,8 @@ mod tests {
         assert_eq!(subreaper, 0);
         let root = temporary_root("escaped-session");
         let marker = root.join("escapee.pid");
-        let mut command = Command::new(example_runner::current_executable().unwrap());
+        let mut command =
+            Command::new(example_runner::current_executable().unwrap());
         command
             .args(["--exact", "tests::process_tree_helper", "--nocapture"])
             .env("EPIPE_PRIMARY_TREE_HELPER", &marker)

@@ -1,6 +1,6 @@
 //! RNGD Tensor Unit Controller encodings recovered from embedded `tuc.h`.
 //! See `REVERSE_ENGINEERING.md` for provenance and verification boundaries.
-//! These commands control DMA; they do not implement tensor arithmetic.
+//! Execution commands require separately configured tensor-unit SFRs.
 
 use crate::{Error, Result};
 
@@ -10,6 +10,22 @@ pub const QUEUE_TAIL: u64 = BASE + 0x28;
 pub const QUEUE_ENTRIES: u64 = BASE + 0x100;
 pub const REGISTERS: u64 = BASE + 0x200;
 pub const QUEUE_SIZE: usize = 64;
+
+/// Execute a configured tensor unit context. This word alone does not set
+/// tensor addresses, arithmetic modes, iteration bounds or completion waits.
+/// Field placement is verified against the pinned instruction serializer's
+/// execution branch and opcode table; see `verify-rngd-execute-word.py`.
+pub const fn execute_tensor_unit(
+    context: bool,
+    main_context_id: u8,
+    subunit_bitmap: u16,
+) -> [u8; 4] {
+    ((16_u32 << 25)
+        | ((context as u32) << 24)
+        | ((main_context_id as u32) << 16)
+        | subunit_bitmap as u32)
+        .to_le_bytes()
+}
 
 /// DMA_W consumes four previously populated TUC registers, in PE order.
 pub fn dma_write(registers: [u8; 4]) -> Result<[u8; 4]> {
@@ -27,6 +43,22 @@ pub fn dma_write(registers: [u8; 4]) -> Result<[u8; 4]> {
 /// The exact DMA-tag-zero wait used by embedded `run_tdma_and_wait`.
 pub const fn wait_dma_zero() -> [u8; 4] {
     ((17_u32 << 25) | (1 << 16)).to_le_bytes()
+}
+
+/// Wait for tensor execution in the selected context. The execution/DMA
+/// selector and unused DMA ID are zero; context occupies bit 24.
+pub const fn wait_tensor_unit(context: bool) -> [u8; 4] {
+    ((17_u32 << 25) | ((context as u32) << 24)).to_le_bytes()
+}
+
+/// Wait for one of the runtime's 32 Tensor DMA completion IDs.
+pub fn wait_dma(tag: u8) -> Result<[u8; 4]> {
+    if tag >= 32 {
+        return Err(Error::Invalid(
+            "TUC runtime supports 32 DMA completion IDs",
+        ));
+    }
+    Ok(((17_u32 << 25) | (1 << 16) | u32::from(tag)).to_le_bytes())
 }
 
 /// Exact interrupt word emitted by the recovered completion-block commit.

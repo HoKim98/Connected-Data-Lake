@@ -29,3 +29,15 @@ wasm-direct-core = { workspace = true, optional = true, features = ["mmap", "run
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+io-uring = { workspace = true }
+ring = { workspace = true }
+
+[[example]]
+name = "discover"
+required-features = ["std"]
+
+[[example]]
+name = "rngd-boot"
+required-features = ["linux"]

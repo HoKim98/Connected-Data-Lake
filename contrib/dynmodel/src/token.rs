@@ -34,7 +34,9 @@ impl ByteLevel {
             index -= gap;
             first = end + ONE as u32;
         }
-        first.checked_add(index).and_then(|byte| u8::try_from(byte).ok())
+        first
+            .checked_add(index)
+            .and_then(|byte| u8::try_from(byte).ok())
     }
 
     /// Decodes into caller storage. Invalid pieces or insufficient capacity

@@ -7,7 +7,6 @@ use crate::{
     transport::{self, Answer, Config},
 };
 use std::{
-
     fs::{self, File, OpenOptions},
     io::{self, Write},
     net::TcpListener,
@@ -279,7 +278,8 @@ pub fn check(root: &Path) -> Result<usize, E> {
 }
 pub fn run_from_environment() -> Result<(), E> {
     let c = Config::get()?;
-    let output = PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
+    let output =
+        PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
     fs::create_dir_all(&output)?;
     let root = loop {
         let root = output.join(format!(

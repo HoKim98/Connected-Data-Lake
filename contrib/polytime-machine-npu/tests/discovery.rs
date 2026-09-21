@@ -11,7 +11,11 @@ fn fixture(root: &Path, arch: Architecture, index: u8, address: &str) {
         .join(arch.management_name(index));
     fs::create_dir_all(&mgmt).unwrap();
     fs::write(mgmt.join("platform_type"), "FuriosaAI\n").unwrap();
-    fs::write(mgmt.join(arch.health_attribute()), "1\n").unwrap();
+    let health = match arch {
+        Architecture::Warboy => "1\n",
+        Architecture::Rngd => "0\n",
+    };
+    fs::write(mgmt.join(arch.health_attribute()), health).unwrap();
     fs::write(mgmt.join("busname"), format!("{address}\n")).unwrap();
     let pci = root.join("bus/pci/devices").join(address);
     fs::create_dir_all(&pci).unwrap();
@@ -52,6 +56,22 @@ fn both_driver_layouts_and_virtual_function_parent_are_discovered() {
         "0000:00:03.0"
     );
     assert_eq!(devices[0].physical_function, None);
+}
+
+#[test]
+fn rngd_device_state_is_an_error_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path(), Architecture::Rngd, 0, "0000:81:00.0");
+    assert_eq!(discover(dir.path()).unwrap().len(), 1);
+    for invalid in ["1", "2", "true", "", "-1"] {
+        fs::write(
+            dir.path()
+                .join("class/rngd_mgmt/rngd!npu0mgmt/device_state"),
+            invalid,
+        )
+        .unwrap();
+        assert!(discover(dir.path()).is_err(), "device_state={invalid:?}");
+    }
 }
 
 #[test]

@@ -163,9 +163,11 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
         .parse()?;
     let fanout = 2usize;
     let reserve: usize = env::var("RETENTION_RESERVE")?.parse()?;
-    if !["zero", "eager", "smallest", "group", "headroom"].contains(&policy.as_str())
+    if !["zero", "eager", "smallest", "group", "headroom"]
+        .contains(&policy.as_str())
         || ![8, 16, 32, 64].contains(&batch)
-        || !["ascending", "descending", "alternating", "shuffled"].contains(&profile.as_str())
+        || !["ascending", "descending", "alternating", "shuffled"]
+            .contains(&profile.as_str())
         || frames % batch != 0
     {
         return Err(bad("protocol input").into());
@@ -189,15 +191,45 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
     }
     let capacity = probes.len();
     drop(probes);
-    let widths: Vec<usize> = (0..batch).map(|i| match profile.as_str() {
-        "ascending" => if i < batch/2 {1024} else {8192},
-        "descending" => if i < batch/2 {8192} else {1024},
-        "alternating" => if i%2 == 0 {1024} else {8192},
-        _ => if (i*17+11)%batch < batch/2 {1024} else {8192},
-    }).collect();
-    let mut prefix_costs: Vec<_> = widths[..batch-1].iter().map(|w|1024+w).collect();
+    let widths: Vec<usize> = (0..batch)
+        .map(|i| match profile.as_str() {
+            "ascending" => {
+                if i < batch / 2 {
+                    1024
+                } else {
+                    8192
+                }
+            }
+            "descending" => {
+                if i < batch / 2 {
+                    8192
+                } else {
+                    1024
+                }
+            }
+            "alternating" => {
+                if i % 2 == 0 {
+                    1024
+                } else {
+                    8192
+                }
+            }
+            _ => {
+                if (i * 17 + 11) % batch < batch / 2 {
+                    1024
+                } else {
+                    8192
+                }
+            }
+        })
+        .collect();
+    let mut prefix_costs: Vec<_> =
+        widths[..batch - 1].iter().map(|w| 1024 + w).collect();
     prefix_costs.sort_unstable();
-    let exact_reserve: usize = prefix_costs.into_iter().take(batch.saturating_sub(capacity)).sum();
+    let exact_reserve: usize = prefix_costs
+        .into_iter()
+        .take(batch.saturating_sub(capacity))
+        .sum();
     let mut queue = Queue {
         views: Vec::new(),
         owned: 0,
@@ -206,14 +238,20 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
         groups: 0,
         candidates: BinaryHeap::new(),
     };
-    let oracle: [Vec<[u64;2]>;2] = [1024, 8192].map(|width| {
-        (0..251).map(|id| {
-            [0,1].map(|branch| {
-                let len = if branch == 0 {1024} else {width};
-                let bytes: Vec<u8> = (0..len).map(|j|((id + (branch*width+j)/1024)%251) as u8).collect();
-                checksum(&bytes)
+    let oracle: [Vec<[u64; 2]>; 2] = [1024, 8192].map(|width| {
+        (0..251)
+            .map(|id| {
+                [0, 1].map(|branch| {
+                    let len = if branch == 0 { 1024 } else { width };
+                    let bytes: Vec<u8> = (0..len)
+                        .map(|j| {
+                            ((id + (branch * width + j) / 1024) % 251) as u8
+                        })
+                        .collect();
+                    checksum(&bytes)
+                })
             })
-        }).collect::<Vec<_>>()
+            .collect::<Vec<_>>()
     });
     let mut produced = 0usize;
     let mut consumed = 0usize;
@@ -221,7 +259,7 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
     let mut outcome = "complete";
     let start = Instant::now();
     'stream: for id in 0..frames {
-        let width = widths[id%batch];
+        let width = widths[id % batch];
         let mut buffer = loop {
             match pool.try_alloc() {
                 Ok(b) => break b,
@@ -264,7 +302,7 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
                 offset: branch * width,
                 len: if branch == 0 { 1024 } else { width },
                 data: Data::Shared(shared),
-                expected: oracle[usize::from(width == 8192)][id%251][branch],
+                expected: oracle[usize::from(width == 8192)][id % 251][branch],
                 sort_key: (id + branch * width / 1024) % 251,
             });
         }
@@ -277,7 +315,9 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
                 .candidates
                 .push(std::cmp::Reverse((cost, end - fanout, end)));
         }
-        if policy == "eager" || policy == "headroom" && id%batch >= capacity-1 {
+        if policy == "eager"
+            || policy == "headroom" && id % batch >= capacity - 1
+        {
             let len = queue.views.len();
             if !queue.move_indices(
                 &(len - fanout..len).collect::<Vec<_>>(),

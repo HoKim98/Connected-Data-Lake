@@ -8,7 +8,9 @@ mod admission;
 pub async fn admission() -> wasm_direct_core::result::Result<()> {
     admission::run().map_err(|e| {
         eprintln!("retention admission: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!("inspect preserved result"))
+        wasm_direct_core::error::Error::InvalidData(format_args!(
+            "inspect preserved result"
+        ))
     })
 }
 #[cfg(feature = "std")]
@@ -31,6 +33,8 @@ mod dataset;
 pub async fn dataset() -> wasm_direct_core::result::Result<()> {
     dataset::run().map_err(|e| {
         eprintln!("retention dataset: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!("inspect preserved result"))
+        wasm_direct_core::error::Error::InvalidData(format_args!(
+            "inspect preserved result"
+        ))
     })
 }

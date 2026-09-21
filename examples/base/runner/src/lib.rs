@@ -34,15 +34,9 @@ pub fn setting(key: &str) -> Result<String, io::Error> {
         )
         .try_get_matches_from(["settings"])
         .map_err(io::Error::other)?;
-    matches
-        .get_one::<String>("value")
-        .cloned()
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("set {key} in .env"),
-            )
-        })
+    matches.get_one::<String>("value").cloned().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, format!("set {key} in .env"))
+    })
 }
 
 pub fn setting_os(key: &str) -> Option<OsString> {
@@ -54,9 +48,7 @@ pub fn setting_os(key: &str) -> Option<OsString> {
                 .value_parser(clap::value_parser!(OsString)),
         )
         .get_matches_from(["settings"]);
-    matches
-        .get_one::<OsString>("value")
-        .cloned()
+    matches.get_one::<OsString>("value").cloned()
 }
 
 pub fn temporary_root() -> PathBuf {

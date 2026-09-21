@@ -2,6 +2,7 @@
 pub mod image;
 pub mod register_file;
 pub mod sfr;
+pub mod task;
 pub mod transport;
 pub mod tuc;
 pub mod vector;

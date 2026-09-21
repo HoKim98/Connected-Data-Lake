@@ -6,9 +6,7 @@
 //! strongest boundary it carries: compiler-owned `Always` metadata in the
 //! semantic form and selected executable reachability in both forms.
 
-use ::std::{
-    collections::BTreeSet, fs, io::Write as _, process::ExitCode,
-};
+use ::std::{collections::BTreeSet, fs, io::Write as _, process::ExitCode};
 
 use ::polyasm::{
     ALWAYS_CAPABILITY_MASK, AlwaysScopeKind, Function as DomainFunction,

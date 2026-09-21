@@ -272,6 +272,31 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
         skip(),
         err(Display),
     ))]
+    async unsafe fn rename_raw(
+        &self,
+        source_ptr: *const c_char,
+        source_len: u64,
+        destination_ptr: *const c_char,
+        destination_len: u64,
+    ) -> Result<()> {
+        let source = validate_path(source_ptr, source_len)?;
+        let destination = validate_path(destination_ptr, destination_len)?;
+        let handle = move || unsafe {
+            // SAFETY: Both paths were checked against the current guest and
+            // remain borrowed until the system call finishes.
+            ::libc::rename(source.as_ptr(), destination.as_ptr())
+        };
+        super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_ok()
+            .await
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
     async unsafe fn rmdir_raw(
         &self,
         path_ptr: *const c_char,
