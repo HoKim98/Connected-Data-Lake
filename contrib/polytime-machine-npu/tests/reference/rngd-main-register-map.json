@@ -1,4 +1,18 @@
 {
+  "array_fields": {
+    "limits": {
+      "type": "u16",
+      "count": 8,
+      "fetch_offset": 32,
+      "commit_offset": 16
+    },
+    "strides": {
+      "type": "i32",
+      "count": 8,
+      "fetch_offset": 48,
+      "commit_offset": 32
+    }
+  },
   "primitive_formatters": [
     {
       "vtable": "0x71e5020",
@@ -20,6 +34,13 @@
       "display_slot": "0x7245850",
       "rust_type": "u8",
       "dynamic_symbol": "_RNvXNtNtNtCs9DixPyJvsxB_4core3fmt3num3imphNtB6_7Display3fmt"
+    },
+    {
+      "vtable": "0x71e4688",
+      "wrapper": "0x6c829c0",
+      "display_slot": "0x7246430",
+      "rust_type": "i32",
+      "dynamic_symbol": "_RNvXs9_NtNtNtCs9DixPyJvsxB_4core3fmt3num3implNtB9_7Display3fmt"
     }
   ],
   "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",

@@ -1,17 +1,465 @@
 # RNGD encoding reverse engineering
 
-## Scope and result
+## Implemented scope and evidence boundaries
 
-The RNGD `tuc` module emits ExecuteTensorUnit and DMA_W controller words, the tag-zero WAIT word,
-DMA_W operand zero, and TensorLoop DMA descriptors. These are device-side
-controller encodings, distinct from host IPC and PCI DMA encodings. Tensor
-arithmetic mode fields, predicates, cluster routing and register-file fields
-have also been recovered as detailed below, together with the raw configuration
-slice consumer and `LoadSfrFromMemoryArg` fields. A complete serialized SFR image
-and executable inference task have not been recovered. No physical execution
-or NPU instruction-emulation compatibility is claimed by the byte-layout tests.
+The complete acceptance verdict is **failed**, with **6/250 functional cases
+passing (2.4%)** in `rngd-complete-acceptance-run-1.json`. The six passing
+cases are the VM/native spectral training model, pretrained Qwen3-0.6B,
+and synthetic Qwen3, Qwen2, Llama and Granite decoders. Mistral native
+generation completes; its reference comparison is incomplete. The cumulative
+whole-test counts from the declared baseline are compute **1**, control/PCIe
+**0**. Static extraction and compilation have separate evidence scopes.
 
-The verified object boundaries are summarized here. The final section traces
+The executable backend covers BF16 dense contraction, integer vector logic,
+FP32 scalar graphs, analytic reverse-mode differentiation and SGD, radix-2
+FFT, CSR matrix/vector multiplication, composed nonlinear functions, and a
+bounded pretrained Qwen3 decoder. Native arithmetic is performed by RNGD
+DPE/vector/commit engines. Host code constructs commands, copies tensor bits,
+computes constant coefficients, and chooses the next token. It does not run a
+CPU model as an execution fallback. The independent CPU model is a checker.
+
+This is not a complete RNGD implementation. FP8/INT8/INT4 contraction,
+full-chip/multi-PE scheduling, hardware sparse and indirect modes, arbitrary
+reduction geometries, and the full special-value/rounding domain remain
+unestablished. Published peak throughput and four-card LLM performance have
+not been reproduced. Architectural extension points for other NPUs/TPUs do
+not constitute implemented device support.
+
+Static extraction sections below describe what each individual inspection
+proves. A static field decoder alone does not establish native execution;
+the native and VM sections identify the schedules whose execution is checked.
+All reverse-engineering methods, including rejected geometry candidates,
+are consolidated here rather than separate investigation logs.
+
+`rngd-acceptance-requirements.json` maps each of the 15 full-scope hardware
+requirements to implementation paths, evidence files and the exact bounded
+scope those files establish. Every full-requirement verdict remains false.
+The connected spectral model supplies VM/native evidence for BF16 projection,
+FFT/IFFT, nonlinear arithmetic, CSR and SGD in one workload; it supplies no
+coverage for all hardware modes. The decoder receipts establish one pretrained
+checkpoint and four synthetic configurations. Full hardware semantics,
+independent PCIe execution, multi-PE/card execution, full catalog coverage and
+matched published performance retain their separate completion obligations.
+
+## Integer logic, saturation, clipping and stable softmax
+
+`word.rs` directly emits eight-lane i32 tasks. The ARM/DMA/SFR schedule is
+shared with the existing integer task, while the arithmetic map starts from
+verified inactive defaults. Each active operation word is
+`0xf0000100 | mode`; its immediate occupies the following four bytes.
+
+| Operation | Arithmetic cluster | Unit offset | Cluster route | Mode |
+| --- | ---: | ---: | ---: | ---: |
+| Bitwise AND | 0x20 | 0x28 | 0x100006 | 1 |
+| Bitwise OR | 0x20 | 0x40 | 0x200060 | 1 |
+| Bitwise XOR | 0x20 | 0x58 | 0x300600 | 1 |
+| Wrapping left shift | 0x20 | 0x70 | 0x406000 | 1 |
+| Logical / arithmetic right shift | 0x20 | 0x88 | 0x560000 | 1 / 2 |
+| Saturating left shift | 0xa0 | 0xc0 | 0x20050 | 1 |
+| Fixed-point wrapping left shift | 0xa0 | 0xc0 | 0x20050 | 2 |
+| Fixed-point logical / arithmetic / rounded right shift | 0xa0 | 0xf0 | 0x45000 | 3 / 2 / 1 |
+| Wrapping addition | 0xa0 | 0xa8 | 0x10005 | 1 |
+| Saturating addition | 0xa0 | 0xa8 | 0x10005 | 2 |
+| Wrapping / saturating subtraction | 0xa0 | 0xa8 | 0x10005 | 3 / 4 |
+| Q31 / wrapping integer multiplication | 0xa0 | 0xd8 | 0x30500 | 1 / 2 |
+| Signed integer minimum | 0x1c8 | 0x200 | 0x3400 | 1 |
+| Signed integer maximum | 0x1c8 | 0x1e8 | 0x2040 | 1 |
+| Clip wrapping / saturating integer addition | 0x1c8 | 0x1d0 | 0x1004 | 1 / 2 |
+| Clip FP32 addition | 0x1c8 | 0x1d0 | 0x1004 | 3 |
+| FP32 minimum / maximum | 0x1c8 | 0x200 / 0x1e8 | 0x3400 / 0x2040 | 3 |
+
+The recovery method combines the named Logic/FXP/Clip ALUs in the public
+`furiosa-opt-std/src/engine/vector/op/mod.rs`, the arithmetic object offsets
+from static formatter tracing, and controlled single-unit native tasks.
+`rngd-unit-probe` varies unit and mode with signed-boundary integer inputs and
+finite float inputs. Its complete observations, including unsupported mode
+candidates, are in `tests/reference/rngd-vector-units-native.json`.
+Bitwise and shift results distinguish logical from arithmetic right shift;
+values near INT_MIN/INT_MAX distinguish wrapping from saturation. Floating
+bit patterns distinguish clip integer mode 1 from float mode 3. Observing a
+mode with one immediate establishes that fixture's behavior. The typed API
+also exposes source-derived Q31 multiplication and rounded shifts; their
+designated whole-execution results are pending.
+
+The typed integer emitter rejects shifts outside 0..31. `rngd-word` supplies
+44 mathematical edge cases with shifts 0/2/31 and immediate values
+2/-3/INT_MIN/INT_MAX. Expected results use independent Rust wrapping,
+saturating and signed comparison operations. The VM decodes actual route,
+mode, predicate and operand bits, rejects unknown arithmetic fields, and
+executes the ARM control path with queue wraparound. Its integer comparisons
+are exact rather than tolerance-based.
+
+`float::Operation::{Minimum,Maximum}` uses clip mode 3 and conservatively
+retains the four-value public FP task contract. `Program::softmax` computes a
+native maximum reduction, subtracts the maximum, exponentiates and divides
+by the native sum. The `[1000,999,998]` fixture yields
+`[0.66524094,0.24472848,0.09003057]` on RNGD and in the VM. Dynamic max/min RHS
+bits use the same integer ARM load/store mechanism as other binary tasks.
+Min/max reverse-mode derivatives are explicitly unsupported; requesting one
+returns an error. Finite clip fixtures do not establish NaN or signed-zero
+selection rules.
+
+## Pretrained Qwen3 execution
+
+`examples/rngd-qwen.rs` reads BF16 safetensors directly and executes the
+28-layer Qwen3-0.6B decoder using generated RNGD tasks. The pinned model is
+`Qwen/Qwen3-0.6B`, revision
+`c1899de289a04d12100db370d81485cdf75e47ca`; the 1,503,300,328-byte weight file
+has SHA256 `f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b`.
+Config and tokenizer hashes are recorded with the numerical evidence in
+`tests/reference/rngd-qwen-native.json`.
+
+The implemented path includes embedding lookup, weighted RMS normalization,
+Q/K/V projections, per-head Q/K normalization, rotary position constants,
+grouped-query attention with KV cache and max-subtracted softmax, output
+projection, residual additions, SiLU-gated MLP, final normalization and the
+tied vocabulary projection. All tensor products, sums, normalization,
+nonlinear evaluation and BF16 rounding run on RNGD. The host reads weight
+bytes, widens BF16 bit patterns, constructs constant rotary coefficients,
+schedules tasks and chooses the maximum logit. It does not compute substitute
+attention, dense, normalization or activation outputs. Intermediate tensors
+cross the host between these API calls; only each compiled scalar graph and
+streaming dot accumulation keep their intermediate arithmetic on device.
+
+The revision used for this native result accepted one input token ID and
+1..4 generated tokens. It checked model type, tied embedding, activation,
+absence of projection bias and unsupported RoPE scaling, tensor shapes/extents,
+and bounded dimensions. The complete-run coverage of the generalized loader
+is described under Whole-task acceptance boundary. The numerical table below
+belongs to the earlier standalone checkpoint receipt. The example
+is not a tokenizer/chat frontend, arbitrary model importer, or an
+unbounded-context serving engine. The checked checkpoint is a Qwen3-family
+model, not a claim that every newly released LLM is supported.
+
+For input token 9707 (`Hello`), direct decoding produces `[21806,0]`, yielding
+`Hello Answer!`. The independent CPU checker uses PyTorch 2.13.0+cu132 and
+Transformers 5.17.0 with CPU BF16 and eager attention. Each comparison uses
+the exact native token prefix and all 151,936 logits:
+
+| Position | Native token | CPU maximum token set | Cosine | RMS error | Maximum absolute error |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 0 | 21806 | {21806} | 0.999985535 | 0.0304250 | 0.1710367 |
+| 1 | 0 | {0,11} | 0.999746815 | 0.0681114 | 0.3227425 |
+
+The second CPU output has an exact BF16 tie; selecting token 0 satisfies
+that reference maximum set. The comparison requires finite equal-length
+vectors, cosine >= 0.999, RMS <= 0.1, maximum error <= 0.5, and native argmax
+membership in the CPU maximum set. Different BF16 rounding boundaries and
+SFU approximations preclude claiming bit-identical framework outputs.
+`validate-rngd-qwen.py` reproduces the independent reference comparison; none
+of its Python dependencies are used by the Rust native decoder.
+
+Native elapsed times are 367.964 and 366.623 seconds per generated token,
+including host weight loading, task construction and transfers. This is
+approximately 0.00272 tokens/s at batch one on one PE. It demonstrates direct
+pretrained-model execution, not competitive inference throughput. The
+published four-card Qwen3-32B FP8 workload, batching, optimized kernels and
+power measurements differ; those performance results are not reproduced.
+
+## Native multiply-add operand layout
+
+The FMA wrapper at `0x6c798b0` reaches `0x6c7aaa0` through relocation slot
+`0x7241f38`. Its formatter labels the three-float array at unit +8 as
+`mul_regs` and the array at +20 as `add_regs`. The FMA unit itself starts at
+arithmetic +0x110. The public ternary definition is stream * operand0 +
+operand1. Native candidates vary modes 3/4 and the second operand offset
+12/16/20 while holding multiplier 2 and bias 3. Mode 3 multiplies; mode 4
+uses the bias only at +20. `rngd-fma-candidates-native.json` records every
+candidate, including the deliberately wrong offsets.
+
+`float::Operation::MultiplyAdd` emits mode 4, multiplier at +8 and bias at
++20, with the existing FP route 0x100006 and predicate 0xf0000100. It rejects
+nonfinite constants. The cancellation fixture
+`(1 + 2^-12) * (1 - 2^-12) - 1` yields exactly `-2^-24`, distinguishing fused
+arithmetic from an intermediate FP32 product rounded to one. Native and VM
+fixtures compare this value exactly and also check the analytic gradient
+`1 - 2^-12`. The VM uses the independent system `fmaf` operation. This finite
+fixture establishes fused behavior for this case, not all special-value or
+subnormal rounding semantics.
+
+## FP32 cluster, device-resident graphs, and execution boundaries
+
+`float.rs` emits arithmetic tasks directly. `compute.rs` lowers scalar graphs,
+reverse-mode derivatives, SGD updates, radix-2 FFT butterflies, CSR sparse
+matrix/vector products, and composed SiLU/GELU/Mish into these tasks. Each
+value occupies a disjoint 32-byte device DRAM slot. ARM loads a dynamic RHS
+bit pattern into an SFR operand and submits commands; it does not evaluate
+floating-point expressions. Intermediate values and training updates remain
+on RNGD across task chunks. Host FFT twiddle calculation supplies constants,
+not runtime butterfly results. Numerical reference calculations occur only
+in the example checker and VM model.
+
+### Recovery method and encoding
+
+Static ELF inspection uses the pinned driver digest
+`32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049`.
+The parent Debug formatter at `0x6ca4d00` associates named field strings with
+pointers constructed from the arithmetic object. Its FP fields are:
+
+| Field | Arithmetic-relative offset | Main-map offset |
+| --- | ---: | ---: |
+| FP cluster sources | 0x108 | 0x338 |
+| FMA | 0x110 | 0x340 |
+| FPU | 0x130 | 0x360 |
+| Exp | 0x148 | 0x378 |
+| Multiply 0 | 0x150 | 0x380 |
+| Multiply 1 | 0x168 | 0x398 |
+
+The FP routing wrapper at `0x6c797f0` resolves relocation `0x7241f18`
+to formatter `0x6c79fc0`. Its six successive fields extract three bits
+starting at bits 0, 4, 8, 12, 16 and 20. The names are FMA, FPU, Exp,
+Multiply 0, Multiply 1 and cluster I/O. Route codes 1–5 select the respective
+unit and code 6 selects cluster input. A single-unit circuit sets that
+unit's source to 6 and cluster I/O's source to the unit. Other units hang.
+
+The FP lowering routine beginning at `0x1d649d0` constructs the named slots.
+Its FPU constructor `0x1d306a0` passes mode tag 14 to `0x6c8c660`.
+That converter uses the byte table at `0x15aac38`:
+`00 01 02 04 05 06 07 08 09 0a`. This establishes that compiler-internal
+mode numbering must not be emitted directly: hardware mode 3 is skipped.
+Native input/output experiments establish the following usable modes:
+
+| Operation | Unit offset | Mode | Example, x = 0.5 |
+| --- | ---: | ---: | ---: |
+| Add immediate 2 | 0x110 | 1 | 2.5 |
+| Subtract immediate 2 | 0x110 | 2 | -1.5 |
+| Multiply immediate 2 | 0x150 | 1 | 1.0 |
+| Divide by immediate 2 | 0x130 | 1 | 0.25 |
+| Square root | 0x130 | 2 | 0.70710677 |
+| Exponential | 0x148 | 1 | 1.6487212 |
+| Exponential of negated input | 0x148 | 2 | 0.60653067 |
+| Tanh | 0x130 | 5 | 0.46211714 |
+| Sigmoid | 0x130 | 6 | 0.6224593 |
+| Erf | 0x130 | 7 | 0.5204998 |
+| Natural logarithm | 0x130 | 8 | -0.6931471 |
+| Sine | 0x130 | 9 | 0.47942555 |
+| Cosine | 0x130 | 10 | 0.87758255 |
+
+The operation word is `0xf0000100 | mode`; the existing predicate decoder
+establishes its other fields. Binary immediate bits occupy unit offset +8.
+The Exp unit has only its eight-byte operation word. Complete tasks retain
+main route 10, vector route `0x1005`, full 1320-byte SFR load and EXEC mask
+`0x2b`. The generated task is 2816 bytes.
+
+`scalar_rhs_task` branches from ARM offset `0x3c` to a stub at `0x940`, after
+the SFR image and before the final DMA descriptor. Four MOVZ/MOVK words form
+the RHS address. DC IVAC and DSB precede LDR W7; STR W7 copies its bits into
+the stack-resident SFR immediate. The stub restores X3 to SP and branches to
+`0x40`, the ordinary SFR cache-clean loop. No ARM FP instruction is emitted.
+`inspect-rngd-float.py` checks field/name instruction anchors and converter
+bytes without executing the vendor ELF. Its results are in
+`tests/reference/rngd-float-fields.json`.
+
+### Native and VM evidence
+
+`rngd-fp-probe` checks sixteen primitive operations, six dynamic binary
+operations and SiLU/GELU/Mish over eight inputs from -2 through 4. It includes
+negative-domain square root/logarithm and log(0). Comparisons accept paired
+NaNs and matching infinities, otherwise use `3e-6 * (1 + |reference|)`.
+The native FP schedule produces four valid FP32 values per 32-byte transfer;
+the upper sixteen output bytes are not a supported result. The scalar graph
+uses only the first FP32 value. This does not establish an eight-lane FP
+schedule, complete IEEE-754 edge behavior, or SFU error bounds over all inputs.
+
+`rngd-compute` runs independent numerical fixtures twice in one native Session:
+
+| Fixture | Native operations | Chunks | Checked result |
+| --- | ---: | ---: | --- |
+| 8-point complex FFT and inverse | 256 | 3 | DFT reference and original input |
+| 16-point complex FFT and inverse | 672 | 8 | DFT reference and original input |
+| CSR matrix/vector product | 9 | 1 | `[-3, 0, 5, 2]`, including an empty row |
+| Four SGD steps, linear regression | 496 | 6 | weight 1.8381827, bias 0.91909134 |
+| SiLU/GELU/Mish and SiLU gradient | 18 | 1 | independent formula values at 0.5 |
+
+The training loss is mean squared error on inputs -1, 1, 2 with target
+`2*x+1`, initial weight/bias zero and learning rate 0.1. Gradients and updates
+are native graph operations. The derivative engine implements analytic
+real-valued derivatives; it is not differentiation of the SFU's quantized
+internal approximation. The FFT supports power-of-two lengths through 256;
+8 and 16 are the recorded native fixtures. CSR keeps nonzero coefficients
+as graph values and does not materialize a dense matrix. Mish currently uses
+the direct softplus expression, so overflow-stable behavior is not claimed.
+
+The recorded warm-session fixture durations are 1.1–1.3 ms for FFT-8,
+2.9 ms for FFT-16, 93–100 us for CSR, 2.2 ms for training and 125–127 us for
+the nonlinear graph. These are two observations including upload, launch
+and readback, not latency distributions or chip peak benchmarks. Complete
+native outputs are in `tests/reference/rngd-compute-native.json`.
+
+`verify-rngd-compute-vm.py` executes the actual generated ARM bytes, decodes
+DMA descriptors and SFR fields, models the native-checked FP subset, and
+compares independent reference outputs. ARM tensor writes are rejected;
+only device-model writes may alter tensor memory. It checks queue tails 0
+and 63, rejects altered route/commit configurations, and exercises busy and
+intermediate-stall aborts. The numerical model is functional, not cycle
+accurate and not independent evidence for untested hardware modes.
+
+### Variable dense layers and firmware image identity
+
+`tensor::Plan` accepts multiple dense layers, BF16 weights, optional FP32
+biases and hidden BF16 conversion. A conservative scalar schedule duplicates
+one neuron's weights across the established eight DPE rows. Its ARM stub
+reads the current FP32 destination value and sets main-map `+0xe4`, the DPE
+initial accumulator. The DPE adds each 16-input partial product to this seed.
+Hidden neuron values occupy separate 32-byte windows; subsequent layers use
+one live column per scalar dot. All-zero weight tiles are omitted. This
+schedule supports non-tile dimensions but substantially underuses the chip.
+
+The seed stub occupies ARM offset `0x300`, outside the linked exit at
+`0x27c..0x288`. It uses integer load/store and cache maintenance only. Native
+31→19→9→5 execution matches two row-distinct weight/input fixtures, with
+outputs `[-39,54,12,-88,60]` and `[-11,8,-3,3,2]`. The earlier fixed seed of
+3 changes every duplicated dot result by exactly 3, independently identifying
+the accumulator-init field. Persistent accumulator state across separate
+EXEC commands is not assumed.
+
+Firmware staging identity is part of the execution contract. Public source
+`furiosa-opt-rt/ipc/src/message.rs`, `Staged { addr, len, token }`, states that
+the token distinguishes replacement images at the same address. Reusing a
+fixed token while changing task bytes caused stale task execution. `Session`
+now assigns a monotonically increasing checked u64 token before each image
+upload. Native multi-chunk FFT, training and dense fixtures exercise repeated
+replacement of the same staging address. The failure was image identity;
+instruction-cache invalidation alone did not resolve it.
+
+`NpuMachine::with_session` binds a Session and guest linear memory. Record
+entry locates the compiled integer task, uploads the bound input window,
+launches it and copies the output back. The compiler-only constructor still
+has no execution environment. Native two- and three-layer integer record
+fixtures include signed wraparound. Host arithmetic is not used as fallback.
+
+### Official performance claims and remaining coverage
+
+The [official hardware specification](https://developer.furiosa.ai/docs/v2024.2.1/en/overview/rngd.html)
+reports 256 TFLOPS BF16, 512 TFLOPS FP8, 512 TOPS INT8, 1024 TOPS INT4,
+48 GB HBM3, 1.5 TB/s memory bandwidth, eight processing elements and PCIe 5.0
+x16. The [current product page](https://furiosa.ai/rngd) lists a 180 W profile;
+the older specification lists 150 W. They are different published profiles,
+not measured power from these experiments.
+
+The [Qwen3 benchmark report](https://furiosa.ai/blog/rngd-rtx-pro-6000-real-world-efficiency-benchmark-qwen3)
+uses four RNGD cards and an optimized vendor software stack. Single-PE scalar
+fixture timings do not reproduce those conditions. The direct backend has
+not reproduced peak arithmetic throughput, HBM bandwidth, the published LLM
+throughput or performance per watt. Vendor-precompiled model execution would
+also not establish the requested direct-bytecode LLM implementation.
+
+Full-chip/multi-PE scheduling, FP8/INT8/INT4 contraction, arbitrary reductions,
+indirect/sparse hardware modes, complete special-value semantics, general
+model loading and unbounded-context LLM execution remain outside the verified
+execution subset. The bounded Qwen3 decoder is described separately. The field encoders in this document do not turn those
+remaining requirements into completed hardware support.
+
+
+## Streaming matrix execution and BF16 conversion
+
+`Session::matvec_large` streams row-major BF16 matrices through the established
+scalar DPE kernel. A batch contains at most 64 kernels (229,376 code bytes)
+and 131,072 packed weight bytes. Input padding, packed weights and output
+seeds occupy disjoint device arenas. A neuron's FP32 partial sum remains in
+its device slot across batches; the ARM seed stub reads it before the next
+tile. Host memory holds only the row-major weights plus one staging batch,
+rather than the entire expanded weights and program. Dimensions are bounded
+at 32,768 inputs and 262,144 outputs, with checked shape and finite-input
+validation. This is a streaming correctness schedule, not parallel DPE
+contraction over the full input dimension.
+
+Native row-distinct fixtures 11×33, 64×128 and 256×1024 match independent
+matrix/vector products. Their measured upload/execute/readback durations are
+589 us, 5,762 us and 156,397 us respectively, each a single observation. The
+largest case streams 16,384 scalar kernels. Extrapolation from it is not a
+measurement of another matrix or an official hardware-throughput result.
+
+`Session::to_bf16` uses commit conversion code 1, preserving signs without
+ReLU. It links packets of eight FP32 values and reads eight BF16 outputs per
+packet. Native tie fixtures establish round-to-nearest, ties-to-even for
+`1.00390625 → 0x3f80`, `1.01171875 → 0x3f82` and their negative counterparts.
+Additional fixtures include 1/3, ±100.25, zero and the FP32 value of pi.
+Special-value payloads, subnormals and all overflow cases are not inferred
+from these fixtures. The VM conversion model uses independent integer
+rounding of the FP32 bit pattern; its results are recorded in
+`rngd-bf16-rne-vm.json`.
+
+### Additional reduction-field evidence
+
+The arithmetic parent formatter points to `reduce_mode` at arithmetic +0x180,
+`accumulation_init` at +0x188, accumulator limits at +0x190 and strides at
++0x1a0. Its wrapper `0x6c79560` resolves through slot `0x7241f10` to
+`0x6c7a320`. The formatter extracts the following fields from the eight-byte
+mode object:
+
+| Byte | Bits | Meaning |
+| ---: | --- | --- |
+| 0 | 0 | Data path: 0 Snoop, 1 Blocking |
+| 0 | 2..3 | Number of rows |
+| 0 | 4..5 | Tree depth |
+| 1 | 0..2 | Accumulation mode |
+| 1 | 4 | Accumulator indexer proceed |
+| 1 | 6..7 | Fixed-point shift rounding mode |
+| 2 | 0..2 / 4..6 | Row 0 / row 1 operation |
+| 3..4 | 0..15 | Accumulation limit |
+| 5 | 0..7 | Accumulator indexer base |
+
+The branch table at `0x15a8448` and names at length table `0x15a9018` /
+relative-pointer table `0x15a9040` map accumulation codes 0..4 to Nop,
+AccWithReset, AccWithoutReset, ReadRow and ReadBroadcast. Row operation codes
+0..5 map to IntAdd, IntMax, IntMin, FloatAdd, FloatMax and FloatMin; the branch
+table is `0x15a846c`, with names in tables `0x15a8f48` / `0x15a8f78`.
+These are static layout observations, not a verified reduction schedule.
+In particular, output cardinality, commit geometry and accumulator lifetimes
+must be established before using these fields to accelerate graph reductions.
+
+`operand::ReductionMode` provides a typed encoding interface for these
+named codes while retaining raw row-count, depth, accumulation-limit and
+indexer-base fields. Its enums cover Snoop/Blocking, five accumulation
+modes, three rounding modes and six row operations; it delegates bit packing
+to `ReduceLayerMode`. The rounding formatter at `0x6c7a670` indexes length
+table `0x15a8f20` and relative-name table `0x15a8f38`: codes 0–2 name
+RoundAwayFromZero, RoundToNearestEven and KeepStickyBit. The indexer
+formatter at `0x6c7a9d0` names code 0 MatchedOnly and code 1 Always.
+The instruction table records these addresses and pins the operand encoder.
+Typed labels constrain the known encoding domain; they supply no replacement
+for the missing native reduction geometry and arithmetic evidence.
+
+### Wider contraction experiments and unsupported claims
+
+`rngd-accumulate-probe` links two distinct-row DPE tasks in one firmware
+launch and varies accumulator reset, major order, limit, base and register
+read mode across 32 candidates. None produces the correct eight-row sum.
+The observations are in `rngd-accumulator-candidates-native.json`; task
+completion without correct output is rejected, not promoted as an optimization.
+
+A two-tile DPE candidate was tested with separate input and weight SRAM
+windows. Batches varied pop/shift dimensions, register strides 16/32,
+accumulator limit 1/2, input flits 2/4, TRF row count 2/4, TRF period 1/2,
+input transposition, register cache/read modes and accumulator-reset bits.
+The expected duplicated scalar result was 89; none of these candidates
+produced eight correct outputs. Several completed WAIT_TU with unchanged
+poison or partial products. Completion status alone is therefore not proof
+of numerical execution. No candidate was promoted into `dot` or `tensor`.
+The successful streaming API deliberately uses the separately established
+16-input tile and explicit FP32 seed instead of assigning meanings to the
+unresolved iterator/accumulator combinations.
+
+The four-value FP schedule was also checked with fetch widths 8/16/32,
+packet-word fields 4/8/16 and fetch flits 1/2/4. Width/packet changes did not
+establish eight valid outputs; larger flit counts timed out under the
+single-packet surrounding schedule. These findings delimit the tested
+configuration, not the physical FP unit's maximum throughput.
+
+
+## BF16 and integer encoding foundation
+
+The implemented RNGD path directly emits TUC, DMA, SFR and ARM control bytes
+for BF16 8×16 matrix/vector multiplication, a 16×8×8 ReLU network, integer
+vector arithmetic, and sequential integer layers. Native RNGD and Linux/QEMU
+execution agree on the documented numerical fixtures. The Linux `Session`
+API and `rngd-infer` CLI execute caller tensors without a vendor compiler or
+CPU fallback. The neural specification below records the recovered fields,
+weight layout, method, evidence and numerical limits. Layout-only tests in
+other sections establish their stated contracts, not extra hardware support.
+
+The verified object boundaries are summarized here. The configuration-consumer section traces
 the configuration aggregate into a raw byte slice consumed by the SFR load
 writer. The other wrapper layouts are not established wire layouts.
 
@@ -25,6 +473,186 @@ writer. The other wrapper layouts are not established wire layouts.
 The detailed sections identify the byte provenance, decoding method,
 independent checks and limits for each claim. Isolated x86 fragment execution
 validates recovered transformations; it does not execute NPU inference.
+
+## Native BF16 matrix and multilayer inference
+
+`rngd::dot` emits an 8×16 BF16 matrix/vector kernel with eight FP32 outputs.
+`rngd::model::Mlp16x8x8` links two such kernels around FP32→BF16 ReLU,
+with one firmware launch and device-resident intermediate tensors. Both run
+on RNGD npu2 and in the bounded ARM/TUC device model inside Linux/QEMU.
+`rngd::runtime::Session` boots the pinned firmware, stages caller tensors,
+launches directly generated tasks, and returns the device's output bytes.
+The following describes the recovered fields and the experiments that
+establish their interpretation; it is the specification for this subset.
+
+### Recovery method and independent evidence
+
+Static analysis used the pinned v0.8.1 `furiosa-opt-driver` ELF (SHA256
+`32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049`)
+and shipped stress-test ELF (SHA256
+`d4ec5e851d549b4a033089a7e5f3a25c8c4a5f420a5342a7a68d5c28463c448f`).
+ELF sections and CBOR data were parsed, embedded ARM task columns were
+extracted, and Capstone disassembly was used to follow constants and loads.
+No Weaver or vendor compiler pipeline was executed. The production emitter
+contains independently authored ARM instructions and TUC/SFR encodings;
+it does not embed the vendor's model or task binaries.
+
+The x86 formatter at `0x6ca0c70..0x6ca1186` identifies the DPE structure.
+RIP-relative format-string references and the associated argument addresses
+locate each named field. The accumulator formatter at
+`0x6ca4550..0x6ca464b` separates its packed limit, column, reset and major
+fields. The TRF constructor at `0x63ab500..0x63ab9a8` identifies the fetch
+base/limit and conversion geometry. The ARM helper at offsets
+`0x248..0x320` in stress map1/cluster0 demonstrates opcode 12 and its three
+register operands. Its call sites at `0x310c` and `0x5a64` establish the
+BF16 TRF argument pattern. Map2/cluster0's configuration at `0x17ef8`
+provides a direct Fetch→DPE→Commit route with BF16 input.
+
+Native isolation first inserted TRF loading before an already-working copy
+kernel, proving transport independently of dot arithmetic. DPE candidates
+varied input transposition, iteration count, MAC rows and accumulator fields.
+A zero accumulator-column field stalled at WAIT_TU; a column count of one
+completed. Sixteen separate one-hot physical-weight experiments established
+the within-row permutation. Distinct constants on all 64 logical slices
+established the spatial row mapping. Two unrelated signed/unsigned matrices
+then checked all eight outputs. Separating input and weight DMA reproduced
+both results, enabling on-device layer chaining. The standalone Rust emitter
+was compared byte-for-byte with independently assembled research control
+code before the Rust-generated tasks were executed on hardware.
+
+### Verified DPE main-map fields
+
+Offsets below are relative to the 1320-byte main SFR map. Other bytes in the
+DPE block are zero unless specified. This is one verified geometry, not a
+claim that every field combination or data type is supported.
+
+| Offset | Bytes/value | Meaning in this kernel |
+| --- | --- | --- |
+| `0x1c` | `32` | Fetch width in bytes |
+| `0x20` | eight u16 values, all `1` | Fetch limits |
+| `0x30` | i32 `[32,0,0,0,0,0,0,0]` | Fetch strides |
+| `0x50`, `0x54` | u32 `1`, u16 `8` | Flits and packet words |
+| `0x58` | `00 06 00 00 01 00 00 00` | Direct, 64-slice network |
+| `0x80` | `9` | Fetch→DPE→Commit |
+| `0x88`, `0x8c` | u32 `0`, `0` | Register/accumulator indexer bases |
+| `0x90` | `02 01 08 01 01 01 00 03` | Flits, transpose, shift/pop dimensions, BF16 feed |
+| `0xa0` | eight u16 values, all `1` | DPE iteration limits |
+| `0xb0` | i32 `[16,0,0,0,0,0,0,0]` | Register-indexer strides |
+| `0xd0` | 16 zero bytes | Accumulator-indexer strides |
+| `0xe0` | u32 `0x10010001` | Limit 1, columns 1, reset 0, major 1 |
+| `0xe4` | u32 `0` | Accumulator initial value |
+| `0xe8` | `00 04 04 08 00 00 00 00` | MAC operation, depth, types, rows, IEEE/rounding fields |
+| `0xf0` | `03 04 00 00` | Register type, read log-size, mode, cache mode |
+| `0x100` | `0` | FP32 commit, no conversion |
+| `0x108` | u32 `0x1000` | Local output SRAM base |
+| `0x10c` | `20 20` | Commit input/output width 32 |
+| `0x110`, `0x120` | limits all 1; strides `[32,0,…]` | Commit iteration |
+| `0x140` | 32 bytes `ff` | Commit bitmap |
+
+The accumulator's low 16 bits are `acc_limit`; bits 16–21 are `acc_cols`;
+bit 24 is `acc_reset`; bit 28 is `acc_major`. The task uses main context 0,
+`EXEC = 0x20000027` and `WAIT_TU = 0x22000000`.
+
+### TRF and weight layout
+
+`LoadRegisterFile` is `(12<<25)|(r0<<19)|(r1<<13)|(r2<<7)`.
+Registers 9, 10 and 11 contain:
+
+- `0x0000000020000020`: 24-bit local SRAM base 32, fetch length 32 at bit 24.
+- `0x0000010106040809`: the verified BF16 conversion/slice geometry.
+- `0x0001000180020000`: row base 0, row count 2, MAC rows 8, period 1, valid flits 1.
+
+For physical BF16 slot `p`, the logical column is `p/2 + 8*(p%2)`.
+Thus weights are stored `[w0,w8,w1,w9,…,w7,w15]`. Output row `r` reads the
+weight block from logical slice `2*r`. `dot::pack_weights` repeats rows as
+`(slice/2)%8` on even slices and writes zero to odd slices. Its output is
+2048 bytes: 64 independently addressed 32-byte blocks. A per-slice constant
+probe returned `136×[1,3,5,7,9,11,13,15]`, identifying the even-slice mapping.
+Using unpermuted weights `1..16` gave 1356; the recovered ordering gives the
+correct sum of squares, 1496.
+
+The task has four 256-byte DMA descriptors. Input DMA broadcasts the same
+32 bytes to local SRAM 0 on all 64 slices. Weight DMA reads successive
+32-byte blocks into local SRAM 32, with source second stride 32 and
+SRAM second stride `0x400000`. Output initialization broadcasts destination
+DRAM to local SRAM `0x1000`; output DMA copies slice 0's 32-byte result back.
+Source/destination limits are `[1,64,1,…]` for broadcast and `[1,…]` for
+readback, with first stride 32 in every descriptor.
+
+The 3584-byte task stores descriptors at `0x400`, `0x500`, `0xc00`, `0xd00`,
+and the main map at `0x600`. Its twelve TUC commands are output initialization
+DMA/WAIT, input DMA/WAIT, weights DMA/WAIT, TRF load, SFR load, EXEC, WAIT_TU,
+output DMA/WAIT. ARM writes only configuration/stack and TUC registers; tensor
+arithmetic is performed by DPE and commit hardware. The firmware exit branch
+is at task offset `0x27c`, after restoring the 1328-byte stack reservation.
+
+### Dense→ReLU→dense model and results
+
+The 8960-byte model contains dense at offset 0, ReLU at 3584, and dense at
+5376. Successful kernels branch to the next kernel; nonzero status immediately
+returns through firmware `0x110c0`. ReLU produces eight BF16 values in a
+32-byte window. Its last 16 bytes must be initialized to zero, giving the
+second dense kernel 16 inputs with eight padded zeros. `Session::mlp` owns
+this initialization and pads the caller's 8×8 second matrix to 8×16.
+Intermediate tensors remain in device DRAM; there are no host transfers or
+host arithmetic between layers.
+
+Native matrix fixtures:
+
+| Input/matrix | Eight FP32 outputs |
+| --- | --- |
+| `x[j]=j+1`, `W[r,j]=(r+1)*(j+1)` | `1496,2992,4488,5984,7480,8976,10472,11968` |
+| `x[j]=j-8`, `W[r,j]=(3r+5j)%17-8` | `53,-5,-12,49,25,-84,11,21` |
+
+The MLP uses `W1[r,j]=(3r+5j)%11-5` and `W2[r,j]=(5r+3j)%7-3` for `j<8`.
+For `x[j]=j%3-1`, its first layer is `[2,10,7,-7,-10,-2,6,3]`, and its
+final output is `[12,-9,5,-9,19,-37,19,12]`. For `x[j]=j%5-2`, the result is
+`[27,23,-2,-76,60,7,-39,27]`. Zero input produces zero output; scaling the
+first input by 0.5 produces `[6,-4.5,2.5,-4.5,9.5,-18.5,9.5,6]`.
+All four inputs ran successively in one `Session` for each operation,
+verifying repeated launches without rebooting between inputs. Complete input
+bits, task/output hashes, readback values and CLI outcomes are recorded in
+`tests/reference/rngd-neural-native.json`.
+
+`verify-rngd-neural-vm.py` runs the generated ARM code in Unicorn with a
+bounded DMA/TRF/DPE/commit model. It decodes queued descriptors and fields,
+constructs TRF state from weight DMA, and computes dots from those physical
+weights and the fetched input. Expected values are calculated separately
+from row-major matrices. It rejects ARM writes outside stack/TUC, unsupported
+encodings, and unknown numerical modes. Both kernels run four inputs at
+queue tails 0, 1, 62 and 63, including wraparound; corrupted routing,
+accumulator columns, transpose, width, DMA shape and TRF geometry are rejected.
+Busy queues and stalled intermediate layers verify error exits and unchanged
+final output. The outer Linux/QEMU runner executes this model inside its
+actual guest alongside the Rust harnesses, without an NPU or SDK.
+
+These results establish fixed-shape native and VM inference. They do not
+establish a cycle-accurate simulator, an arbitrary ONNX importer, Warboy
+inference, other NPU/TPU instruction sets, nonfinite values, or all rounding
+and subnormal behavior. Unsupported PolyASM operations are rejected; the
+PolyASM machine subset and direct neural API are distinct entry points.
+
+### Owned Linux execution API
+
+`runtime::Session` checks both image SHA256 values before device writes,
+requires a healthy idle chip, holds its advisory `dmar` lock and PE0 file,
+and retains DMA channels and the io_uring instance across launches.
+DMA uses `wasm-direct-core::edma::blocking::ioctl::ioctl_unchecked`; the
+2026.3.1 driver requires io_uring IPC because it lacks the older completion
+mmap ABI. IPC waits have an explicit timeout. Submission/timeout/launch
+errors poison the session, preventing reuse of device buffers while task
+state is uncertain. An uncertain IPC completion retains its 1000-byte
+request allocation for process lifetime, so the kernel cannot access freed
+request storage. Normal completed requests are released.
+
+`rngd-infer` accepts caller-provided row-major BF16 files and emits the NPU's
+FP32 readback. It loads the first matrix as 8×16, the optional second matrix
+as 8×8, and processes one or more 16-value input records in the same session.
+The runtime does not compute expected inference results or fall back to CPU.
+`validate-npu-native.py` reproduces the API/CLI experiment from the recorded
+BF16 fixture bits, independently calculates row-major reference results,
+builds the CLI, and compares every downloaded output byte over SSH. Its
+remote temporary directory is removed after the run.
 
 ## Input and identification
 
@@ -292,16 +920,29 @@ descriptor relocation, wraparound, no writes on rejection and exit status.
 It does not emulate DMA; hardware readback supplies that separate evidence.
 The Rust descriptor/exit tests also pass in an actual QEMU Linux guest.
 `validate-npu-vm.py --test-binary FILE` supports prebuilt test harnesses and
-uses a distinct selected-tests marker, never the full-suite marker. This
-allows fresh tests to run while unrelated missing workspace members prevent
-Cargo from loading the workspace; it does not establish a fresh full-suite
-Cargo run. Direct `rustc` builds of the current crate's ten integration
-harnesses in both minimal and full (`std,linux,tracing`) configurations pass
-25 and 32 tests respectively on the host and in QEMU Linux. Debug sections
-were stripped from the temporary executables to fit the 1 GiB guest's
-initramfs; the initial unstripped package exhausted guest memory and failed
-to unpack. These 57 passing tests cover this crate, not a fresh run of the
-separate `wasm-direct-core` Cargo test target.
+uses a distinct selected-tests marker, never the full-suite marker. The full Cargo-driven validator builds 31 test executables across
+`polytime-machine-npu --no-default-features`, `polytime-machine-npu
+--all-features`, and the `wasm-direct-core` mmap integration target with
+`--no-default-features --features mmap,runtime,std,edma-blocking`. All 109
+test executions pass in QEMU Linux with no failures or ignored tests, and
+the guest emits `POLYTIME_NPU_VM_ALL_TESTS_PASSED`. The host vector encoding harness also passes all nine tests with
+`cargo test --locked -p polytime-machine-npu --all-features --test vector_encoding`.
+The VM suite includes that harness in both feature configurations.
+
+The Linux test dependency on `ring` explicitly enables `std`, supplying
+its allocation support in the minimal feature build. The validator strips
+only debug sections from temporary guest copies of test executables;
+host build artifacts remain intact. This keeps the combined initramfs
+within the 1 GiB guest's memory. An unstripped archive failed to unpack
+and did not run tests. Reproduce the full suite with:
+
+```sh
+python3 hack/polytime/furiosa-npu/validate-npu-vm.py --kernel /path/to/vmlinuz
+```
+
+These are encoding, transport, mapping and runtime contract tests. The
+guest does not execute an NPU tensor model, and its full-suite marker does
+not establish VM inference.
 
 Reproduction of the hardware check:
 
@@ -398,16 +1039,14 @@ checks pass on the x86_64 little-endian host. This checks layout, including
 negative stride representation, not DMA execution. The Rust tests also run
 inside the Linux/QEMU suite. The oracle has not been run on an RNGD processor.
 
-## Missing execution boundary
+## Limits of runtime-header evidence
 
-The extracted runtime headers do not specify the complete tensor arithmetic
-command payloads or prove how a newly emitted task should integrate with
-signed device firmware. The binary contains additional diagnostic names for
-register-file loads and tensor operations, but names alone cannot determine
-bit offsets or semantics. No arbitrary opcode or CPU inference substitute
-has been introduced. Recovering arithmetic payloads, constructing a valid
-task entry, and checking actual inference against an independent executor
-remain required before this backend can be called complete.
+The extracted runtime headers alone do not specify complete tensor arithmetic
+payloads or their integration with signed firmware. Diagnostic names alone
+do not determine bit offsets or semantics. Native arithmetic tasks described
+in the execution sections combine static field recovery with independent
+input/output experiments. Uncovered modes still require that same evidence;
+no arbitrary opcode or CPU inference substitute fills those gaps.
 
 ## Static recovery of native register-file argument fields
 
@@ -592,7 +1231,7 @@ The other tags' selected test inputs characterize the machine function;
 they are not a claim that every value is semantically valid for the internal
 Rust enum. The function consumes already-lowered tags, and still does not
 establish their correspondence to named arithmetic operations or final SFR
-placement. Native NPU inference remains unverified. This emulation is an
+placement. This isolated emulation does not verify native inference. It is an
 analysis tool, not a CPU fallback in the machine crate.
 
 ## Internal unit and routing names
@@ -731,8 +1370,8 @@ references use ELF virtual addresses translated through section mappings;
 raw file offsets cannot be substituted for code addresses in this binary.
 
 These are compiler object offsets. A serializer or complete byte-level
-consumer still needs to establish the hardware SFR image layout. The crate
-does not currently use these parent offsets to construct a full image.
+consumer still needs to establish the hardware SFR image layout. The native integer-vector experiments below subsequently validate
+these fixed-point slots in a complete generated main map.
 
 ## Unit-tag dispatch into arithmetic object slots
 
@@ -807,8 +1446,8 @@ not imply that the unit tag itself is the hardware arithmetic mode.
 The inspector pins the four immediate assignments and records their
 mode/unit links. Its disassembly ranges include the caller and the
 constructor's converter call and four-bit store. This resolves part of the
-arithmetic-mode correspondence; complete serialized SFR placement and native
-inference remain unverified.
+arithmetic-mode correspondence; this inspection alone does not verify complete serialized SFR placement or
+native inference. The numerical sections provide separate execution evidence.
 
 ## Lowered fixed-point input records
 
@@ -902,7 +1541,8 @@ compiler pipeline or host callback. Both cases pass and are recorded under
 `multiply_mode_cases` in `reference/rngd-fxp-sources.json`. The Rust test
 checks both named codes with all unrelated predicate/reserved fields set
 to a mixed pattern. The Linux QEMU suite includes that test in both feature
-configurations. Native multiply evaluation remains unverified.
+configurations. The native integer multiply path is verified in the numerical-kernel
+section; other multiply modes are encoding-only.
 
 ## Shift flag identification
 
@@ -1587,8 +2227,8 @@ Results are in `tests/reference/rngd-execute-word.json`.
 without dependencies or allocation. Rust tests cover mixed-field values,
 maximum fields and each bitmap bit. All four TUC integration tests pass
 on the host and in a QEMU Linux guest with the new encoder. This establishes the execution command
-encoding; valid SFR configuration, subunit selection, tensor arithmetic
-and VM inference remain separate, unfinished requirements.
+encoding. The fixed-shape numerical sections separately establish valid SFR
+configuration, subunit selection, native arithmetic and VM inference.
 
 
 ### Execution and DMA completion waits
@@ -1677,7 +2317,7 @@ Rust test compares every byte to the independently obtained fixture.
 All seven vector integration tests pass on the host and in a QEMU Linux
 guest. The result initializes only the arithmetic region: addresses,
 sequencing, operation selection and the remainder of the 0x528-byte SFR
-configuration still require construction. The x86 initializer check does
+configuration are supplied by the separate numerical task builders. The x86 initializer check does
 not execute NPU arithmetic or establish VM inference.
 
 
@@ -1726,7 +2366,8 @@ The script is static and invokes neither a compiler nor vendor code.
 Array formatting has conditional temporary representations, so a linear
 scan of its calls must not treat every temporary pointer as an object
 field. The inspector checks the original prologue pointers instead.
-Complete field-value encodings and a runnable SFR image remain unfinished.
+Executable configurations for the implemented subset are specified in the
+numerical-kernel sections; this inspector establishes component boundaries.
 
 
 ### Scalar widths in fetch and commit components
@@ -1774,3 +2415,2979 @@ These are storage widths, not validated hardware value ranges. In
 particular, a u32 base does not establish byte addressing, and u8 size
 fields do not establish linear versus logarithmic size encoding. The
 address and size conversion paths must supply that remaining evidence.
+
+### Embedded hardware parameters and fetch size provenance
+
+`inspect-rngd-hardware-config.py` statically checks the pinned driver ELF
+hash, relative relocations, instruction operands, parameter labels and
+embedded default configuration. It neither loads the ELF nor invokes a
+vendor compiler. Its reproducible result is
+`tests/reference/rngd-hardware-config.json`.
+
+The fetch aggregate constructor calls the size getter at `0x1d50675`
+through slot `0x723c168` → `0x63b0c20`. One enum branch dispatches through
+`0x723c440` → `0x63d1350`. That getter has three distinct outcomes:
+
+- An explicit-value variant returns the qword at object offset `+8`.
+- A conditional type-dependent branch returns `4` at `0x63d13f8`.
+- The general branch calls slot `0x72425e8` → `0x6cbbfb0`, then loads
+  the u32 at parameter offset `+0x58` into EDX at `0x63d1405`.
+
+The aggregate constructor saves RDX at stack offset `+0xe8`, checks the
+size against 255, and later copies its low byte to aggregate offset
+`+0x1c` (`0x1d51894` and `0x1d5189c`). There is no logarithm or scaling
+between this getter result and the fetch `size` field. This does not
+establish the physical unit of the parameter or identify the exceptional
+type solely from its numeric enum discriminant.
+
+The hardware-parameter getter returns a lazily initialized object at
+`0x724af60`. The ELF's zero-filled storage is **not** the default config.
+The slow path uses vtable `0x71e5938`, whose method at `+24` resolves to
+`0x6cb8580`. Its call through `0x7242568` reaches `0x6cba1e0`. That
+initializer checks `NPU_GLOBAL_CONFIG_PATH` and `NVP_CONFIG_PATH`; its
+fallback copies a second lazily initialized object at `0x724ad80`.
+The second initializer's vtable `0x71e59b0` resolves at `+24` to
+`0x6cb89a0`. This function passes a 0x451-byte embedded text slice at
+`0x15ada70` to the configuration parser. The script extracts this data
+without executing the parser or environment-dependent initialization.
+
+The initializer's serialization calls associate each configuration field
+pointer with its exact label. The object being serialized starts at
+stack offset `+0x40`, so the pointer `stack+0x98` at `0x6cba98a` identifies
+parameter offset `+0x58`. Its label is `sram_access_width` and the embedded
+value is `8`. The inspector records all 54 labeled fields, including
+fields absent from the embedded text; it does not invent defaults for
+those absent fields.
+
+Selected values in this embedded configuration are:
+
+| Parameter | Embedded value |
+| --- | --- |
+| version | [1, 0, 3] |
+| architecture_id | 1 |
+| num_pe | 8 |
+| num_registers | 64 |
+| num_slices | 64 |
+| size_actual_sram_slice | 524288 |
+| size_sram_slice_address_space | 4194304 |
+| sram_access_width | 8 |
+| fetch_network_width | 32 |
+| sfr_io_width | 8 |
+| register_file_size | 65536 |
+| ve_register_file_size | 2048 |
+
+These are defaults in the inspected artifact, not a claim that every
+installed device has these values. In particular, physical SRAM capacity
+and slice address spacing are separately named parameters. Configuration
+overrides and the fetch getter's explicit and exceptional branches prevent
+using `size = 8` as a universal encoding rule. Fetch base address units,
+a complete executable tensor configuration, native arithmetic and VM
+inference remain unverified by this inspection.
+
+### Element offsets and fetch base preparation
+
+`verify-rngd-element-offset.py` executes only the offset-conversion routine
+`0x6a0ae00`, its scalar-size helper `0x6a0a2d0`, and the helper's original
+24-entry jump table in Unicorn. The pinned ELF hash and relocation slots
+`0x723f288` and `0x723f230` identify these routines. Code is mapped RX,
+tables and the input type object are read-only, and a write hook permits
+only stack writes. An instruction hook rejects execution outside the
+identified fragments. No vendor loader, model compilation, environment
+initialization or device access is involved.
+
+The 288 cases cover all 24 type discriminants with negative, zero,
+positive, odd and even offsets, including magnitudes above 32 bits.
+The reference output is `tests/reference/rngd-element-offset.json`.
+For the supported whole-byte scalar types, the result is the signed
+input offset multiplied by the scalar byte size (1, 2, 4 or 8). For
+discriminants 5, 9 and 20, the result is
+`sign(offset) * ceil(abs(offset) / 2)`. The original assertion text
+`self.is_4_bits()` corroborates this sub-byte branch. Discriminants 10
+and 12 reach unsupported `size_in_bytes` branches; the harness records
+those branch entries and stops before error formatting. These cases
+are not successful conversions. Overflow behavior is outside this test's
+scope; all tested supported conversions fit i64.
+
+The caller at `0x63d86a0` loads the base offset from its intermediate
+record's `+0x18`, calls this conversion through `0x723f288` at
+`0x63d86f1`, and stores the returned value back into that record.
+The subsequent preparation path at `0x63d6380` adds the first selected
+u32 index multiplied by `sram_access_width`:
+
+- `0x63d66a9` loads the index; `0x63d66ac` calls slot `0x7241f98`.
+- The slot resolves to `0x6c7b2d0`, which obtains the hardware-parameter
+  object and returns its u32 `+0x58` (`sram_access_width`).
+- `0x63d66c0` multiplies the index by that value and `0x63d66ca` adds
+  the result to the converted base, with signed-overflow branches.
+- If the result is negative, `0x63d66dd` obtains hardware parameters
+  and adds parameter `+0x18`, named `size_sram_slice_address_space`.
+  This is a single conditional addition, not a general modulo operation.
+
+The base then reaches `0x64f8c60`, whose `0x64f8db3..0x64f8ddd`
+sequence requires a nonnegative value fitting u32. It passes that u32
+unchanged to `0x64df4a0`; the latter stores it at result offset `+0x18`
+(`0x64df5d1`). The caller copies that value into output offset `+0x30`.
+The aggregate builder's initial helper supplies this record, and the
+builder transfers the low u32 through stack locations `+0xa20`, `+0x2b8`
+and `+0xf4` into fetch field `+0x18` at `0x1d5188d`.
+
+This traces a byte-scaled base through the identified preparation branch
+without a final division or right shift at the fetch store. It does not
+establish every source enum's address construction, tensor dimension
+ordering, allowed SRAM regions, or a complete fetch/commit configuration.
+The isolated conversion tests validate the scalar conversion; they do not
+execute the allocating preparation functions or prove native inference.
+
+### Fetch and commit dimension arrays
+
+The shared array formatter wrappers at `0x6c82890` and `0x6c825e0`
+dereference an array pointer and jump to `0x6c84810` and `0x6c84540`.
+The first formats eight elements at offsets 0, 2, ..., 14 through the
+u16 formatter vtable `0x71e46e8`. The second formats eight elements at
+0, 4, ..., 28 through vtable `0x71e4688`. That vtable resolves to
+`0x6c829c0`, whose decimal branch at `0x6c829d4` jumps through dynamic
+slot `0x7246430`. The linked symbol is the i32 `core::fmt::Display`
+implementation. Thus strides are signed i32 rather than unsigned u32.
+The named field pointers place limits/strides at fetch offsets `0x20`/
+`0x30` and commit offsets `0x10`/`0x20`.
+
+The aggregate constructor also checks both fetch array lengths against
+8 at `0x1d50a89` and `0x1d50ab0`. It copies 16 limit bytes and 32 stride
+bytes into temporaries, then stores them unchanged at fetch offsets
+`0x20` and `0x30` (`0x1d518c7` and `0x1d518d9`). The updated
+`inspect-rngd-main-register-map.py` verifies the shared formatter branches,
+all eight element-pointer positions, scalar symbol identity and final
+fetch stores. Its JSON reference includes these array layouts.
+
+`rngd::addressing::TensorAddressing` patches these raw fields plus the
+previously established base/access-width fields into existing fetch and
+commit blocks. It preserves all other bytes. Commit takes a separate
+`in_size` because its input and output widths occupy distinct fields.
+The API accepts already-lowered values and hardware dimension order; it
+does not reorder dimensions, choose defaults or assert that the remaining
+control fields form a valid operation.
+
+The no_std crate builds directly with rustc. Both addressing integration
+tests pass on the host and in the QEMU Linux guest using
+`validate-npu-vm.py --test-binary`; the guest reports
+`POLYTIME_NPU_VM_SELECTED_TESTS_PASSED`. Coverage includes i32 minimum and
+maximum, negative strides, distinct commit widths and preservation of all
+unmodified bytes. This is configuration encoding validation, not tensor
+execution or VM inference.
+
+### Calculated words per packet
+
+The aggregate builder obtains `words_per_packet` through slot `0x723c030`
+at `0x1d506c2`, checks it against 65535 at `0x1d50800`, and stores it at
+fetch offset `+0x54` at `0x1d518f9`. The getter resolves to `0x63ada10`.
+An explicit-record branch reads the existing u16 at record `+0x6c`;
+the generic branch jumps through `0x723b238` to `0x62e8890`.
+
+The generic calculation loads the element count at record `+0x368`
+and calls the type-dependent byte-count helper through `0x723f370`
+→ `0x6a0cd00`. It then divides that byte count by hardware parameter
+`+0x58` (`sram_access_width`). A zero divisor or nonzero remainder reaches
+error entry `0x62e88f4`. The quotient is checked using unsigned
+`quotient - 1 < 65535`; values outside 1..65535 reach `0x62e8939`.
+There is no subtract-one encoding in the returned successful value.
+For tested whole-byte types, the byte count is elements times scalar
+byte width. For the tested four-bit type (discriminant 5), it is
+`ceil(elements / 2)`.
+
+`verify-rngd-packet-words.py` executes the original getter, calculation,
+byte-count helper and scalar-size helper in Unicorn, with their original
+jump table and checked relative relocation targets. The global hardware
+parameter getter is the sole substituted dependency: a hook returns a
+read-only fixture containing an explicitly selected access width. This
+avoids running the ELF's lazy initialization or environment parsing.
+The two error entries are intercepted before error formatting; mapped
+trap bytes prevent translation into uninitialized memory. Instruction
+and write guards limit execution to the identified code and stack.
+
+All 260 cases pass for type discriminants 0, 1, 3, 5 and 7; access widths
+0, 4, 8 and 16; and element counts spanning zero, odd/even counts,
+non-integral divisions and both sides of the u16 quotient boundary.
+Successful paths also verify stack restoration and both parameter-getter
+calls. The reproducible output is
+`tests/reference/rngd-packet-words.json`. This verifies the calculated
+branch's arithmetic with fixture parameters, not the explicit-record
+branch, overflow behavior, hardware settings or inference.
+
+The separate `flit_count` getter at `0x63ad7e0` divides a dimension-product
+result by a product of the record's `+0x360` value and a type-dependent
+conversion of parameter `+0x70` (`fetch_network_width`). Its dimension
+selection and record semantics still require validation before a complete
+transfer schedule can be derived from a tensor shape.
+
+### Fetch volume group selection
+
+The `flit_count` getter calls `0x7240dd0` → `0x6bdd6e0` with the
+mapping object at fetch record `+0x178`. This wrapper supplies group tag
+5 and jumps through `0x7240ab0` → `0x6bdccd0`. Its collector at
+`0x67e5a80` walks 40-byte group records, compares the byte at `+0x20`
+with the requested tags, and includes matching records. This is an
+inclusion test, not an exclusion test. The later product loop walks the
+selected groups' 128-byte dimension records and multiplies their extents.
+The empty product is 1.
+
+`verify-rngd-fetch-volume.py` runs these original routines together with
+the dimension extent getters (`0x6bd86a0` and `0x6bd1730`) in Unicorn.
+The fixture uses nonrecursive dimension tag 4, whose extent is read from
+`+0x68`. The only substituted dependencies are the dynamically identified
+Rust allocation shim, allocation and deallocation. The allocator hook
+permits exactly one 64-byte, alignment-8 allocation, and the free hook
+requires that same pointer. Read-only input records, RX code, instruction
+range checks and stack/64-byte-heap write guards bound the execution.
+No compiler pipeline or vendor ELF initialization is invoked.
+
+All 120 cases pass: group tags 0..7, three positions amongst nonmatching
+tag-9 groups, and dimension lists `[]`, `[7]`, `[2,3,5]`, `[1,1,1]` and
+`[256,256]`. Nonmatching groups contain extents 11 and 13 to detect
+accidental inclusion. Only tag 5 contributes to the product, independent
+of its position; nonmatching-only inputs return 1. Matching cases also
+verify allocation/free pairing and stack restoration. The reference is
+`tests/reference/rngd-fetch-volume.json`.
+
+This establishes the numeric group-selection rule for the tested
+representation. It does not yet assign a semantic axis name to tag 5,
+verify multiple matching groups and their sorting, exercise recursive
+mapping records, or connect an arbitrary source tensor's shape to this
+representation. These distinctions remain necessary before deriving a
+complete flit schedule from a source tensor.
+
+### Integrated flit-count calculation
+
+The fetch-volume verifier also executes the complete calculated branch
+of `0x63ad7e0`, including the original group collector and extent product,
+type-dependent conversion at `0x6a0c5f0`, and scalar-size dispatch. The
+hardware-parameter getter is replaced with an explicit read-only fixture
+whose `fetch_network_width` is 32 bytes. The existing allocation hooks
+remain bounded to a single 64-byte allocation and its deallocation.
+
+The additional 108 cases cover 4-, 8-, 16- and 32-bit scalar types,
+record `+0x360` factors 0, 1 and 2, and selected volumes ranging from
+zero to `2^40`. The computed denominator is
+`factor * (fetch_network_width * 8 / element_bits)`. The getter returns
+the exact quotient of the selected element volume by this denominator.
+Zero denominators and nonzero remainders reach error entry `0x63ad859`,
+which the harness intercepts before formatting. Zero volume returns zero
+when the denominator is valid. Large successful quotients remain u64 in
+this getter; the aggregate builder separately requires the flit count to
+fit u32. All 120 volume-selection and 108 integrated-count cases pass.
+
+The factor also feeds topology selection: `0x63ada20` maps factors 1 and
+2 to control values 0 and 1, respectively, and takes an error path for
+other calculated factors. Its explicit-record branch is separate.
+
+`rngd::addressing::FetchTransfer::from_element_counts` implements the
+verified count arithmetic for 4-, 8-, 16-, 32- and 64-bit elements,
+accepting hardware byte widths and an already-selected volume explicitly.
+It checks the one/two-channel topology, exact division, nonzero u16
+packet-word count, byte-count overflow and final u32 flit-count limit.
+Four-bit packet byte counts round upward; flit volumes require exact
+division. `write_fetch` patches only offsets `0x50..0x56`.
+
+The addressing suite now has four passing tests on the host and the
+QEMU Linux guest, including count reference cases, invalid geometry and
+preservation of other fields. The guest reports the selected-test marker,
+not a claim that all workspace or inference tests ran. Shape mapping,
+complete fetch/commit controls and execution remain separate requirements.
+
+### Last-dimension control word
+
+The fetch `last_dim_info` Debug vtable `0x71e52e0` resolves to wrapper
+`0x6c92ee0`, which dereferences the field pointer and dispatches through
+`0x7242438` to `0x6c92d20`. Its named extraction operations establish:
+
+| Field | Low bit | Width |
+| --- | --- | --- |
+| last_dim_pad_value | 0 | 32 |
+| last_dim | 32 | 3 |
+| pad_order | 35 | 1 |
+| last_dim_rightmost_valid_count_dim | 36 | 4 |
+| last_dim_left_pad_size | 40 | 7 |
+| type_conversion | 48 | 4 |
+| last_dim_left_pad_mode | 54 | 1 |
+| zero_point_dims | 56 | 8 |
+
+Bits 47, 52, 53 and 55 are not exposed by these named fields.
+`verify-rngd-last-dimension.py` checks the pinned ELF, formatter relocations,
+exact label slices and extraction instructions. It additionally executes
+only `0x63ecd2e..0x63ecd51`, the successful no-special-dimension stores
+inside the producer `0x63ecb60`, in Unicorn. With two different output
+poisons, the original instructions produce the three qwords
+`[0, 0x0000008000000000, 0xffffffffffffffff]`; the trailing output bytes
+remain unchanged. A write guard limits stores to these 24 bytes.
+The first word is the result discriminant, followed by `last_dim_info`
+and the rightmost-valid-count value. This is the initial branch result:
+subsequent lowering can still change conversion and zero-point fields.
+
+`LastDimension` encodes the named fields with bit-width checks and zero
+reserved bits. `without_special_dimension()` supplies the recovered
+initial control word; it is not a complete fetch default. The JSON
+reference is `tests/reference/rngd-last-dimension.json`. The addressing
+suite now passes five tests on the host and in the QEMU Linux guest,
+including the initial word, mixed fields and oversized-field rejection.
+These checks establish encoding and initial stores, not legal combinations
+for every operation or native inference.
+
+### Fetch mode and indirect-table word
+
+The `mode_indirect_table` formatter wrapper at `0x6c92f90` dereferences
+its field pointer and jumps through `0x7242440` to `0x6c93300`.
+`inspect-rngd-fetch-mode.py` checks its field labels and extraction
+instructions against the pinned ELF and records:
+
+| Field | Low bit | Width |
+| --- | --- | --- |
+| fetch_mode | 0 | 2 |
+| num_zero_points | 4 | 2 |
+| zero_point0 | 8 | 8 |
+| zero_point1 | 16 | 8 |
+| indirect_pointers_table_entry_size | 24 | 3 |
+| tables | 28 | 4 |
+| indirect_pointer_table_base | 32 | 22 |
+| indirect_access_dim | 56 | 3 |
+| table_base_mode | 59 | 1 |
+| indirect_table_pointer_size | 60 | 2 |
+| zero_point_tail_mode | 63 | 1 |
+
+The mode formatter at `0x6c93540` indexes a length table and a relative
+string-pointer table. Resolving both tables establishes exact labels:
+0 = `TensorLoop`, 1 = `IndirectLoop`, 2 = `TableLookUp`,
+3 = `TensorLoopWithZeropoints`. These names come from the formatter,
+not an inference from the order of strings in the ELF.
+
+The producer `0x63ebc50` dispatches according to a source record enum.
+Its `0x63ebc88` branch initializes a zero word; its `0x63ebd46` branch
+returns mode word 3. Neither is asserted to be a universal default for
+all fetches. `rngd::fetch::ModeIndirectTable` therefore requires an
+explicit mode, checks field widths and encodes reserved bits as zero.
+The 22-bit table base remains a raw field; its physical addressing unit
+is not inferred from its storage width.
+
+The JSON reference is `tests/reference/rngd-fetch-mode.json`. Two Rust
+integration tests pass on the host and in the QEMU Linux guest, covering
+all four mode discriminants, a mixed-field word and overflow of every
+narrow integer field. This validates the control-word encoder; complete
+operation configuration and native execution are still unverified.
+
+### Native SFR-load submission diagnostic
+
+`task::load_fetch_mode_probe` emits a 176-byte AArch64 task directly from
+instruction words. It requires an idle TUC queue and register 0 ownership,
+reserves 16 stack bytes, and rejects a stack source outside the 24-bit
+SFR-address field before writing any payload or TUC state. It stores the
+single u64 mode word 3, cleans the cache line with `DC CVAC`, executes
+`DSB SY`, and puts the following argument into TUC register 0:
+
+`(0xff1000 << 32) | (1 << 24) | stack_buffer_address`.
+
+The task submits `(4 << 25)` (`LOAD_SFR_FROM_MEMORY`, register 0), wraps
+the queue tail modulo 64 and polls the head with a `0x100000` iteration
+limit. It restores SP before the pinned firmware coroutine exit. Statuses
+are 0 for head reaching the submitted tail, 1 for an initially busy queue,
+2 for polling timeout and 3 for an unsuitable stack address. It does not
+submit tensor execution or read back the destination SFR.
+
+The instruction words were independently checked against an AArch64
+assembly reference using GNU `as`/`objcopy`; the resulting bytes matched
+the Rust generator exactly. The assembler is a verification tool here,
+not a runtime/compiler dependency or a vendor model compiler. The
+repository generator emits bytes directly.
+`verify-rngd-sfr-task.py` executes generated bytes in Unicorn with
+synthetic TUC MMIO. Twelve cases cover tail positions 0, 1 and 63 and
+completion, busy, timeout and high-stack paths. The harness checks exact
+writes, descriptor address, queue wrap, return status and SP restoration.
+It shortens the synthetic polling budget to eight iterations after
+checking that the generated code initialized the full limit. The JSON
+reference is `tests/reference/rngd-sfr-task.json`.
+
+On authorized device `npu2` (`0000:9e:00.0`), with device_state 0 and all
+eight PE occupancy entries 0, the generated task returned the successful
+Launched response `[0x0000000100030001, 0, 0]`. The integrated
+`rngd-boot ... sfr-probe` path was then built and exercised and reported:
+
+```text
+RNGD_DIRECT_TASK_RETURN_VERIFIED inference=false
+RNGD_SFR_SUBMISSION_VERIFIED readback=false inference=false
+```
+
+Post-run device_state remained 0 and all occupancy entries returned to 0.
+The diagnostic uses the pinned firmware hash, exclusive dmar lock and
+whole-chip idle check already enforced by `rngd-boot`. This confirms
+native command submission and queue consumption using the stack-resident
+source. It does not prove destination SFR readback, completion of every
+internal configuration effect, tensor arithmetic or inference. The source
+buffer lifetime is bounded by observed queue consumption; further execution
+must establish any additional synchronization required by the tensor unit.
+
+### Native fetch-mode readback
+
+The embedded PE runtime defines `TUC_SFR_BASE = 0x0e000000` and advances
+by `0x10000` while configuring physical slices. Combined with the
+established fetch offset `0x1000`, this suggested the PE-visible slice-0
+fetch address `0x0e001000`. That address correspondence was initially an
+inference; the following device experiment verifies its mode-byte view.
+
+`task::load_fetch_mode_readback_probe(mode)` extends the submission
+probe with `DSB SY`, an `LDRB` from `0x0e001000`, and a comparison against
+the requested mode. It keeps the source stack reservation until after
+readback, returns 4 on mismatch, and retains statuses 1/2/3 for busy,
+timeout and unsuitable stack. The 196-byte program is emitted directly
+as AArch64 words. Its mode-3 bytes also match an independently assembled
+reference. The typed mode argument patches both the source value and
+comparison immediate.
+
+The synthetic verifier now accepts both task formats. For each of the
+four modes it tests three queue positions and five outcomes: completion,
+busy, timeout, high stack and readback mismatch. All 60 readback-control
+cases pass. The mismatch case deliberately supplies a different SFR byte
+and requires status 4; it is not inferred from queue completion. Results
+are in `tests/reference/rngd-sfr-readback-task.json`.
+
+The integrated diagnostic was built with the linux feature and exercised
+on authorized `npu2` at `0000:9e:00.0`:
+
+```text
+rngd-boot 2 BOOTLOADER FIRMWARE sfr-readback-probe 0
+rngd-boot 2 BOOTLOADER FIRMWARE sfr-readback-probe 3
+```
+
+Both invocations returned successful Launched status 0 and printed
+`RNGD_SFR_MODE_READBACK_VERIFIED slice=0 bytes=1 inference=false`.
+Each uses the same pinned firmware and checks idle ownership before
+staging. The two distinct requested values avoid treating a single
+possible reset value as evidence of configuration transfer. Post-run
+device_state and all eight occupancy entries were 0.
+
+This verifies one mode byte on physical slice 0 through the PE SFR view,
+following a broadcast-address SFR load. It does not establish readback
+of the full configuration, every slice, all indirect modes' execution,
+or a general synchronization rule for future asynchronous operations.
+Native tensor arithmetic and VM inference are established separately in the numerical-kernel sections.
+
+## Main-context execution-mask derivation
+
+The instruction serializer accepts a raw bitmap; it does not establish
+which bits a register map requires. Its relocation `0x72421d0` points to
+`0x6c80200`, with forwarding leaf `0x6c801d0` exposed at `0x72421c8`.
+Tracing callers identifies the EXEC constructor at `0x1927400`:
+`0x1927494` narrows its bitmap argument using relocation `0x7242070`
+(`0x6c7d390`, a checked u32-to-u16 conversion), then `0x192749a..b9`
+stores it in bytes 4–5 of enum tag 11. The serializer call is `0x1927548`.
+The caller chain `0x1f92f4b → 0x1fb5190 → 0x1927400` carries the bitmap
+without rescaling. At `0x1f92ddc`, relocation `0x723d208` supplies that
+bitmap from the register-map enum.
+
+The dispatch leaf at `0x64ce570` skips the enum's eight-byte header and
+selects the sub-map helper for tag 1 (`0x72424d8 → 0x6c9f520`), otherwise
+the main-map helper (`0x72424a8 → 0x6c9ed80`). The implemented
+`main_subunit_bitmap` reproduces only the latter. Its successful path is
+`[0x6c9ed80,0x6c9ede8)`, SHA-256
+`a4900259a65f97b42b656c7af64540db3f8a427b3feccdd86cdfb94061147bb0`.
+Field offsets refer to the previously recovered MainRegisterMap:
+
+| Condition | Bits included |
+| --- | --- |
+| All eight fetch u16 limits at `0x20` are nonzero | `0x03` |
+| All eight dot-product u16 limits at `0xa0` are nonzero | `0x04` |
+| Vector route's low mode nibble at `0x160` is 1–5 | `0x08` |
+| Transpose byte at `0xfa` is nonzero | `0x10` |
+| All eight commit u16 limits at `0x110` are nonzero | `0x20` |
+
+Vector mode 0 contributes no bit; values 6–15 reach the original error
+branch and are rejected by the Rust API. The fetch condition contributes
+two bits together; this evidence alone does not assign independent
+hardware names to those two bits. Nonzero limits are literal u16 values,
+not inferred from just their low bytes. The original AVX word comparisons
+and movemasks test whether **any** limit equals zero.
+
+`verify-rngd-main-subunits.py` checks the pinned driver SHA-256 and the
+dispatch relocations, extracts only this leaf's successful path, and
+executes it using a C harness under `qemu-x86_64 -cpu max`. The leaf is
+position-independent on this path. Its out-of-range branch lands in an
+INT3-filled executable page, so unhandled modes cannot silently execute
+unmapped vendor code. Input is read-only during the call and bounded by
+guard pages; output is a u32. No ELF dynamic loading, compiler pipeline,
+model compilation, firmware, or NPU submission occurs. The same records
+are passed to a separately compiled Rust harness linked to the crate.
+
+The 752 cases cover 96 combinations of six vector modes and four path
+conditions, 144 cases with each individual limit zeroed, and 512 seeded
+cases varying full-map bytes, reserved mode bits, u16 boundary values,
+and transpose bytes. Both original and Rust output hashes are
+`6b8826f0e8a0f33ee670a4bd4ae2cd8b6de9a477168b717203625cbc1f2c6c3c`.
+The reproduction output is `tests/reference/rngd-main-subunits.json`.
+The six-test TUC integration harness additionally rejects every mode
+6–15 and tests limits of 256, whose low byte is zero.
+All six tests pass both on the host and in the Linux kernel QEMU TCG
+guest using `validate-npu-vm.py --test-binary`; the guest prints
+`POLYTIME_NPU_VM_SELECTED_TESTS_PASSED`. This is a selected encoding-test
+run, not the complete workspace suite or an inference run.
+
+The higher-level caller can OR `0x100` or `0x200` into this leaf's result
+at `0x1f92e0a`/`0x1f92e14`, based on a separate configuration tag at
+`+0x1650`. Those additions and the sub-context helper are not implemented
+by this API. This mask derivation does not validate mutually compatible
+routes, tensor sizes, or complete SFR configuration and does not establish
+native arithmetic or VM inference.
+
+## Vector routing source selectors
+
+The VectorRouteUnit formatter at `0x6ca4170` passes its first field,
+`vector_route_unit_source`, to vtable `0x71e5240`. Its Debug method at
+`0x71e5258` resolves to wrapper `0x6c87bd0`, which dereferences the field
+pointer and forwards through `0x7242260` to `0x6c88240`. This decoder
+reads two bytes and extracts four nibbles:
+
+| Bits | Original field name |
+| --- | --- |
+| 0–3 | `ve_data_io_source` |
+| 4–7 | `gacc_out_source` |
+| 8–11 | `reduce_unit_source` |
+| 12–15 | `arith_unit_source` |
+
+All four fields use the same six-value enumeration: 0 `Null`,
+1 `FromDataPath`, 2 `FromReduceChannel`, 3 `FromDistributeChannel`,
+4 `FromVRU`, 5 `FromVAU`. The four relative dispatch tables at
+`0x15a9db0`, `0x15a9dc8`, `0x15a9de0`, and `0x15a9df8` map encoded
+nibbles to those same enum discriminants. The enum formatter
+`0x6c88550`, reached through vtable method `0x71e3458`, selects strings
+from relative offsets at `0x15aa440` and lengths at `0x15aa410`.
+Nibbles 6–15 take explicit invalid-value formatting branches.
+
+`vector::RouteSource` and `vector::RouteSources::encode` directly emit
+these two bytes. Their location is VectorRouteUnit offset zero, or
+MainRegisterMap offset `0x160`. They do not modify the byte at `+2`,
+the validity generator at `+3`, route mask/group size, or index metadata.
+The main execution-mask helper checks only `ve_data_io_source` when
+deciding whether to add bit `0x08`; the other three source nibbles do
+not independently enable that path.
+
+`verify-rngd-vector-route.py` builds a Rust harness against the crate
+and captures its output for all 6^4 = 1,296 valid selector tuples. It
+maps only the original extraction/dispatch instructions, the four
+relative jump tables, a read-only input, and a writable stack in
+Unicorn. Calls at `0x6c882cf`, `0x6c88342`, `0x6c883b9`, and `0x6c8842a`
+are intercepted before entering the formatting runtime. The verifier
+checks the original field-name pointer and length, enum vtable, and
+decoded value passed to each call, then skips that formatting call.
+Writes outside the stack and execution outside the mapped fragment
+are rejected. Forty additional cases set each field to each invalid
+nibble and check the original invalid-value branch/vtable. The vendor
+compiler pipeline is never invoked.
+
+All 1,296 Rust-generated tuples decode to their intended selectors;
+the emitted bytes hash to
+`d38d17bedc37c7fe6fff811e0cd8e48cee73f6cb9a45d482271f281146c40989`.
+Results are in `tests/reference/rngd-vector-route.json`. The vector
+integration harness now contains eight tests; all pass on the host
+and in the Linux kernel QEMU TCG guest. Its new test also checks that
+changing only the VE data I/O selector to Null disables the vector
+execution bit while leaving the arithmetic input selector active.
+
+This establishes source-selector encoding and its relationship to
+execution-mask generation. It does not prove that any particular
+combination forms a complete valid hardware route or performs tensor
+arithmetic. Data-path routing, validity generation, complete SFR
+configuration and native/VM inference remain separate requirements.
+
+## Coupled main/fetch channel routing
+
+`data_path_route_main_context` and `data_path_route_channel_config` are
+one-byte values at main-map offsets `0x80` and `0x84`. Their apparent
+four-byte spacing is not a four-byte scalar width. Both fields use Debug
+vtable `0x71e4988`, whose size and alignment entries are 1; its method
+`0x71e49a0 → 0x6ca4c70` forwards to the u8 numeric formatter. The aggregate
+builder explicitly writes a zero byte at `0x1d51967` to main-map `+0x80`
+and a channel-selector byte at `0x1d5198e` to `+0x84`. Neighboring bytes
+are copied padding and do not establish additional route fields.
+
+The channel getter `0x723c038 → 0x63ada20` maps the generic record's
+qword at `+0x360`: 1 channel becomes selector 0 and 2 channels becomes
+selector 1; other generic counts reach an error branch. Its explicit
+record alternative reads an already-encoded byte at `+0x6e`. The caller
+at `0x1d50832` saves the result at stack `+0x13` and rejects values >=2.
+At `0x1d5190e..26`, the same saved selector is shifted left four bits,
+combined with the topology nibble saved at stack `+0x16`, and stored at
+fetch offset `0x58`. The unchanged selector remains in EDI until the
+main-map `+0x84` store.
+
+`fetch::write_main_routing` updates those three fields together. It
+accepts typed one/two-channel selection and an already-lowered topology
+code <16, emits `topology | ((channels-1)<<4)` at `0x58`, zero at `0x80`,
+and `channels-1` at `0x84`. It preserves padding and all other fields,
+and rejects topology overflow before making any write. The topology
+width is established by formatter `0x6c92ef0`: the topology field takes
+the low nibble and channel configuration takes bit 4. This width does
+not imply that all 16 codes have a valid hardware topology.
+
+`verify-rngd-main-routing.py` checks the pinned artifact, getter
+relocation, primitive vtable size/alignment, and caller save/check
+instructions. Unicorn executes the original scalar getter and only the
+two identified store fragments. It maps a read-only synthetic getter
+input and writable stack, forbids writes outside the stack, and forbids
+execution outside those fragments. No compiler pipeline is called.
+The 64 cases cover two channel counts, all 16 topology nibbles, and two
+padding poisons. All yield the expected three route bytes; copied
+padding retains its poison. Results are in
+`tests/reference/rngd-main-routing.json`.
+
+The fetch integration harness passes all three tests on the host and
+in the Linux kernel QEMU TCG guest, including original-fragment route
+byte examples, preservation of unrelated bytes, and unchanged output
+on invalid topology. This verifies routing-field generation only.
+Topology-specific outer dimensions/chunks, snoop masks, validity
+metadata, compatible vector/commit configuration, and hardware tensor
+execution have not been established by this check.
+
+## Direct fetch-network metadata
+
+The generic network configuration uses a niche discriminant: its first
+qword `0x8000000000000000` selects variant index 0. This is linked to the
+name `Direct`, not inferred solely from a zero code. The Debug dispatcher
+at `0x6c10470` uses relative table `0x15a45ac`; entry 0 selects
+`0x6c104af`, which formats the six-byte string `Direct` at `0x15a60a9`.
+The topology helper `0x6bed530` uses the same discriminant transformation
+and table `0x15a41e8`; entry 0 selects `0x6bed595`. That branch returns
+code 0 and two u64 dimensions of 1, from the constant at `0x1619240`.
+
+The outer-dimension chunk helper `0x6bdbd90` returns 1 for Direct,
+independently of its second argument. Its caller `0x62e93b0` supplies a
+packet-derived value for other topologies, but Direct does not use it.
+The aggregate builder saves the first topology dimension at stack
+`+0x150` and multiplies the two dimensions at `0x1d50841..4c`; it saves
+the product at `+0x260`. Both are therefore 1 for Direct. The hardware
+configuration's `num_slices` u32 at `+0x48` is saved at stack `+0x280`.
+The three trailing-zero operations at `0x1d517f0`, `0x1d517ff`, and
+`0x1d5180e` produce the outer-size, dim0 and dim1 logarithms. With the
+pinned 64-slice configuration these are 6, 0, 0. The caller narrows the
+chunk to u16 after an explicit bound check and writes it at fetch
+`+0x5c`; the dim1 chunk at `+0x5e` is explicitly zero.
+
+For one channel, fetch bytes `0x58..0x60` are consequently
+`00 06 00 00 01 00 00 00`; for two channels the first byte is `10`.
+The Direct aggregate path zeroes the 32-byte temporary snoop bitmap at
+`0x1d50a68..75` and copies it to fetch `0x60..0x80` at
+`0x1d51955..67`. `fetch::write_direct_network` emits these network
+fields, clears the snoop bitmap, and applies the coupled main/channel
+routing. It requires a nonzero power-of-two hardware slice count and
+preserves fetch addressing, transfer counts, other unit configuration,
+and padding outside the fields being written. The power-of-two check
+prevents silently interpreting trailing-zero count as log2 for an
+invalid supplied hardware configuration.
+
+`verify-rngd-direct-network.py` checks the named-variant dispatch and
+constant bytes against the pinned driver. A C harness maps only the
+original topology and chunk leaf code, the required jump table and
+constant, then runs under QEMU user mode. Two poison patterns confirm
+code 0, dimensions 1×1 and chunk 1 while exposing untouched result
+padding. The chunk helper is tested with second arguments 0 and u64::MAX.
+Unicorn then executes the original aggregate log/store fragments for
+1, 2, 4, 8, 16, 32 and 64 slices with both channel counts. All fourteen
+store cases match the recovered eight-byte network record. No model,
+vendor compiler pipeline, firmware, or device execution is involved.
+Results are in `tests/reference/rngd-direct-network.json`.
+
+All four fetch integration tests pass on the host and in the Linux
+kernel QEMU TCG guest. The Direct-network test starts with poisoned
+configuration, verifies replacement of broadcast metadata, preserves
+addressing and unrelated bytes, and confirms invalid slice counts leave
+the entire map unchanged. This establishes the Direct network portion
+of a configuration; it does not verify compatible commit metadata,
+complete fetch/vector setup, native arithmetic or VM inference.
+
+## Complete commit-block initialization
+
+Relocation `0x72422c8` resolves to `0x6c893d0`, the commit register-map
+constructor called at `0x1d51731`. Its input contains limits/strides
+vector pointers and lengths, a u32 base, and two separately passed
+access widths. It requires both vector lengths to be eight and each
+width to fit u8. Its success result has an eight-byte result tag followed
+by the 96-byte commit block. The block layout is:
+
+| Offset | Initialization |
+| --- | --- |
+| `0x00..0x08` | Zero conversion field and padding |
+| `0x08..0x0c` | Input base u32 |
+| `0x0c` | RDX low byte, input access width |
+| `0x0d` | RCX low byte, output access width |
+| `0x0e..0x10` | Zero padding |
+| `0x10..0x20` | Eight input u16 limits |
+| `0x20..0x40` | Eight input i32 strides |
+| `0x40..0x60` | All bits set in slice-enable bitmap |
+
+The last entry is an explicit all-ones AVX store at `0x6c89438..41`,
+not a zero default. The constructor initializes the complete block.
+No inference about the per-bit meaning of the 256-bit bitmap is required
+to reproduce this default.
+
+The aggregate caller replaces the conversion field at
+`0x1d52175..86`: it reads one byte from a selected lowered record,
+preserves the upper six bytes of the constructor's first qword, clears
+the low sixteen bits and ORs in that byte. The high conversion byte
+therefore remains zero. For the generic record, `0x1d5213a` selects
+aggregate `+0x18b8`: the commit operation starts at `+0x1650`, placing
+this byte at operation offset `0x268`.
+
+The generic `CommitUnit` formatter at `0x6474950` explicitly passes
+operation `+0x268` to the field named `conversion` at `0x158bd82`.
+Its vtable method `0x71b8cf8` resolves to `0x647dc80`. That enum formatter
+indexes the length table at `0x158c9a8` and relocated string-pointer table
+at `0x71b9230`, establishing these SFR conversion codes:
+
+| Code | Original name | Typed API |
+| --- | --- | --- |
+| 0 | `NoCommitConversion` | `Conversion::None` |
+| 1 | `CommitF32ToBf16` | `Conversion::F32ToBf16` |
+| 2 | `CommitF32ToBf16Relu` | `Conversion::F32ToBf16Relu` |
+
+`commit::Configuration::encode` combines this byte patch with the
+complete constructor layout and existing addressing-field encoding.
+Its conversion field uses this enum rather than arbitrary byte values.
+The names establish conversion selection; rounding, NaN handling, signed
+zero and general numerical behavior are not established by the field patch.
+The activation and neural sections provide separate native evidence for
+finite exact-BF16 ReLU and its compatible upstream widths.
+
+`verify-rngd-commit.py` checks the pinned driver digest and constructor
+relocation. A C harness maps only the constructor success code, receives
+synthetic eight-element limit/stride arrays, and runs it under QEMU user
+mode. Its result buffer ends at a guard page; a checked poisoned prefix
+bounds writes at the other end. The returned success tag and all 96
+output bytes are checked. A Rust harness linked to `polytime-machine-npu`
+encodes the same 128 records for each of the three named conversion modes;
+all 384 blocks agree with the original constructor plus its separately
+verified conversion patch. Cases
+vary bases through u32::MAX, input/output widths 0/1/8/255, limits
+including zero and 65535, signed strides including i32::MIN/MAX, and
+two output poisons. This tests encoding boundaries, not hardware-valid
+width or iteration combinations. The common output SHA-256 is
+`09da2ec2b7b1ea1ccc6e4e61cb96bcc7cd308aaf452c08091a90f11187121212`.
+
+A separate Unicorn check runs the original conversion-patch fragment
+for all 256 byte values while poisoning the high bits of the constructor
+word, confirming high-byte clearing and preservation of unrelated bits.
+The original constructor comparisons use conversion zero; the 256
+patch cases establish the subsequent scalar operation separately. The
+384 typed output blocks hash to
+`ffd4b8c7d425c5e131e11b961be46466eb6b099c0945fd59b2c1a28250ca656c`.
+Unicorn also executes the enum formatter's original lookup instructions
+for codes 0, 1 and 2, stopping before the formatting runtime call and
+checking the selected name pointer and length. Static checks tie the
+generic field offset and aggregate operation offset to the SFR patch.
+Results are in `tests/reference/rngd-commit.json`. Neither check invokes
+the vendor compiler pipeline or NPU hardware.
+
+The commit integration test also checks signed-stride encoding,
+all-ones slice enablement, and main execution-mask activation/deactivation
+when the last iteration limit changes from one to zero. It passes on
+the host and in the Linux kernel QEMU TCG guest. This completes a
+commit-component encoder. Compatible numerical configurations, native
+execution and VM inference are established separately in the activation,
+integer and BF16 neural sections.
+
+## SRAM DMA round-trip and single-iteration stride requirement
+
+`task::dma_copy_32_via` emits a 1,024-byte diagnostic task: 236 bytes of
+AArch64 control code, alignment padding, and two 256-byte Tensor DMA
+descriptors at offsets `0x200` and `0x300`. Registers 0–3 hold the first
+descriptor and PE sentinels; registers 4–7 independently hold the second.
+The four queued words are `0x2c002106`, `0x22010000`, `0x2c20a30e`,
+`0x22010000`: DMA_W, WAIT tag 0, DMA_W using the second register bank,
+and WAIT tag 0. The task rejects a busy queue, publishes the tail after
+DSB SY, and polls at most `0x100000` times. Status 0 means the queue
+consumed both transfers/waits, 1 means busy, and 2 means timeout. The
+host must also compare data before claiming a successful round trip.
+
+GNU AArch64 assembly of the corresponding control sequence independently
+matches the Rust-emitted first 236 bytes. The runtime crate has no
+assembler dependency. `verify-rngd-dma-task.py` handles both the original
+512-byte single-transfer diagnostic and the new two-transfer form. It
+checks exact register writes, descriptor pointers, opcode words and tail
+updates in Unicorn for tails 0, 1, 62 and 63, each with complete/busy/
+timeout behavior. All twelve two-transfer cases pass; the original
+single-transfer cases also pass. Synthetic completion advances the TUC
+head and does not emulate DMA data movement. The task integration harness
+passes all four tests on the host and Linux kernel QEMU TCG guest.
+Control-flow results are in `tests/reference/rngd-sram-dma-task.json`.
+
+The `rngd-boot sram-probe` diagnostic stages the existing nonconstant
+32-byte pattern in DRAM and initializes the destination to `0xa5`.
+It requests PE-visible DRAM `0xc010300000` → SRAM `0x10000000` →
+DRAM `0xc010400000`, then requires independent host PCI DMA readback
+of the destination to match. SRAM base `0x10000000` comes from the
+embedded runtime's `SRAM_BASE` and `run_parallel_dma`; no guessed BAR
+address is involved. Firmware identity, exclusive ownership, initial
+idle state and bounded task completion checks remain in effect.
+
+On authorized `npu2` (`0000:9e:00.0`), the directly generated task
+returns Launched status 0 and the host reads back all 32 expected bytes:
+`13 1a 21 28 2f 36 3d 44 4b 52 59 60 67 6e 75 7c 83 8a 91 98 9f a6 ad b4 bb c2 c9 d0 d7 de e5 ec`.
+The executable prints `RNGD_SRAM_DMA_ROUNDTRIP_VERIFIED bytes=32 inference=false`
+only after that comparison. This verifies a native SRAM round trip,
+not tensor arithmetic or inference.
+
+The first-axis DMA stride must not be inferred irrelevant from a limit
+of one. The embedded `run_parallel_dma` explicitly sets both first-axis
+strides to `TDMA_WORD_SIZE` (32), even for one-word transfers. Controlled
+single-transfer variants establish the following on this device:
+
+| Source stride 0 | Destination stride 0 | Result |
+| --- | --- | --- |
+| 0 | 0 | Task timeout, status 2 |
+| 32 | 0 | Queue completion, status 0 |
+| 0 | 32 | Task timeout, status 2 |
+| 32 | 32 | Queue completion, status 0 |
+
+All limits are one and higher-axis strides zero in these variants.
+A separate variant with the runtime's second-axis DRAM/SRAM strides also
+completes; those second-axis strides are therefore unnecessary for this
+one-word diagnostic. The production diagnostic emitters use first-axis
+stride 32 on both sides and zero higher-axis strides. The two-transfer
+native pattern comparison proves that these descriptors move the intended
+data. The precise hardware interpretation of zero source stride is not
+inferred beyond the observed failure. No clock-control or slice-map
+writes are needed for this successful path. A regression test preserves
+the first-axis strides in both diagnostic forms.
+
+The embedded runtime provides `configure_slice(invalid_slice_id)`, which
+writes logical slice IDs to 65 byte registers starting at `TUC_SFR_BASE`
+with `0x10000` stride and marks the invalid physical slice with `0x40`.
+The read-only probe below establishes that the minimal boot path already
+leaves a valid physical-to-logical ID assignment on npu2.
+
+
+## Read-only physical-to-logical slice map validation
+
+`task::slice_map_probe` emits 136 bytes of AArch64 control instructions
+and uses the same byte-register addresses as embedded `configure_slice`:
+`0x0e000000 + physical_index * 0x10000`, with 65 physical indices.
+It builds a 64-bit logical-ID set and counts occurrences of excluded ID
+`0x40`. Success requires all IDs 0–63 exactly once and exactly one excluded
+physical slice, regardless of its position. Status 1 reports a duplicate
+logical ID, 2 an ID greater than 64, 3 an incorrect excluded-slice count,
+and 4 an incomplete logical-ID set. Reads stop on detected errors or
+after at most 65 registers. The task makes no MMIO writes, changes no
+stack state, and exits through the pinned firmware coroutine ABI.
+
+Independent GNU AArch64 assembly matches every Rust-emitted byte.
+`verify-rngd-slice-map-task.py` runs the direct code in Unicorn with
+read-only synthetic SFR pages. It rejects every memory write and any
+data read outside the 65 exact byte addresses. Its 69 cases include all
+65 possible excluded physical positions, a reversed logical assignment,
+duplicate IDs, all-excluded IDs, and out-of-range IDs. All cases pass;
+successful cases perform exactly 65 reads. Results are in
+`tests/reference/rngd-slice-map-task.json`. No compiler pipeline or
+inference is emulated.
+
+`rngd-boot slice-map-probe` invokes the Rust-generated task under the
+existing firmware identity, ownership and idle-state checks. On npu2 it
+returned Launched status 0 and
+`RNGD_SLICE_MAP_VERIFIED physical=65 logical=64 inference=false`.
+The original DRAM-to-DRAM `dma-probe` was also rerun successfully after
+the SRAM timeouts, including exact 32-byte pattern readback. These results
+rule out an absent/duplicate logical slice-ID assignment and loss of
+the previously verified basic DRAM DMA path as explanations for the
+zero-stride SRAM timeout. These read-only checks do not themselves
+establish SRAM data movement or tensor execution; the corrected-stride
+round-trip diagnostic above independently verifies SRAM data movement.
+
+The embedded shared ABI exposes `prepare_tuc_clock_control` at `0xfff88`;
+`tuc.o` calls this pointer in `commit_block_inner` at offset `0x818` for
+core command 2 before queueing its interrupt. Its argument is a queue
+position, not evidence of a simple boolean clock-enable ABI. This is a
+firmware scheduling path described below; no clock-control invocation
+has been added by the slice-map diagnostic.
+
+
+## Firmware TU clock-control queue
+
+The pinned 53,248-byte firmware (SHA-256
+`f3220fc409407cc197cda14d0f77f30e38cfc8ef6c42e1f93d3df4b771dc4486`)
+is disassembled as AArch64 with load base `0x10000`. Initialization at
+`0x17848–0x1784c` installs callback `0x19154` into shared address
+`0xfff88`. This resolves the indirect runtime call without assuming its
+argument is a clock-enable value.
+
+The callback at `0x19154–0x1921c` protects its state by saving DAIF and
+masking interrupts. When initialized and not full, its 32-entry queue
+stores the low byte of the argument at `0x1b670 + (tail & 31)` and
+increments the tail at `0x1b698` with a release store. The head is at
+`0x1b690`. A full queue yields through the firmware coroutine; the
+uninitialized or reentrant paths wait. The normal enqueue path writes
+no MMIO clock register.
+
+The consumer at `0x153d8` reads the queued position and TUC head/tail
+registers `0x0c000020` and `0x0c000028`. It retains the queued position
+while `(position - head) & 63 < (tail - head) & 63`. Otherwise it advances
+the internal queue head and writes `0xa601` to `0x00800c18`, processes
+pending core callbacks, waits using the counter at `0x0c000090`, and
+writes `0xa001` to the same register. The counter comparison requires
+an elapsed value of at least 1500. These are observed register writes;
+their individual electrical clock/reset bit meanings are not established.
+This sequence does not establish that calling the enqueue callback alone
+initializes SRAM, or that SRAM timeout is caused by clock state.
+
+`verify-rngd-clock-control.py --firmware <pinned-firmware>` executes the
+original instructions in Unicorn, without patching firmware code. It
+verifies 256 enqueue cases (all 64 TUC positions at four internal queue
+tails), with no MMIO writes, and 192 consumer cases covering ordinary,
+wrapped and empty TUC queues. Synthetic MMIO supplies idle callback queues
+and an advancing counter. The checks require the exact clock-write
+sequence or no clock writes, the expected internal head change, and
+bounded normal return. All 448 cases pass; results are in
+`tests/reference/rngd-clock-control.json`. Full internal queue handling,
+callback execution, electrical behavior and native inference are outside
+this validator's coverage. No vendor compiler pipeline is invoked.
+
+
+## Fetch/commit candidate: unresolved tensor completion
+
+`build-rngd-copy-candidate.py --output <task>` preserves a reproducible
+research candidate, assembled with GNU AArch64 binutils without invoking
+a vendor compiler pipeline. It is not a supported kernel. Its descriptors
+copy 32 bytes from DRAM `0xc010300000` to SRAM `0x10000000` and from SRAM
+`0x10001000` to DRAM `0xc010400000`, with the verified first-axis stride 32.
+Between these transfers it copies a 352-byte main SFR block to its stack,
+cleans the cache lines, and submits LOAD_SFR through register 8, EXEC
+`0x20000023` (fetch and commit), and WAIT_TU `0x22000000`. The block uses
+Direct one-channel routing, fetch/commit access width 8, first limit 4,
+first stride 8, one fetch flit, four words per packet, and all commit
+slice-enable bits. These values form a candidate combination; their
+individual encodings do not prove that the combination is executable.
+
+On npu2 the candidate returns task timeout status 2. With `--report-head`,
+the same timeout branch reports `16 + head` and returns 20, locating the
+stall at queue index 4 (WAIT_TU), after input DMA, DMA wait, SFR load and
+EXEC. This narrows the failure to tensor completion, not initial SRAM
+transport. No output pattern match or tensor inference is established.
+The exact two candidate binaries can be regenerated by the script.
+
+`rngd-boot copy-task-probe <raw-task>` uses the existing firmware checks,
+exclusive PE ownership and launch mechanism, stages the nonconstant
+32-byte input, poisons the output with `0xa5`, and requires exact independent
+PCI DMA output readback. A corrected-stride SRAM DMA round-trip task passes
+this new harness and prints `RNGD_COPY_TASK_READBACK_VERIFIED`; the tensor
+candidate fails before that marker. The harness does not infer which
+operations an arbitrary task performs and never labels its success as
+inference. This separates harness validation from candidate validity.
+
+
+### Candidate SFR readback and unit isolation
+
+The candidate generator's `--sfr-readback` mode submits only LOAD_SFR,
+waits for queue consumption, and reads all 352 bytes at slice-0 SFR
+`0x0e001000` through byte loads. Every byte is compared against the stack
+copy used as the load source; a mismatch returns status 4. This mode
+returns status 0 on npu2. It establishes correct slice-0 storage of the
+complete candidate prefix, including routing and commit bitmap fields,
+rather than merely acceptance of a load command. It does not prove the
+configuration's execution semantics or readback on other physical slices.
+
+The stack source is only guaranteed 16-byte alignment. Seven cache-clean
+addresses spaced 64 bytes apart cover the 352-byte block even when its
+start is 48 bytes into a cache line. Six addresses could omit the final
+line in that case. The generator now uses seven; the full candidate still
+returns `16 + head = 20`, so this correction alone does not resolve tensor
+completion. Source range coverage is a control-code requirement independent
+of whether a particular hardware run happens to observe the omitted line.
+
+`--subunits` preserves bounded isolation variants with masks 0, 3, 32 and
+35 (none, fetch, commit, both). Native runs with masks 0, 3 and 32 also
+reported head 4 at timeout. These do not prove that any individual unit
+is defective: inactive or disconnected configurations need not produce a
+completion event. The useful conclusions are that the full block is stored
+correctly on slice 0 and that varying the enable mask alone did not produce
+completion. Compatible fetch/commit semantics and tensor execution remain
+unresolved.
+
+
+### Packet-width and firmware register-cycle variants
+
+The pinned public SDK's `docs/src/computing-tensors/collect-engine.md`
+states that downstream units consume 32-byte flits. Its
+`docs/src/moving-tensors/commit-engine.md` distinguishes main-context
+single-cycle packet commits from sub-context 8-byte multi-write commits.
+These source documents motivate testing a one-packet main-context layout;
+they are not evidence that the raw register candidate fully implements it.
+
+The generator preserves `--layout input32` (commit input width 32),
+`commit32` (input/output widths 32, commit limit 1 and stride 32), and
+`packet32` (also fetch width 32, fetch limit 1, stride 32 and one word per
+packet). Each was executed on npu2 with `--report-head`; all returned 20,
+so changing these packet-width fields alone did not resolve WAIT_TU.
+
+The optional `--clock-cycle` variant replays the two register writes
+observed in firmware consumer `0x153d8`: `0xa601` followed by `0xa001` at
+`0x00800c18`, before publishing the candidate queue. It polls the same
+counter `0x0c000090` for 1500 elapsed ticks, bounded at 65535 polls, and
+restores the second register value even if that bound is reached. It does
+not call the firmware queue callback or emulate the consumer's pending
+core callbacks; therefore it is a register-cycle experiment, not a proven
+replacement for firmware scheduling. The original-layout variant also
+returned 20. This provides no evidence that the register cycle is required
+or sufficient for this candidate. The production crate does not add these
+writes to its DMA path. The candidate script reproduces both packet and
+register-cycle binaries byte-for-byte.
+
+
+### Named fetch conversion codes
+
+The `MainFetchLastDimInfo` formatter masks byte 6 with `0xf` at
+`0x6c92e30`. Value 15 selects the vtable whose method at `0x71e4050`
+resolves to `0x6c932b0`, formatting `InvalidBitPattern` and `invalid_bytes`.
+Valid values use method slot `0x71e4090`, resolving to `0x6c92fa0`.
+This leaf indexes lengths at `0x15ab5f0` and signed string offsets at
+`0x15ab668`. Its original instructions identify the following codes:
+
+| Code | Original name |
+| --- | --- |
+| 0 | None |
+| 1 | Int4ToInt5 |
+| 2 | Int4ToInt32 |
+| 3 | Int8ToInt9 |
+| 4 | Int8ToInt32 |
+| 5 | Int16ToInt32 |
+| 6 | Float8e4m3ToFloat32 |
+| 7 | Float8e5m2ToFloat32 |
+| 8 | Bfloat16ToFloat32 |
+| 9 | Float16ToFloat32 |
+| 10 | Float32ToBfloat16 |
+| 11 | Int4ToInt9 |
+| 12 | Int16ToInt9 |
+| 13 | Float8e4m3ToBfloat16 |
+| 14 | Float8e5m2ToBfloat16 |
+
+`verify-rngd-last-dimension.py` executes the original enum lookup in
+Unicorn for all 15 valid codes, checks each returned name and length,
+and checks the invalid-pattern formatter linkage. `fetch::Conversion`
+exposes these codes; `LastDimension::with_conversion` preserves all other
+fields, and encoding now rejects code 15. The addressing suite passes
+six tests on the host and Linux QEMU guest, including BF16-to-FP32 field
+placement and rejection of 15. Numerical conversion behavior is not yet
+verified. The copy candidate's code 0 is therefore correctly named None;
+its WAIT_TU stall is not evidence of an accidentally selected nonzero
+fetch conversion.
+
+
+### Matched context-bank and broadcast-readback checks
+
+`build-rngd-copy-candidate.py --context 1` selects SFR offset `0x1800`
+and bit 24 in both EXEC and WAIT; context 0 uses `0x1000` and a clear bit.
+This follows the previously traced configuration consumer's bank offset
+`0x1000 | (flag << 11)` and instruction bit placement. The execution
+constructor at `0x1927400` receives the context byte in ESI; caller
+`0x1fb69af` reloads it from the value saved at `0x1fb51a3`, without
+inverting it. These traces do not equate the instruction's bank bit with
+the public SDK's Main/Sub enum solely from similar names.
+
+On npu2, `--context 1 --sfr-readback` compares its complete 352-byte
+block successfully. The matched context-1 `packet32` candidate still
+returns 20 under `--report-head`, locating the stall at WAIT_TU. Merely
+moving both the configuration and instructions to the other bank is
+therefore insufficient.
+
+`--sfr-readback --all-slices` visits all 65 physical byte-ID registers,
+skips the physical slice whose ID is 64, and compares all 352 bytes on
+each remaining slice. This mode returns status 0 on npu2. Combined with
+the independently verified logical-ID map, it establishes broadcast
+storage of this configuration across all 64 active slices. The mode
+itself does not validate logical-ID uniqueness; that is the separate
+slice-map probe's responsibility.
+
+`verify-rngd-all-sfr-task.py` checks the emitted task in Unicorn with
+synthetic LOAD_SFR completion. Four cases cover identical blocks,
+a mismatch in the final byte of the first and last active slices, and
+a mismatch confined to the excluded slice. Active mismatches return 4;
+the other cases return 0. Successful cases read exactly 65 IDs and
+64 × 352 configuration bytes, restore SP and publish one LOAD_SFR.
+The verifier checks the load argument and copied stack source, rejects
+unexpected writes, and confirms the excluded configuration is not read.
+Results are in `tests/reference/rngd-all-sfr-task.json`. These negative
+cases validate the readback diagnostic; they do not emulate tensor
+completion or establish inference.
+
+
+### Fetch access width is distinct from flit width
+
+The aggregate fetch builder calls slot `0x723c168` at `0x1d50675`, saves
+RDX at stack `+0xe8`, bounds it to 255, and stores its low byte at fetch
+`+0x1c` (`0x1d51894–0x1d5189c`). There is no logarithm or minus-one
+transformation in this final path. The slot resolves to `0x63b0c20`;
+its generic main branch dispatches through `0x723bd30` to `0x637bc10`.
+The ordinary path calls hardware accessor slot `0x7242580` with ESI zero
+at `0x637bcee` and uses the sole returned width. The special adaptation
+branch can change EDX before the call and is not named here.
+
+Accessor `0x6cb9e90` returns static u64 width arrays. With context selector
+0 and mode selector 0 it returns `[8]` at `0x1627910`; selector 0/mode 1
+returns `[4]` at `0x1626910`. Nonzero context selects
+`[1, 2, 4, 8, 16, 32]` at `0x15acf10`. The main caller explicitly passes
+context selector 0; these are access sizes, not downstream flit sizes.
+`verify-rngd-fetch-access-width.py` executes the original selector for
+eight cases, including two unused object-pointer poisons, and checks all
+returned values. Results are in `tests/reference/rngd-fetch-access-width.json`.
+The verifier does not claim complete validation of the generic constructor.
+
+This supports the original candidate's fetch width 8. The experimental
+`packet32` layout cannot be treated as the ordinary main-fetch default
+merely because its packet is 32 bytes. A separate `packet32 --flits 64`
+experiment, testing a possible whole-PE flit-count interpretation, also
+returned 20 at WAIT_TU. The generator retains that count option for
+reproduction, not as an established valid configuration. Further tracing
+must reconcile access iteration counts and commit packet consumption.
+
+
+### Separating tensor completion from output data movement
+
+`--drain-without-tu-wait` publishes the candidate through EXEC, polls for
+consumption of that prefix, performs `0x100000` bounded decrement-loop
+iterations, and then publishes output DMA and its DMA wait. It deliberately
+omits WAIT_TU and cannot certify tensor completion. `--poison-output`
+adds a separate descriptor on TUC registers 12–15, copying host-poisoned
+DRAM `0xc010400000` into output SRAM `0x10001000` before input DMA and
+EXEC. This prevents pre-existing SRAM content from being mistaken for
+new tensor output. The descriptor source/destination and first-axis
+strides follow the already verified SRAM DMA path.
+
+With both flags, the queue prefix is poison DMA/wait, input DMA/wait,
+LOAD_SFR, EXEC. The second publication is output DMA/wait. On npu2 both
+`input32` and `commit32` layouts return task status 0, but the independent
+host readback remains 32 bytes of `0xa5`; the copy harness rejects this
+as a mismatch. Thus the observed output window is unchanged over this
+finite observation period. This does not prove that no other address was
+written, or that completion could never occur after a longer interval.
+It does rule out treating the successful output DMA as tensor-copy success.
+
+The `single8` layout reduces both fetch and commit limits to one and
+sets the fetch word count to one, retaining eight-byte access widths.
+With the same poisoning and split-publication procedure, all 32 output
+bytes remain `0xa5`. Reducing the iteration count alone therefore does
+not produce a visible first output access. Static inspection of the
+complete main constructor (`0x1d50540..0x1d525a4`) finds only the initial
+writes to route fields `+0x80` and `+0x84`; this constructor contains no
+later route-field correction that the candidate omitted.
+
+The generator resolves descriptor/configuration offsets from its assembled
+symbol table so additional control code cannot silently invalidate fixed
+patch offsets. `--report-head` patches both timeout exits in the split
+variant. Invalid combinations of the readback-only and poisoning/draining
+modes are rejected.
+
+`verify-rngd-split-copy-task.py` executes the poisoned split task in Unicorn
+for initial tails 0, 1, 62 and 63. It requires publications at tail+6 and
+tail+8 modulo 64, checks all eight command words, three aligned descriptor
+addresses and their source/destination/stride fields, and checks bounded
+return with restored SP. Synthetic DMA completion only advances the queue;
+it does not emulate data movement or tensor computation. All four cases
+pass, with results in `tests/reference/rngd-split-copy-task.json`.
+
+
+### Repeated input DMA across logical slices
+
+`--broadcast-data` changes the input and optional output-poison DMA
+second-axis limits to 64 on both sides. Its DRAM second-axis stride is
+zero and SRAM second-axis stride is `0x400000`, repeating the same
+32-byte host word across all logical slices. First-axis limits remain
+one and strides remain 32. These fields follow the embedded runtime's
+slice-space geometry; the zero source stride is independently checked
+by the readback controls below.
+
+`--read-input-slice N` selects input SRAM `0x10000000 + N*0x400000` as
+the final DMA source. It requires `--broadcast-data --subunits 0
+--drain-without-tu-wait`, so the diagnostic cannot mistake tensor output
+for verification of the input placement. On npu2, controls for logical
+slices 0, 31 and 63 each return the exact 32-byte source pattern and the
+host readback marker. This samples first, middle and last slices; it does
+not individually verify all 64 destinations.
+
+```sh
+python3 hack/polytime/furiosa-npu/build-rngd-copy-candidate.py \
+  --output /tmp/broadcast-control.bin --broadcast-data --subunits 0 \
+  --drain-without-tu-wait --read-input-slice 63
+# On the sandbox, after copying the generated task:
+timeout 25 ./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin \
+  copy-task-probe /tmp/broadcast-control.bin
+```
+
+With `--layout commit32 --full-map --poison-output --broadcast-data
+--report-head`, the native task still returns status 22 at WAIT_TU (head
+6), after consuming the repeated input and poisoning DMA commands.
+The full-map broadcast candidates with `--flits 64` also return status
+22 for both `original` and `commit32` layouts. Increasing this count
+while repeating the input therefore does not resolve the stall.
+Adding `--drain-without-tu-wait` lets output DMA complete, but host
+readback remains 32 bytes of `0xa5`. Therefore repeating input placement
+across slices does not by itself resolve this candidate's stall. Neither
+control nor diagnostic establishes tensor arithmetic or inference.
+
+
+### Spatial-address linearization and base-space comparison
+
+String cross-references for `negative RNGD address` identify decoder
+`0x6c9eba0`; related encoder `0x6c9e7b0` dispatches on the address object's
+byte at `+0x30`. Its tag-1 branch bounds local offset by hardware parameter
+`+0x18` (4 MiB slice address space), then calls `0x6c9f690` using that
+space size. The linearizer scales five coordinates and adds the sixth
+local coordinate unchanged at `0x6c9f7e7`. This is arithmetic evidence,
+not yet a proof that an unrelocated fetch SFR base uses the same address.
+
+`verify-rngd-spm-linearization.py` executes the complete successful
+linearizer with only the global hardware-parameter getter substituted.
+It checks 24 combinations of one/two clusters, local offsets 0, 8, 4096
+and `0x7ffff`, and spatial coordinates. The parameters are explicit:
+64 slices, two data-memory networks, 64 slices per PE, and 4 MiB slice
+space. The original returned value matches the weighted-coordinate sum,
+with local coefficient one. Coordinate validity, overflow branches and
+physical/SFR relocation are outside this verifier's coverage. Results
+are in `tests/reference/rngd-spm-linearization.json`.
+
+The candidate's `--base-space pe` diagnostic instead writes fetch base
+`0x10000000` and commit base `0x10001000`; `local` retains 0 and `0x1000`.
+With `commit32`, output poisoning and the split no-WAIT_TU observation,
+the PE-base variant returns from its DMA commands but reads back unchanged
+`0xa5` bytes on npu2. It is not adopted as a valid address encoding. The
+script reproduces this experiment, while the runtime API continues to
+label base values as already-lowered raw fields. The connection from
+spatial-address objects through relocation to the executable fetch and
+commit base remains to be established.
+
+
+### Full main-map initialization
+
+`--full-map` expands the candidate configuration from the `0x160` prefix
+to the complete `0x528` main map. The inactive vector route has byte `+4 = 63`, the reduce block starts
+with qword `0x50000`, and other route/reduce bytes are zero. The
+vector arithmetic block receives the four previously recovered
+default words at relative offsets `0x20`, `0xa0`, `0x108` and `0x1c8`.
+The emitted task reserves 1328 stack bytes, copies 165 qwords, and cleans
+22 cache lines to cover all 1320 source bytes for any allowed 16-byte
+stack alignment. LOAD_SFR advertises exactly 165 eight-byte words.
+This uses recovered defaults; it does not enable vector computation.
+
+On npu2, `--full-map --sfr-readback --all-slices` returns status 0 after
+comparing all 1320 bytes on each of the 64 active physical slices. The
+full-map `commit32` candidate with output poisoning still times out:
+`--report-head` returns 22, meaning head 6 at WAIT_TU after the two added
+poisoning commands. Full initialization alone therefore does not repair
+this candidate's tensor completion.
+
+`verify-rngd-all-sfr-task.py --map-bytes 1320` independently checks copied
+source bytes, the expanded load argument, restored SP and complete SFR
+read ranges in Unicorn. Its four positive/negative cases pass; successful
+cases perform 65 ID reads plus 64 × 1320 configuration-byte reads, or
+84,545 total. First/last active-slice final-byte corruptions return status
+4, while the excluded slice is not compared. The 352-byte regression
+cases also pass. Results are in `tests/reference/rngd-full-sfr-task.json`.
+These checks establish full register storage and diagnostic correctness,
+not execution semantics or inference.
+
+The original configuration consumer also supports field-level relocation:
+a named field lookup at `0x192ab60–0x192ac12` can obtain a dynamic value
+and call `0x18d9150` at `0x192adb0`. Its constant-value path reaches the
+same helper at `0x192afd3` for four/eight-byte fields. The helper combines
+a checked u32 destination with the field byte width at bit 32. This is
+a separate field-write path after the bulk configuration load; identifying
+its value expression remains necessary before claiming complete base
+relocation semantics. No additional address bias is inferred from the
+existence of this path alone.
+
+The dynamic lookup is `0x1d4b830`. The consumer's switch table at
+`0x134e250` establishes the selector order independently of string order:
+
+| Selector | Field | Offset qword in lookup input record |
+| --- | --- | --- |
+| 0 | main fetch base | `+0x18` |
+| 1 | main commit base | `+0x38` |
+| 2 | sub fetch base | `+0x78` |
+| 3 | sub commit base | `+0x98` |
+
+An empty map (`input + 0xf0 == 0`) returns the `-1` absent sentinel before
+reading these offsets, causing the consumer to use its constant-field
+path. For present entries, the post-lookup branch at `0x1d4b8ff` selects
+the qword above. Missing main/sub input records lead to error branches;
+missing optional main/sub commit records select offset zero. After
+resolving the dynamic identifier, `0x1d4bbbc..0x1d4bc14` passes its
+expression and the selected offset to formatting and expression-building
+helpers. The format bytes at `0x1667a61` contain a parenthesized first
+operand followed by ` + ` and the second operand. This supports an
+additive symbolic relocation; it does not establish how the identifier
+ultimately maps to SRAM or what unit the evaluated base uses.
+
+`verify-rngd-base-relocation-selection.py` pins the ELF digest, checks the
+consumer switch table and field names, executes the complete empty-map
+function for all four selectors, and executes the original post-lookup
+selector block with distinct offset sentinels. Its 21 cases also cover
+missing-record branches and optional zero offsets. Positive cases stop
+before expression construction; hash lookup, expression evaluation and
+SFR writes are not emulated. Results are recorded in
+`tests/reference/rngd-base-relocation-selection.json`. The next unresolved
+connection is the dynamic identifier's runtime value and its relation to
+the constant base used by the direct candidate.
+
+
+
+## Stall command and pre-execution scheduling
+
+The instruction formatter dispatch table at `0x134ef4c`, internal tag 5,
+selects `0x196fd8e`. Its exact five-byte name is `Stall`, loaded at
+`0x196fda0` and passed with length 5 at `0x196fdb3`. Adjacent raw strings
+contain `LoadSfr` immediately before `Stall`; concatenated string output
+must not be interpreted as a combined instruction name.
+
+Opcode slot `0x71e2ae8 + 5*8` points to `0000111`, identifying opcode 7.
+Serializer tag 5 selects `0x6c81115`; with the pinned 64-register hardware
+parameter, it returns a six-bit register field. The usual leading-field
+placement yields `(7 << 25) | (register << 19)`. `tuc::stall` implements
+this word and rejects registers above 63. `verify-rngd-stall.py` verifies
+the formatter/table linkage and executes the original field encoder for
+all 64 registers with only the hardware-parameter getter substituted.
+It does not execute the serializer's allocation/output helpers.
+
+The producer at `0x1fb67dd–0x1fb69a4` conditionally emits Stall before
+EXEC. It requires the operation state at `+0x1978` and a nonzero global
+configuration value at `+0x178`. It divides the configured quantity into
+chunks at most 255, emits an `arg0` value and passes command base
+`0x0e000000` to the register-operand emitter `0x18dc460`. The exact time
+unit is not assigned from this observation.
+
+The candidate's `--sfr-stall 255` writes 255 to register 9 and inserts
+`0x0e480000` between LOAD_SFR and EXEC. On npu2 the `commit32` variant
+returns head-report status 21: the extra Stall is consumed, and the queue
+stops at the shifted WAIT_TU index 5. This delay alone does not repair the
+candidate. Stall is neither advertised as tensor completion nor treated
+as an SFR fence.
+
+The TUC encoding harness passes seven tests on the host and Linux QEMU
+guest. The original-field verifier's 64 cases are recorded in
+`tests/reference/rngd-stall.json`. These results establish the command
+encoding and observed consumption, not numerical tensor execution.
+
+
+## Vector-route construction and direct-route diagnostic
+
+The main constructor calls `0x1d4e420` at `0x1d50da0`, then copies its
+104-byte result to the vector-route block at main-map `+0x160`. This
+helper must be distinguished from the arithmetic-default initializer.
+For an absent record at input `+0x790`, it selects a route word using
+input byte `+0x1b68`: value 2 selects the zero leaf at `0x6c860d0`, while
+the other branch selects leaf `0x6c85d80`, returning AX = 1. These are
+slots `0x7242230` and `0x7242210`, respectively. The existing route enum
+decoder identifies the low-nibble value 1 as `FromDataPath`.
+
+The helper also obtains the hardware slice count, takes its trailing-zero
+count and constructs the low-byte mask at `0x1d4e4cf..0x1d4e4e8`, followed
+by `not bpl` at `0x1d4e55a`. For 64 slices this is 63, stored at output
+`+0xc`, or vector-route block `+4`, at `0x1d4e5e7`. Thus a zero-filled
+vector-route block is not this helper's complete absent-record output.
+The full meaning of input `+0x1b68` and its additional packing path is
+not established here, so the return value 1 alone does not prove a valid
+identity operation.
+
+The research generator's `--vector-direct` requires the full main map
+and the fetch/commit subunit mask. It writes route byte 1 at `+0x160`,
+63 at `+0x164`, and adds vector enable bit 8 to EXEC (mask `0x2b`). This
+is an explicitly incomplete candidate, not a production identity kernel.
+With `commit32`, repeated input DMA and output poisoning, npu2 still
+returns status 22 at WAIT_TU. Its split no-WAIT diagnostic returns task
+status zero but the host output remains all `0xa5`. Restoring these two
+fields alone does not repair data movement.
+
+The complete absent-record branch is now covered by
+`verify-rngd-vector-route-defaults.py`. QEMU user mode executes the original
+builder, its route leaves and the tag-1 conversion leaf; only the global
+hardware-parameter getter is substituted. Twenty-two cases compare all
+104 output bytes, the success tag and untouched output canaries. For tag
+2, the only nonzero byte is route-relative `+4 = 63`. For tag 1, the
+result additionally has source word 1 and a u16 at `+0x62` equal to
+`(kind + 1) | (count << 4)`, for kinds 0–6 and counts 0, 1 and 15.
+Results are in `tests/reference/rngd-vector-route-defaults.json`.
+
+The full route formatter at `0x6ca4170` binds `+0x62` to the exact name
+`cast_compaction_mode` (string `0x15abe7a`, length 20). Consequently,
+the route-1 branch is coupled to a cast/compaction configuration; it must
+not be described as a proven identity bypass. The earlier two-field
+`--vector-direct` experiment leaves that configuration zero and remains
+an incomplete diagnostic. Resolving the cast kind semantics and the
+upstream operation is necessary before turning this branch into a valid
+kernel. Tag 0 and present-VRU-record branches are outside this verifier.
+
+### Cast/compaction field encoding
+
+The formatter vtable slot `0x71e52b8` resolves to `0x6c87b30`.
+It extracts the target with `byte & 7` at `0x6c87b55..0x6c87b67`
+and the count with `byte >> 4` at `0x6c87b8b..0x6c87b94`.
+Its target formatter, slot `0x71e33f8`, is `0x6c87be0`; the original
+length and relative-name tables establish these codes:
+
+| Code | Native target name |
+| --- | --- |
+| 0 | Nop |
+| 1 | Int4 |
+| 2 | Int8 |
+| 3 | Int16 |
+| 4 | Float8e4m3 |
+| 5 | Float8e5m2 |
+| 6 | Bfloat16 |
+| 7 | Float16 |
+
+`vector::CastTarget` and `vector::CastCompaction` encode this two-byte
+field at route-relative `+0x62` (main map `+0x1c2`). Bit 3 and the high
+byte are cleared, and counts greater than 15 are rejected. The count is
+kept as a raw field; it is not labeled an element count. The existing
+22-case full-builder verifier also checks the native names. Rust tests
+compare representative output words against those builder results and
+reject every out-of-range count.
+
+These types expose verified register encoding only. Target names do not
+establish rounding, overflow, saturation or a valid surrounding pipeline.
+In particular, no cast instruction or numerical inference is claimed to
+have executed on the NPU by these tests.
+
+Separately, the original main fetch channel selector at `0x63ada20`
+(slot `0x723c038`) reads an ordinary record's `+0x360` count: 1 returns
+code 0, 2 returns code 1, and other values reach an error path. Its
+alternate record form reads an existing code at `+0x6e`. This connects
+the previously recovered channel field encoding to the channel count;
+it does not establish which count an arbitrary tensor layout requires.
+
+
+## Inactive reduce defaults and complete-map readback
+
+The main constructor's absent-reduce path calls slot `0x72422d8` at
+`0x1d50f76`. This resolves to the leaf `0x6c894d0`, returning `0x50000`.
+The constructor saves that word and copies it to main-map `+0x1c8` at
+`0x1d51abb`; the other 96 reduce bytes are zero on this path. This agrees
+with the full-map formatter's default comparison at `0x6ca0394`.
+
+The generator's full-map configuration now includes this word and the
+verified inactive route byte `+0x164 = 63`. The earlier full-map probes
+used zero in these positions; their successful SFR readback established
+storage, not conformity to all constructor defaults. With the corrected
+values, full-map/all-slice readback again succeeds on npu2, comparing
+1320 bytes on each active slice. The four positive/negative synthetic
+readback cases also pass. The corrected `commit32` candidate with
+repeated input and poisoning still returns status 22 at WAIT_TU, so these
+default corrections alone do not establish an executable kernel.
+
+## Installed stress-tool artifact as an additional research input
+
+The authorized sandbox provides `/usr/bin/furiosa-stress-test`, a
+39,231,960-byte x86-64 ELF with SHA-256
+`d4ec5e851d549b4a033089a7e5f3a25c8c4a5f420a5342a7a68d5c28463c448f`.
+It was copied for read-only static inspection, without running the tool
+or invoking a compiler. Its `.rodata` includes CBOR-shaped records with
+`Renegade::TuExec`, executed-context and profiling metadata. This is a
+candidate source for comparison with generated commands, not yet proof
+of a decoded executable tensor kernel. A second apparent ELF signature
+at file offset 38,057,329 is not a valid ELF header and is not treated as
+an embedded executable.
+
+`inspect-rngd-stress-tasks.py` pins this artifact and decodes three CBOR
+`task_binaries_map` objects within `.rodata`. The maps contain raw
+AArch64 task bytes, a `[chip, cluster, task, padded_bytes]` shape and
+per-cluster metadata. The inspector checks exact blob size against the
+shape, each actual size against its padded slot, and the entry branch's
+in-bounds target. Optional dumps contain extracted code and metadata;
+only the structural manifest is retained in the repository at
+`tests/reference/rngd-stress-tasks.json`.
+
+| CBOR file offset | Padded bytes per cluster | Actual bytes, clusters 0 / 1 | Entry offsets, clusters 0 / 1 |
+| --- | --- | --- | --- |
+| `0x68ce62` | 265472 | 265168 / 265408 | `0x392a8` / `0x393a4` |
+| `0x7b3543` | 86528 | 85968 / 86384 | `0x8b38` / `0x8a64` |
+| `0x7f3fd5` | 133376 | 133216 / 132880 | `0x102f8` / `0x10204` |
+
+The respective per-cluster metadata sets contain 963, 71 and 184
+`Renegade::TuExec` records. The latter two also contain `StoTrf` records,
+and the third contains `ParallelCopy`. These labels describe shipped
+metadata, not a new hardware execution result. The first enclosing EDF
+object starts at `0x68cba8` and decodes completely to 1,205,316 bytes;
+its input descriptions include attention Q/K/V and a Boolean mask.
+
+Static disassembly of the second map's cluster-0 task identifies a
+command-emission helper at `+4`. It emits a supplied command, LOAD_SFR,
+and two register-based SFR writes targeting `0xff1018` and `0xff1108`
+with four-byte widths. Caller `+0x3e64` supplies EXEC word `0x2001002f`;
+another helper call at `+0x6330` supplies `0x20000023`, matching the
+candidate's fetch/commit bitmap. This provides concrete generated
+sequences for comparison. Config buffers and runtime base relocations
+must still be resolved before extracting a self-contained numerical
+kernel. The shipped binary is not used as a substitute for independently
+generated code.
+
+```sh
+python3 hack/polytime/furiosa-npu/inspect-rngd-stress-tasks.py \
+  /path/to/furiosa-stress-test --dump-dir /tmp/rngd-stress-tasks
+```
+
+
+## Native fetch/commit copy and data-path isolation
+
+The second shipped task's cluster-0 code sets X21 to page `0x11000` at
+`+0x5c78`. The LOAD_SFR argument constructed at `+0x6238..0x6254`
+addresses `X21 + 0x4e0 + 0x738`, locating a 352-byte configuration at
+binary offset `0x11c18`. Its fetch has width 32, limits `[4,1,1,1,1,1,1,1]`,
+stride 32, flit count 4 and word count 16. The commit has input/output
+widths 32, the same limits and stride, and the all-ones bitmap. Both
+base fields are zero before the generated register-based relocation.
+The main data-path byte at `+0x80` is **8**, and the direct-network
+field at `+0x59` is 8. The artifact inspector checks these fields.
+
+The research generator independently encodes these values in layout
+`shipped128`, while retaining its own AArch64 task, descriptors, bounded
+queue polling and output verification. With input/output SRAM at local
+0/0x1000, npu2 consumes WAIT_TU and returns status 0. Host readback
+matches all 32 checked input bytes. The 128-byte layout's remaining
+96 output bytes were not verified; `shipped32` reduces both limits to
+one, flits to one and words to four and also passes the 32-byte check.
+
+Controlled native comparisons establish:
+
+| Configuration | Result |
+| --- | --- |
+| `shipped32`, full map, repeated input, poison | WAIT_TU completes; exact 32-byte output |
+| Same, with data-path byte changed to 0 | status 22 at WAIT_TU |
+| Same, with network field changed from 8 to 6 | exact 32-byte output |
+| `commit32`, data-path byte 8, full map, repeated input, poison | exact 32-byte output |
+| `commit32`, data-path byte 8, 352-byte prefix, single-slice input, poison | exact 32-byte output |
+
+The final row retains fetch width 8, four iterations, stride 8, one flit
+and four words; commit width is 32 with one iteration and stride 32.
+This isolates main data-path byte 8 as the change that repairs that
+candidate. The older pinned compiler constructor's observed zero write
+must not be generalized into the requirement that all main data paths
+use zero. The register's complete bit semantics remain to be recovered.
+
+```sh
+python3 hack/polytime/furiosa-npu/build-rngd-copy-candidate.py \
+  --output /tmp/copy.bin --layout commit32 --data-route 8 \
+  --poison-output --report-head
+# After copying the generated task to the sandbox:
+timeout 25 ./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin \
+  copy-task-probe /tmp/copy.bin
+```
+
+The task explicitly poisons output SRAM, DMA-loads the input SRAM,
+loads its SFRs, executes mask `0x23`, waits for TU completion, then
+DMA-reads output SRAM. Its ARM instructions do not copy the tensor
+payload between SRAM windows. Thus this is evidence of native
+fetch/commit data movement beyond the previously verified DMA roundtrip.
+It is not evidence of arithmetic, model inference or VM inference.
+No vendor compiler was invoked; shipped task bytes were used only as
+static reverse-engineering evidence.
+
+## Rust-emitted fetch/commit task
+
+`copy::configuration_32` encodes the verified 352-byte prefix, including
+main data-path byte 8. It checks 32-byte alignment and the 4 MiB local
+slice boundary. `task::tensor_copy_32` emits 1,792 bytes without invoking
+an assembler: 121 AArch64 instruction words, three Tensor DMA descriptors,
+the configuration, and alignment padding. The descriptor offsets are
+512 (input), 768 (output) and 1536 (output initialization); configuration
+is at 1024. Its emitted bytes exactly match the independent GNU assembly
+candidate for the verified source/destination addresses.
+
+The task reserves 352 stack bytes, rejects source stacks above the 24-bit
+LOAD_SFR address space, cleans the configuration's cache lines, and
+submits poison DMA/wait, input DMA/wait, LOAD_SFR, EXEC, WAIT_TU and
+output DMA/wait. Its bounded poll returns status 2 on timeout, status 1
+for a busy queue and status 3 for an unsuitable stack. SRAM and TUC
+register ownership requirements are explicit in the API. DMA payload
+addresses remain caller-authorized u64 device addresses; the TUC's
+40-bit descriptor-pointer constraint is not misapplied to payloads.
+
+`verify-rngd-tensor-copy-task.py` runs the emitted ARM code in Unicorn.
+Twelve cases cover four starting tails and completion/busy/timeout.
+The verifier checks nine exact queue commands including WAIT_TU,
+wraparound, descriptor placement and addresses, first-axis DMA strides,
+LOAD_SFR argument and all copied configuration bytes, and restored SP.
+It emulates queue completion only, not tensor data movement. Reference
+results are in `tests/reference/rngd-tensor-copy-task.json`.
+
+The integrated `rngd-boot ... tensor-copy-probe` generates this Rust task,
+stages patterned input and poisoned output, launches it and verifies
+32 bytes read back through PDMA. It succeeds on npu2 and emits
+`RNGD_TENSOR_COPY_VERIFIED bytes=32 inference=false`. The independently
+dumped Rust task also passes the raw-task harness. New Rust tests cover
+configuration/mask compatibility, SRAM boundary rejection, alignment,
+and descriptor relocation without changes to control code.
+
+```sh
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin tensor-copy-probe
+```
+
+This integrates verified tensor data movement into the crate. Numerical
+arithmetic and VM inference are established separately in the numerical-kernel sections; this copy experiment establishes only transport.
+
+## Native FP32 ReLU with BF16 output
+
+The verified copy path also supports commit conversion 2,
+`CommitF32ToBf16Relu`. With fetch unchanged, the commit input width stays
+32 while output width and stride become 16. The task writes one output
+packet containing eight BF16 values, waits for TU completion, then reads
+32 bytes through Tensor DMA. Output SRAM is initialized from destination
+DRAM beforehand, preserving its trailing 16 bytes.
+
+`activation::relu_bf16_8_configuration` encodes these fields, and
+`task::relu_bf16_8` directly emits the corresponding task. The Rust
+submission instructions and descriptors are unchanged from the verified
+copy task; only its SFR configuration differs. The integrated
+`rngd-boot ... relu-probe` stages FP32 values
+`[-4, -1, -0.5, 0.25, 0.5, 1, 2, 8]` and checks the BF16 words
+`[0x0000, 0x0000, 0x0000, 0x3e80, 0x3f00, 0x3f80, 0x4000, 0x4100]`.
+The trailing 16 destination bytes must remain `0xa5`.
+
+Both the independently assembled task and the Rust-emitted task pass this
+native check on npu2, returning successful Launched status 0. The latter
+prints `RNGD_RELU_BF16_VERIFIED elements=8 inference=false`. As a negative
+control, a raw task with commit conversion 1 (BF16 without ReLU) returns
+`0xc080, 0xbf80, 0xbf00` for the three negative inputs and is rejected by
+the same ReLU checker. Positive values and the preserved tail still
+match. This distinguishes actual activation behavior from mere task
+completion, byte copying, or plain format conversion.
+
+```sh
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin relu-probe
+```
+
+The host test checks the result from NPU memory; it does not generate the
+output with ARM or host arithmetic. The finite fixtures are exactly
+representable and do not establish NaN, infinity, signed-zero, saturation
+or rounding-tie behavior. This verifies one activation primitive, not
+model-level inference, matrix arithmetic or VM execution of a model.
+
+## Executed activation task in a bounded device model
+
+`verify-rngd-activation-vm.py --task FILE` executes the directly emitted
+ARM64 task in Unicorn, including its stack copy, cache-maintenance
+instructions, register writes, queue publication and firmware exit.
+The TUC model consumes the actual queued words and register operands.
+Tensor DMA follows the embedded descriptors, LOAD_SFR reads the task's
+stack buffer, EXEC interprets the verified fetch/commit configuration,
+and waits require completion of the preceding modeled operation.
+The model rejects ARM stores outside its stack and TUC MMIO windows;
+it does not let ARM control code directly synthesize SRAM results.
+
+The implemented numerical domain is deliberately explicit: eight finite
+FP32 values exactly representable as BF16, excluding negative zero.
+Nonrepresentable values, NaNs and infinities are rejected instead of
+assigning unverified rounding or special-value semantics. The modeled
+commit clamps negative values and writes BF16 results while preserving
+the initialized output tail. No expected-output vector is supplied to
+the device execution logic; the harness compares the final DRAM readback
+against separate fixture words.
+
+Eight positive cases combine two numerical fixtures with queue tails
+0, 1, 62 and 63. Three modified configurations (wrong data route, plain
+conversion instead of ReLU, and unsupported fetch width) are rejected.
+Reference results, task digest and exact command traces are in
+`tests/reference/rngd-activation-vm.json`.
+
+Both fixture vectors are also checked on hardware. In addition to the
+initial fixture, `rngd-boot ... relu-probe alternate` supplies
+`[16, -8, 4, -2, 1, -0.25, 0.125, 32]` and obtains BF16 words
+`[0x4180, 0, 0x4080, 0, 0x3f80, 0, 0x3e00, 0x4200]`, with the trailing
+16 bytes unchanged. Thus model and native task agree on these fixtures.
+
+This ARM virtual-machine/device-model activation test also runs inside
+Linux/QEMU using the numerical runner described below. It is not a
+cycle-accurate NPU emulator or a replacement for integrating PolyASM
+selection and execution through the
+workspace's `Machine`/`Emitter`/`Environment` interfaces. Those interfaces
+require record selection and environment behavior beyond the raw task
+API currently provided by this crate.
+
+## Native integer vector add and multiply
+
+Pattern-guided inspection of the third shipped task, cluster 0, identifies
+a complete main-map candidate at offset `0x14f98`. It has main data-path
+byte 10, vector route word `0x1005` (VE output from VAU, arithmetic input
+from the data path), route byte `+4 = 255`, and inactive reduce word
+`0x50000`. The arithmetic block differs from its defaults at `+0xa0`
+(`0x30500`), `+0xd8` (`0xf0000102`) and `+0xe0` (`0x2000`). These agree
+with the independently recovered fixed-point multiply destination, mode,
+predicate and immediate slots. Native experiments below establish that
+these fields implement integer multiplication in the reconstructed path;
+the byte-pattern discovery alone was not treated as execution proof.
+
+The generator's `--integer-mul 2` uses these fields with immediate 2,
+the verified 32-byte fetch/commit geometry, full SFR map and EXEC mask
+`0x2b`. `--integer-add 2` changes the fixed-point route to `0x10005`,
+uses operation slot `+0xa8` with word `0xf0000101`, and immediate slot
+`+0xb0`. Both require the full map and a signed 32-bit immediate.
+
+Native input is `[-7, -1, 0, 1, 2, 3, 16, 127]`. Multiplication yields
+`[-14, -2, 0, 2, 4, 6, 32, 254]`; addition yields
+`[-5, 1, 2, 3, 4, 5, 18, 129]`. Both tasks complete WAIT_TU and match
+all 32 readback bytes on npu2. These initial fixtures establish non-overflowing results. The boundary
+fixtures below additionally establish wrapping arithmetic for these modes;
+saturation, other modes and every immediate value are not established.
+
+Boundary checks use the same emitted tasks with input
+`[-2147483648, -2147483647, -1073741825, -1073741824,
+1073741823, 1073741824, 2147483646, 2147483647]`. Native outputs are:
+
+| Operation | Eight signed output values |
+| --- | --- |
+| Add 2 | `[-2147483646, -2147483645, -1073741823, -1073741822, 1073741825, 1073741826, -2147483648, -2147483647]` |
+| Multiply 2 | `[0, 2, 2147483646, -2147483648, 2147483646, -2147483648, -4, -2]` |
+| Multiply 2, then add 2 | `[2, 4, -2147483648, -2147483646, -2147483648, -2147483646, -2, 0]` |
+
+These results match 32-bit modular arithmetic, including overflow in the
+multiply stage followed by addition. The probe computes its expected bytes
+with Rust's `wrapping_mul` and `wrapping_add`; only the checker uses host
+arithmetic. Device output still comes from the direct task and DMA readback.
+All three return status zero and pass the complete 32-byte comparison on
+npu2. Append `overflow` to `add-probe`, `mul-probe` or `affine-probe` to
+reproduce these boundary checks. The bounded VM implements modular
+arithmetic and retains the same recorded outputs as independent fixtures.
+
+`arithmetic::configuration_8` composes the existing typed route, mode and
+predicate encoders to generate this 1320-byte configuration.
+`task::integer_scalar_8` emits a 2816-byte ARM task, with the source
+configuration at 1024 and the output-initialization descriptor at 2560.
+Relative to the copy task, seven instruction words change: stack reserve
+and restore, configuration copy count, cache-clean count, LOAD_SFR length,
+third descriptor ADR, and EXEC subunit mask. Both Rust-generated tasks
+match their independent assembly references byte for byte.
+
+The packed cluster selections choose **input sources**, despite the recovered
+enum names beginning with `To`. This is distinguishable only when operations
+are composed. With both add and multiply enabled at immediate 2, route
+`0x30105` produces `(x + 2) * 2`, whereas `0x10503` produces `x * 2 + 2`.
+The former selects cluster I/O for add, add for multiply, and multiply for
+cluster output. The latter selects multiply for add, cluster I/O for multiply,
+and add for cluster output. For the same input above, the respective native
+outputs are `[-10, 2, 4, 6, 8, 10, 36, 258]` and
+`[-12, 0, 2, 4, 6, 8, 34, 256]`. Both complete with status zero; the first
+correctly fails the affine output checker. This order-sensitive fixture
+establishes direction independently of enum naming. Single-operation routes
+alone cannot distinguish the directions.
+
+`IntegerScalar::Affine { multiplier, bias }` emits the multiply-then-add
+route. Both operation words have the same predicates as the independently
+verified primitive operations. There is one EXEC and one WAIT_TU; the
+intermediate value is carried inside the arithmetic cluster. The independent
+assembly generator accepts both `--integer-mul 2 --integer-add 2`, and its
+2816-byte output matches the Rust emitter exactly. `affine-probe` runs the
+Rust-generated result on npu2 and verifies all eight signed outputs.
+
+The bounded device model in `verify-rngd-activation-vm.py` accepts
+`--kind add`, `mul` or `affine`. It executes the emitted ARM task with
+Unicorn and processes the actual DMA descriptors, SFR load and EXEC word.
+Its integer evaluator traverses the packed source selections and applies
+the immediate values from the loaded SFR image. It rejects unsupported
+operation words, predicates, routes and reserved fields;
+ARM code cannot write numerical output directly. Two hardware-matched fixtures at four queue tail positions
+pass for each primitive and for affine. A ninth affine case reverses the
+route and verifies the hardware-observed `(x + 2) * 2` output. Each integer
+run also rejects five deliberately corrupted configuration variants.
+These results are recorded in `rngd-integer-{add,mul,affine}-vm.json`;
+`rngd-integer-affine-task.json` records the separate twelve command/status
+checks. The device model is a bounded functional model, not independent
+hardware evidence or a general model-inference implementation.
+
+`validate-npu-vm.py --kernel KERNEL --numerical-python PYTHON` packages
+this numerical verifier, the selected Python/Unicorn installation and the
+Rust emitter's ten task binaries (including two PolyASM-generated pipelines and the dense/MLP tasks) in the Linux/QEMU initramfs. Generation
+uses `rngd-emit` from the current worktree; no cached vendor task or compiler
+output is substituted. Inside the guest, the 35 Rust test harnesses run
+first, followed by all eight ARM/device-model runs. The all-tests marker is
+emitted only after both suites succeed. The verified result is 119 Rust
+tests, 81 positive numerical cases, 50 invalid-configuration rejections
+and fourteen pipeline failure-path cases,
+with both `POLYTIME_NPU_VM_NUMERICAL_TASKS_PASSED` and
+`POLYTIME_NPU_VM_ALL_TESTS_PASSED` present. Unicorn's translation cache is
+limited to 8 MiB per instance because only the short task control routine
+is translated; its default allocation exhausted the 1 GiB guest. The
+physical NPU is not passed through to the guest: numerical semantics come
+from the bounded model, cross-checked against the native fixtures above.
+
+### PolyASM integer record lowering
+
+`machine::NpuMachine` implements `Machine`, `Emitter` and `Environment`
+behind the `polyasm` feature. `XLoad32LeO32`, `Xmul32S32`, `Xadd32U32`,
+`XStore32LeO32` and `Ret` are selected into checked scalar expressions.
+Whole-record lowering requires eight contiguous lanes per layer with the
+same scalar arithmetic, immutable address arguments and explicit bound
+input/output/scratch windows. Each subsequent layer must read the preceding
+scratch output. Unknown instructions, register returns, overlapping bindings,
+incomplete lanes, stale dependencies, out-of-window loads and address-register
+clobbers are rejected. Up to sixteen sequential layers are emitted without
+host arithmetic. `Machine::region` requires `answers = Some(0)`; the typed
+emitter road uses the same memory-only kernel contract. All required typed
+methods forward to the same selector, so unsupported rows cannot silently
+succeed on a different emission road.
+
+The environment stages address arguments but does not run a task through
+`enter`; a device launch with the bound DRAM windows is required. Capabilities
+identify ARM64 control code and 32-bit guest tensor addresses, and advertise
+no host linear-memory window or floating/vector register bank. This is an
+emission backend for the stated subset, not an unrestricted PolyASM runner.
+
+`rngd-polyasm 3` emits three affine layers through typed PolyASM directives.
+Its bytes match `rngd-emit pipeline ... 3` exactly. The resulting artifact was
+submitted with `rngd-boot ... pipeline-task-probe FILE` on npu2 and returned
+`[-42, 6, 14, 22, 30, 38, 142, 1030]`. Both two- and three-layer PolyASM
+artifacts also run in the Linux/QEMU numerical suite. `polyasm_machine` tests
+compare typed and record-selection roads and reject invalid semantics before
+writing output code. A no-std `polyasm` build for wasm32 also succeeds.
+
+### Sequential layers with device-resident intermediates
+
+`pipeline::integer_8` links any nonempty sequence of the supported integer
+layer configurations into one firmware task. Each layer retains the verified
+2816-byte position-independent body, inline descriptors and full SFR image.
+The first reads the input window, intermediate layers read and write the
+scratch window, and the last writes the output window. All windows are
+caller-owned, 32-byte aligned and distinct at the pipeline boundary. A
+middle layer uses scratch in place; its input DMA completes before the
+arithmetic operation and its output DMA completes before the next layer.
+No host callback, CPU tensor calculation or return to firmware occurs
+between successful layers.
+
+At each nonfinal layer, the original exit instruction at `+0x1e0` becomes
+`cbnz x0, +8`; `+0x1e4` branches to the next 2816-byte block; `+0x1e8`
+retains `br x9` to firmware's exit routine. The task has already restored
+SP and set x9 on either path. Thus status zero continues, while busy,
+invalid-stack or timeout statuses return immediately. The final layer
+retains the original exit sequence. These patches occupy existing padding
+and do not move any descriptor or PC-relative reference. Total code size
+is checked before output is written; invalid or overlapping boundary
+windows and empty layer lists are rejected.
+
+For native input `[-7, -1, 0, 1, 2, 3, 16, 127]`, two affine layers
+(each `2x + 2`) produce `[-22, 2, 6, 10, 14, 18, 70, 514]`. Three produce
+`[-42, 6, 14, 22, 30, 38, 142, 1030]`. Both complete with status zero on
+npu2 and match all 32 output bytes. The three-layer case also establishes
+the middle layer's in-place scratch transfer. The PE sees one launch
+request and one completion response for either pipeline.
+
+```sh
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin pipeline-probe 2
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin pipeline-probe 3
+cargo run --locked -q -p polytime-machine-npu --features std \
+  --example rngd-emit -- pipeline c010300000 c010400000 3 > /tmp/rngd-pipeline.bin
+python3 hack/polytime/furiosa-npu/verify-rngd-activation-vm.py \
+  --kind pipeline --task /tmp/rngd-pipeline.bin
+```
+
+The bounded VM executes both pipelines at four queue-tail positions. It
+consumes 18 or 27 actual TUC commands and validates the final output against
+the native fixture. It also starts with a busy queue and withholds completion
+after each nonfinal layer. Fault tests shorten only the polling counter to
+32 iterations; the emitted conditional branches, status handling and stack
+restoration remain unchanged. They verify the exact number of published
+layers, status 1 or 2, restored SP and untouched final output. Five invalid
+SFR variants per pipeline are rejected separately. These cases run inside
+the Linux/QEMU numerical suite; references are
+`tests/reference/rngd-pipeline2-vm.json` and `rngd-pipeline3-vm.json`.
+This is sequential execution of the supported eight-element integer layers.
+The `polyasm` feature now provides record selection for this integer subset.
+Richer tensor shapes, branching model graphs and additional numerical
+operators remain separate implementation work.
+
+The integrated `add-probe` and `mul-probe` paths use these Rust emitters,
+and both reproduce the native results. The command verifier checks twelve
+queue/status cases per task, including the full configuration copied to
+the expanded stack and its LOAD_SFR argument. It does not emulate vector
+arithmetic. Results are in `rngd-integer-add-task.json` and
+`rngd-integer-mul-task.json` under `tests/reference/`.
+
+```sh
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin add-probe
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin mul-probe
+./rngd-boot 2 furiosa-opt-bootloader.signed furiosa-opt-firmware.bin affine-probe
+```
+
+The checked-in emitter example makes the task reproducible without hardware
+or an assembler. The numerical VM validator requires Python with Unicorn:
+
+```sh
+cargo run --locked -q -p polytime-machine-npu --features std \
+  --example rngd-emit -- affine c010300000 c010400000 > /tmp/rngd-affine.bin
+python3 hack/polytime/furiosa-npu/verify-rngd-activation-vm.py \
+  --kind affine --task /tmp/rngd-affine.bin
+```
+
+These operations extend native numerical coverage beyond the commit
+activation. Fixed-shape dense/ReLU composition and QEMU model inference are
+established separately in the native BF16 inference section; arbitrary graph
+lowering remains outside the implemented subset.
+
+## Runtime queue initialization versus hardware setup
+
+The embedded `03e7a3a1f2d70988-tuc.o` object has SHA-256
+`f158fbbd7df7e197ed6e5d72ff5229e7cbded488616fd16497c68af67db42e2b`.
+Its `tuc_init` at text offset `0xe40` reads software state at `0xff128`.
+For zero state, it reads TUC head/tail at `0xc000020/28`, initializes
+software queue records at `0xfc880`, caches the queue positions, and
+computes runtime addressing metadata. Both branches install the interrupt
+handler pointer at `0xffff8` and clear software state at `0xffee0`.
+The function does not write SFR, TUC queue or clock MMIO registers.
+
+`verify-rngd-tuc-init.py` executes the complete function for zero/nonzero
+initial state and three head/tail combinations. It applies the object's
+four ADRP/ADD relocations for the handler; no helper is substituted. Hooks constrain every data read/write, verify the two MMIO
+reads only on the zero-state branch, and reject any MMIO write. All six
+cases pass; initial queue records, cached positions, handler relocation
+and restored SP are checked. Results are in
+`tests/reference/rngd-tuc-init.json`.
+
+This excludes an omitted hardware-enable write inside this specific
+runtime function as an explanation for the direct candidate's stall.
+It does not exclude missing setup elsewhere in firmware or generated
+tasks, and does not establish TU readiness or inference.
+
+
+### Complete pinned TUC serializer inventory and packed operands
+
+`instruction::Instruction` directly encodes all 21 variants in the pinned
+serializer's dispatch table, plus the separately recovered runtime `DMA_W`.
+This is completeness **for that software table**, not proof that it enumerates
+all RNGD hardware commands or that every listed variant is usable on RNGD.
+In particular, the isolated Add/AddImmediate schedules described below did
+not complete successfully. They must not be selected by inference lowering.
+
+`verify-rngd-instruction-set.py` checks the driver's SHA-256, loads only the
+field-packing branches and their dispatch table, and substitutes the hardware
+register-count getter with 64. Allocation and compiler output helpers are
+excluded. It checks every internal variant with the zero operand, 56 one-hot
+operand bits, and 64 deterministic mixed operands: 2,541 cases. The checked
+Rust encoders also reject oversized fields rather than reproducing the
+original serializer's silent truncation.
+
+All words below are numeric `u32` values stored little-endian. `r0..r3` are
+six-bit TUC register indices at bits 19, 13, 7, and 1, respectively. Register
+contents are separate 64-bit operand data, not part of the instruction word.
+The examples are encoding examples; execution preconditions and supported
+native schedules remain those documented in the individual sections.
+
+| Instruction | Opcode | Operand fields / example | Expected encoded word |
+| --- | ---: | --- | --- |
+| `Nop` | 0 | none | `0x00000000` |
+| `ImmToSfr` | 1 | register 1; immediate 42 | `0x0208002a` |
+| `SetSfrFromRegister` | 2 | registers [1,2] | `0x04084000` |
+| `LoadSfrFromMemory` | 4 | register 1 | `0x08080000` |
+| `LoadSfr` | 5 | registers [1,2] | `0x0a084000` |
+| `Stall` | 7 | register 1 | `0x0e080000` |
+| `ParallelMemSet` | 8 | registers [1,2,3] | `0x10084180` |
+| `ParallelCopy` | 10 | registers [1,2] | `0x14084000` |
+| `LoadTable` | 11 | registers [1,2] | `0x16084000` |
+| `LoadRegisterFile` | 12 | registers [1,2,3,4] | `0x18084188` |
+| `LoadVectorRegisterFile` | 13 | registers [1,2,3,4] | `0x1a084188` |
+| `Execute` | 16 | context false, main 0, units 0x27 | `0x20000027` |
+| `Wait` | 17 | context false, selector 1, ID 0 | `0x22010000` |
+| `Interrupt` | 18 | none | `0x24000000` |
+| `DmaWide` | 22 | registers [1,2,3,4] | `0x2c084188` |
+| `Profile` | 24 | register 1 | `0x30080000` |
+| `ProfileImmediate` | 25 | kind 1, ID 42 | `0x3201002a` |
+| `ProfileFlush` | 26 | none | `0x34000000` |
+| `SetProfileId` | 27 | none | `0x36000000` |
+| `SetProfileIdImmediate` | 28 | kind 1, context false, ID 42 | `0x3802002a` |
+| `Add` | 32 | registers [1,2,3] | `0x40084180` |
+| `AddImmediate` | 33 | registers [1,2], immediate 42 | `0x4208402a` |
+
+`Execute` and `Wait` use bit 24 for context, bits 16–23 for the main/selector,
+and bits 0–15 for units/ID. `ImmToSfr` has a 19-bit immediate;
+`AddImmediate` has a 13-bit immediate. Profile-immediate kind is nine bits;
+set-profile-immediate kind is eight bits above the context bit.
+
+To reproduce the isolated serializer checks:
+
+```sh
+python hack/polytime/furiosa-npu/verify-rngd-instruction-set.py "$RNGD_DRIVER"
+cargo test --locked -p polytime-machine-npu --no-default-features --test instruction_set --test operand_encoding
+```
+
+The native control fixture reads back all 64 TUC operand registers. NOP plus
+Stall(register 0 = 2) completed and preserved the initialized values.
+Four Add and five AddImmediate fixtures returned a launch failure; the
+ParallelMemSet candidate did not return a matching IPC completion. These
+observations do not establish arithmetic semantics, a memset address unit,
+or command availability on this generation. The device returned to idle and
+the existing 14 compute cases passed afterward. The full inputs and outputs
+are in `tests/reference/rngd-control-native.json`; reproduce with
+`build-rngd-control-fixtures.py OUTPUT_DIRECTORY` and
+`rngd-instruction-probe 2 BOOT FIRMWARE OUTPUT_DIRECTORY` on the reserved chip.
+Do not use those failed fixtures as supported application examples.
+
+`inspect-rngd-field-catalog.py` finds string references in the configuration
+implementation's `0x6c70000..0x6cc0000` code region and assigns them to ELF
+unwind function ranges. Its catalog contains 103 formatter functions and
+598 name references, including nested records. This bounded region is not
+an enumeration of every hardware function in the binary.
+
+`inspect-rngd-packed-fields.py` executes 28 selected packed-record Debug
+formatters in Unicorn. Rust formatting calls are intercepted to capture the
+field name, vtable size, and value bytes, without executing formatting
+internals or the vendor compilation pipeline. Three reference-wrapper
+formatters (`0x6c794b0`, `0x6c87b30`, `0x6ca4550`) receive a pointer to a pointer;
+the remaining selected packed records receive their bytes directly. Each
+record is checked with zero, 64 single-bit inputs, and 64 deterministic mixed
+inputs. All 28 completed, and all 1,792 mixed-input results match the recovered
+bit mappings. This proves extraction/encoding equivalence, not hardware
+execution semantics.
+
+```sh
+python hack/polytime/furiosa-npu/inspect-rngd-field-catalog.py "$RNGD_DRIVER" > field-catalog.json
+python hack/polytime/furiosa-npu/inspect-rngd-packed-fields.py "$RNGD_DRIVER" field-catalog.json > packed-fields.json
+```
+
+`operand` provides all 28 raw record encoders, with 156 named, range-checked
+fields. Reserved fields and uncovered bits are zero. Fields deliberately use
+unsigned raw values; semantic constraints, signed interpretations, address
+units and supported enumeration values require the surrounding unit's
+contract. The table records each field as `name@lsb:width` within one
+little-endian 64-bit word:
+
+| Record | Formatter address | Fields |
+| --- | --- | --- |
+| `RegisterFileWriteMode` | `0x6c791d0` | `branch_write_mode@0:1`, `branch_write_base@16:16`, `branch_write_limit@32:16`, `write_cmp_op@48:2`, `write_execution_id@56:4`, `write_execution_id_mask@60:4` |
+| `FxpFpConvert` | `0x6c794b0` | `enable@0:1`, `integer_width@1:5` |
+| `ReduceLayerMode` | `0x6c7a320` | `data_path@0:1`, `num_rows@2:2`, `depth@4:2`, `accumulation_mode@8:3`, `acc_indexer_proceed@12:1`, `fxp_shift_rounding_mode@14:2`, `row0_op_mode@16:3`, `row1_op_mode@20:3`, `accumulation_limit@24:16`, `acc_indexer_base@40:8` |
+| `ParallelMemSetArg1` | `0x6c7d810` | `immediate_value@0:32`, `dim1_size_log@32:8` |
+| `ParallelCopyArg1` | `0x6c7d8f0` | `destination_address@0:32`, `slice_size_log@32:8`, `dim1_size_log@40:8`, `words_per_packet@48:8` |
+| `LoadTableArg0` | `0x6c7da00` | `fetch_base@0:24`, `fetch_limit@24:24`, `table_lookup_width@48:4`, `table_banks@52:12` |
+| `LoadTableArg1` | `0x6c7db20` | `commit_base@0:24`, `topology@24:8`, `slice_dim@32:8`, `dim0_size@40:8`, `dim1_size@48:8`, `words_per_packet@56:8` |
+| `ParallelMemSetArg2` | `0x6c7dc60` | `limit1@0:16`, `stride1@16:16` |
+| `ParallelCopyArg0` | `0x6c7dd30` | `source_address_begin@0:32`, `source_address_end@32:32` |
+| `LoadRegisterFileArg0` | `0x6c7de00` | `fetch_base@0:24`, `fetch_size@24:8`, `rx_flit_count@32:16`, `type_conversion@48:4`, `register_file_write_mode@52:2`, `fetch_sequencer_mode@54:1`, `write_mac_row_interleaving@55:1`, `zeropoint@56:8` |
+| `LoadRegisterFileArg3` | `0x6c7dfc0` | `limit1@0:8`, `limit2@8:8`, `limit3@16:8`, `limit4@24:8`, `stride1@32:8`, `stride2@40:8`, `stride3@48:8`, `stride4@56:8` |
+| `LoadVectorRegisterFileArg0` | `0x6c7e150` | `fetch_base@0:24`, `fetch_size@24:8`, `rx_flit_count@32:16`, `type_conversion@48:4`, `fetch_sequencer_mode@54:1` |
+| `LoadVectorRegisterFileArg1` | `0x6c7e300` | `topology@0:8`, `slice_dim@8:8`, `dim0_size@16:8`, `dim1_size@24:8`, `words_per_packet@32:16`, `register_file_write_skip_flit_count@48:16` |
+| `LoadRegisterFileArg1` | `0x6c7e450` | `topology@0:8`, `slice_dim@8:8`, `dim0_size@16:8`, `dim1_size@24:8`, `flits_per_packet@32:8`, `dim0_chunk_size@40:8`, `register_file_write_skip_flit_count@48:10`, `interleaving_flit_count_high@58:6` |
+| `LoadRegisterFileArg2` | `0x6c7e600` | `register_file_write_row_base@0:12`, `register_file_write_row_count@16:12`, `register_file_write_mac_rows@28:4`, `register_file_write_flits_per_period@32:12`, `register_file_write_valid_flits_per_period@48:12`, `interleaving_flit_count_low@60:4` |
+| `LoadVectorRegisterFileArg2` | `0x6c7e780` | `register_file_write_row_base@0:16`, `register_file_write_row_count@16:16`, `register_file_write_row_stride@32:8` |
+| `LoadVectorRegisterFileArg3` | `0x6c7e880` | `limit1@0:8`, `limit2@8:8`, `limit3@16:8`, `limit4@24:8`, `stride1@32:8`, `stride2@40:8`, `stride3@48:8`, `stride4@56:8` |
+| `LoadSfrArg0` | `0x6c7eab0` | `fetch_base@0:24`, `fetch_limit@24:24`, `sfr_address@48:16` |
+| `LoadSfrArg1` | `0x6c7eb90` | `topology@0:8`, `slice_log_size@8:8`, `dim0_log_size@16:8`, `dim1_log_size@24:8`, `data_offset@32:8`, `size@40:16`, `words_per_packet@56:8` |
+| `ParallelMemSetArg0` | `0x6c7ed90` | `source_address_begin@0:32`, `source_address_end@32:32` |
+| `LoadSfrFromMemoryArg` | `0x6c7ef60` | `address@0:24`, `size@24:8`, `sfr_address@32:32` |
+| `CastCompactionMode` | `0x6c87b30` | `mode@0:3`, `count@4:4` |
+| `VectorUnitOpMode` | `0x6c8af50` | `op_mode@0:4`, `arg_mode@4:4`, `reg0_cmp_op@8:2`, `reg1_cmp_op@10:2`, `reg2_cmp_op@12:2`, `rhs_or_rf_cmp_op@16:2`, `acc_cmp_op@18:2`, `reg0_execution_id@24:4`, `reg0_execution_id_mask@28:4`, `reg1_execution_id@32:4`, `reg1_execution_id_mask@36:4`, `reg2_execution_id@40:4`, `reg2_execution_id_mask@44:4`, `rhs_or_rf_execution_id@48:4`, `rhs_or_rf_execution_id_mask@52:4`, `acc_execution_id@56:4`, `acc_execution_id_mask@60:4` |
+| `MainFetchLastDimInfo` | `0x6c92d20` | `last_dim_pad_value@0:32`, `last_dim@32:3`, `pad_order@35:1`, `last_dim_rightmost_valid_count_dim@36:4`, `last_dim_left_pad_size@40:7`, `type_conversion@48:4`, `last_dim_left_pad_mode@54:1`, `zero_point_dims@56:8` |
+| `MainFetchModeIndirectTableInfo` | `0x6c93300` | `fetch_mode@0:2`, `num_zero_points@4:2`, `zero_point0@8:8`, `zero_point1@16:8`, `indirect_pointers_table_entry_size@24:3`, `tables@28:4`, `indirect_pointer_table_base@32:22`, `indirect_access_dim@56:3`, `table_base_mode@59:1`, `indirect_table_pointer_size@60:2`, `zero_point_tail_mode@63:1` |
+| `DotProductEngineAccInfo` | `0x6ca4550` | `acc_limit@0:16`, `acc_cols@16:6`, `acc_reset@24:1`, `acc_major@28:1` |
+| `RegisterFileInterleaving` | `0x6ca5560` | `write_interleaving_flit_count@0:10` |
+| `RegisterFileFetch` | `0x6ca5830` | `write_mode@0:2`, `write_mac_rows@2:4`, `write_skip_flit_count@6:10`, `write_row_base@16:11`, `write_mac_row_interleaving@27:1`, `write_row_count@28:12`, `write_flits_per_period@40:12`, `write_valid_flits_per_period@52:12` |
+
+For example, the verified BF16 dot schedule's TRF words can be constructed as:
+
+```rust
+use polytime_machine_npu::arch::furiosa::rngd::operand::{LoadRegisterFileArg0, LoadRegisterFileArg2};
+let fetch = LoadRegisterFileArg0 { fetch_base: 0x20, fetch_size: 32, ..Default::default() }.encode()?;
+assert_eq!(u64::from_le_bytes(fetch), 0x20000020);
+let rows = LoadRegisterFileArg2 { register_file_write_row_count: 2, register_file_write_mac_rows: 8, register_file_write_flits_per_period: 1, register_file_write_valid_flits_per_period: 1, ..Default::default() }.encode()?;
+assert_eq!(u64::from_le_bytes(rows), 0x1000180020000);
+# Ok::<(), polytime_machine_npu::Error>(())
+```
+
+This example supplies operand data for the established `dot::task` schedule;
+it does not imply that arbitrary combinations of the raw fields are legal.
+
+
+### Whole-task acceptance boundary
+
+The required acceptance unit includes the complete instruction/hardware scope,
+training, inference, FFT, sparse operations, nonlinear operations, the current
+popular Ollama model universe, and a matched published model-performance
+comparison. No individual numerical result, known-opcode table, or successful
+model can certify this unit on its own.
+
+`validate-rngd-end-to-end.py` defines one final acceptance verdict and records
+missing coverage as failure. Its recorded complete invocation fails, with
+6/250 functional cases passing. Full catalog execution, the complete hardware
+instruction universe and a matched four-card serving benchmark remain open
+requirements. `rngd-model-fixtures.json` contains the pinned Qwen3-0.6B
+fixture; the whole run also includes five separately generated synthetic
+decoder fixtures. `rngd-acceptance-requirements.json` preserves the full
+hardware scope.
+
+The [Ollama catalog](https://ollama.com/search?o=popular) snapshot contains
+240 model entries across 12 popular-sort pages. Pagination requires the
+`HX-Request: true` header; ordinary full-page requests ignore the requested
+page. `ollama-catalog.json` records request headers, URLs, response hashes,
+the ordered model names and exhausted pagination. This catalog includes
+embedding, multimodal and non-dense model families as well as text decoders.
+It is an execution inventory, not a record of supported or passing models.
+
+The [published Furiosa Qwen3 benchmark](https://furiosa.ai/blog/rngd-rtx-pro-6000-real-world-efficiency-benchmark-qwen3)
+uses Qwen3-32B on four RNGD cards and reports approximately 1,500 aggregate
+output tokens/s at batch 64 and 1,100 at batch 32 with its March 2026 SDK.
+The direct backend's one-chip Qwen3-0.6B correctness run has different weights,
+size, schedule and concurrency. Its timing is not a reproduction of that
+published result.
+
+The decoder source now accepts indexed BF16 safetensors shards and untied
+`lm_head.weight`. Elementwise graphs are bounded to 8,192-value sections;
+normalization and rotary graphs are separated by normalization group/head.
+Attention uses DPE matrix contractions for query/key scores and weighted values,
+with native FP softmax between the contractions. Prompt IDs can be supplied as a
+comma-separated sequence; prefill updates every layer's KV cache before decoding.
+The total prompt/generated sequence is bounded to 1,024 tokens. No tokenizer
+or chat template is inferred from token IDs. The shape ceiling allows dense Qwen3 configurations with hidden width at most
+5,120 and intermediate width at most 32,768. The complete execution receipt
+records the pinned pretrained decoder and small synthetic fixtures with
+multi-token prompts, indexed shards and untied heads. These receipts establish
+their recorded shapes and configurations; larger model dimensions retain
+separate execution requirements.
+The CPU comparison script can accept a manifest pinning every checkpoint
+shard and metadata file; without it, the original Qwen3-0.6B weight hash remains
+mandatory. Neither general checkpoint loading nor CPU reference support
+establishes a native architecture implementation.
+
+
+### Dense-decoder coverage in the whole-task execution
+
+The shared decoder source includes Qwen2, Llama and Mistral family selection,
+optional projection-bias application on the NPU, conditional Qwen3 Q/K
+normalization, Mistral sliding-window cache selection, and default, linear and
+Llama-3 rotary constants. Other rotary algorithms and MoE families are rejected.
+The graph arrangement follows the official
+[Qwen2](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen2/modeling_qwen2.py)
+and [Llama](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/llama/modeling_llama.py)
+implementations; the frequency interpolation is described by the official
+[rotary parameter implementation](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/modeling_rope_utils.py).
+The whole execution records passing full-logit comparisons for synthetic
+Qwen3, Qwen2, Llama and Granite. Mistral native generation completes, with
+reference initialization failing on an optional tokenizer dependency.
+The source correction selects the generated WordLevel tokenizer directly;
+it carries no replacement execution receipt. Those bounded model receipts
+leave general GGUF loading, arbitrary checkpoints, full-catalog compatibility
+and published-performance reproduction as separate requirements.
+
+
+### Connected synthetic model: native and ARM64 VM evidence
+
+`examples/rngd-virtual-model.rs` implements a deterministic signal classifier.
+A BF16 8-by-16 DPE projection feeds an eight-point complex FFT and inverse FFT.
+The graph applies square root, logarithm, tanh, GELU, Mish, SiLU, sine, cosine,
+exponential and fused multiply-add, then trains a four-output CSR head for two
+SGD steps with learning rate 0.125. Its final output consists of four logits,
+four softmax probabilities, eight updated weights and one mean-squared loss.
+The host transfers projection values to the next graph without computing the
+model's forward arithmetic. Rust emits ARM/TUC bytes directly.
+
+`hack/polytime/furiosa-npu/validate-rngd-virtual-model.py` executes this connected
+model on RNGD and in the ARM64 emulator and compares all 17 final outputs against
+an independent double-precision implementation. The graph contains 2,171
+operations. Both executions have maximum absolute error
+`2.7822369352836773e-08`. Native elapsed time is 9,535 microseconds for this
+synthetic workload. The executable SHA-256 is
+`ea300c54c97661d8e8959e79af27c161d0c3ab7cc8eba9ac0b3a934ba4d376b0`.
+The exact model, reference values and observed outputs are preserved in
+`tests/reference/rngd-virtual-model.json`.
+
+This evidence establishes the connected classifier's numerical behavior.
+Complete hardware ISA coverage, all catalog architectures and a matched
+published LLM performance result remain separate acceptance requirements.
+The ARM64 emulator result describes its modeled hardware path; the Linux guest
+suite's earlier record describes a different execution environment and revision.
+The whole-task runner excludes standalone component suites and opcode probes.
+
+
+### Synthetic dense-decoder checkpoint preparation
+
+`hack/polytime/furiosa-npu/create-rngd-synthetic-checkpoints.py` prepares five
+seeded BF16 checkpoints using the Qwen3, Qwen2, Llama, Mistral and Granite model classes.
+Each has two layers, hidden width 32, intermediate width 64, two query heads,
+one KV head and a 64-token vocabulary. Qwen3 uses tied embeddings and explicit
+head width 16. Llama uses Llama-3 rotary scaling; Mistral uses a four-token
+sliding window. Five prompt tokens followed by three generated tokens exercise
+prefill, decoding and the window boundary. Saving with 10 KB shard limits
+produces indexed safetensors inputs for the multi-shard loader.
+
+The generator records seeds, library versions and hashes for every generated
+checkpoint and tokenizer file. Its manifest identifies each fixture as a
+synthetic model. It performs input preparation only. The whole-task acceptance
+runner accepts these inputs through `--synthetic-models`; each model executes
+the native decoder followed by independent full-logit comparison. The complete
+catalog, full hardware coverage and published performance requirements retain
+their original scope. Synthetic model timings describe their reduced shapes.
+
+These fixture-generation and runner changes await whole-task execution. The
+recorded signal-classifier result and earlier pretrained Qwen3 result establish
+their respective workloads; each checkpoint family receives execution evidence
+when the whole-task runner produces its native and reference receipts.
+
+
+### Dense-decoder BF16 boundaries and DPE attention
+
+The decoder implements query/key and probability/value contractions with
+`Session::matvec_large`. Cached keys form matrix rows; cached values are
+transposed by copying BF16 words. This routes both contractions through DPE
+instead of issuing a scalar graph for each key and output column.
+
+RMS normalization converts its normalized values to BF16 before multiplying
+learned BF16 weights. Attention converts matrix scores, scaled scores and
+softmax probabilities at their BF16 boundaries. Rotary coefficients are
+configuration/position constants; the device converts them and separately
+rounds both products and their sum. The ordering follows the eager BF16
+reference implementation cited above. These source changes await execution
+through the whole-task acceptance entry point.
+
+
+The prepared dense fixtures use PyTorch 2.13.0 and Transformers 5.17.0. Each
+checkpoint has six BF16 shards. Configurations, dependency versions, seeds and
+file hashes are recorded in `tests/reference/rngd-synthetic-checkpoints.json`.
+The loader accepts both top-level `rope_theta`/`rope_scaling` and the newer
+`rope_parameters` representation. CPU checkpoint preparation and reference
+comparison set `TORCH_DEVICE_BACKEND_AUTOLOAD=0` before importing PyTorch.
+
+### Canonical TUC word decoding
+
+`Instruction::decode([u8; 4])` recovers every variant supported by the pinned
+serializer encoder, including DMA_W. It derives operands from the documented
+bit ranges, then re-encodes the instruction to enforce zero reserved bits.
+Unknown opcodes and noncanonical words return errors. For example,
+`Instruction::decode([0, 0, 0, 0])` produces `Instruction::Nop`.
+The decoder supplies word-level inspection; device execution retains the
+schedule and operand-data requirements documented for each instruction.
+This decoder source awaits whole-task execution.
+
+
+### Whole opcode-space semantic contract
+
+`tests/reference/rngd-instruction-semantics.json` accounts for all 128 values
+in the seven-bit TUC opcode field. Its 22 encoder entries include operand
+contracts, call forms and concrete encoded examples. Public runtime constants
+also identify DMA (19) and WAIT_INTERRUPT (21). Every value carries the four
+hardware-probed command words of the complete opcode-space sweep, its observed
+retirement result and a universal call through `opcode::command_word`, so each
+row states a call form, a usage, an expected result and worked examples.
+Packed operand layouts carry formatter addresses and source-bit mappings for
+all 28 recovered records.
+
+`assemble-rngd-instruction-contract.py` constructs this ledger from existing
+evidence without executing device code. Each semantic-completion field is a
+separate execution obligation. The whole-task runner consumes the complete
+ledger and produces one final verdict across instruction semantics, hardware
+functions, model execution and published performance. Opcode-space accounting
+establishes the inspection boundary; operation meanings and reserved values
+require their corresponding architecture and execution evidence.
+
+The whole-task entry point records each invocation in a locked, persistent
+counter before starting execution. The configured target is one invocation;
+its result remains recorded through errors and timeouts. This supports the
+single-execution acceptance contract and prevents accidental repeated runs.
+
+
+### Complete opcode-space hardware sweep
+
+The embedded `tuc.h` union `tuc_command_t` closes the encodable command
+universe. `option` occupies bit 0, four six-bit operand indices occupy bits 1,
+7, 13 and 19, and `opcode` occupies bits 25 through 31. Seven opcode bits fix
+the universe at 128 values, so one sweep across all 128 values covers the
+whole space.
+
+`opcode::universe_probe` emits one AArch64 control task per probed word. The
+task clears TUC general registers 0 through 3 so every operand index reads a
+defined zero, rejects a queue that holds work, stores the probed word at
+`TUC_COMMAND_QUEUE_ENTRY[tail]`, advances `TUC_COMMAND_QUEUE_TAIL`, and polls
+`TUC_COMMAND_QUEUE_HEAD` for 4,194,304 iterations. Every task exits with
+status zero and publishes a 32-byte DRAM record carrying the probed opcode,
+the outcome, the unspent poll budget and the last head the task reads, so each
+probe keeps the session available for the word after it. A word the controller
+holds occupies the queue, and the driver reboots the chip before it publishes
+the next word.
+
+`examples/rngd-opcode-universe.rs` publishes each of the 128 values four
+times: with operand indices `[0, 0, 0, 0]` and `[0, 1, 2, 3]`, each with the
+option bit clear and set. One run on npu0 produces 512 records, keeps
+`device_state` at 0 for the whole sweep, and reboots the chip 438 times
+without a single failed reservation. `verify-rngd-opcode-universe.py` turns
+the records into `tests/reference/rngd-opcode-universe.json`, which requires
+all 512 probes and fails on any gap.
+
+The 23 values the controller retires appear below. Cells list the four probed
+words in order: zero operands with the option bit clear, `[0, 1, 2, 3]` with
+the option bit clear, zero operands with the option bit set, and `[0, 1, 2,
+3]` with the option bit set.
+
+| Opcode | Pinned name | Zero / indexed / option / indexed+option |
+| --- | --- | --- |
+| 0 | `Nop` | retire, retire, retire, retire |
+| 1 | `ImmToSfr` | retire, retire, retire, retire |
+| 2 | `SetSfrFromRegister` | retire, retire, retire, retire |
+| 3 | `unnamed` | retire, retire, retire, retire |
+| 5 | `LoadSfr` | retire, pend, retire, pend |
+| 6 | `unnamed` | retire, pend, retire, pend |
+| 7 | `Stall` | retire, retire, retire, retire |
+| 8 | `ParallelMemSet` | retire, retire, retire, retire |
+| 9 | `unnamed` | retire, retire, retire, retire |
+| 10 | `ParallelCopy` | retire, pend, retire, pend |
+| 11 | `LoadTable` | retire, pend, retire, pend |
+| 12 | `LoadRegisterFile` | retire, pend, retire, pend |
+| 13 | `LoadVectorRegisterFile` | retire, pend, retire, pend |
+| 16 | `Execute` | retire, pend, retire, retire |
+| 17 | `Wait` | pend, retire, retire, retire |
+| 18 | `Interrupt` | retire, retire, retire, retire |
+| 19 | `TUC_COMMAND_DMA` | retire, fault, retire, fault |
+| 20 | `unnamed` | retire, retire, retire, retire |
+| 21 | `TUC_COMMAND_WAIT_INTERRUPT` | retire, retire, retire, retire |
+| 22 | `DmaWide` | retire, fault, retire, fault |
+| 24 | `Profile` | retire, retire, retire, retire |
+| 25 | `ProfileImmediate` | retire, retire, retire, retire |
+| 26 | `ProfileFlush` | retire, retire, retire, retire |
+
+Values 4, 14, 15, 23 and 27 through 127 hold the queue for the whole poll
+budget under all four probed words. The four values 3, 6, 9 and 20 retire
+while the pinned serializer and the embedded header name neither of them, so
+the hardware command set exceeds the pinned software inventory. The five
+values 4, 27, 28, 32 and 33 carry pinned serializer names and hold the queue,
+so their operand schedules supply their data effects.
+
+Opcodes 19 and 22 fault the PE with operand indices `[0, 1, 2, 3]` and retire
+with zero operands. Both encode DMA commands, so a nonzero operand index
+selects a register whose cleared descriptor pointer drives the DMA engine into
+its error path. That fault distinguishes decoded DMA commands from the values
+that hold the queue.
+
+### Indirect Tensor DMA index contract
+
+The embedded `dma_desc_t` places the descriptor opcode in `metadata` bits
+[1:0] with values 0 for TensorLoop, 1 for SourceIndirect and 2 for
+DestinationIndirect. `indirect_access` bits [2:0] name the dimension and bit 8
+selects the entry kind, with 0 for an indirect address and 1 for an indirect
+list address. Thirty-two signed `indirect_indices` close the descriptor.
+
+`tuc::IndirectDma` encodes those fields over the direct `TensorDma` layout, and
+`task::dma_descriptor_task` wraps any 256-byte descriptor in the DMA_W and WAIT
+schedule that `dma_copy_32` uses. `examples/rngd-indirect-dma.rs` uploads eight
+32-byte source rows, each filled with its own row number, three index tables of
+different widths, and a destination filled with `0xff`, then publishes seven
+descriptors in one session.
+
+Address entries follow an additive contract: iteration `i` of the indirect side
+reaches `base + i * stride + indirect_indices[i]`, and the index counts bytes.
+Indices `[96, 32, 224, 0, 160, 64, 192, 128]` over a 32-byte stride therefore
+reach byte offsets `[96, 64, 288, 96, 288, 224, 384, 352]`.
+
+With descriptor opcode 1 the destination rows carry source tags
+`[3, 2, 0, 3, 0, 7, -1, -1]`, where `-1` marks a row whose 32 bytes differ and
+which the index tables at offsets 256 through 448 supply. With descriptor
+opcode 2 the destination rows carry `[255, 255, 1, 3, 255, 255, 255, 5]`,
+where `255` marks a row the scatter leaves at its fill value and where
+iteration 3 overwrites iteration 0 at byte offset 96. The example recomputes
+all 256 destination bytes from the additive model and compares the whole
+buffer, and both directions match byte for byte.
+
+List entries keep the loop addresses in place for a table of signed word
+offsets, a table of unsigned double-word offsets and a table of unsigned
+double-word device addresses, each named by an index the descriptor carries.
+All five list cases produce the identity copy `[0, 1, 2, 3, 4, 5, 6, 7]`, so a
+further descriptor field enables the list path.
+
+`verify-rngd-indirect-dma.py` pins the run as
+`tests/reference/rngd-indirect-dma.json` and requires both address cases to
+match the model. `tests/indirect_dma.rs` recomputes the model from the uploaded
+source image and compares it against the pinned rows, so the host suite and the
+QEMU guest suite both hold the contract.
+
+### Catalog architecture map and checkpoint fixtures
+
+The acceptance run requires an end-to-end native result for each of the 240
+models the pinned Ollama catalog lists. `assemble-rngd-model-coverage.py` reads
+the catalog and its registry manifests, groups every entry by the architecture
+family its manifest declares, and names the transformers configuration class,
+the transformers model type and the structural paths each family keeps. The
+registry answers a `latest` manifest for 220 entries.
+`resolve-ollama-unmanifested.py` lists the real tags the other 20 publish and
+resolves 6 of them through their smallest weight-carrying tag, which names
+`granite` for granite4.1 and granite4.1-guardian, `llama` for wizardlm,
+`qwen35` for ornith-1.5, `qwen4exp` for qwen3.8-flash-next and
+`nemotron_h_omni` for nemotron3. The other 14 publish a `cloud` tag alone, so
+the map records their cloud availability. All 240 entries carry a row.
+
+51 families cover the catalog. The largest eight appear below.
+
+| Family | Models |
+| --- | --- |
+| `llama` | 89 |
+| `qwen2` | 16 |
+| `granite` | 10 |
+| `bert` | 8 |
+| `gemma3` | 7 |
+| `phi3` | 7 |
+| `mistral3` | 6 |
+| `deepseek2` | 6 |
+
+The native dense decoder executes `llama`, `qwen2`, `qwen3`, `mistral` and
+`granite`, which together answer 125 of the 240
+entries. The other 46 families name
+the decoder work that opens the rest, including mixture-of-experts routing,
+multi-head latent attention, hybrid Mamba stacks, sliding-window attention,
+bidirectional encoders and multimodal towers.
+
+`create-rngd-catalog-fixtures.py` builds one reduced BF16 safetensors
+checkpoint per model whose decoder stands. Each fixture keeps its
+architecture's attention, normalization, rotary and MLP paths and reduces
+hidden size to 32, layer count to 2 and vocabulary to 64, so the acceptance run
+drives the same decoder path the full checkpoint drives. Every fixture ships
+six safetensors shards, a tokenizer, and a `checkpoint-manifest.json` that pins
+a SHA-256 for each file and marks the fixture synthetic, which keeps it outside
+the published-performance gate. The whole set occupies 11 MB.
+
+`tests/model_coverage.rs` holds the three artifacts to one universe: every
+catalog entry keeps an architecture row, every ready row names an architecture
+the decoder executes, every fixture satisfies the acceptance model gate, and
+the fixture set equals the ready set exactly.
+
+### PCIe controller source inventory and direct register plans
+
+The 2026.3.1 driver source inventory covers 44 C/header files, 496 definitions,
+115 named or anonymous aggregates, and 421 control API references. It retains
+file hashes, source lines, conditional macro definitions and flat homogeneous
+bitfield positions. `inspect-rngd-control-source.py` generates
+`tests/reference/rngd-control-source.json` in one traversal. This artifact
+establishes source coverage; hardware effects are separate execution evidence.
+
+`pcie::Transfer` constructs eight ordered BAR0-relative writes for direct or
+scatter/gather DMA. Parameter words select PCIe interface 0 or AXI4M0 interface
+4; translated peer traffic selects TLP type 5. Address low/high words and
+length precede the final control word. The direct-mode control word is
+`0x23a1`: START, stop at length/error, interrupt at end/error, PCI interrupt
+interface. Scatter/gather adds bit 3 and the two-bit descriptor mode at bit 24.
+The API checks channel indices, nonzero lengths and the driver's 47-bit DMA
+address contract, including linear-transfer end addresses.
+
+The PF DMA channel block is BAR0 + `0x40000000 + 0x400 + channel*0x40`.
+VF channel registers subtract `0x400` from the PLDA register offsets; the VF
+interrupt block adds `0x3000`. Host status at offset `0x18c` has DMA-end bits
+0..7 and DMA-error bits 8..15. Acknowledgement writes only the selected
+physical channel's observed bits, preserving unrelated interrupt sources.
+`pcie::Status` exposes completion, source, destination and descriptor errors.
+
+The driver enables PCI memory decoding, bus mastering and a coherent 47-bit
+DMA mask before DMA submission. It reserves and maps BAR0, derives the bridge
+base, configures channels and interrupts, then publishes transfers. Host DMA
+addresses require pinned mappings and exclusive channel ownership. The pure
+Rust plan API leaves those responsibilities, MMIO ordering and DMA barriers to
+the transport. Register plans await the single control/PCIe execution.
+
+The execution counter now maintains separate compute and control/PCIe
+categories, each with a target of one invocation and a preserved run history.
+
+
+The PLDA scatter/gather descriptor is 32 bytes: initial status at byte 0,
+control at byte 4, next-link at byte 8, source at byte 16 and destination at
+byte 24. Control bits 0, 1..3 and 4..7 hold status request, type and interrupt
+condition. Bits 8..31 hold length, with zero representing exactly 16 MiB.
+The next pointer occupies bits 5..63; bit 4 is next-ready and bits 0..3 are
+stop conditions. `pcie::Descriptor::encode` writes these fields little-endian,
+checks 32-byte next-pointer alignment, field widths and 47-bit address extents,
+and initializes status to zero. Caller ownership supplies pinned coherent
+storage and publication ordering for a descriptor chain.
+
+The driver's source describes MSI-X allocation with up to 32 vectors, with
+local interrupt indices fixed at 24..31 and sharing when fewer vectors are
+available. PCIe DMA completion uses the requested length and the channel's
+START/status flags; reaching length and an interrupt are distinct observations.
+The source inventory retains the normal completion, abort, timeout and status
+acknowledgement call sites for the control execution's expected transitions.
+
+
+### Whole-image reference indexing
+
+`inspect-rngd-command-references.py` scans the entire pinned ELF text section
+for RIP-relative command/record references, resolves enclosing functions using
+EH-frame ranges, and checks instruction boundaries through disassembly. Its
+record includes call operands and relative-relocation slots for the selected
+functions. `rngd-command-references.json` records the scanned name set and
+addresses; `rngd-instruction-formatter-dispatch.json` maps all 21 serializer
+variants to their formatter branches and opcodes. These records establish
+static provenance for table entries. Device state effects retain their
+separate execution obligations.
+
+`rngd-current-build.json` pins the Rust source files and build-log digest for
+the complete all-feature example build. This establishes compilation/linking
+of the exact source snapshot identified by that artifact. Native and VM numerical evidence
+is supplied by their execution records.
+
+The same artifact records `cargo build --locked -p polytime-machine-npu
+--no-default-features --lib`, establishing that the direct instruction,
+operand, firmware-control and PCIe field encoders compile under `no_std`.
+Both build logs are preserved in `tests/reference/build-evidence/` with
+their SHA-256 values. These compilation records contribute zero test
+invocations and leave the whole functional pass fraction unchanged.
+
+
+### Public vector semantics and operand selection
+
+The pinned public source separates all vector operation types from their
+semantic implementation. `inspect-rngd-vector-semantics.py` indexes every
+variant and its semantic branch in one pass. The resulting
+`tests/reference/rngd-vector-semantics.json` contains 60 operation variants in
+13 groups, source hashes, four binary operand-selection modes and seven
+ternary modes. This gives source-level mathematical contracts for logic,
+fixed-point arithmetic, floating-point arithmetic, clipping and reductions.
+Hardware encodings, schedules and device receipts are separate table columns.
+
+For the integer operations, `historical_native_cases` links the preserved
+`rngd-word-native.json` fixtures by operation name, case index and file digest,
+including their exact input/output vectors and recorded verdict. Those
+fixtures predate the declared whole-test baseline. They establish bounded
+historical observations; they carry no new invocation and supply no current
+source-snapshot or complete-domain verdict. Source/native conflicts remain
+explicit, including the saturating-left-shift boundary case.
+
+The unary floating-point contract flushes input/output subnormals to signed
+zero and canonicalizes NaN to `0x7fc00000`. Sine/cosine accept absolute input
+bits up to `0x40c90fda`; greater magnitudes produce canonical NaN. The VM's
+unary evaluation now applies these rules. Q31 multiplication uses a signed
+64-bit product rounded after a 31-bit scale reduction, with MIN×MIN saturated
+to MAX. The indexed source also specifies rounded arithmetic shifts and
+reduction identity values. These source-derived rules await the designated
+whole execution's native comparison.
+
+Static formatter loads establish two additional TUC operand records:
+`ImmToSfrArg` stores 32-bit address and size at bits 0 and 32;
+`SetSfrFromRegisterArg` stores a 32-bit SFR address and eight-bit size, with
+24 high reserved bits. Their field-load addresses are retained in the Rust
+source. The operand module therefore contains 30 records; the original
+28-record execution artifact retains its original scope.
+
+The vector semantic table joins each public operation with its ALU choices
+and the available direct encoder call. Source parsing supplies the actual
+mode, routing word, arithmetic register offset and operand position from
+`word.rs` and `float.rs`. The 41 encoder associations include all 11 public
+fixed-point operations. Floating-point bitwise operations reuse the raw
+eight-word logic path; their inputs and results are IEEE bit patterns.
+The Q31 and rounded-shift VM rules derive from the pinned semantic source;
+their whole-execution receipts remain separate fields.
+
+ALU allocation has a one-use-per-configuration constraint. Multiplication
+offers three resource choices: `FpMul0`, `FpMul1` and `FpFma`. The existing
+default floating-point multiply task selects `FpMul0`; explicit
+`MultiplySecond` and `MultiplyOnFma` variants select `FpMul1` and `FpFma`.
+The latter use arithmetic offsets `0x168`/`0x110`, routes
+`0x560000`/`0x100006` and modes 1/3. Route legality and
+data dependencies impose additional constraints on any optimizer using
+these resource choices. Inter-slice reductions retain their separate unit
+classification because the public API supplies no vector `alu()` mapping.
+
+`rngd-instruction-semantics.json` is the shared contract for the control
+opcode space, the public compute operations and the PCIe register-plan API.
+It pins the component inventories and current encoders by SHA-256, carries
+the 30 operand layouts, and keeps native/VM execution receipts explicit.
+Generating the contract reads source and evidence; the designated complete
+execution supplies the numerical and device-state results.
+
+The table also preserves five concrete disagreements between public
+semantic functions and existing native receipts. With operands `(-7, 2)`,
+the public Clip `AbsMin` returns `2`, whereas the integer mode-2 and FP32
+mode-4 candidates return `-2`. With operands `(-1, 2)`, the analogous
+`AbsMax` candidates return `-2` where the public function returns `2`.
+Those candidates therefore retain a separate classification. For saturating
+left shift of `1` by `31`, the public i32 multiplication expression uses
+`1 << 31` as a negative multiplier; the native receipt returns `INT_MAX`.
+The direct VM model uses a widened left shift followed by signed saturation,
+matching that native result. Source version, hardware mode and observed
+semantics are separate evidence dimensions in the contract.
+
+### PCIe register transport
+
+`pcie_mapping::Bridge` maps 16 KiB of BAR0 starting at bridge offset
+`0x40000000`. `wasm-direct-core::mmap::Mmap` owns the mapping and
+`wasm-direct-core::sys::bus::RegisterMap` supplies volatile register access.
+The constructor accepts a caller-established PF channel reservation bitmap;
+every channel access checks that bitmap. Reservation includes exclusion of
+the kernel's DMA-channel producer. This transport leaves PCI binding and
+IOMMU/pinned-buffer lifetime with the caller.
+
+`Bridge::start` resolves the complete register plan before publication,
+observes the channel START bit, writes seven parameter/address/length
+registers, orders those writes, and publishes CONTROL last. A controller
+read drains posted writes. Status and running observations use acquire
+ordering before CPU consumption of DMA output. Interrupt acknowledgement
+contains only observed DMA-end/error bits for the reserved channel.
+The PF mapping accepts physical-function plans; the pure register-plan
+encoder separately describes virtual-function offsets.
+
+### Granite decoder scaling
+
+The dense decoder reads Granite's `embedding_multiplier`,
+`attention_multiplier`, `residual_multiplier` and `logits_scaling` from the
+checkpoint configuration. Generated vector tasks apply embedding scaling,
+attention score scaling, both residual-branch multipliers and final logit
+division on the NPU, preserving the BF16 boundaries of the reference model.
+Its synthetic checkpoint uses respective values 1.5, 0.2, 0.75 and 1.25 so
+every scaling path contributes to the output. The pinned CPU reference uses
+Transformers 5.17.0 and torch 2.13.0; `reference-python.py` selects those
+cached packages and disables accelerator backend autoloading. Input
+generation creates weights and metadata only. Numerical receipts belong to
+the designated whole execution.
+
+### Fresh model and performance receipts
+
+The complete execution entry point fetches each native model manifest and
+independent full-logit comparison into a unique directory for that model
+attempt. Attempt indices advance even when a model fails, preserving every
+earlier result. Source hashes pin the Rust emitters, decoder and VM/reference
+scripts; changes during execution invalidate the combined verdict.
+
+Performance comparison uses the fresh native manifest after its numerical
+comparison passes. It checks model identity, precision, card count, batch
+size and prompt/generated lengths against the publication. Request throughput
+includes prefill; decode throughput subtracts the first-token duration and
+counts subsequent tokens. These two timing boundaries remain distinct.
+The measured rate must reach the configured published rate. Reduced
+synthetic checkpoints retain their numerical role and separate classification.
+
+`rngd-published-performance.json` pins the official Qwen3-32B reference and
+chart digest. Publication details absent from the text and chart remain
+explicit null fields. Matching those conditions and producing a native
+measurement are separate obligations from recording the published number.
+
+The driver inventory also records 456 function definitions and 2,563
+call-like expressions across the pinned 44 C/header files. Each function
+entry carries its parameter declaration, register/macro references, switch
+cases and source-positioned call arguments. Call ordering denotes lexical
+source order; control-flow branches, loops and indirect targets retain their
+source context. This provides a navigation map for PCI initialization, DMA
+submission/completion, ioctl dispatch and cleanup contracts.
+
+The DMA stop behavior comes from `npu_dma_transfer_stop` in
+`npu_pdma_pci.c`; these are source-derived control rules:
+
+| Observed condition | Source action | Reported outcome |
+| --- | --- | --- |
+| Successful wait and START already clear | Return without another control write | Successful stop |
+| Successful wait, STATUS exactly 1, START still set | Clear START and reread CONTROL/STATUS | Successful stop |
+| Interrupted wait (`-ERESTARTSYS`) | Clear START, read STATUS, acknowledge this channel's pending flags | Successful stop |
+| Error, incorrect-end, source/destination/descriptor error bits | Write CONTROL zero, reread error state, acknowledge pending flags | Failure, including any persistent error |
+| Other unsuccessful wait with START set | Clear START and acknowledge pending flags | Failure |
+
+The START bit normally clears in hardware at transfer completion. A completed
+length indication and an interrupt are distinct observations. Buffer release
+therefore follows the owned transfer's completion/quiescence contract; a
+request to stop alone supplies no successful transfer result. The status
+bit decoder additionally treats the over-transfer bit as an error.
+
+### Whole-execution evidence and instruction-table scope
+
+`tests/reference/rngd-complete-acceptance-run-1.json` is the authoritative
+receipt for the complete acceptance invocation. Its verdict is **failed**.
+The functional result is **6/250 (2.4%)**: 240 catalog model requirements,
+six additional decoder fixtures, one spectral training/inference model and
+three complete-scope gates. Build, upload and directory preparation are
+procedural steps excluded from that denominator.
+
+| Whole-model case | Recorded result |
+| --- | --- |
+| Spectral training/inference | VM and native pass; maximum absolute error 2.7822369352836773e-08 |
+| Pretrained Qwen3-0.6B | Native generation and independent full-logit comparison pass; tokens 9707, 21806, 0 |
+| Synthetic Qwen3, Qwen2, Llama | Native generation and independent full-logit comparisons pass |
+| Synthetic Granite | Native generation and independent full-logit comparison pass; recorded logits match exactly |
+| Synthetic Mistral | Native generation completes; CPU reference initialization fails on a tokenizer dependency mismatch |
+| Complete ISA, hardware functions, catalog and published performance | Requirements remain incomplete; whole verdict fails |
+
+The Mistral native manifest and three 64-logit FP32 files from that same
+whole invocation are preserved under
+`tests/reference/complete-acceptance-run-1/receipts-244/`. They record prompt
+tokens `[1,4,5,6,7]`, generated tokens `[10,1,26]` and a 214-ms request.
+`mistral-native-provenance.json` identifies the original remote output
+directory. Retrieving these existing files creates no new execution receipt
+and leaves the failed reference comparison and whole verdict intact.
+
+The Mistral reference loader selects `PreTrainedTokenizerFast` for the
+generated WordLevel tokenizer. That source correction has no new numerical
+receipt. The pretrained Qwen3-0.6B request takes 734.577 seconds for two
+generated tokens; this measurement has a different model and execution
+configuration from the published Qwen3-32B performance reference.
+
+`rngd-instruction-semantics.json` schema 3 gives all 128 seven-bit opcode
+values an explicit classification. Its 22 implemented encoding rows include
+operand bit positions, encoding ranges, reserved-zero masks and little-endian
+example bytes. Thirty packed operand layouts and 60 public vector-operation
+contracts describe the currently recovered software interface. The table
+pins the serializer, source inventories and existing whole-execution receipt
+by SHA-256. Model success establishes the recorded model result; individual
+instruction semantics and the complete hardware instruction universe retain
+their own evidence requirements. Unknown opcode values retain unknown status.
+
+Static table generation reads sources and receipts only. It performs zero
+device or VM test invocations. The cumulative count from the declared
+baseline is compute **1**, control/PCIe **0**; these counts describe the
+designated whole-test invocations and preserve earlier receipts separately.
+
+### Complete embedded TUC function inventory and DMA bookkeeping
+
+The runtime inspector records all 21 named `.text` functions in the pinned
+`tuc.o`, including local handlers and slow paths. Each function carries its
+symbol range, decoded byte count, instruction bytes and operands. Relocation
+entries retain the symbol, section, value, addend and relocation type. This
+preserves external references without linking or executing vendor code.
+The inventory and extracted contracts reside in `rngd-runtime-analysis.json`;
+the instruction table imports the contracts and pins that file's digest.
+
+`wait_pcie_dma` occupies `[0xb00,0xc24)`. Its request has `done` at byte 0,
+`ready` at byte 1, the 16-bit completion ID at byte 2 and the 64-bit size at
+byte 24. A true `done` returns immediately. Otherwise the function services
+pending batches and waits for interrupt progress until `ready` becomes true.
+Its idle wait uses the trampoline at `0xfffc0` with arguments `(0x200,0,0)`.
+For a nonzero transfer size, completion uses `(completion_id | 0x300,0,0)`;
+after that call the function sets `done=1`. For a ready zero-size request it
+sets `done=1` directly. These are runtime control-flow contracts; firmware
+completion behavior remains a separate boundary.
+
+The software Tensor DMA FIFO has usage at `0xff180`, head at `0xff188`,
+tail at `0xff190`, and 32 byte-sized entries starting at `0xffea8`.
+`record_dma_push`, `[0x16e0,0x1724)`, marks the ID used, stores it at the
+current tail and advances the tail modulo 32. `record_dma_wait`,
+`[0x1724,0x17a8)`, returns false when the requested usage bit is clear.
+Otherwise it removes FIFO entries through the requested ID inclusive,
+clears their usage masks with XOR, advances the head modulo 32, and adds the
+removed count to deferred descriptor release at `0xff168`, returning true.
+These routines perform software bookkeeping. Their caller supplies unique
+live IDs, reserved capacity, consistent FIFO state and completion ordering.
+
+For example, usage `0x18`, head 0 and queue `[3,4]` followed by
+`record_dma_wait(4)` yields usage zero, head 2 and a deferred release increment
+of 2. This is a derived example. Both routines form masks with a 32-bit shift
+followed by signed extension: ID 31 produces `0xffffffff80000000` in the
+64-bit usage word. That observed implementation detail belongs in any runtime
+compatibility analysis; a plain unsigned 64-bit `1 << id` has different high
+bits. Full disassembly establishes these transformations, while native and VM
+execution fields for these newly extracted contracts remain empty.
+
+### Firmware core-interrupt protocol
+
+The embedded runtime's software block kinds form a separate namespace from
+hardware TUC opcodes. `push_core_interrupt_command(kind, ...)` stores kind
+and argument words in shared queues, then `commit_block_inner` emits the
+hardware `Interrupt` command (opcode 18). The completion handler dispatches
+the stored kind. The complete six-value enum in the embedded header has the
+following static implementation contract:
+
+| Kind | Arguments (u64 words) | Producer/consumer effect | Wait predicate |
+| --- | --- | --- | --- |
+| 0, none | 0 | Common block resource release | No timestamp predicate |
+| 1, PCIe DMA | 1: request bitmap | Visit selected requests in ascending bit order; submit nonzero sizes and publish readiness | DMA completion uses `wait_pcie_dma` |
+| 2, TU clock control | 0 | Before publishing Interrupt, invoke prepare callback with current command tail; consumer releases block | No timestamp predicate |
+| 3, TUC timestamp | 1: timestamp | Unsigned maximum with the timestamp at `0xfc808` | Stored timestamp ≥ requested timestamp |
+| 4, IPC timestamp | 2: pointer, timestamp | Store timestamp through pointer | Pointed timestamp ≥ requested timestamp |
+| 5, three-cluster IPC timestamp | 4: three pointers, timestamp | Store timestamp to every non-null pointer | Every non-null pointed timestamp ≥ requested timestamp |
+
+The argument-count table at `.rodata+0x10` contains `[1,0,1,2,4]` for
+kinds 1–5; kind 0 takes the zero-argument branch. Handler range
+`[0x2a0,0x594)` consumes the same counts. Kind 3 is monotonic by maximum;
+kinds 4 and 5 perform direct stores, so their callers own timestamp-ordering
+invariants. For example, publishing 9 over an existing 12 keeps 12 for kind
+3 and writes 9 for kind 4. Kind 5 accepts null slots, while kind 4 dereferences
+its single pointer directly.
+
+PCIe request records start at `0xfc880`, with 32 records of 32 bytes each.
+Bitmap `5` selects records 0 and 2. The handler rejects set-bit indices above
+31 and records already marked ready or done. For a nonzero size it calls the
+function pointer at `0xfff90` with source, destination and size, retains the
+low-byte completion ID, and publishes `ready=1`. A zero size skips submission,
+preserves the record's completion ID and publishes readiness. The TU clock
+prepare callback is at `0xfff88`; its argument is the current command tail.
+
+Every completion selects block `0xfc000 + 32*(block_head & 63)`. The record
+holds a u32 interrupt index at offset 0, u64 register and descriptor release
+counts at offsets 8 and 16, and kind at offset 24. The handler adds those
+counts to heads `0xff110` and `0xff148`, advances core argument head
+`0xff138` by the kind's arity, sets software command head `0xff100` to the
+32-bit interrupt index plus one, and increments block head `0xff120`.
+
+`wait_core_interrupt_command` enqueues a dependency and returns after
+enqueueing it. The software capacity is 32 batch entries and 128 wait words.
+`try_clear_command_batch_queue` evaluates entries in order. On a satisfied
+predicate it consumes the relevant wait words, publishes `new_tail & 63` to
+hardware TUC tail `0x0c000028`, and advances the batch head. It stops at the
+first unsatisfied predicate. This distinguishes dependency enqueueing from
+completion waiting and supplies the publication ordering needed by an
+independent scheduler. Static disassembly covers the producer, handler,
+dependency enqueue and publication ranges; firmware/hardware execution proof
+remains a separate requirement.
+
+`src/arch/furiosa/rngd/control.rs` independently encodes all six software
+command kinds. `CoreCommand::arguments()` returns the kind and active u64
+words; `Arguments::encode()` writes just those words in little-endian order.
+The PCIe request mask is a u32, matching the 32-record handler limit. IPC
+pointer encoding checks eight-byte alignment, requires a nonzero pointer for
+the single-destination kind, and permits null slots for the triple kind.
+`wait_arguments()` accepts the three timestamp kinds. Resource reservation,
+callback preparation and ordered publication remain scheduler obligations.
+The argument encoder performs no pointer access or device submission.
+
+For example, `CoreCommand::IpcTimestamp { destination: 0x1000, timestamp: 9 }`
+produces kind 4 and words `[0x1000,9]`, serialized as
+`00 10 00 00 00 00 00 00 09 00 00 00 00 00 00 00`.
+Those argument bytes belong in the software core-argument ring. The hardware
+word emitted for the associated interrupt is separately `0x24000000`.
+
+`CoreCommand::completion_block(index, used_registers, used_descriptors)`
+returns the zero-padded 32-byte `tuc_block_t` record and its argument words.
+For the IPC example above with interrupt index 17, two registers and one
+descriptor, the record has u32 17 at offset 0, u64 2 at offset 8, u64 1 at
+offset 16 and kind byte 4 at offset 24. The caller publishes the record and
+arguments before the associated hardware interrupt. Resource counts retain
+their u64 representation; the scheduler establishes that they correspond to
+live reservations.
+
+`CoreCommand::dependency(new_tail)` returns the zero-padded eight-byte
+`command_batch_t` record and timestamp arguments. The u32 tail occupies
+offset 0 and kind occupies offset 4. A tail of 65 and kind 4 encode as
+`41 00 00 00 04 00 00 00`; the eventual hardware tail write uses 1. Keeping
+the software tail intact until publication preserves the runtime's separate
+software and hardware indexing contracts. The method accepts timestamp
+commands only; PCIe completion and clock preparation use their own paths.
+
+### PCI enable and interrupt namespaces
+
+The 2026.3.1 driver's `npu_pdma_dev_pci_enable` enables PCI memory resources,
+sets bus mastering, establishes a coherent 47-bit DMA mask, conditionally
+enables legacy AER support, saves PCI state and optionally enables ASPM L1
+on the endpoint and upstream bridge. OS DMA/IOMMU mappings remain part of
+that contract. This path supplies no independent PLDA address-translation
+table programming recipe.
+
+`npu_setup_irqs` requests 1–32 vectors with MSI-X by default and MSI under
+`CONFIG_USE_MSI`. Its initial host-mask assignment clears all three fields
+of the 32-bit mask, resulting in zero. The DMA handler `npu_dma_isr` returns
+`IRQ_NONE`; DMA completion processing follows the polling/status path.
+Vector allocation alone therefore establishes no DMA interrupt completion
+service. Management interrupt registration has its own source handling and
+compile-time branches.
+
+PLDA host mask/status words use bits 0–7 for DMA end, 8–15 for DMA error and
+16–31 for local requests. Mask registers are at BAR0 `0x40000188` for PF
+and `0x40003188` for VF. `pcie::interrupt_mask` computes a single-channel
+update from a supplied snapshot; its caller serializes the complete
+read/modify/write transaction against other mask writers. For channel 2,
+enabling both flags in snapshot `0x80000000` yields `0x80000404`.
+
+The RNGD MSI-X source interface is a different namespace. Its status and
+write-one-clear registers are BAR0 `0x40022000` and `0x40022010`, with
+management doorbell indices 0–15 occupying bits 8–23. For example, observed
+status `0x00000500` and owned doorbell index 0 produce a clear write of
+`0x00000100`, preserving doorbell 2's pending status. The pure encoder
+`pcie::acknowledge_management` implements that mask. It leaves vector
+allocation, handler installation and ordered MMIO publication to the caller.
+The existing `Bridge` mapping covers the PLDA block only; this separate
+MSI-X source block requires its own mapping.
+
+The transfer encoder also requires every descriptor-list address to be
+32-byte aligned. Linear source/destination operands keep their byte-address
+semantics. The source and destination checks follow the selected scatter/
+gather mode, so a linear operand gains no descriptor-alignment restriction.
+
+`pcie::Parameters` encodes every named non-reserved source/destination
+parameter field: interface bits 0–3, TLP type 16–18, translation-request
+no-write bit 19, attributes 20–22, ECRC forwarding bit 23 and traffic class
+24–26. Interface and TLP enums retain the values declared in the driver;
+attributes and traffic class reject values above 7. PCIe translated-memory
+parameters with other fields zero encode as `0x00050000`. Actual translation
+privileges and supported transaction classes remain platform preconditions.
+
+`pcie::Control` encodes start, pause, scatter/gather enable and type,
+length/error stop conditions, EOP enable, interrupt conditions and target,
+descriptor update and both descriptor-interface selections. Reserved bits,
+including the header's reserved start-on-SOP condition, remain zero.
+`Control::transfer(None)` selects the driver's ordinary length/error policy
+and encodes as `0x000023a1`. Source-only, destination-only and combined
+scatter/gather encode as `0x010023a9`, `0x020023a9` and `0x030023a9` under
+the same policy. `Transfer::writes` uses this encoder for its final CONTROL
+write. These are register-format contracts; combinations outside recorded
+native schedules retain their own device-support requirements.
+
+The driver's `npu_pdma_start_request` selects combined scatter/gather and
+passes `req->desc_handle` as both source and destination, with the request's
+total size and direction. An independent caller reproducing that source
+recipe supplies the same mapped descriptor-list address to both fields of
+`Transfer`. This source observation leaves other hardware interpretations of
+the combined-mode destination register outside the established contract.
+
+The complete driver source inventory additionally resolves all 63
+`PLDA_REG` enum declarations and associates 17 homogeneous bitfield records
+with their nearest named containing declaration. Of the enum expressions,
+62 contain integer literals and arithmetic only; `PLDA_DMA_LENGTH_MAX`
+retains its external `SZ_4G` expression. Values are resolved through a
+restricted syntax-tree evaluator, with no C execution, macro expansion or
+device access. The enum includes constants such as channel count and page
+shift alongside address offsets, so the inventory preserves that distinction
+in its scope rather than treating every value as a mapped register.
+
+Each bitfield view records source location, owning declaration, bit offset,
+width and mask. Offsets are local to the homogeneous integer allocation
+unit. For example, the DMA descriptor has two distinct views under
+`plda_pcie_dma_desc2_t`: a 32-bit control word and a 64-bit next-descriptor
+word. Their enclosing byte offsets remain the separately established 4 and
+8. The complete inventory includes PCIe link status, bridge version, host
+and local interrupt status, source/destination transfer parameters, DMA
+control/status and MSI-X source fields. The instruction table embeds these
+views and pins the source inventory digest.
+
+### Reduction identities, shape rules and optimizer obligations
+
+The vector-operation inventory records the public identity expression for
+each of the 14 intra/inter-slice reduction variants. Integer add and
+saturating add use zero; integer max/min use `i32::MIN`/`i32::MAX`.
+Floating add uses zero, max/min use negative/positive infinity and
+inter-slice multiplication uses one. These are public source contracts;
+native reduction mode encodings, reduction trees and nonfinite behavior
+remain separate hardware obligations.
+
+`vector_intra_slice_reduce::<Reduce, OutTime, OutPacket>(op)` operates on a
+Standalone Way4 stage. It retains Chip/Cluster/Slice and reduces labelled
+Time/Packet factors, rejects broadcasting, and keeps the last reduced tag
+starting from zero. A grouped stream has no matching intra-slice reduction
+method. The operation reserves `ReduceAccTree` in the vector allocation.
+
+`vector_inter_slice_reduce::<OutSlice, OutTime>(op)` retains Chip/Cluster/
+Packet and transforms Slice/Time factors. Its reference permits destination
+broadcast factors. It may enter from the initial tensor or an allowed
+IntraFirst stage; the resulting inter-slice tensor resets tags to zero and
+starts a new vector state. The reference mapping rule reduces source factors
+absent from the destination, with added destination factors gated by the
+broadcast flag. The inventory pins both `vector_tensor.rs` and the shared
+tensor reduction API alongside the scalar semantics.
+
+An independent optimizer must preserve reduction ordering where the
+operation is non-associative. Saturating i32 addition over
+`[2147483647,1,-1]` yields `2147483646` when left-grouped and `2147483647`
+when right-grouped. FP32 addition with nearest-even rounding over
+`[16777216,1,-16777216]` yields zero when left-grouped and one when
+right-grouped. Wrapping i32 addition has modulo-2^32 associativity, while
+tag, routing and memory dependencies still constrain scheduling. These
+derived examples describe optimizer obligations; they are separate from
+device execution receipts.
+
+### Public lowering contracts and private implementation boundary
+
+`inspect-rngd-lowering-contracts.py` statically indexes configuration and
+validation entry points in `furiosa-opt-lower` and `furiosa-opt-lower-types`.
+`rngd-lowering-contracts.json` records 30 source files, 35 public
+`config_`/`validate_`/`check_` functions and 10 public constants. It preserves
+signatures, source lines, function digests, qualified error symbols and
+lexical conditions. Conditions retain their lexical scope rather than
+claiming a complete logical precondition. Unit-test modules lie outside this
+inventory; no compiler entry point is invoked.
+
+Nine indexed functions directly cross the private `sys` boundary: transpose,
+fetch, fetch lift bases, fetch base alignment, commit, exact division,
+relaxed division, switch and pad configuration. Their public input/output
+types and failure variants define interfaces, while the unavailable bodies
+remain independent recovery requirements. Public bodies can also depend
+transitively on private helpers; the table records direct calls only.
+
+The source constants establish 32-byte flits, 8-KiB VRF capacity, a 1-KiB
+VRF cache, eight-byte SRAM access and DM write alignment, 32 temporal
+accumulator columns, eight-byte fetch/commit base units and eight entries
+in the shared fetch/commit sequencer. These values are source-interface
+facts; valid combinations also depend on each mapping and execution mode.
+
+The public VRF operand validator requires an ALU access window of four or
+eight elements, rejects write holes, and requires each packet access to be
+either one broadcast address or one contiguous run. It separately checks
+whole-stream coverage. Changing only a tensor's reshape declaration cannot
+repair a physical axis permutation. These constraints inform independent
+operand layout and scheduling decisions, while direct device configuration
+continues to use the recovered bit layouts and their execution evidence.

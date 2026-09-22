@@ -1,0 +1,35 @@
+{
+ "scope": "Native decode, prefill and request throughput for every published RNGD serving-throughput claim, measured under the device CNTVCT_EL0 counter and the host monotonic clock in one session run",
+ "boundary_contract": "Request throughput counts every generated token over the whole request span; decode throughput counts the tokens after the first over the span after the first token; prefill throughput counts the prompt tokens over the first launch that carries them",
+ "clock_contract": "The device counter takes its rate from CNTFRQ_EL0 alone, and its span stays inside the host span that brackets the same launches, so the two clocks bound one generation from both sides independently",
+ "claim_contract": "Each case reports the ratio of its measured rate to the published rate and to the per-stream target the published conditions imply, and reaches its claim when the measurement meets that per-stream target, because one plan runs one stream on one card",
+ "performance_verified": false,
+ "claims": [
+  "qwen3-32b-4card-b64-sdk-2026-03-13",
+  "qwen3-32b-4card-b64-sdk-2026-02-14",
+  "qwen3-32b-4card-b32-sdk-2026-03-13",
+  "qwen3-32b-4card-b32-sdk-2026-02-14",
+  "qwen3-32b-4card-slo-20-tps-per-user",
+  "qwen3-32b-4card-slo-30-tps-per-user",
+  "qwen3-32b-4card-slo-40-tps-per-user",
+  "llama-3-1-8b-fp8-1card-180w",
+  "ten-billion-class-1card-low",
+  "ten-billion-class-1card-high"
+ ],
+ "metrics": [
+  "decode_tokens_per_second",
+  "prefill_tokens_per_second",
+  "request_tokens_per_second"
+ ],
+ "clocks": [
+  "device-cntvct",
+  "host-monotonic"
+ ],
+ "required_cases": 60,
+ "claims_reached": [],
+ "claims_unreached": [],
+ "implementation": "src/arch/furiosa/rngd/benchmark.rs",
+ "task_builder": "src/arch/furiosa/rngd/benchmark.rs:timed_task",
+ "driver_example": "examples/rngd-performance-probe.rs",
+ "cases": []
+}

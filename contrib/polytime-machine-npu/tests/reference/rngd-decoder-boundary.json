@@ -1,0 +1,96 @@
+{
+ "scope": "One reduced checkpoint per pending architecture family, published to the native dense decoder on RNGD hardware",
+ "method": "Each family builds a two-layer BF16 safetensors checkpoint from its own transformers configuration class, then rngd-qwen loads it on chip 1 with a five-token prompt and three generated tokens.",
+ "families_probed": 17,
+ "families_executing": 0,
+ "boundary_message": "unsupported dense decoder configuration",
+ "conclusion": "Each probed family needs its own descriptor in the architecture table before the catalog entry executes.",
+ "run_sha256": "295ec3d2bcf9dcf40b99f68e8dd71dbf2874415073d1a48fb694c0c2722b7983",
+ "families": [
+  {
+   "family": "bert",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "chatglm",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "cohere2",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "cohere2moe",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "command-r",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "deepseek2",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "deepseekocr",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "exaone",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "falcon",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "gemma",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "gemma2",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "gemma3",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "gemma4",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "glm4moelite",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "gptoss",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "granitemoe",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  },
+  {
+   "family": "lfm2",
+   "native": false,
+   "error": "Error: \"unsupported dense decoder configuration\"\n"
+  }
+ ]
+}

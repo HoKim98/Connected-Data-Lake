@@ -69,6 +69,8 @@ members = [
     "crates/*",
     "examples/*/guest",
     "examples/*/runner",
+    "examples/ai-inference/*/guest",
+    "examples/ai-inference/*/runner",
     "examples/base/runner",
     "examples/web/base",
     "examples/web/*/guest",

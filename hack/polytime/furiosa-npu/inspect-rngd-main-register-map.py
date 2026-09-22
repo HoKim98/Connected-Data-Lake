@@ -68,6 +68,23 @@ def inspect(path):
     for pointers in POINTERS.values():
         for offset, instruction in pointers:
             assert read(instruction,4) == b'\x48\x8d\x47' + bytes([offset])
+    # Array formatter wrappers shared by fetch and commit: eight u16 limits
+    # and eight i32 strides. Check every element-pointer increment.
+    for wrapper, target, first, last, step, table in [
+        (0x6c82890, 0x6c84810, 0x6c84852, 0x6c848d0, 2, 0x71e46e8),
+        (0x6c825e0, 0x6c84540, 0x6c84582, 0x6c84600, 4, 0x71e4688),
+    ]:
+        assert read(wrapper, 3) == b'\x48\x8b\x3f'
+        assert read(wrapper+3, 5) == b'\xe9' + struct.pack('<i', target-wrapper-8)
+        for index in range(1, 7):
+            assert read(first+(index-1)*0x15, 4) == b'\x49\x8d\x46' + bytes([index*step])
+        assert read(last, 4) == b'\x49\x83\xc6' + bytes([7*step])
+        instruction = target+0x23
+        assert read(instruction, 7) == b'\x4c\x8d\x3d' + struct.pack('<i', table-instruction-7)
+    assert reloc[0x71e4700] == 0x6c82a50
+    # Final fetch stores: 16 bytes at +0x20 and 32 bytes at +0x30.
+    assert read(0x1d518c7, 9) == bytes.fromhex('c5f8118424200a0000')
+    assert read(0x1d518d9, 9) == bytes.fromhex('c5fc118424300a0000')
     primitive = []
     for table, wrapper, branch, slot, rust_type, symbol in [
         (0x71e5020,0x6c82a50,0x6c82a64,0x72461c0,'u16',
@@ -76,6 +93,8 @@ def inspect(path):
          '_RNvXs8_NtNtNtCs9DixPyJvsxB_4core3fmt3num3impmNtB9_7Display3fmt'),
         (0x71e5060,0x6c82960,0x6c82974,0x7245850,'u8',
          '_RNvXNtNtNtCs9DixPyJvsxB_4core3fmt3num3imphNtB6_7Display3fmt'),
+        (0x71e4688,0x6c829c0,0x6c829d4,0x7246430,'i32',
+         '_RNvXs9_NtNtNtCs9DixPyJvsxB_4core3fmt3num3implNtB9_7Display3fmt'),
     ]:
         assert reloc[table+24] == wrapper
         assert read(wrapper,3) == b'\x48\x8b\x3f'
@@ -84,7 +103,9 @@ def inspect(path):
         primitive.append({'vtable': hex(table), 'wrapper': hex(wrapper),
                           'display_slot': hex(slot), 'rust_type': rust_type,
                           'dynamic_symbol': symbol})
-    return {'primitive_formatters': primitive, 'driver_sha256': DIGEST, 'formatter': '0x6ca01a0', 'components': rows,
+    return {'array_fields': {'limits': {'type': 'u16', 'count': 8, 'fetch_offset': 0x20, 'commit_offset': 0x10},
+                             'strides': {'type': 'i32', 'count': 8, 'fetch_offset': 0x30, 'commit_offset': 0x20}},
+            'primitive_formatters': primitive, 'driver_sha256': DIGEST, 'formatter': '0x6ca01a0', 'components': rows,
             'nested_pointer_offsets': {name: [offset for offset,_ in pointers] for name,pointers in POINTERS.items()},
             'fetch_formatter': '0x6ca4790', 'commit_formatter': '0x6c9ff00',
             'vector_route_formatter': '0x6ca4170',

@@ -1,0 +1,10 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "name": "Stall",
+  "opcode": 7,
+  "field_cases_passed": 64,
+  "field_bits": 6,
+  "parameter_getter_substituted": true,
+  "native_inference_verified": false,
+  "scope": "Name/opcode and isolated register-field encoding; allocation/output helpers excluded."
+}

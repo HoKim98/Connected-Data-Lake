@@ -31,3 +31,38 @@ fn dma_task_relocates_descriptor_and_preserves_device_addresses() {
         }
     }
 }
+
+#[test]
+fn dma_roundtrip_has_separate_descriptors_with_shared_intermediate() {
+    let bytes =
+        task::dma_copy_32_via(0xc010300000, 0x10000000, 0xc010400000).unwrap();
+    for (offset, expected) in [
+        (528, 0xc010300000_u64),
+        (536, 0x10000000),
+        (784, 0x10000000),
+        (792, 0xc010400000),
+    ] {
+        assert_eq!(&bytes[offset..offset + 8], &expected.to_le_bytes());
+    }
+    assert!(bytes[0xec..512].iter().all(|&byte| byte == 0));
+    // Independent GNU AArch64 assembly and Unicorn verify that these ADRs
+    // address separate aligned descriptors, even when the queue wraps.
+    assert_eq!(&bytes[0x14..0x18], &0x10000f61_u32.to_le_bytes());
+    assert_eq!(&bytes[0x2c..0x30], &0x100016a1_u32.to_le_bytes());
+}
+
+#[test]
+fn dma_diagnostics_keep_word_stride_even_for_single_iteration() {
+    // Native RNGD DRAM->SRAM times out with source stride 0 at limit 1.
+    let direct = task::dma_copy_32(0xc010300000, 0x10000000).unwrap();
+    let via =
+        task::dma_copy_32_via(0xc010300000, 0x10000000, 0xc010400000).unwrap();
+    for descriptor in [&direct[256..512], &via[512..768], &via[768..1024]] {
+        for offset in [48, 96] {
+            assert_eq!(&descriptor[offset..offset + 4], &32_i32.to_le_bytes());
+            assert!(
+                descriptor[offset + 4..offset + 32].iter().all(|&b| b == 0)
+            );
+        }
+    }
+}

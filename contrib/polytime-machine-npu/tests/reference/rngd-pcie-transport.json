@@ -1,0 +1,34 @@
+{
+ "scope": "Complete PCI and MMIO transport mode space of the RNGD PLDA bridge: channel register plans for both functions and all eight channels, direct and scatter/gather descriptor modes, DMA_CONTROL fields, source and destination parameters, the transfer length range and the driver's own start-request recipe, interrupt masks and acknowledgements, host, local and channel status decode, bridge version and PCIe link status, MSI-X processing-element and management doorbell acknowledgement, every declared PLDA register offset in the bridge window and the owned BAR mmap transport, each case carried through the host PCIe DMA path and the device Tensor DMA engine in one session",
+ "record_contract": "Each case record holds an acceptance tag byte, the encoded payload and zero padding to a 32-byte Tensor DMA row; a rejected input carries the tag 0xff alone",
+ "model_contract": "The expected record places every field by the offset and width plda_regs.h declares for plda_dma_src_param_t, plda_dma_dest_param_t, plda_dma_control_t, plda_pcie_dma_desc2_t, plda_dma_status_t, plda_istatus_host_t, plda_istatus_local_t, plda_bridge_ver_t, pcie_basic_status_t and msix_int_src_status_t, with every register address taken from the PLDA_REG address map",
+ "source_inventory": "tests/reference/rngd-control-source.json",
+ "pcie_transport_verified": false,
+ "case_total": 2910,
+ "groups": {
+  "channel-register": 186,
+  "transfer-plan": 596,
+  "parameters": 82,
+  "descriptor": 569,
+  "control-word": 209,
+  "interrupt-mask": 258,
+  "interrupt-acknowledge": 66,
+  "host-status": 40,
+  "local-status": 40,
+  "dma-status": 376,
+  "management-doorbell": 49,
+  "pe-doorbell": 25,
+  "msix-source": 40,
+  "bridge-identity": 41,
+  "link-status": 40,
+  "bar-window": 236,
+  "bar-mmap": 57
+ },
+ "faults": [
+  "the accelerator run awaits a reserved chip"
+ ],
+ "implementation": "src/arch/furiosa/rngd/pcie.rs, src/arch/furiosa/rngd/pcie_mapping.rs",
+ "driver_example": "examples/rngd-pcie-transport-probe.rs",
+ "verifier": "hack/polytime/furiosa-npu/verify-rngd-pcie-transport.py",
+ "cases": []
+}

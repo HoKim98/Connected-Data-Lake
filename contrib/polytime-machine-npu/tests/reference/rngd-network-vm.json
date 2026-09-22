@@ -1,0 +1,470 @@
+{
+  "cases_passed": 28,
+  "cases": [
+    {
+      "name": "129x2-0",
+      "tail": 0,
+      "kernels": 18,
+      "outputs": [
+        1.0,
+        2.0
+      ],
+      "task_sha256": [
+        "8b62353e6d088db68f3c686f5a0770a0d00e13593c795d608322b498922cf0ef"
+      ]
+    },
+    {
+      "name": "129x2-0",
+      "tail": 63,
+      "kernels": 18,
+      "outputs": [
+        1.0,
+        2.0
+      ],
+      "task_sha256": [
+        "8b62353e6d088db68f3c686f5a0770a0d00e13593c795d608322b498922cf0ef"
+      ]
+    },
+    {
+      "name": "129x2-1",
+      "tail": 0,
+      "kernels": 18,
+      "outputs": [
+        3.0,
+        -6.0
+      ],
+      "task_sha256": [
+        "8b62353e6d088db68f3c686f5a0770a0d00e13593c795d608322b498922cf0ef"
+      ]
+    },
+    {
+      "name": "129x2-1",
+      "tail": 63,
+      "kernels": 18,
+      "outputs": [
+        3.0,
+        -6.0
+      ],
+      "task_sha256": [
+        "8b62353e6d088db68f3c686f5a0770a0d00e13593c795d608322b498922cf0ef"
+      ]
+    },
+    {
+      "name": "17x11x7-0",
+      "tail": 0,
+      "kernels": 92,
+      "outputs": [
+        -7.0,
+        6.0,
+        -11.0,
+        14.0,
+        -3.0,
+        -5.0,
+        5.0
+      ],
+      "task_sha256": [
+        "4cabbc3635ee89b3ad222fa8de2a25da798ae7f60e3de7ec2b3adf0b6089d1a9",
+        "62a86f5cfcbe96f507a8c0286f30c6ffcda01395a3a3de070aa4d260778e2d23"
+      ]
+    },
+    {
+      "name": "17x11x7-0",
+      "tail": 63,
+      "kernels": 92,
+      "outputs": [
+        -7.0,
+        6.0,
+        -11.0,
+        14.0,
+        -3.0,
+        -5.0,
+        5.0
+      ],
+      "task_sha256": [
+        "4cabbc3635ee89b3ad222fa8de2a25da798ae7f60e3de7ec2b3adf0b6089d1a9",
+        "62a86f5cfcbe96f507a8c0286f30c6ffcda01395a3a3de070aa4d260778e2d23"
+      ]
+    },
+    {
+      "name": "17x11x7-1",
+      "tail": 0,
+      "kernels": 92,
+      "outputs": [
+        6.0,
+        -2.0,
+        0.0,
+        4.0,
+        -9.0,
+        8.0,
+        -3.0
+      ],
+      "task_sha256": [
+        "4cabbc3635ee89b3ad222fa8de2a25da798ae7f60e3de7ec2b3adf0b6089d1a9",
+        "62a86f5cfcbe96f507a8c0286f30c6ffcda01395a3a3de070aa4d260778e2d23"
+      ]
+    },
+    {
+      "name": "17x11x7-1",
+      "tail": 63,
+      "kernels": 92,
+      "outputs": [
+        6.0,
+        -2.0,
+        0.0,
+        4.0,
+        -9.0,
+        8.0,
+        -3.0
+      ],
+      "task_sha256": [
+        "4cabbc3635ee89b3ad222fa8de2a25da798ae7f60e3de7ec2b3adf0b6089d1a9",
+        "62a86f5cfcbe96f507a8c0286f30c6ffcda01395a3a3de070aa4d260778e2d23"
+      ]
+    },
+    {
+      "name": "17x9-0",
+      "tail": 0,
+      "kernels": 16,
+      "outputs": [
+        1.0,
+        -1.0,
+        2.0,
+        -3.0,
+        0.0,
+        3.0,
+        -2.0,
+        1.0,
+        -1.0
+      ],
+      "task_sha256": [
+        "7d344eacdce8b7600471fce48e54373af14ea854abf366c401a223fcffedfd7c"
+      ]
+    },
+    {
+      "name": "17x9-0",
+      "tail": 63,
+      "kernels": 16,
+      "outputs": [
+        1.0,
+        -1.0,
+        2.0,
+        -3.0,
+        0.0,
+        3.0,
+        -2.0,
+        1.0,
+        -1.0
+      ],
+      "task_sha256": [
+        "7d344eacdce8b7600471fce48e54373af14ea854abf366c401a223fcffedfd7c"
+      ]
+    },
+    {
+      "name": "17x9-1",
+      "tail": 0,
+      "kernels": 16,
+      "outputs": [
+        -1.0,
+        -2.0,
+        2.0,
+        -2.0,
+        2.0,
+        1.0,
+        -3.0,
+        1.0,
+        0.0
+      ],
+      "task_sha256": [
+        "7d344eacdce8b7600471fce48e54373af14ea854abf366c401a223fcffedfd7c"
+      ]
+    },
+    {
+      "name": "17x9-1",
+      "tail": 63,
+      "kernels": 16,
+      "outputs": [
+        -1.0,
+        -2.0,
+        2.0,
+        -2.0,
+        2.0,
+        1.0,
+        -3.0,
+        1.0,
+        0.0
+      ],
+      "task_sha256": [
+        "7d344eacdce8b7600471fce48e54373af14ea854abf366c401a223fcffedfd7c"
+      ]
+    },
+    {
+      "name": "31x19x9x5-0",
+      "tail": 0,
+      "kernels": 239,
+      "outputs": [
+        -39.0,
+        54.0,
+        12.0,
+        -88.0,
+        60.0
+      ],
+      "task_sha256": [
+        "e767c32bea4a430d438733095d732651acd19091ce07441e8adc77f1d53f2519",
+        "6f3bed20089f664aae202bde7bf5786b4d67bff9e30213c010e0951314ccc14d",
+        "2dc2cbce5de65892dc92609eef8ac1e38d52f94b668a1e513227d8e53316ce44",
+        "f5347065f767dc86be61aeb7c4fd871dfd07b58d4989e07aa6e31a70614fdb9f"
+      ]
+    },
+    {
+      "name": "31x19x9x5-0",
+      "tail": 63,
+      "kernels": 239,
+      "outputs": [
+        -39.0,
+        54.0,
+        12.0,
+        -88.0,
+        60.0
+      ],
+      "task_sha256": [
+        "e767c32bea4a430d438733095d732651acd19091ce07441e8adc77f1d53f2519",
+        "6f3bed20089f664aae202bde7bf5786b4d67bff9e30213c010e0951314ccc14d",
+        "2dc2cbce5de65892dc92609eef8ac1e38d52f94b668a1e513227d8e53316ce44",
+        "f5347065f767dc86be61aeb7c4fd871dfd07b58d4989e07aa6e31a70614fdb9f"
+      ]
+    },
+    {
+      "name": "31x19x9x5-1",
+      "tail": 0,
+      "kernels": 239,
+      "outputs": [
+        -11.0,
+        8.0,
+        -3.0,
+        3.0,
+        2.0
+      ],
+      "task_sha256": [
+        "e767c32bea4a430d438733095d732651acd19091ce07441e8adc77f1d53f2519",
+        "6f3bed20089f664aae202bde7bf5786b4d67bff9e30213c010e0951314ccc14d",
+        "2dc2cbce5de65892dc92609eef8ac1e38d52f94b668a1e513227d8e53316ce44",
+        "f5347065f767dc86be61aeb7c4fd871dfd07b58d4989e07aa6e31a70614fdb9f"
+      ]
+    },
+    {
+      "name": "31x19x9x5-1",
+      "tail": 63,
+      "kernels": 239,
+      "outputs": [
+        -11.0,
+        8.0,
+        -3.0,
+        3.0,
+        2.0
+      ],
+      "task_sha256": [
+        "e767c32bea4a430d438733095d732651acd19091ce07441e8adc77f1d53f2519",
+        "6f3bed20089f664aae202bde7bf5786b4d67bff9e30213c010e0951314ccc14d",
+        "2dc2cbce5de65892dc92609eef8ac1e38d52f94b668a1e513227d8e53316ce44",
+        "f5347065f767dc86be61aeb7c4fd871dfd07b58d4989e07aa6e31a70614fdb9f"
+      ]
+    },
+    {
+      "name": "33x11-0",
+      "tail": 0,
+      "kernels": 31,
+      "outputs": [
+        3.0,
+        -1.0,
+        0.0,
+        -2.0,
+        -1.0,
+        5.0,
+        -2.0,
+        -1.0,
+        0.0,
+        -2.0,
+        4.0
+      ],
+      "task_sha256": [
+        "32bcc3caca58ed19dff7eb8f7d722ec764ce0d4096cb4cb6f1cb84a2a6986e1e"
+      ]
+    },
+    {
+      "name": "33x11-0",
+      "tail": 63,
+      "kernels": 31,
+      "outputs": [
+        3.0,
+        -1.0,
+        0.0,
+        -2.0,
+        -1.0,
+        5.0,
+        -2.0,
+        -1.0,
+        0.0,
+        -2.0,
+        4.0
+      ],
+      "task_sha256": [
+        "32bcc3caca58ed19dff7eb8f7d722ec764ce0d4096cb4cb6f1cb84a2a6986e1e"
+      ]
+    },
+    {
+      "name": "33x11-1",
+      "tail": 0,
+      "kernels": 31,
+      "outputs": [
+        -3.0,
+        -2.0,
+        4.0,
+        -3.0,
+        3.0,
+        -1.0,
+        -3.0,
+        3.0,
+        -1.0,
+        2.0,
+        -2.0
+      ],
+      "task_sha256": [
+        "32bcc3caca58ed19dff7eb8f7d722ec764ce0d4096cb4cb6f1cb84a2a6986e1e"
+      ]
+    },
+    {
+      "name": "33x11-1",
+      "tail": 63,
+      "kernels": 31,
+      "outputs": [
+        -3.0,
+        -2.0,
+        4.0,
+        -3.0,
+        3.0,
+        -1.0,
+        -3.0,
+        3.0,
+        -1.0,
+        2.0,
+        -2.0
+      ],
+      "task_sha256": [
+        "32bcc3caca58ed19dff7eb8f7d722ec764ce0d4096cb4cb6f1cb84a2a6986e1e"
+      ]
+    },
+    {
+      "name": "5x3-0",
+      "tail": 0,
+      "kernels": 3,
+      "outputs": [
+        4.0,
+        -3.0,
+        0.0
+      ],
+      "task_sha256": [
+        "37602671f127ea6d8103414769a2a796f5605d17baac0cdae429694b147b52a3"
+      ]
+    },
+    {
+      "name": "5x3-0",
+      "tail": 63,
+      "kernels": 3,
+      "outputs": [
+        4.0,
+        -3.0,
+        0.0
+      ],
+      "task_sha256": [
+        "37602671f127ea6d8103414769a2a796f5605d17baac0cdae429694b147b52a3"
+      ]
+    },
+    {
+      "name": "5x3-1",
+      "tail": 0,
+      "kernels": 3,
+      "outputs": [
+        -2.0,
+        -3.0,
+        6.0
+      ],
+      "task_sha256": [
+        "37602671f127ea6d8103414769a2a796f5605d17baac0cdae429694b147b52a3"
+      ]
+    },
+    {
+      "name": "5x3-1",
+      "tail": 63,
+      "kernels": 3,
+      "outputs": [
+        -2.0,
+        -3.0,
+        6.0
+      ],
+      "task_sha256": [
+        "37602671f127ea6d8103414769a2a796f5605d17baac0cdae429694b147b52a3"
+      ]
+    },
+    {
+      "name": "64x5-0",
+      "tail": 0,
+      "kernels": 20,
+      "outputs": [
+        4.0,
+        -3.0,
+        0.0,
+        0.0,
+        -2.0
+      ],
+      "task_sha256": [
+        "a9c970ba1c8388eaf5ad4044c7e14d2e75436c70e71ed613ced71f1e0b06baf1"
+      ]
+    },
+    {
+      "name": "64x5-0",
+      "tail": 63,
+      "kernels": 20,
+      "outputs": [
+        4.0,
+        -3.0,
+        0.0,
+        0.0,
+        -2.0
+      ],
+      "task_sha256": [
+        "a9c970ba1c8388eaf5ad4044c7e14d2e75436c70e71ed613ced71f1e0b06baf1"
+      ]
+    },
+    {
+      "name": "64x5-1",
+      "tail": 0,
+      "kernels": 20,
+      "outputs": [
+        -3.0,
+        -2.0,
+        4.0,
+        -3.0,
+        3.0
+      ],
+      "task_sha256": [
+        "a9c970ba1c8388eaf5ad4044c7e14d2e75436c70e71ed613ced71f1e0b06baf1"
+      ]
+    },
+    {
+      "name": "64x5-1",
+      "tail": 63,
+      "kernels": 20,
+      "outputs": [
+        -3.0,
+        -2.0,
+        4.0,
+        -3.0,
+        3.0
+      ],
+      "task_sha256": [
+        "a9c970ba1c8388eaf5ad4044c7e14d2e75436c70e71ed613ced71f1e0b06baf1"
+      ]
+    }
+  ],
+  "execution": "ARM64 Unicorn with native-checked scalar DPE and conversion model"
+}

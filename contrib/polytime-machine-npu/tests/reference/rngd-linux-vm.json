@@ -1,0 +1,18 @@
+{
+ "execution": "x86_64 Linux QEMU TCG guest, ARM64 Unicorn bounded RNGD numerical models inside guest",
+ "harnesses": 45,
+ "rust_tests": 168,
+ "numerical_cases": 207,
+ "failure_paths": 72,
+ "numerical_tasks_passed": true,
+ "passed": true,
+ "guest_log_sha256": "3140a423e65db94b15b17c3361cc83a8d1ffa91634341741cc7caaf3f10a0be6",
+ "kernel_sha256": "065a3f9f773c8ea69d4c0b32c16a83001baff1b66f544e2418194523b4b660b2",
+ "kernel_source": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-unsigned-7.0.0-38-generic_7.0.0-38.38_amd64.deb",
+ "runner_sha256": "ab9ed63a28ab86a87bb95fab71e48e615c915490284715a17d73e5817f4de602",
+ "guest_shutdown_seconds": 273.716447,
+ "suites": [
+  "opcode_universe",
+  "indirect_dma"
+ ]
+}

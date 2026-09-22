@@ -110,6 +110,19 @@ pub const Q8_BLOCK_BYTES: usize = WEIGHT_F16_BYTES + QUANT_BLOCK_ELEMENTS;
 pub const QUANT_NIBBLE_MASK: u8 = 15;
 pub const QUANT_NIBBLE_SHIFT: usize = 4;
 pub const QUANT_Q4_ZERO: i16 = 8;
+/// One micro-scaled four-bit float block: an eight-bit power-of-two exponent
+/// followed by thirty-two packed four-bit floats.
+pub const MXFP4_BLOCK_BYTES: usize = 1 + QUANT_HALF_BLOCK;
+/// The exponent bias the micro-scale byte carries.
+pub const MXFP4_EXPONENT_BIAS: i32 = 127;
+/// The sign bit of a four-bit float code.
+pub const MXFP4_SIGN_MASK: u8 = 8;
+/// The magnitude bits of a four-bit float code.
+pub const MXFP4_MAGNITUDE_MASK: u8 = 7;
+/// The eight magnitudes a four-bit float with two exponent bits and one
+/// mantissa bit reaches, indexed by its magnitude bits.
+pub const MXFP4_LEVELS: [f32; 8] =
+    [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 
 /// Distinct inputs used to validate compiled benchmark kernels.
 pub const BENCH_SEEDS: [u32; 2] = [BENCH_LEFT, BENCH_RIGHT];

@@ -4,6 +4,29 @@ use polytime_machine_npu::arch::furiosa::rngd::vector::{
 };
 
 #[test]
+fn vector_route_sources_feed_main_execution_mask() {
+    use polytime_machine_npu::arch::furiosa::rngd::{
+        tuc,
+        vector::{RouteSource, RouteSources},
+    };
+    let mut map = [0; 0x528];
+    let mut sources = RouteSources {
+        ve_data_io: RouteSource::FromVau,
+        gacc_out: RouteSource::FromDataPath,
+        reduce_unit: RouteSource::Null,
+        arith_unit: RouteSource::FromDataPath,
+    };
+    // Original formatter decodes this as VAU, data path, null, data path.
+    assert_eq!(sources.encode(), [0x15, 0x10]);
+    map[0x160..0x162].copy_from_slice(&sources.encode());
+    assert_eq!(tuc::main_subunit_bitmap(&map).unwrap(), 8);
+    sources.ve_data_io = RouteSource::Null;
+    map[0x160..0x162].copy_from_slice(&sources.encode());
+    // The other three inputs do not independently enable the vector path.
+    assert_eq!(tuc::main_subunit_bitmap(&map).unwrap(), 0);
+}
+
+#[test]
 fn fixed_point_shift_modes_preserve_predicates() {
     for (mode, code) in [
         (FxpLeftShiftMode::Wrapping, 2),
@@ -131,10 +154,42 @@ fn arithmetic_defaults_match_independent_initializer_output() {
         .collect();
     let expected: Vec<u8> = hex
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
         })
         .collect();
     assert_eq!(arithmetic_defaults().as_slice(), expected);
+}
+
+#[test]
+fn cast_compaction_matches_original_route_builder_fields() {
+    use polytime_machine_npu::arch::furiosa::rngd::vector::{
+        CastCompaction, CastTarget::*,
+    };
+    // Independent full-builder fixtures cover these target/count pairs.
+    for (target, count, bytes) in [
+        (Nop, 0, [0x00, 0]),
+        (Int4, 0, [0x01, 0]),
+        (Int8, 15, [0xf2, 0]),
+        (Int16, 1, [0x13, 0]),
+        (Float8e4m3, 0, [0x04, 0]),
+        (Float8e5m2, 15, [0xf5, 0]),
+        (Bfloat16, 1, [0x16, 0]),
+        (Float16, 15, [0xf7, 0]),
+    ] {
+        assert_eq!(CastCompaction { target, count }.encode().unwrap(), bytes);
+    }
+    for count in 16..=u8::MAX {
+        assert!(
+            CastCompaction {
+                target: Int8,
+                count
+            }
+            .encode()
+            .is_err()
+        );
+    }
 }

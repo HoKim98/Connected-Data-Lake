@@ -1,0 +1,668 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "cases_passed": 64,
+  "fragments": [
+    [
+      "0x63ada20",
+      "0x63ada43"
+    ],
+    [
+      "0x1d5190e",
+      "0x1d51926"
+    ],
+    [
+      "0x1d51967",
+      "0x1d51996"
+    ]
+  ],
+  "field_offsets": [
+    88,
+    128,
+    132
+  ],
+  "cases": [
+    {
+      "channels": 1,
+      "topology": 0,
+      "poison": 0,
+      "routing_bytes": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 0,
+      "poison": 165,
+      "routing_bytes": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 1,
+      "poison": 0,
+      "routing_bytes": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 1,
+      "poison": 165,
+      "routing_bytes": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 2,
+      "poison": 0,
+      "routing_bytes": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 2,
+      "poison": 165,
+      "routing_bytes": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 3,
+      "poison": 0,
+      "routing_bytes": [
+        3,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 3,
+      "poison": 165,
+      "routing_bytes": [
+        3,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 4,
+      "poison": 0,
+      "routing_bytes": [
+        4,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 4,
+      "poison": 165,
+      "routing_bytes": [
+        4,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 5,
+      "poison": 0,
+      "routing_bytes": [
+        5,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 5,
+      "poison": 165,
+      "routing_bytes": [
+        5,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 6,
+      "poison": 0,
+      "routing_bytes": [
+        6,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 6,
+      "poison": 165,
+      "routing_bytes": [
+        6,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 7,
+      "poison": 0,
+      "routing_bytes": [
+        7,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 7,
+      "poison": 165,
+      "routing_bytes": [
+        7,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 8,
+      "poison": 0,
+      "routing_bytes": [
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 8,
+      "poison": 165,
+      "routing_bytes": [
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 9,
+      "poison": 0,
+      "routing_bytes": [
+        9,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 9,
+      "poison": 165,
+      "routing_bytes": [
+        9,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 10,
+      "poison": 0,
+      "routing_bytes": [
+        10,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 10,
+      "poison": 165,
+      "routing_bytes": [
+        10,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 11,
+      "poison": 0,
+      "routing_bytes": [
+        11,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 11,
+      "poison": 165,
+      "routing_bytes": [
+        11,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 12,
+      "poison": 0,
+      "routing_bytes": [
+        12,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 12,
+      "poison": 165,
+      "routing_bytes": [
+        12,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 13,
+      "poison": 0,
+      "routing_bytes": [
+        13,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 13,
+      "poison": 165,
+      "routing_bytes": [
+        13,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 14,
+      "poison": 0,
+      "routing_bytes": [
+        14,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 14,
+      "poison": 165,
+      "routing_bytes": [
+        14,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 15,
+      "poison": 0,
+      "routing_bytes": [
+        15,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 1,
+      "topology": 15,
+      "poison": 165,
+      "routing_bytes": [
+        15,
+        0,
+        0
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 0,
+      "poison": 0,
+      "routing_bytes": [
+        16,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 0,
+      "poison": 165,
+      "routing_bytes": [
+        16,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 1,
+      "poison": 0,
+      "routing_bytes": [
+        17,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 1,
+      "poison": 165,
+      "routing_bytes": [
+        17,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 2,
+      "poison": 0,
+      "routing_bytes": [
+        18,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 2,
+      "poison": 165,
+      "routing_bytes": [
+        18,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 3,
+      "poison": 0,
+      "routing_bytes": [
+        19,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 3,
+      "poison": 165,
+      "routing_bytes": [
+        19,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 4,
+      "poison": 0,
+      "routing_bytes": [
+        20,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 4,
+      "poison": 165,
+      "routing_bytes": [
+        20,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 5,
+      "poison": 0,
+      "routing_bytes": [
+        21,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 5,
+      "poison": 165,
+      "routing_bytes": [
+        21,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 6,
+      "poison": 0,
+      "routing_bytes": [
+        22,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 6,
+      "poison": 165,
+      "routing_bytes": [
+        22,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 7,
+      "poison": 0,
+      "routing_bytes": [
+        23,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 7,
+      "poison": 165,
+      "routing_bytes": [
+        23,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 8,
+      "poison": 0,
+      "routing_bytes": [
+        24,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 8,
+      "poison": 165,
+      "routing_bytes": [
+        24,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 9,
+      "poison": 0,
+      "routing_bytes": [
+        25,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 9,
+      "poison": 165,
+      "routing_bytes": [
+        25,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 10,
+      "poison": 0,
+      "routing_bytes": [
+        26,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 10,
+      "poison": 165,
+      "routing_bytes": [
+        26,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 11,
+      "poison": 0,
+      "routing_bytes": [
+        27,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 11,
+      "poison": 165,
+      "routing_bytes": [
+        27,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 12,
+      "poison": 0,
+      "routing_bytes": [
+        28,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 12,
+      "poison": 165,
+      "routing_bytes": [
+        28,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 13,
+      "poison": 0,
+      "routing_bytes": [
+        29,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 13,
+      "poison": 165,
+      "routing_bytes": [
+        29,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 14,
+      "poison": 0,
+      "routing_bytes": [
+        30,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 14,
+      "poison": 165,
+      "routing_bytes": [
+        30,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 15,
+      "poison": 0,
+      "routing_bytes": [
+        31,
+        0,
+        1
+      ]
+    },
+    {
+      "channels": 2,
+      "topology": 15,
+      "poison": 165,
+      "routing_bytes": [
+        31,
+        0,
+        1
+      ]
+    }
+  ],
+  "compiler_pipeline_invoked": false,
+  "native_inference_verified": false,
+  "scope": "Routing fields only; topology metadata and hardware execution excluded."
+}

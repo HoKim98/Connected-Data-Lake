@@ -1,0 +1,1088 @@
+{
+  "schema_version": 1,
+  "scope": "Every public config_/validate_/check_ function and public constant lexically declared in the two pinned lowering packages, before unit-test modules",
+  "source_revision": "9b9cf0fdc78df00cdc430eae725a5ad9084a735e",
+  "source_files": [
+    {
+      "path": "furiosa-opt-lower/src/lib.rs",
+      "sha256": "975096638f6e95a82ea26ec090c61b1b3141ce3c8733d791327bf59f8650b2f8"
+    },
+    {
+      "path": "furiosa-opt-lower/src/lowering/mod.rs",
+      "sha256": "b2a1b9881732503ab1fd48f583de3f0b91a34b9b75128124ce9e55db2da77949"
+    },
+    {
+      "path": "furiosa-opt-lower/src/sys.rs",
+      "sha256": "11d1132d0286d4cb292e2b7ba4309cf8e81112105fef391463940e38247ce59f"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/cast.rs",
+      "sha256": "8d7da349b24d520df7012c6848cbb491ae1e5bec8e2d4a308f6a09af9a97fb34"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/collect.rs",
+      "sha256": "ad986d1cfca0546c58763bc2814c92beb1035302f71af48c9b0a1baef19ccb87"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/commit_adapter.rs",
+      "sha256": "ffafe542734e9586699376bf06398b788168de68f0ca28d80b6f696cfcacbf6e"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/contraction/lane.rs",
+      "sha256": "647a749596644507fcb58be2298988018d8df05681f8e788dd10eba508f44143"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/contraction/mod.rs",
+      "sha256": "771b5e6333b075071f3d8268dc229380c5ed04231987396d7b3091de523ef245"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/contraction/outer/mod.rs",
+      "sha256": "2fd295ddc9f4af1b4f1a220f677550412529c1dab4c5436a27d18a8f8d57e231"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/contraction/outer/stream_adapter.rs",
+      "sha256": "1f0005455be315b25fa8e5509753db18ea036da96d14968518fa21fe9bed9ba8"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/contraction/packet.rs",
+      "sha256": "92d3813422950158ab977bc6be66d9b5315118f1caea9c4d8a4776e4a35637fa"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/contraction/time.rs",
+      "sha256": "bf65f601e1d17cc5ab018ca17f25cbab1bf0d7e1af788cbcfce7e5eae176c53c"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/fetch.rs",
+      "sha256": "6712e5cb916436c7a0155f502638b60baf4c69c54e4f21dfdc91cf7da1000b0f"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/fetch_adapter.rs",
+      "sha256": "87b3673d42eccb8ac0fe400e1c0afc80250890c0c0d26ca34cba518442d70c53"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/mod.rs",
+      "sha256": "8624d6405d7b324a105b9d7da5b57747e38b223532fcc1f8fadafee3ff181056"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/vector/mod.rs",
+      "sha256": "577ee442ba8447678117b41a0a9cdf72239d0c7c562f611305e93076639e76fd"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/vector/operand.rs",
+      "sha256": "6c6a7287641458bed6846733d5d9b369f51aa47a2a9a4844268ecb82134e98d1"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "sha256": "580c167267e611a495c83eadf6b73d4dffa052ae0914c35e4cc191b491911088"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/mod.rs",
+      "sha256": "e9fc82d1487a8f6e7b629987638574a3a0141ba95d22bd9c8f2b0d8a0ba58aa8"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/slice/config.rs",
+      "sha256": "611ec477830fe190fa06b2676237c91e6f23112014d6cbf2cc9874df7ecb32eb"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/slice/pattern.rs",
+      "sha256": "db44ddb51eddf7a60050bc16b68dff989d187be569367526afe67ccacb3a2286"
+    },
+    {
+      "path": "furiosa-opt-lower/src/verify/slice.rs",
+      "sha256": "16722dcab29d2333f54792fba2dd1d88671a7342fda46943ff5027d9bfba69ba"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/commit.rs",
+      "sha256": "95b0c280127ae9c248baa54ea0c4d73ce33bbed7f43cfa1ad36f4eb776cfa2fd"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/divide.rs",
+      "sha256": "64939802bbd08754a6c56a29e175c020d5aedc0d9f92f6603def4ecd1a9af625"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/fetch.rs",
+      "sha256": "e57ae40c10b0132f9188a4f5aac9b657cbd6358225c23d1b108cc86fda447ba9"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/lib.rs",
+      "sha256": "35923424cb3b9e51aa8a980294a159dd3e300bd00f1a462465b6b28bd79cb743"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/sequencer.rs",
+      "sha256": "75bc9ea68a4e47c85441b93d5f652bcab710d0e9b2e518791e7c3f238bab77b0"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/switch.rs",
+      "sha256": "5e8ac8b26143625ea7be2e814f76eb52e4ae625b73b414b9e4daff3d047cb40a"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/tile.rs",
+      "sha256": "3572121d161418763efa3f6fa4ea9135071221f3ba36657d656f7b783efa4990"
+    },
+    {
+      "path": "furiosa-opt-lower-types/src/transpose.rs",
+      "sha256": "a3efafb3eda9a1a8fad3c820d22a58aeda621b13c2230b896782c26ed8abbcef"
+    }
+  ],
+  "functions": [
+    {
+      "name": "config_transpose",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 111,
+      "end_line": 122,
+      "signature": "pub fn config_transpose(input: TransposeInput) -> Result<TransposeConfig, TransposeError>",
+      "function_sha256": "9cf15d081a769d60a91feea98e4806064c15a7f45f0d23bcdfba6b458ee7f6d8",
+      "private_ffi_calls": [
+        "config_transpose"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_transpose"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_fetch",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 125,
+      "end_line": 136,
+      "signature": "pub fn config_fetch(input: FetchInput) -> Result<StreamSequencerConfig, FetchError>",
+      "function_sha256": "d0cc8f21db08f1c1284a399b6ea60fd4d05691f6ee032253dafffd172137d76a",
+      "private_ffi_calls": [
+        "config_fetch"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_fetch"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_fetch_lift_bases",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 139,
+      "end_line": 143,
+      "signature": "pub fn config_fetch_lift_bases(input: FetchLiftBasesInput) -> Result<Vec<usize>, FetchBaseError>",
+      "function_sha256": "5a061baf977b7fcc0d6a380618706ac1f589ca1144da1b0b1e1142cf25815ec0",
+      "private_ffi_calls": [
+        "config_fetch_lift_bases"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "Vec::from",
+        "sys::config_fetch_lift_bases"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_fetch_base_aligned",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 146,
+      "end_line": 148,
+      "signature": "pub fn config_fetch_base_aligned(input: FetchBaseAlignedInput) -> Result<(), FetchBaseError>",
+      "function_sha256": "fa0a314b4906091f4bc1a6c3e68fee583981bae1b61fdf2e2443b95c39f4793f",
+      "private_ffi_calls": [
+        "config_fetch_base_aligned"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_fetch_base_aligned"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_commit",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 151,
+      "end_line": 153,
+      "signature": "pub fn config_commit(input: CommitInput) -> Result<StreamSequencerConfig, CommitError>",
+      "function_sha256": "a6adc6924048d468e4b07fa9580229890d02a567b63d8ef89c76c36c8a19da7b",
+      "private_ffi_calls": [
+        "config_commit"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_commit"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_divide_exact",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 156,
+      "end_line": 160,
+      "signature": "pub fn config_divide_exact(input: DivideInput) -> Result<Vec<DivideTerm>, DivideError>",
+      "function_sha256": "355fd0719db1249fd30db242f9a04bb79c0581ecf713d5afab854fbb22f2dded",
+      "private_ffi_calls": [
+        "config_divide_exact"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "Vec::from",
+        "sys::config_divide_exact"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_divide_relaxed",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 163,
+      "end_line": 165,
+      "signature": "pub fn config_divide_relaxed(input: DivideInput) -> RelaxedDivision",
+      "function_sha256": "386673d7cb4dd85f0973324257b6e6d20a34cf3561740c894b8fad84763eecc2",
+      "private_ffi_calls": [
+        "config_divide_relaxed"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_divide_relaxed"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_switch",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 168,
+      "end_line": 179,
+      "signature": "pub fn config_switch(input: SwitchInput) -> Result<SwitchConfig, SwitchError>",
+      "function_sha256": "5d014e2a2d561b8acec1a11e3b38f52f74738f85eb47d021999de5ba675fa4ea",
+      "private_ffi_calls": [
+        "config_switch"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_switch"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_tile",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 197,
+      "end_line": 218,
+      "signature": "pub fn config_tile(input: TileInput) -> Result<(), TileError>",
+      "function_sha256": "2b1bde752fa1c5e223ab684ed833984974357a70061739086105f4a4de1459ab",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "TileError::UnexpectedView"
+      ],
+      "error_symbol_references": [
+        "TileError::UnexpectedView"
+      ],
+      "public_predicates": [
+        "split == requested"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_pad",
+      "file": "furiosa-opt-lower/src/lowering/mod.rs",
+      "line": 244,
+      "end_line": 246,
+      "signature": "pub fn config_pad(input: PadInput) -> Result<(), PadError>",
+      "function_sha256": "bd8122b842b3550a3e878627452b130736bb24b590a78a1df34c20fe0f4d8fa4",
+      "private_ffi_calls": [
+        "config_pad"
+      ],
+      "implementation_scope": "private FFI wrapper",
+      "qualified_symbol_references": [
+        "sys::config_pad"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_cast",
+      "file": "furiosa-opt-lower/src/verify/engine/cast.rs",
+      "line": 58,
+      "end_line": 82,
+      "signature": "pub fn config_cast(input: CastInput) -> Result<(), CastError>",
+      "function_sha256": "0aa5b5b0800b78d88d6597a7396f34e6cb9e9076bf35cb90cf047696ddb719a2",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "CastError::PacketMismatch",
+        "PacketSide::Input",
+        "PacketSide::Output",
+        "PaddingKind::Top"
+      ],
+      "error_symbol_references": [
+        "CastError::PacketMismatch"
+      ],
+      "public_predicates": [
+        "expected_packet != out_packet"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_collect",
+      "file": "furiosa-opt-lower/src/verify/engine/collect.rs",
+      "line": 141,
+      "end_line": 177,
+      "signature": "pub fn config_collect(input: CollectInput) -> Result<(), CollectError>",
+      "function_sha256": "25dccdf68dae270247d9b97be59c657019d8e1f4864dce0840ed94129c9d6a58",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "CollectError::PacketMismatch",
+        "CollectError::TimeMismatch",
+        "PacketSide::Output",
+        "PaddingKind::Top"
+      ],
+      "error_symbol_references": [
+        "CollectError::PacketMismatch",
+        "CollectError::TimeMismatch"
+      ],
+      "public_predicates": [
+        "expected_packet != out_packet",
+        "expected_time != out_time"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_to_trf",
+      "file": "furiosa-opt-lower/src/verify/engine/collect.rs",
+      "line": 183,
+      "end_line": 239,
+      "signature": "pub fn config_to_trf(input: ToTrfInput) -> Result<(), ToTrfError>",
+      "function_sha256": "e7703a8523bb3888fab58d368e90040d5a3530afa992b2e05496946427fbc7a8",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "ElementSizeError::ElementCountOverflow",
+        "ToTrfError::ElementMismatch",
+        "ToTrfError::ExceedsCapacity",
+        "ToTrfError::LaneDoesNotDivideTime",
+        "ToTrfError::LaneMismatch",
+        "ToTrfError::LaneSize"
+      ],
+      "error_symbol_references": [
+        "ElementSizeError::ElementCountOverflow",
+        "ToTrfError::ElementMismatch",
+        "ToTrfError::ExceedsCapacity",
+        "ToTrfError::LaneDoesNotDivideTime",
+        "ToTrfError::LaneMismatch",
+        "ToTrfError::LaneSize"
+      ],
+      "public_predicates": [
+        "!is_valid_lane_size(lane_size)",
+        "total_trf_bytes > capacity",
+        "!time_size.is_multiple_of(lane_size)",
+        "time_outer != lane_n",
+        "expected_element != element_n"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_to_vrf",
+      "file": "furiosa-opt-lower/src/verify/engine/collect.rs",
+      "line": 251,
+      "end_line": 272,
+      "signature": "pub fn config_to_vrf(input: ToVrfInput) -> Result<(), ToVrfError>",
+      "function_sha256": "f8afd67f6f6e726a2a7a9f184d0530f4bfb91932988ee4e2eaff3393e8213755",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "ToVrfError::ElementMismatch",
+        "ToVrfError::ExceedsCapacity"
+      ],
+      "error_symbol_references": [
+        "ToVrfError::ElementMismatch",
+        "ToVrfError::ExceedsCapacity"
+      ],
+      "public_predicates": [
+        "bytes > VRF_BYTES",
+        "expected != got"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_commit_trim",
+      "file": "furiosa-opt-lower/src/verify/engine/commit_adapter.rs",
+      "line": 74,
+      "end_line": 86,
+      "signature": "pub fn config_commit_trim(input: CommitTrimInput) -> Result<(), CommitTrimError>",
+      "function_sha256": "ff89140809353b9e5fea46cabbc893061a57f881a6dbf4c3cc10684f7ae69c85",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "CommitTrimError::InvalidWidth",
+        "CommitTrimError::PacketMismatch"
+      ],
+      "error_symbol_references": [
+        "CommitTrimError::InvalidWidth",
+        "CommitTrimError::PacketMismatch"
+      ],
+      "public_predicates": [
+        "!COMMIT_VALID_PACKET_SIZES.contains(&out_packet_bytes)",
+        "!input.out_packet.is_resize_of(&input.in_packet)"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_commit_cast",
+      "file": "furiosa-opt-lower/src/verify/engine/commit_adapter.rs",
+      "line": 89,
+      "end_line": 104,
+      "signature": "pub fn config_commit_cast(input: CommitCastInput) -> Result<(), CommitCastError>",
+      "function_sha256": "81ae4ab6820e07d8917cdc6952c5f151a0977206be32c3825d182bc3830335dc",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "CommitCastError::InvalidWidth"
+      ],
+      "error_symbol_references": [
+        "CommitCastError::InvalidWidth"
+      ],
+      "public_predicates": [
+        "legal.contains(&commit_in_size)"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_contract_lane",
+      "file": "furiosa-opt-lower/src/verify/engine/contraction/lane.rs",
+      "line": 129,
+      "end_line": 224,
+      "signature": "pub fn config_contract_lane(input: ContractLaneInput) -> Result<(), ContractLaneError>",
+      "function_sha256": "a456c0638c97e78a4a6919cc22e136475d0815d6449e488e02f0b1ace9aa7af7",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "ContractLaneError::BufferExceeded",
+        "ContractLaneError::InconsistentReduceTime",
+        "ContractLaneError::LaneSize",
+        "ContractLaneError::OutPacketMismatch",
+        "ContractLaneError::OutPacketSize",
+        "ContractLaneError::OuterTimeMismatch",
+        "ContractLaneError::PacketTooWide",
+        "LaneMode::Interleaved",
+        "LaneMode::Sequential",
+        "PaddingKind::Top"
+      ],
+      "error_symbol_references": [
+        "ContractLaneError::BufferExceeded",
+        "ContractLaneError::InconsistentReduceTime",
+        "ContractLaneError::LaneSize",
+        "ContractLaneError::OutPacketMismatch",
+        "ContractLaneError::OutPacketSize",
+        "ContractLaneError::OuterTimeMismatch",
+        "ContractLaneError::PacketTooWide"
+      ],
+      "public_predicates": [
+        "in_packet.size() > TEMPORAL_ACCUMULATOR_COLS",
+        "out_packet.size() != CONTRACT_LANE_OUT_PACKET_ELEMENTS",
+        "!is_valid_lane_size(lane_size)",
+        "out_packet.normalize() != expected_out_packet",
+        "packet_inner.normalize() != out_packet.normalize()",
+        "outer_time.normalize() != in_time.normalize()",
+        "padded_lane * inner_time * padded_packet > ACCUMULATOR_CAPACITY_ELEMENTS"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_stream_adapter",
+      "file": "furiosa-opt-lower/src/verify/engine/contraction/outer/stream_adapter.rs",
+      "line": 48,
+      "end_line": 96,
+      "signature": "pub fn config_stream_adapter(input: StreamAdapterInput) -> Result<(), StreamAdapterError>",
+      "function_sha256": "f0e5c2ac460c71579d96182c056423735afed7239e7b061838ac553de00bbffe",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "StreamAdapterError::FlitMismatch",
+        "StreamAdapterError::LaneSize",
+        "StreamAdapterError::OutPacketFlits",
+        "StreamAdapterError::OutTimeMismatch",
+        "StreamAdapterError::PackedCellsMismatch",
+        "StreamAdapterError::TimeIndivisible",
+        "StreamAdapterError::TimeNotPackable"
+      ],
+      "error_symbol_references": [
+        "StreamAdapterError::FlitMismatch",
+        "StreamAdapterError::LaneSize",
+        "StreamAdapterError::OutPacketFlits",
+        "StreamAdapterError::OutTimeMismatch",
+        "StreamAdapterError::PackedCellsMismatch",
+        "StreamAdapterError::TimeIndivisible",
+        "StreamAdapterError::TimeNotPackable"
+      ],
+      "public_predicates": [
+        "!is_valid_lane_size(in_lane.size())",
+        "!out_packet_bytes.is_multiple_of(FLIT_BYTES) || ![1, 2].contains(&(out_packet_bytes / FLIT_BYTES))",
+        "!in_time.size().is_multiple_of(pack_size)",
+        "out_packet_flit.normalize() != in_packet.normalize()",
+        "out_packet_packed.normalize() != time_packed.normalize()",
+        "!out_time.size().is_multiple_of(time_outer.size())",
+        "out_time_outer.normalize() != time_outer.normalize()"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_contract_packet",
+      "file": "furiosa-opt-lower/src/verify/engine/contraction/packet.rs",
+      "line": 36,
+      "end_line": 70,
+      "signature": "pub fn config_contract_packet(input: ContractPacketInput) -> Result<(), ContractPacketError>",
+      "function_sha256": "0b382a579833a008530785cbb2df328590467ef3cbec17da084e828b5c3fb12b",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "ContractPacketError::InvalidPacketSize",
+        "ContractPacketError::NotAContraction",
+        "ContractPacketError::OutPacketNotPow2",
+        "ContractPacketError::OutPacketTooWide"
+      ],
+      "error_symbol_references": [
+        "ContractPacketError::InvalidPacketSize",
+        "ContractPacketError::NotAContraction",
+        "ContractPacketError::OutPacketNotPow2",
+        "ContractPacketError::OutPacketTooWide"
+      ],
+      "public_predicates": [
+        "![32, 64].contains(&packet_size)",
+        "out_packet_elems > TEMPORAL_ACCUMULATOR_COLS",
+        "!out_packet_elems.is_power_of_two()",
+        "!is_valid_contraction"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_contract_time",
+      "file": "furiosa-opt-lower/src/verify/engine/contraction/time.rs",
+      "line": 43,
+      "end_line": 96,
+      "signature": "pub fn config_contract_time(input: ContractTimeInput) -> Result<(), ContractTimeError>",
+      "function_sha256": "9e8f2fe96c1cf5f2ffca3bb59ddb8c879809f885b11618207fea4dd8f1628547",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "ContractTimeError::Indivisible",
+        "ContractTimeError::LeadingPadding",
+        "ContractTimeError::OrderNotPreserved",
+        "ContractTimeError::PaddingNotPreserved",
+        "crate::config_divide_exact"
+      ],
+      "error_symbol_references": [
+        "ContractTimeError::Indivisible",
+        "ContractTimeError::LeadingPadding",
+        "ContractTimeError::OrderNotPreserved",
+        "ContractTimeError::PaddingNotPreserved"
+      ],
+      "public_predicates": [
+        "!division_terms .windows(2) .all(|w| w[0].divisor_stride > w[1].divisor_stride)",
+        "let Some((first, _)) = boundaries.first() && first.divisor_stride != 1",
+        "term.divisor_stride * extent != end"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_fetch_dimensions",
+      "file": "furiosa-opt-lower/src/verify/engine/fetch.rs",
+      "line": 85,
+      "end_line": 97,
+      "signature": "pub fn config_fetch_dimensions(input: FetchDimensionsInput) -> Result<(), FetchError>",
+      "function_sha256": "1e8aae7b65b01ef7b86706357af46af12678763a37006cd165a6b3963fad323b",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "FetchError::ClusterSize",
+        "FetchError::SliceSize"
+      ],
+      "error_symbol_references": [
+        "FetchError::ClusterSize",
+        "FetchError::SliceSize"
+      ],
+      "public_predicates": [
+        "!FETCH_VALID_CLUSTER_SIZES.contains(&cluster_size)",
+        "!FETCH_VALID_SLICE_SIZES.contains(&slice_size)"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_fetch_lift",
+      "file": "furiosa-opt-lower/src/verify/engine/fetch.rs",
+      "line": 100,
+      "end_line": 157,
+      "signature": "pub fn config_fetch_lift(input: FetchLiftInput) -> Result<Mapping, FetchLiftError>",
+      "function_sha256": "47b15e730a94e9905a5375ee761a9cea8b126f293b393b628567c79d13265955",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "FetchLiftError::NoAxisLifted",
+        "FetchLiftError::PaddingLift",
+        "FetchLiftError::PlacementMismatch",
+        "FetchLiftError::PlacementSizeMismatch",
+        "FetchLiftError::UnsupportedPlacementSize",
+        "Mapping::Broadcast",
+        "Mapping::identity"
+      ],
+      "error_symbol_references": [
+        "FetchLiftError::NoAxisLifted",
+        "FetchLiftError::PaddingLift",
+        "FetchLiftError::PlacementMismatch",
+        "FetchLiftError::PlacementSizeMismatch",
+        "FetchLiftError::UnsupportedPlacementSize"
+      ],
+      "public_predicates": [
+        "in_placement.size() != out_placement.size()",
+        "in_placement == out_placement",
+        "!in_placement.size().is_power_of_two()",
+        "input == output",
+        "!matches!(&input, Mapping::Broadcast",
+        "output.idents().is_empty()",
+        "lifted.idents().is_empty()"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_fetch_volume",
+      "file": "furiosa-opt-lower/src/verify/engine/fetch_adapter.rs",
+      "line": 58,
+      "end_line": 75,
+      "signature": "pub fn config_fetch_volume( context: FetchContext, input_element_bits: usize, output_element_bits: usize, volume_to_fetch: usize, ) -> Result<usize, FetchVolumeError>",
+      "function_sha256": "c7f4d1f5976faa51c6544e763ad6637783d6e69f8f667d0ca62cace31325e6a2",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_vrf_operand",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/operand.rs",
+      "line": 75,
+      "end_line": 115,
+      "signature": "pub fn config_vrf_operand(input: VrfOperandInput) -> Result<(), VrfOperandError>",
+      "function_sha256": "95c8496fb26c3c13af3526cfd8de7ffb9859491ba463e3a988aaf8832fe1da88",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "SequencerError::InputBottomPadding",
+        "SequencerError::StreamUnmatchedSegment",
+        "SequencerError::Unconsumed",
+        "SequencerMode::Read",
+        "UnreadableCause::Unmatched",
+        "UnreadableCause::Unread",
+        "UnreadableCause::WriteHole",
+        "VrfOperandError::PacketNotIndexable",
+        "VrfOperandError::Unreadable"
+      ],
+      "error_symbol_references": [
+        "SequencerError::InputBottomPadding",
+        "SequencerError::StreamUnmatchedSegment",
+        "SequencerError::Unconsumed",
+        "UnreadableCause::Unmatched",
+        "UnreadableCause::Unread",
+        "UnreadableCause::WriteHole",
+        "VrfOperandError::PacketNotIndexable",
+        "VrfOperandError::Unreadable"
+      ],
+      "public_predicates": [
+        "has_write_hole(&vrf_element)",
+        "!packet_reads_one_access(&vrf_element, &stream_packet)"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_vector_narrow_split",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "line": 212,
+      "end_line": 244,
+      "signature": "pub fn config_vector_narrow_split(input: VectorNarrowSplitInput) -> Result<(), VectorError>",
+      "function_sha256": "109d60c4a4bc2d3bd6d79e667e8d38e1a151c6304f49ee39c14e06158674111d",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "VectorError::SplitOutputSize",
+        "VectorError::SplitPacketMismatch",
+        "VectorError::SplitRequiresOneFlit",
+        "VectorError::SplitTimeMismatch"
+      ],
+      "error_symbol_references": [
+        "VectorError::SplitOutputSize",
+        "VectorError::SplitPacketMismatch",
+        "VectorError::SplitRequiresOneFlit",
+        "VectorError::SplitTimeMismatch"
+      ],
+      "public_predicates": [
+        "in_packet.size() != ONE_FLIT_ELEMENTS",
+        "expected_time != out_time",
+        "out_packet.size() != HALF_FLIT_ELEMENTS",
+        "expected_packet != out_packet"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_vector_widen_concat",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "line": 248,
+      "end_line": 280,
+      "signature": "pub fn config_vector_widen_concat(input: VectorWidenConcatInput) -> Result<(), VectorError>",
+      "function_sha256": "e3f309501fff80b4122342abdec5db08300b3908ef81d5b011ad38233862d1d2",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "VectorError::ConcatOutputSize",
+        "VectorError::ConcatPacketMismatch",
+        "VectorError::ConcatRequiresWay4",
+        "VectorError::ConcatTimeMismatch"
+      ],
+      "error_symbol_references": [
+        "VectorError::ConcatOutputSize",
+        "VectorError::ConcatPacketMismatch",
+        "VectorError::ConcatRequiresWay4",
+        "VectorError::ConcatTimeMismatch"
+      ],
+      "public_predicates": [
+        "in_packet.size() != HALF_FLIT_ELEMENTS",
+        "out_packet.size() != ONE_FLIT_ELEMENTS",
+        "expected_time != out_time",
+        "expected_packet != out_packet"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_vector_narrow_trim",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "line": 283,
+      "end_line": 304,
+      "signature": "pub fn config_vector_narrow_trim(input: VectorNarrowTrimInput) -> Result<(), VectorError>",
+      "function_sha256": "b77fac8059a732792ffbbe47e4d5689ad55915a93870279a3c6556baedb4397a",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "VectorError::TrimBackNotDummy",
+        "VectorError::TrimInputSize",
+        "VectorError::TrimOutputSize",
+        "VectorError::TrimPacketMismatch"
+      ],
+      "error_symbol_references": [
+        "VectorError::TrimBackNotDummy",
+        "VectorError::TrimInputSize",
+        "VectorError::TrimOutputSize",
+        "VectorError::TrimPacketMismatch"
+      ],
+      "public_predicates": [
+        "in_packet.size() != ONE_FLIT_ELEMENTS",
+        "packet_outer.normalize() != <m![1 # 2]>::to_value().normalize()",
+        "out_packet.size() != HALF_FLIT_ELEMENTS",
+        "packet_inner.normalize() != out_packet"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_vector_widen_pad",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "line": 307,
+      "end_line": 324,
+      "signature": "pub fn config_vector_widen_pad(input: VectorWidenPadInput) -> Result<(), VectorError>",
+      "function_sha256": "98822178118bbdd48878f868c7be5582a878edd492aae971f3ee3f8ef131a9d8",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "PaddingKind::Top",
+        "VectorError::PadInputSize",
+        "VectorError::PadOutputSize",
+        "VectorError::PadPacketMismatch"
+      ],
+      "error_symbol_references": [
+        "VectorError::PadInputSize",
+        "VectorError::PadOutputSize",
+        "VectorError::PadPacketMismatch"
+      ],
+      "public_predicates": [
+        "in_packet.size() != HALF_FLIT_ELEMENTS",
+        "out_packet.size() != ONE_FLIT_ELEMENTS",
+        "expected != out_packet"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_vector_intra_slice_unzip",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "line": 329,
+      "end_line": 354,
+      "signature": "pub fn config_vector_intra_slice_unzip(input: VectorIntraSliceUnzipInput) -> Result<usize, VectorError>",
+      "function_sha256": "5042b961760fe92c61d655646a86aae0d1e04d9c7979cfa7b57949d33fe0c389",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "VectorError::UnzipGroupAxisMissing",
+        "VectorError::UnzipGroupTooLarge"
+      ],
+      "error_symbol_references": [
+        "VectorError::UnzipGroupAxisMissing",
+        "VectorError::UnzipGroupTooLarge"
+      ],
+      "public_predicates": [
+        "axis.idents().contains(&group_axis)",
+        "group_volume > max_volume"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_reduce_label",
+      "file": "furiosa-opt-lower/src/verify/engine/vector/tensor.rs",
+      "line": 359,
+      "end_line": 406,
+      "signature": "pub fn config_reduce_label(input: ReduceLabelInput) -> Result<(), VectorError>",
+      "function_sha256": "12b0264608fac4968f267adeb1bbfc2eb70129e2aedd616c489b5ec9b7cd0101",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "VectorError::ReduceAccumulatorsExceeded",
+        "VectorError::ReduceAxisNotFullyReduced",
+        "VectorError::ReduceLabelMismatch",
+        "VectorError::ReducePacketMismatch",
+        "crate::config_divide_exact",
+        "crate::config_divide_relaxed",
+        "crate::verify::inner_reduce_extent"
+      ],
+      "error_symbol_references": [
+        "VectorError::ReduceAccumulatorsExceeded",
+        "VectorError::ReduceAxisNotFullyReduced",
+        "VectorError::ReduceLabelMismatch",
+        "VectorError::ReducePacketMismatch"
+      ],
+      "public_predicates": [
+        "!quotient.idents().iter().all(|ident| ident == &reduce_label)",
+        "!division_terms .iter() .all(|d| d.idents.iter().all(|ident| ident != &reduce_label))",
+        "slots > INTRA_SLICE_ACCUMULATOR_SLOTS",
+        "packet != out_packet && out_packet != <m![1 # 4]>::to_value().normalize()"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_slice",
+      "file": "furiosa-opt-lower/src/verify/slice/config.rs",
+      "line": 69,
+      "end_line": 85,
+      "signature": "pub fn config_slice(request: SliceRequest) -> Result<SlicePlan, SliceError>",
+      "function_sha256": "2992590686d35b1383b1b42589696282f2dc34806f59511b4a03a9822f6269e0",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "SliceRequest::AlignedStrides",
+        "SliceRequest::Layout"
+      ],
+      "error_symbol_references": [],
+      "public_predicates": [],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "config_outermost_dm_slice",
+      "file": "furiosa-opt-lower/src/verify/slice/config.rs",
+      "line": 88,
+      "end_line": 118,
+      "signature": "pub fn config_outermost_dm_slice( axis: Mapping, element: Mapping, output: Mapping, element_bits: usize, ) -> Result<usize, SliceError>",
+      "function_sha256": "28223a8930453a3e131072203c14be8e78a93fed2ee2e7130b794fb59c0c9f37",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "SliceError::AxisNotFound",
+        "SliceError::BottomHoleTail",
+        "SliceError::NotOutermost",
+        "SliceError::UnexpectedOutput"
+      ],
+      "error_symbol_references": [
+        "SliceError::AxisNotFound",
+        "SliceError::BottomHoleTail",
+        "SliceError::NotOutermost",
+        "SliceError::UnexpectedOutput"
+      ],
+      "public_predicates": [
+        "actual_output != output",
+        "outer.normalize() != axis.normalize()",
+        "has_bottom_padding(&tail)"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "validate_slice_indices",
+      "file": "furiosa-opt-lower/src/verify/slice/pattern.rs",
+      "line": 114,
+      "end_line": 129,
+      "signature": "pub fn validate_slice_indices( indices_by_target: &[usize], num_targets: usize, axis: &Mapping, ) -> Result<(), SlicePatternError>",
+      "function_sha256": "64228a44d4b7874beb636b3d4b9727b92749e68b9db9eeadf7c78962fdb3be0e",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "SlicePatternError::WrongIndexCount"
+      ],
+      "error_symbol_references": [
+        "SlicePatternError::WrongIndexCount"
+      ],
+      "public_predicates": [
+        "indices_by_target.len() != num_targets"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "validate_chip_shuffle",
+      "file": "furiosa-opt-lower/src/verify/slice/pattern.rs",
+      "line": 132,
+      "end_line": 157,
+      "signature": "pub fn validate_chip_shuffle(source_chips_by_target: &[usize], num_chips: usize) -> Result<(), SlicePatternError>",
+      "function_sha256": "fb9b617e58ca78e0a5f32fa8787df31c3670ba3ef427eecbab737e8fd2e8f8e5",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "SlicePatternError::DuplicateSource",
+        "SlicePatternError::InvalidSource",
+        "SlicePatternError::WrongSourceCount"
+      ],
+      "error_symbol_references": [
+        "SlicePatternError::DuplicateSource",
+        "SlicePatternError::InvalidSource",
+        "SlicePatternError::WrongSourceCount"
+      ],
+      "public_predicates": [
+        "source_chips_by_target.len() != num_chips",
+        "source_chip >= num_chips",
+        "seen[source_chip]"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    },
+    {
+      "name": "validate_sram_redistribution",
+      "file": "furiosa-opt-lower/src/verify/slice/pattern.rs",
+      "line": 160,
+      "end_line": 263,
+      "signature": "pub fn validate_sram_redistribution( entries_by_target: &[SramRedistributeEntry], chip_mapping: &Mapping, cluster_mapping: &Mapping, slice_axes: &[Mapping], ) -> Result<(), SlicePatternError>",
+      "function_sha256": "5a5c22c02d33d6a8f7f0ff93995f601f502e5d7258299d19c7f44a3401251c07",
+      "private_ffi_calls": [],
+      "implementation_scope": "public Rust body; transitive dependencies retain their own scope",
+      "qualified_symbol_references": [
+        "Cell::Index",
+        "ClusterPlacement::from_target_index",
+        "SlicePatternError::DuplicatePlacement",
+        "SlicePatternError::InvalidPlacement",
+        "SlicePatternError::NonUniformSourceChip",
+        "SlicePatternError::NonUniformSourceCluster",
+        "SlicePatternError::PaddedSourcePlacement",
+        "SlicePatternError::WrongCoordinateCount",
+        "SlicePatternError::WrongPlacementCount"
+      ],
+      "error_symbol_references": [
+        "SlicePatternError::DuplicatePlacement",
+        "SlicePatternError::InvalidPlacement",
+        "SlicePatternError::NonUniformSourceChip",
+        "SlicePatternError::NonUniformSourceCluster",
+        "SlicePatternError::PaddedSourcePlacement",
+        "SlicePatternError::WrongCoordinateCount",
+        "SlicePatternError::WrongPlacementCount"
+      ],
+      "public_predicates": [
+        "entries_by_target.len() != num_targets",
+        "source.source_chip >= num_chips || source.source_cluster >= num_clusters",
+        "seen[source_index]",
+        "target_is_live && !source_is_live",
+        "source.slice_indices.len() != slice_axes.len()",
+        "let Some((&first, rest)) = source_chips.split_first() && rest.iter().any(|source| *source != first)",
+        "let Some((&first, rest)) = source_clusters.split_first() && rest.iter().any(|source| *source != first)"
+      ],
+      "predicate_scope": "Lexical conditions; includes nested branches and excludes conditions containing braces"
+    }
+  ],
+  "constants": [
+    {
+      "name": "BITS_PER_BYTE",
+      "rust_type": "usize",
+      "expression": "8",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 94
+    },
+    {
+      "name": "FLIT_BYTES",
+      "rust_type": "usize",
+      "expression": "32",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 97
+    },
+    {
+      "name": "VRF_BYTES",
+      "rust_type": "usize",
+      "expression": "8 * 1024",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 99
+    },
+    {
+      "name": "VRF_CACHE_BYTES",
+      "rust_type": "usize",
+      "expression": "1024",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 101
+    },
+    {
+      "name": "SRAM_ACCESS_BYTES",
+      "rust_type": "usize",
+      "expression": "8",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 105
+    },
+    {
+      "name": "DM_WRITE_ALIGN_BYTES",
+      "rust_type": "usize",
+      "expression": "8",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 107
+    },
+    {
+      "name": "TEMPORAL_ACCUMULATOR_COLS",
+      "rust_type": "usize",
+      "expression": "32",
+      "file": "furiosa-opt-lower/src/verify/mod.rs",
+      "line": 109
+    },
+    {
+      "name": "COMMIT_BASE_SIZE",
+      "rust_type": "usize",
+      "expression": "8",
+      "file": "furiosa-opt-lower-types/src/commit.rs",
+      "line": 15
+    },
+    {
+      "name": "FETCH_BASE_BYTES",
+      "rust_type": "usize",
+      "expression": "8",
+      "file": "furiosa-opt-lower-types/src/fetch.rs",
+      "line": 9
+    },
+    {
+      "name": "MAX_SEQUENCER_ENTRIES",
+      "rust_type": "usize",
+      "expression": "8",
+      "file": "furiosa-opt-lower-types/src/sequencer.rs",
+      "line": 18
+    }
+  ],
+  "compiler_pipeline_invoked": false,
+  "test_execution": false,
+  "hardware_semantic_completion": false,
+  "counts": {
+    "source_files": 30,
+    "functions": 35,
+    "constants": 10,
+    "private_ffi_wrappers": 9
+  }
+}

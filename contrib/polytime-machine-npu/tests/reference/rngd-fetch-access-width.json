@@ -1,0 +1,86 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "selector": "0x6cb9e90",
+  "cases_passed": 8,
+  "cases": [
+    {
+      "context_selector": 0,
+      "mode_selector": 0,
+      "widths": [
+        8
+      ]
+    },
+    {
+      "context_selector": 0,
+      "mode_selector": 1,
+      "widths": [
+        4
+      ]
+    },
+    {
+      "context_selector": 1,
+      "mode_selector": 0,
+      "widths": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "context_selector": 1,
+      "mode_selector": 1,
+      "widths": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "context_selector": 0,
+      "mode_selector": 0,
+      "widths": [
+        8
+      ]
+    },
+    {
+      "context_selector": 0,
+      "mode_selector": 1,
+      "widths": [
+        4
+      ]
+    },
+    {
+      "context_selector": 1,
+      "mode_selector": 0,
+      "widths": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "context_selector": 1,
+      "mode_selector": 1,
+      "widths": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32
+      ]
+    }
+  ],
+  "compiler_pipeline_invoked": false,
+  "native_inference_verified": false,
+  "scope": "Original access-width table selector, not complete fetch lowering; mode names not assigned."
+}

@@ -1,0 +1,4134 @@
+[
+  {
+    "start": "0x6c713b0",
+    "end": "0x6c713c5",
+    "fields": [
+      {
+        "name": "Error",
+        "reference": "0x6c713b3",
+        "string": "0x15a7720"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c72fa0",
+    "end": "0x6c72fc9",
+    "fields": [
+      {
+        "name": "TryFromIntError",
+        "reference": "0x6c72fa8",
+        "string": "0x15a7776"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c791d0",
+    "end": "0x6c79322",
+    "fields": [
+      {
+        "name": "RegisterFileWriteMode",
+        "reference": "0x6c791dd",
+        "string": "0x15a8880"
+      },
+      {
+        "name": "branch_write_mode",
+        "reference": "0x6c7920a",
+        "string": "0x15a8895"
+      },
+      {
+        "name": "branch_write_base",
+        "reference": "0x6c7923f",
+        "string": "0x15a88a6"
+      },
+      {
+        "name": "branch_write_limit",
+        "reference": "0x6c79270",
+        "string": "0x15a88b7"
+      },
+      {
+        "name": "write_cmp_op",
+        "reference": "0x6c7929a",
+        "string": "0x15a88c9"
+      },
+      {
+        "name": "write_execution_id",
+        "reference": "0x6c792ca",
+        "string": "0x15a88d5"
+      },
+      {
+        "name": "write_execution_id_mask",
+        "reference": "0x6c792f9",
+        "string": "0x15a88e7"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c794b0",
+    "end": "0x6c7954f",
+    "fields": [
+      {
+        "name": "FxpFpConvert",
+        "reference": "0x6c794bd",
+        "string": "0x15a8a05"
+      },
+      {
+        "name": "enable",
+        "reference": "0x6c794ed",
+        "string": "0x15a8a11"
+      },
+      {
+        "name": "integer_width",
+        "reference": "0x6c79526",
+        "string": "0x15a8a17"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c79570",
+    "end": "0x6c7966b",
+    "fields": [
+      {
+        "name": "ReadIndexerOperation",
+        "reference": "0x6c7957b",
+        "string": "0x15a8b63"
+      },
+      {
+        "name": "op_mode",
+        "reference": "0x6c795ab",
+        "string": "0x15a8b2c"
+      },
+      {
+        "name": "proceed",
+        "reference": "0x6c795e1",
+        "string": "0x15a8b77"
+      },
+      {
+        "name": "indexer_update_mode",
+        "reference": "0x6c79610",
+        "string": "0x15a8b7e"
+      },
+      {
+        "name": "access_unit",
+        "reference": "0x6c79640",
+        "string": "0x15a8b91"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c79680",
+    "end": "0x6c79710",
+    "fields": [
+      {
+        "name": "WriteIndexerOperation",
+        "reference": "0x6c79688",
+        "string": "0x15a8b17"
+      },
+      {
+        "name": "op_mode",
+        "reference": "0x6c796ea",
+        "string": "0x15a8b2c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c79710",
+    "end": "0x6c797ee",
+    "fields": [
+      {
+        "name": "VectorRegisterFileIndexer",
+        "reference": "0x6c7972c",
+        "string": "0x15a8bb2"
+      },
+      {
+        "name": "limits",
+        "reference": "0x6c79772",
+        "string": "0x15a885e"
+      },
+      {
+        "name": "strides",
+        "reference": "0x6c797bf",
+        "string": "0x15a8864"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c79830",
+    "end": "0x6c798aa",
+    "fields": [
+      {
+        "name": "ExpOp",
+        "reference": "0x6c79840",
+        "string": "0x15a8c32"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c7985a",
+        "string": "0x1624148"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c798f0",
+    "end": "0x6c79c4c",
+    "fields": [
+      {
+        "name": "VectorUnitLogicClusterSource",
+        "reference": "0x6c798fa",
+        "string": "0x15a8901"
+      },
+      {
+        "name": "and_source",
+        "reference": "0x6c79984",
+        "string": "0x15a891d"
+      },
+      {
+        "name": "or_source",
+        "reference": "0x6c79a0c",
+        "string": "0x15a8927"
+      },
+      {
+        "name": "xor_source",
+        "reference": "0x6c79a95",
+        "string": "0x15a8930"
+      },
+      {
+        "name": "lshift_source",
+        "reference": "0x6c79b1b",
+        "string": "0x15a893a"
+      },
+      {
+        "name": "rshift_source",
+        "reference": "0x6c79ba2",
+        "string": "0x15a8947"
+      },
+      {
+        "name": "cluster_io_source",
+        "reference": "0x6c79c26",
+        "string": "0x15a8954"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c79c50",
+    "end": "0x6c79f43",
+    "fields": [
+      {
+        "name": "VectorUnitFxpClusterSource",
+        "reference": "0x6c79c5a",
+        "string": "0x15a8965"
+      },
+      {
+        "name": "add_source",
+        "reference": "0x6c79cd4",
+        "string": "0x15a897f"
+      },
+      {
+        "name": "lshift_source",
+        "reference": "0x6c79d4d",
+        "string": "0x15a893a"
+      },
+      {
+        "name": "mul_source",
+        "reference": "0x6c79dc6",
+        "string": "0x15a8989"
+      },
+      {
+        "name": "rshift_source",
+        "reference": "0x6c79e3d",
+        "string": "0x15a8947"
+      },
+      {
+        "name": "cluster_io_source",
+        "reference": "0x6c79eb2",
+        "string": "0x15a8954"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c79fc0",
+    "end": "0x6c7a31c",
+    "fields": [
+      {
+        "name": "VectorUnitFpClusterSource",
+        "reference": "0x6c79fca",
+        "string": "0x15a89b8"
+      },
+      {
+        "name": "fma_source",
+        "reference": "0x6c7a054",
+        "string": "0x15a89d1"
+      },
+      {
+        "name": "fpu_source",
+        "reference": "0x6c7a0dc",
+        "string": "0x15a89db"
+      },
+      {
+        "name": "exp_source",
+        "reference": "0x6c7a165",
+        "string": "0x15a89e5"
+      },
+      {
+        "name": "mul0_source",
+        "reference": "0x6c7a1eb",
+        "string": "0x15a89ef"
+      },
+      {
+        "name": "mul1_source",
+        "reference": "0x6c7a272",
+        "string": "0x15a89fa"
+      },
+      {
+        "name": "cluster_io_source",
+        "reference": "0x6c7a2f6",
+        "string": "0x15a8954"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7a320",
+    "end": "0x6c7a66f",
+    "fields": [
+      {
+        "name": "ReduceLayerMode",
+        "reference": "0x6c7a32d",
+        "string": "0x15a8a24"
+      },
+      {
+        "name": "data_path",
+        "reference": "0x6c7a35c",
+        "string": "0x15a8a33"
+      },
+      {
+        "name": "num_rows",
+        "reference": "0x6c7a392",
+        "string": "0x1627c60"
+      },
+      {
+        "name": "depth",
+        "reference": "0x6c7a3c5",
+        "string": "0x15a8a3c"
+      },
+      {
+        "name": "accumulation_mode",
+        "reference": "0x6c7a435",
+        "string": "0x15a8a41"
+      },
+      {
+        "name": "acc_indexer_proceed",
+        "reference": "0x6c7a45e",
+        "string": "0x15a8a52"
+      },
+      {
+        "name": "fxp_shift_rounding_mode",
+        "reference": "0x6c7a4c0",
+        "string": "0x15a8a65"
+      },
+      {
+        "name": "row0_op_mode",
+        "reference": "0x6c7a54e",
+        "string": "0x15a8a7c"
+      },
+      {
+        "name": "row1_op_mode",
+        "reference": "0x6c7a5c5",
+        "string": "0x15a8a88"
+      },
+      {
+        "name": "accumulation_limit",
+        "reference": "0x6c7a5ec",
+        "string": "0x15a8a94"
+      },
+      {
+        "name": "acc_indexer_base",
+        "reference": "0x6c7a617",
+        "string": "0x161d160"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7a6d0",
+    "end": "0x6c7a906",
+    "fields": [
+      {
+        "name": "VectorUnitClipClusterSource",
+        "reference": "0x6c7a6da",
+        "string": "0x15a8ae8"
+      },
+      {
+        "name": "add_source",
+        "reference": "0x6c7a746",
+        "string": "0x15a897f"
+      },
+      {
+        "name": "max_source",
+        "reference": "0x6c7a7b6",
+        "string": "0x15a8b03"
+      },
+      {
+        "name": "min_source",
+        "reference": "0x6c7a824",
+        "string": "0x15a8b0d"
+      },
+      {
+        "name": "cluster_io_source",
+        "reference": "0x6c7a88f",
+        "string": "0x15a8954"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7aaa0",
+    "end": "0x6c7abdf",
+    "fields": [
+      {
+        "name": "FmaOp",
+        "reference": "0x6c7ab0b",
+        "string": "0x15a8c2d"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c7ab25",
+        "string": "0x1624148"
+      },
+      {
+        "name": "mul_regs",
+        "reference": "0x6c7ab72",
+        "string": "0x1626c20"
+      },
+      {
+        "name": "add_regs",
+        "reference": "0x6c7abae",
+        "string": "0x1627c38"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7aca0",
+    "end": "0x6c7ace3",
+    "fields": [
+      {
+        "name": "InvalidBitPattern",
+        "reference": "0x6c7acb7",
+        "string": "0x15a8c73"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7ad30",
+    "end": "0x6c7b066",
+    "fields": [
+      {
+        "name": "BranchUnitMode",
+        "reference": "0x6c7ad3d",
+        "string": "0x15a8d75"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c7adac",
+        "string": "0x1624148"
+      },
+      {
+        "name": "format",
+        "reference": "0x6c7adde",
+        "string": "0x15a8d83"
+      },
+      {
+        "name": "comparator_operation0",
+        "reference": "0x6c7ae80",
+        "string": "0x15a8d89"
+      },
+      {
+        "name": "comparator_operation1",
+        "reference": "0x6c7af06",
+        "string": "0x15a8d9e"
+      },
+      {
+        "name": "comparator_operation2",
+        "reference": "0x6c7af8f",
+        "string": "0x15a8db3"
+      },
+      {
+        "name": "comparator_operation3",
+        "reference": "0x6c7b015",
+        "string": "0x15a8dc8"
+      },
+      {
+        "name": "group_size",
+        "reference": "0x6c7b039",
+        "string": "0x15a8ddd"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7b2e0",
+    "end": "0x6c7b2f5",
+    "fields": [
+      {
+        "name": "ConvertError",
+        "reference": "0x6c7b2e3",
+        "string": "0x15a92f7"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7b300",
+    "end": "0x6c7b3dc",
+    "fields": [
+      {
+        "name": "OutOfRange",
+        "reference": "0x6c7b33e",
+        "string": "0x15a9303"
+      },
+      {
+        "name": "AlignmentError",
+        "reference": "0x6c7b37e",
+        "string": "0x15a931c"
+      },
+      {
+        "name": "TryFromError",
+        "reference": "0x6c7b3aa",
+        "string": "0x15a932a"
+      },
+      {
+        "name": "ApplyError",
+        "reference": "0x6c7b3c3",
+        "string": "0x15a9312"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7bd40",
+    "end": "0x6c7bfd0",
+    "fields": [
+      {
+        "name": "Weight",
+        "reference": "0x6c7bd53",
+        "string": "0x15a9351"
+      },
+      {
+        "name": "Stack",
+        "reference": "0x6c7bdc6",
+        "string": "0x15a9357"
+      },
+      {
+        "name": "InterchipStack",
+        "reference": "0x6c7bde5",
+        "string": "0x15a935c"
+      },
+      {
+        "name": "IO",
+        "reference": "0x6c7be3e",
+        "string": "0x15a936a"
+      },
+      {
+        "name": "Provenance",
+        "reference": "0x6c7bf2c",
+        "string": "0x15a936c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c330",
+    "end": "0x6c7c79a",
+    "fields": [
+      {
+        "name": "Static",
+        "reference": "0x6c7c34b",
+        "string": "0x15a937c"
+      },
+      {
+        "name": "Provenance",
+        "reference": "0x6c7c3f5",
+        "string": "0x15a936c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c7a0",
+    "end": "0x6c7c7b5",
+    "fields": [
+      {
+        "name": "tuple struct CompletionId",
+        "reference": "0x6c7c7a3",
+        "string": "0x15a9382"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c7c0",
+    "end": "0x6c7c7d5",
+    "fields": [
+      {
+        "name": "tuple struct ChipIndex",
+        "reference": "0x6c7c7c3",
+        "string": "0x15a939b"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c7e0",
+    "end": "0x6c7c7f5",
+    "fields": [
+      {
+        "name": "tuple struct TensorIndex",
+        "reference": "0x6c7c7e3",
+        "string": "0x15a93b1"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c850",
+    "end": "0x6c7c865",
+    "fields": [
+      {
+        "name": "struct ClusterIndex",
+        "reference": "0x6c7c853",
+        "string": "0x15a93c9"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c870",
+    "end": "0x6c7c885",
+    "fields": [
+      {
+        "name": "struct PeIndex",
+        "reference": "0x6c7c873",
+        "string": "0x15a93dc"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7c9f0",
+    "end": "0x6c7ca19",
+    "fields": [
+      {
+        "name": "TryFromIntError",
+        "reference": "0x6c7c9f8",
+        "string": "0x15a93ea"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7d670",
+    "end": "0x6c7d74e",
+    "fields": [
+      {
+        "name": "Weight",
+        "reference": "0x6c7d696",
+        "string": "0x15a9351"
+      },
+      {
+        "name": "Interchip",
+        "reference": "0x6c7d6e9",
+        "string": "0x15a942b"
+      },
+      {
+        "name": "Stack",
+        "reference": "0x6c7d73c",
+        "string": "0x15a9357"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7d810",
+    "end": "0x6c7d8e1",
+    "fields": [
+      {
+        "name": "ParallelMemSetArg1",
+        "reference": "0x6c7d81e",
+        "string": "0x15a9434"
+      },
+      {
+        "name": "immediate_value",
+        "reference": "0x6c7d84b",
+        "string": "0x15a9446"
+      },
+      {
+        "name": "dim1_size_log",
+        "reference": "0x6c7d880",
+        "string": "0x15a9455"
+      },
+      {
+        "name": "reserved",
+        "reference": "0x6c7d8b7",
+        "string": "0x1626790"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7d8f0",
+    "end": "0x6c7d9fe",
+    "fields": [
+      {
+        "name": "ParallelCopyArg1",
+        "reference": "0x6c7d8fc",
+        "string": "0x161a910"
+      },
+      {
+        "name": "destination_address",
+        "reference": "0x6c7d929",
+        "string": "0x15a9462"
+      },
+      {
+        "name": "slice_size_log",
+        "reference": "0x6c7d95a",
+        "string": "0x15a9475"
+      },
+      {
+        "name": "dim1_size_log",
+        "reference": "0x6c7d988",
+        "string": "0x15a9455"
+      },
+      {
+        "name": "words_per_packet",
+        "reference": "0x6c7d9af",
+        "string": "0x161aa40"
+      },
+      {
+        "name": "reserved",
+        "reference": "0x6c7d9d6",
+        "string": "0x1626790"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7da00",
+    "end": "0x6c7db18",
+    "fields": [
+      {
+        "name": "LoadTableArg0",
+        "reference": "0x6c7da0f",
+        "string": "0x15a9483"
+      },
+      {
+        "name": "fetch_base",
+        "reference": "0x6c7da46",
+        "string": "0x15a9490"
+      },
+      {
+        "name": "fetch_limit",
+        "reference": "0x6c7da87",
+        "string": "0x15a949a"
+      },
+      {
+        "name": "table_lookup_width",
+        "reference": "0x6c7dab3",
+        "string": "0x15a94a5"
+      },
+      {
+        "name": "table_banks",
+        "reference": "0x6c7dae9",
+        "string": "0x15a94b7"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7db20",
+    "end": "0x6c7dc60",
+    "fields": [
+      {
+        "name": "LoadTableArg1",
+        "reference": "0x6c7db2c",
+        "string": "0x15a94c2"
+      },
+      {
+        "name": "commit_base",
+        "reference": "0x6c7db63",
+        "string": "0x15a94cf"
+      },
+      {
+        "name": "topology",
+        "reference": "0x6c7db95",
+        "string": "0x16270d8"
+      },
+      {
+        "name": "slice_dim",
+        "reference": "0x6c7dbc3",
+        "string": "0x15a94da"
+      },
+      {
+        "name": "dim0_size",
+        "reference": "0x6c7dbea",
+        "string": "0x15a94e3"
+      },
+      {
+        "name": "dim1_size",
+        "reference": "0x6c7dc11",
+        "string": "0x15a94ec"
+      },
+      {
+        "name": "words_per_packet",
+        "reference": "0x6c7dc38",
+        "string": "0x161aa40"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7dc60",
+    "end": "0x6c7dd2b",
+    "fields": [
+      {
+        "name": "ParallelMemSetArg2",
+        "reference": "0x6c7dc6e",
+        "string": "0x15a94f5"
+      },
+      {
+        "name": "limit1",
+        "reference": "0x6c7dc9c",
+        "string": "0x15a9507"
+      },
+      {
+        "name": "stride1",
+        "reference": "0x6c7dcd4",
+        "string": "0x15a950d"
+      },
+      {
+        "name": "reserved",
+        "reference": "0x6c7dcfd",
+        "string": "0x1626790"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7dd30",
+    "end": "0x6c7ddcc",
+    "fields": [
+      {
+        "name": "ParallelCopyArg0",
+        "reference": "0x6c7dd3e",
+        "string": "0x1618490"
+      },
+      {
+        "name": "source_address_begin",
+        "reference": "0x6c7dd6b",
+        "string": "0x15a9514"
+      },
+      {
+        "name": "source_address_end",
+        "reference": "0x6c7dda2",
+        "string": "0x15a9528"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7de00",
+    "end": "0x6c7dfb6",
+    "fields": [
+      {
+        "name": "LoadRegisterFileArg0",
+        "reference": "0x6c7de0d",
+        "string": "0x15a95f5"
+      },
+      {
+        "name": "fetch_base",
+        "reference": "0x6c7de44",
+        "string": "0x15a9490"
+      },
+      {
+        "name": "fetch_size",
+        "reference": "0x6c7de75",
+        "string": "0x15a9609"
+      },
+      {
+        "name": "rx_flit_count",
+        "reference": "0x6c7dea6",
+        "string": "0x15a9613"
+      },
+      {
+        "name": "type_conversion",
+        "reference": "0x6c7deeb",
+        "string": "0x15a9620"
+      },
+      {
+        "name": "register_file_write_mode",
+        "reference": "0x6c7df13",
+        "string": "0x15a962f"
+      },
+      {
+        "name": "fetch_sequencer_mode",
+        "reference": "0x6c7df3e",
+        "string": "0x15a9647"
+      },
+      {
+        "name": "write_mac_row_interleaving",
+        "reference": "0x6c7df66",
+        "string": "0x15a965b"
+      },
+      {
+        "name": "zeropoint",
+        "reference": "0x6c7df8d",
+        "string": "0x15a9675"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7dfc0",
+    "end": "0x6c7e142",
+    "fields": [
+      {
+        "name": "LoadRegisterFileArg3",
+        "reference": "0x6c7dfce",
+        "string": "0x15a967e"
+      },
+      {
+        "name": "limit1",
+        "reference": "0x6c7dff9",
+        "string": "0x15a9507"
+      },
+      {
+        "name": "limit2",
+        "reference": "0x6c7e02e",
+        "string": "0x15a9692"
+      },
+      {
+        "name": "limit3",
+        "reference": "0x6c7e055",
+        "string": "0x15a9698"
+      },
+      {
+        "name": "limit4",
+        "reference": "0x6c7e07c",
+        "string": "0x15a969e"
+      },
+      {
+        "name": "stride1",
+        "reference": "0x6c7e0a3",
+        "string": "0x15a950d"
+      },
+      {
+        "name": "stride2",
+        "reference": "0x6c7e0ca",
+        "string": "0x15a96a4"
+      },
+      {
+        "name": "stride3",
+        "reference": "0x6c7e0f1",
+        "string": "0x15a96ab"
+      },
+      {
+        "name": "stride4",
+        "reference": "0x6c7e118",
+        "string": "0x15a96b2"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7e150",
+    "end": "0x6c7e2f8",
+    "fields": [
+      {
+        "name": "LoadVectorRegisterFileArg0",
+        "reference": "0x6c7e160",
+        "string": "0x15a96b9"
+      },
+      {
+        "name": "fetch_base",
+        "reference": "0x6c7e197",
+        "string": "0x15a9490"
+      },
+      {
+        "name": "fetch_size",
+        "reference": "0x6c7e1c9",
+        "string": "0x15a9609"
+      },
+      {
+        "name": "rx_flit_count",
+        "reference": "0x6c7e1fa",
+        "string": "0x15a9613"
+      },
+      {
+        "name": "type_conversion",
+        "reference": "0x6c7e244",
+        "string": "0x15a9620"
+      },
+      {
+        "name": "reserved1",
+        "reference": "0x6c7e26d",
+        "string": "0x15a96d3"
+      },
+      {
+        "name": "fetch_sequencer_mode",
+        "reference": "0x6c7e299",
+        "string": "0x15a9647"
+      },
+      {
+        "name": "reserved2",
+        "reference": "0x6c7e2cc",
+        "string": "0x15a96dc"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7e300",
+    "end": "0x6c7e441",
+    "fields": [
+      {
+        "name": "LoadVectorRegisterFileArg1",
+        "reference": "0x6c7e30e",
+        "string": "0x15a96e5"
+      },
+      {
+        "name": "topology",
+        "reference": "0x6c7e339",
+        "string": "0x16270d8"
+      },
+      {
+        "name": "slice_dim",
+        "reference": "0x6c7e36e",
+        "string": "0x15a94da"
+      },
+      {
+        "name": "dim0_size",
+        "reference": "0x6c7e395",
+        "string": "0x15a94e3"
+      },
+      {
+        "name": "dim1_size",
+        "reference": "0x6c7e3bc",
+        "string": "0x15a94ec"
+      },
+      {
+        "name": "words_per_packet",
+        "reference": "0x6c7e3e6",
+        "string": "0x161aa40"
+      },
+      {
+        "name": "register_file_write_skip_flit_count",
+        "reference": "0x6c7e417",
+        "string": "0x15a96ff"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7e450",
+    "end": "0x6c7e5f2",
+    "fields": [
+      {
+        "name": "LoadRegisterFileArg1",
+        "reference": "0x6c7e45f",
+        "string": "0x15a9722"
+      },
+      {
+        "name": "topology",
+        "reference": "0x6c7e48b",
+        "string": "0x16270d8"
+      },
+      {
+        "name": "slice_dim",
+        "reference": "0x6c7e4c1",
+        "string": "0x15a94da"
+      },
+      {
+        "name": "dim0_size",
+        "reference": "0x6c7e4e9",
+        "string": "0x15a94e3"
+      },
+      {
+        "name": "dim1_size",
+        "reference": "0x6c7e511",
+        "string": "0x15a94ec"
+      },
+      {
+        "name": "flits_per_packet",
+        "reference": "0x6c7e539",
+        "string": "0x1618b20"
+      },
+      {
+        "name": "dim0_chunk_size",
+        "reference": "0x6c7e561",
+        "string": "0x15a9736"
+      },
+      {
+        "name": "register_file_write_skip_flit_count",
+        "reference": "0x6c7e59b",
+        "string": "0x15a96ff"
+      },
+      {
+        "name": "interleaving_flit_count_high",
+        "reference": "0x6c7e5c7",
+        "string": "0x15a9745"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7e600",
+    "end": "0x6c7e77f",
+    "fields": [
+      {
+        "name": "LoadRegisterFileArg2",
+        "reference": "0x6c7e60f",
+        "string": "0x15a9761"
+      },
+      {
+        "name": "register_file_write_row_base",
+        "reference": "0x6c7e649",
+        "string": "0x15a9775"
+      },
+      {
+        "name": "register_file_write_row_count",
+        "reference": "0x6c7e68f",
+        "string": "0x15a9791"
+      },
+      {
+        "name": "register_file_write_mac_rows",
+        "reference": "0x6c7e6b7",
+        "string": "0x15a97ae"
+      },
+      {
+        "name": "register_file_write_flits_per_period",
+        "reference": "0x6c7e6f4",
+        "string": "0x15a97ca"
+      },
+      {
+        "name": "register_file_write_valid_flits_per_period",
+        "reference": "0x6c7e72c",
+        "string": "0x15a97ee"
+      },
+      {
+        "name": "interleaving_flit_count_low",
+        "reference": "0x6c7e754",
+        "string": "0x15a9818"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7e780",
+    "end": "0x6c7e880",
+    "fields": [
+      {
+        "name": "LoadVectorRegisterFileArg2",
+        "reference": "0x6c7e78e",
+        "string": "0x15a9833"
+      },
+      {
+        "name": "register_file_write_row_base",
+        "reference": "0x6c7e7bc",
+        "string": "0x15a9775"
+      },
+      {
+        "name": "register_file_write_row_count",
+        "reference": "0x6c7e7f4",
+        "string": "0x15a9791"
+      },
+      {
+        "name": "register_file_write_row_stride",
+        "reference": "0x6c7e81b",
+        "string": "0x15a984d"
+      },
+      {
+        "name": "reserved",
+        "reference": "0x6c7e852",
+        "string": "0x1626790"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7e880",
+    "end": "0x6c7ea02",
+    "fields": [
+      {
+        "name": "LoadVectorRegisterFileArg3",
+        "reference": "0x6c7e88e",
+        "string": "0x15a986b"
+      },
+      {
+        "name": "limit1",
+        "reference": "0x6c7e8b9",
+        "string": "0x15a9507"
+      },
+      {
+        "name": "limit2",
+        "reference": "0x6c7e8ee",
+        "string": "0x15a9692"
+      },
+      {
+        "name": "limit3",
+        "reference": "0x6c7e915",
+        "string": "0x15a9698"
+      },
+      {
+        "name": "limit4",
+        "reference": "0x6c7e93c",
+        "string": "0x15a969e"
+      },
+      {
+        "name": "stride1",
+        "reference": "0x6c7e963",
+        "string": "0x15a950d"
+      },
+      {
+        "name": "stride2",
+        "reference": "0x6c7e98a",
+        "string": "0x15a96a4"
+      },
+      {
+        "name": "stride3",
+        "reference": "0x6c7e9b1",
+        "string": "0x15a96ab"
+      },
+      {
+        "name": "stride4",
+        "reference": "0x6c7e9d8",
+        "string": "0x15a96b2"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7ea10",
+    "end": "0x6c7eaac",
+    "fields": [
+      {
+        "name": "ImmToSfrArg",
+        "reference": "0x6c7ea1e",
+        "string": "0x15a9885"
+      },
+      {
+        "name": "address",
+        "reference": "0x6c7ea4b",
+        "string": "0x15a9890"
+      },
+      {
+        "name": "size",
+        "reference": "0x6c7ea82",
+        "string": "0x1623f1c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7eab0",
+    "end": "0x6c7eb8e",
+    "fields": [
+      {
+        "name": "LoadSfrArg0",
+        "reference": "0x6c7eabe",
+        "string": "0x15a9897"
+      },
+      {
+        "name": "fetch_base",
+        "reference": "0x6c7eaf5",
+        "string": "0x15a9490"
+      },
+      {
+        "name": "fetch_limit",
+        "reference": "0x6c7eb36",
+        "string": "0x15a949a"
+      },
+      {
+        "name": "sfr_address",
+        "reference": "0x6c7eb60",
+        "string": "0x15a98a2"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7eb90",
+    "end": "0x6c7ecf2",
+    "fields": [
+      {
+        "name": "LoadSfrArg1",
+        "reference": "0x6c7eb9e",
+        "string": "0x15a98ad"
+      },
+      {
+        "name": "topology",
+        "reference": "0x6c7ebc9",
+        "string": "0x16270d8"
+      },
+      {
+        "name": "slice_log_size",
+        "reference": "0x6c7ebfe",
+        "string": "0x15a98b8"
+      },
+      {
+        "name": "dim0_log_size",
+        "reference": "0x6c7ec25",
+        "string": "0x15a98c6"
+      },
+      {
+        "name": "dim1_log_size",
+        "reference": "0x6c7ec4c",
+        "string": "0x15a98d3"
+      },
+      {
+        "name": "data_offset",
+        "reference": "0x6c7ec73",
+        "string": "0x15a98e0"
+      },
+      {
+        "name": "size",
+        "reference": "0x6c7ec9d",
+        "string": "0x1623f1c"
+      },
+      {
+        "name": "words_per_packet",
+        "reference": "0x6c7ecc8",
+        "string": "0x161aa40"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7ed90",
+    "end": "0x6c7ee2c",
+    "fields": [
+      {
+        "name": "ParallelMemSetArg0",
+        "reference": "0x6c7ed9e",
+        "string": "0x15a98eb"
+      },
+      {
+        "name": "source_address_begin",
+        "reference": "0x6c7edcb",
+        "string": "0x15a9514"
+      },
+      {
+        "name": "source_address_end",
+        "reference": "0x6c7ee02",
+        "string": "0x15a9528"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7ee30",
+    "end": "0x6c7ee73",
+    "fields": [
+      {
+        "name": "InvalidBitPattern",
+        "reference": "0x6c7ee47",
+        "string": "0x15a98fd"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7ee80",
+    "end": "0x6c7ef51",
+    "fields": [
+      {
+        "name": "SetSfrFromRegisterArg",
+        "reference": "0x6c7ee8e",
+        "string": "0x15a991b"
+      },
+      {
+        "name": "sfr_address",
+        "reference": "0x6c7eebb",
+        "string": "0x15a98a2"
+      },
+      {
+        "name": "size",
+        "reference": "0x6c7eef0",
+        "string": "0x1623f1c"
+      },
+      {
+        "name": "reserved",
+        "reference": "0x6c7ef27",
+        "string": "0x1626790"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7ef60",
+    "end": "0x6c7f031",
+    "fields": [
+      {
+        "name": "LoadSfrFromMemoryArg",
+        "reference": "0x6c7ef6e",
+        "string": "0x15a9930"
+      },
+      {
+        "name": "address",
+        "reference": "0x6c7efa5",
+        "string": "0x15a9890"
+      },
+      {
+        "name": "size",
+        "reference": "0x6c7efda",
+        "string": "0x1623f1c"
+      },
+      {
+        "name": "sfr_address",
+        "reference": "0x6c7f007",
+        "string": "0x15a98a2"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c7fe00",
+    "end": "0x6c800d5",
+    "fields": [
+      {
+        "name": "Unknown",
+        "reference": "0x6c7fe13",
+        "string": "0x15a9bc4"
+      },
+      {
+        "name": "Host",
+        "reference": "0x6c7fe8c",
+        "string": "0x16245a4"
+      },
+      {
+        "name": "Dram",
+        "reference": "0x6c7feac",
+        "string": "0x16263b8"
+      },
+      {
+        "name": "Spm",
+        "reference": "0x6c7fecc",
+        "string": "0x15a9bcb"
+      },
+      {
+        "name": "Sram",
+        "reference": "0x6c7feec",
+        "string": "0x1624b20"
+      },
+      {
+        "name": "Trf",
+        "reference": "0x6c7ff08",
+        "string": "0x15a9bce"
+      },
+      {
+        "name": "Vrf",
+        "reference": "0x6c7ff24",
+        "string": "0x15a9bd1"
+      },
+      {
+        "name": "Acc",
+        "reference": "0x6c7ff40",
+        "string": "0x15a9bd4"
+      },
+      {
+        "name": "VAcc",
+        "reference": "0x6c7ff62",
+        "string": "0x1624b74"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c800e0",
+    "end": "0x6c801d0",
+    "fields": [
+      {
+        "name": "Main",
+        "reference": "0x6c800f3",
+        "string": "0x1625408"
+      },
+      {
+        "name": "Sub",
+        "reference": "0x6c80149",
+        "string": "0x15a9be3"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c801e0",
+    "end": "0x6c801f5",
+    "fields": [
+      {
+        "name": "enum BufferType",
+        "reference": "0x6c801e3",
+        "string": "0x15a9be6"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c81590",
+    "end": "0x6c815b9",
+    "fields": [
+      {
+        "name": "TryFromSliceError",
+        "reference": "0x6c81598",
+        "string": "0x15a9bf5"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c85030",
+    "end": "0x6c850b3",
+    "fields": [
+      {
+        "name": "Error",
+        "reference": "0x6c8503c",
+        "string": "0x15a9cde"
+      },
+      {
+        "name": "msg",
+        "reference": "0x6c8505b",
+        "string": "0x15a9ce3"
+      },
+      {
+        "name": "source",
+        "reference": "0x6c85084",
+        "string": "0x15a9cd8"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c85120",
+    "end": "0x6c85149",
+    "fields": [
+      {
+        "name": "TryFromIntError",
+        "reference": "0x6c85128",
+        "string": "0x15a9ce6"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c87890",
+    "end": "0x6c878a5",
+    "fields": [
+      {
+        "name": "struct SliceBitmap",
+        "reference": "0x6c87893",
+        "string": "0x15aa0ca"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c878b0",
+    "end": "0x6c87afe",
+    "fields": [
+      {
+        "name": "OriginalAxisDims",
+        "reference": "0x6c878bf",
+        "string": "0x161ce10"
+      },
+      {
+        "name": "lowered_dim0",
+        "reference": "0x6c878ef",
+        "string": "0x15aa0dc"
+      },
+      {
+        "name": "lowered_dim1",
+        "reference": "0x6c87925",
+        "string": "0x15aa0e8"
+      },
+      {
+        "name": "lowered_dim2",
+        "reference": "0x6c87952",
+        "string": "0x15aa0f4"
+      },
+      {
+        "name": "lowered_dim3",
+        "reference": "0x6c8797a",
+        "string": "0x15aa100"
+      },
+      {
+        "name": "lowered_dim4",
+        "reference": "0x6c879a7",
+        "string": "0x15aa10c"
+      },
+      {
+        "name": "lowered_dim5",
+        "reference": "0x6c879cf",
+        "string": "0x15aa118"
+      },
+      {
+        "name": "lowered_dim6",
+        "reference": "0x6c879fc",
+        "string": "0x15aa124"
+      },
+      {
+        "name": "lowered_dim7",
+        "reference": "0x6c87a24",
+        "string": "0x15aa130"
+      },
+      {
+        "name": "partition0",
+        "reference": "0x6c87a51",
+        "string": "0x15aa13c"
+      },
+      {
+        "name": "partition1",
+        "reference": "0x6c87a7c",
+        "string": "0x15aa146"
+      },
+      {
+        "name": "partition2",
+        "reference": "0x6c87aa7",
+        "string": "0x15aa150"
+      },
+      {
+        "name": "partition3",
+        "reference": "0x6c87ad3",
+        "string": "0x15aa15a"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c87b30",
+    "end": "0x6c87bc9",
+    "fields": [
+      {
+        "name": "CastCompactionMode",
+        "reference": "0x6c87b3b",
+        "string": "0x15aa164"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c87b6b",
+        "string": "0x1624148"
+      },
+      {
+        "name": "count",
+        "reference": "0x6c87b9e",
+        "string": "0x15aa176"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c87c20",
+    "end": "0x6c87c49",
+    "fields": [
+      {
+        "name": "TryFromIntError",
+        "reference": "0x6c87c28",
+        "string": "0x15aa19e"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c87f70",
+    "end": "0x6c88097",
+    "fields": [
+      {
+        "name": "CompactionMode",
+        "reference": "0x6c87f7b",
+        "string": "0x15aa1ad"
+      },
+      {
+        "name": "compaction_mode",
+        "reference": "0x6c87fdf",
+        "string": "0x15aa099"
+      },
+      {
+        "name": "compaction_cmp_op",
+        "reference": "0x6c88011",
+        "string": "0x15aa1bb"
+      },
+      {
+        "name": "compaction_execution_id",
+        "reference": "0x6c88041",
+        "string": "0x15aa1cc"
+      },
+      {
+        "name": "compaction_execution_id_mask",
+        "reference": "0x6c88070",
+        "string": "0x15aa1e3"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c881f0",
+    "end": "0x6c88233",
+    "fields": [
+      {
+        "name": "InvalidBitPattern",
+        "reference": "0x6c88207",
+        "string": "0x15aa227"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c88240",
+    "end": "0x6c88492",
+    "fields": [
+      {
+        "name": "VectorRouteUnitSource",
+        "reference": "0x6c8824a",
+        "string": "0x15aa245"
+      },
+      {
+        "name": "ve_data_io_source",
+        "reference": "0x6c882be",
+        "string": "0x15aa25a"
+      },
+      {
+        "name": "gacc_out_source",
+        "reference": "0x6c88333",
+        "string": "0x15aa26b"
+      },
+      {
+        "name": "reduce_unit_source",
+        "reference": "0x6c883aa",
+        "string": "0x15aa27a"
+      },
+      {
+        "name": "arith_unit_source",
+        "reference": "0x6c8841b",
+        "string": "0x15aa28c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c884a0",
+    "end": "0x6c884e3",
+    "fields": [
+      {
+        "name": "InsufficientSequencerEntries",
+        "reference": "0x6c884b7",
+        "string": "0x15aa29d"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c88520",
+    "end": "0x6c88549",
+    "fields": [
+      {
+        "name": "TryFromSliceError",
+        "reference": "0x6c88528",
+        "string": "0x15aa2da"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8ae30",
+    "end": "0x6c8af4f",
+    "fields": [
+      {
+        "name": "VectorFpUnitOp",
+        "reference": "0x6c8ae46",
+        "string": "0x15aaa0c"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c8ae60",
+        "string": "0x1624148"
+      },
+      {
+        "name": "regs",
+        "reference": "0x6c8aead",
+        "string": "0x1623a4c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8af50",
+    "end": "0x6c8b27d",
+    "fields": [
+      {
+        "name": "VectorUnitOpMode",
+        "reference": "0x6c8af5f",
+        "string": "0x161c0a0"
+      },
+      {
+        "name": "op_mode",
+        "reference": "0x6c8af8f",
+        "string": "0x15aaa33"
+      },
+      {
+        "name": "arg_mode",
+        "reference": "0x6c8afc5",
+        "string": "0x16278c0"
+      },
+      {
+        "name": "reg0_cmp_op",
+        "reference": "0x6c8aff2",
+        "string": "0x15aaa3a"
+      },
+      {
+        "name": "reg1_cmp_op",
+        "reference": "0x6c8b024",
+        "string": "0x15aaa45"
+      },
+      {
+        "name": "reg2_cmp_op",
+        "reference": "0x6c8b050",
+        "string": "0x15aaa50"
+      },
+      {
+        "name": "rhs_or_rf_cmp_op",
+        "reference": "0x6c8b07d",
+        "string": "0x1618b60"
+      },
+      {
+        "name": "acc_cmp_op",
+        "reference": "0x6c8b0a9",
+        "string": "0x15aaa5b"
+      },
+      {
+        "name": "reg0_execution_id",
+        "reference": "0x6c8b0d6",
+        "string": "0x15aaa65"
+      },
+      {
+        "name": "reg0_execution_id_mask",
+        "reference": "0x6c8b0fe",
+        "string": "0x15aaa76"
+      },
+      {
+        "name": "reg1_execution_id",
+        "reference": "0x6c8b12b",
+        "string": "0x15aaa8c"
+      },
+      {
+        "name": "reg1_execution_id_mask",
+        "reference": "0x6c8b153",
+        "string": "0x15aaa9d"
+      },
+      {
+        "name": "reg2_execution_id",
+        "reference": "0x6c8b180",
+        "string": "0x15aaab3"
+      },
+      {
+        "name": "reg2_execution_id_mask",
+        "reference": "0x6c8b1a8",
+        "string": "0x15aaac4"
+      },
+      {
+        "name": "rhs_or_rf_execution_id",
+        "reference": "0x6c8b1d5",
+        "string": "0x15aaada"
+      },
+      {
+        "name": "rhs_or_rf_execution_id_mask",
+        "reference": "0x6c8b1fd",
+        "string": "0x15aaaf0"
+      },
+      {
+        "name": "acc_execution_id",
+        "reference": "0x6c8b22a",
+        "string": "0x161a4c0"
+      },
+      {
+        "name": "acc_execution_id_mask",
+        "reference": "0x6c8b252",
+        "string": "0x15aab0b"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8b280",
+    "end": "0x6c8b330",
+    "fields": [
+      {
+        "name": "VectorUnitOp",
+        "reference": "0x6c8b2bf",
+        "string": "0x15aab37"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c8b2dc",
+        "string": "0x1624148"
+      },
+      {
+        "name": "regs",
+        "reference": "0x6c8b2ff",
+        "string": "0x1623a4c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8b330",
+    "end": "0x6c8b3eb",
+    "fields": [
+      {
+        "name": "VectorUnitOp",
+        "reference": "0x6c8b37d",
+        "string": "0x15aab37"
+      },
+      {
+        "name": "mode",
+        "reference": "0x6c8b397",
+        "string": "0x1624148"
+      },
+      {
+        "name": "regs",
+        "reference": "0x6c8b3ba",
+        "string": "0x1623a4c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8b400",
+    "end": "0x6c8b415",
+    "fields": [
+      {
+        "name": "OutOfBounds",
+        "reference": "0x6c8b403",
+        "string": "0x15aab43"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8c2e0",
+    "end": "0x6c8c323",
+    "fields": [
+      {
+        "name": "InvalidBitPattern",
+        "reference": "0x6c8c2f7",
+        "string": "0x15aab4e"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8c330",
+    "end": "0x6c8c623",
+    "fields": [
+      {
+        "name": "VectorReduceUnitClusterSource",
+        "reference": "0x6c8c33a",
+        "string": "0x15aab6c"
+      },
+      {
+        "name": "add_source",
+        "reference": "0x6c8c3b4",
+        "string": "0x15aab89"
+      },
+      {
+        "name": "max_source",
+        "reference": "0x6c8c42d",
+        "string": "0x15aab93"
+      },
+      {
+        "name": "min_source",
+        "reference": "0x6c8c4a6",
+        "string": "0x15aab9d"
+      },
+      {
+        "name": "mul_source",
+        "reference": "0x6c8c51d",
+        "string": "0x15aaba7"
+      },
+      {
+        "name": "cluster_io_source",
+        "reference": "0x6c8c592",
+        "string": "0x15aabb1"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c8eed0",
+    "end": "0x6c8f02f",
+    "fields": [
+      {
+        "name": "FirstHalf",
+        "reference": "0x6c8eee2",
+        "string": "0x15aafe0"
+      },
+      {
+        "name": "SecondHalf",
+        "reference": "0x6c8ef6a",
+        "string": "0x15aafe9"
+      },
+      {
+        "name": "Full",
+        "reference": "0x6c8ef86",
+        "string": "0x1623944"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c91140",
+    "end": "0x6c91155",
+    "fields": [
+      {
+        "name": "struct TensorDmaDescriptor",
+        "reference": "0x6c91143",
+        "string": "0x15ab18e"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c91260",
+    "end": "0x6c912a3",
+    "fields": [
+      {
+        "name": "TryFromReprError",
+        "reference": "0x6c91277",
+        "string": "0x161d780"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c92d20",
+    "end": "0x6c92ed3",
+    "fields": [
+      {
+        "name": "MainFetchLastDimInfo",
+        "reference": "0x6c92d2d",
+        "string": "0x15ab315"
+      },
+      {
+        "name": "last_dim_pad_value",
+        "reference": "0x6c92d5a",
+        "string": "0x15ab329"
+      },
+      {
+        "name": "last_dim",
+        "reference": "0x6c92d91",
+        "string": "0x1626cf8"
+      },
+      {
+        "name": "pad_order",
+        "reference": "0x6c92dc3",
+        "string": "0x15ab33b"
+      },
+      {
+        "name": "last_dim_rightmost_valid_count_dim",
+        "reference": "0x6c92deb",
+        "string": "0x15ab344"
+      },
+      {
+        "name": "last_dim_left_pad_size",
+        "reference": "0x6c92e15",
+        "string": "0x15ab366"
+      },
+      {
+        "name": "type_conversion",
+        "reference": "0x6c92e56",
+        "string": "0x15ab37c"
+      },
+      {
+        "name": "last_dim_left_pad_mode",
+        "reference": "0x6c92e7f",
+        "string": "0x15ab38b"
+      },
+      {
+        "name": "zero_point_dims",
+        "reference": "0x6c92ea6",
+        "string": "0x15ab3a1"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c92ef0",
+    "end": "0x6c92f90",
+    "fields": [
+      {
+        "name": "MainFetchTopologyChannelInfo",
+        "reference": "0x6c92efd",
+        "string": "0x15ab3b0"
+      },
+      {
+        "name": "topology",
+        "reference": "0x6c92f2d",
+        "string": "0x16270d8"
+      },
+      {
+        "name": "channel_config",
+        "reference": "0x6c92f67",
+        "string": "0x15ab3cc"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c93210",
+    "end": "0x6c93272",
+    "fields": [
+      {
+        "name": "ZeroPointDims",
+        "reference": "0x6c9321a",
+        "string": "0x15ab4a4"
+      },
+      {
+        "name": "bitmap",
+        "reference": "0x6c93245",
+        "string": "0x15ab4b1"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c932b0",
+    "end": "0x6c932f3",
+    "fields": [
+      {
+        "name": "InvalidBitPattern",
+        "reference": "0x6c932c7",
+        "string": "0x15ab4b7"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c93300",
+    "end": "0x6c9353e",
+    "fields": [
+      {
+        "name": "MainFetchModeIndirectTableInfo",
+        "reference": "0x6c9330d",
+        "string": "0x15ab4d5"
+      },
+      {
+        "name": "fetch_mode",
+        "reference": "0x6c9333d",
+        "string": "0x15ab4f3"
+      },
+      {
+        "name": "num_zero_points",
+        "reference": "0x6c93374",
+        "string": "0x15ab4fd"
+      },
+      {
+        "name": "zero_point0",
+        "reference": "0x6c933a3",
+        "string": "0x15ab50c"
+      },
+      {
+        "name": "zero_point1",
+        "reference": "0x6c933cb",
+        "string": "0x15ab517"
+      },
+      {
+        "name": "indirect_pointers_table_entry_size",
+        "reference": "0x6c933f8",
+        "string": "0x15ab522"
+      },
+      {
+        "name": "tables",
+        "reference": "0x6c93420",
+        "string": "0x15ab544"
+      },
+      {
+        "name": "indirect_pointer_table_base",
+        "reference": "0x6c93462",
+        "string": "0x15ab54a"
+      },
+      {
+        "name": "indirect_access_dim",
+        "reference": "0x6c93493",
+        "string": "0x15ab565"
+      },
+      {
+        "name": "table_base_mode",
+        "reference": "0x6c934be",
+        "string": "0x15ab578"
+      },
+      {
+        "name": "indirect_table_pointer_size",
+        "reference": "0x6c934e9",
+        "string": "0x15ab587"
+      },
+      {
+        "name": "zero_point_tail_mode",
+        "reference": "0x6c93511",
+        "string": "0x15ab5a2"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c959e0",
+    "end": "0x6c95a43",
+    "fields": [
+      {
+        "name": "Indexer",
+        "reference": "0x6c95a10",
+        "string": "0x15ab71c"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c95a50",
+    "end": "0x6c95ab3",
+    "fields": [
+      {
+        "name": "SequencerConfig",
+        "reference": "0x6c95a80",
+        "string": "0x15ab6ff"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c95ac0",
+    "end": "0x6c95b26",
+    "fields": [
+      {
+        "name": "SequencerConfig",
+        "reference": "0x6c95af3",
+        "string": "0x15ab6ff"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c95b30",
+    "end": "0x6c95b73",
+    "fields": [
+      {
+        "name": "IterationConfig",
+        "reference": "0x6c95b47",
+        "string": "0x15ab6f0"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c9d6d0",
+    "end": "0x6c9d6e5",
+    "fields": [
+      {
+        "name": "Error",
+        "reference": "0x6c9d6d3",
+        "string": "0x15ab755"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6c9ff00",
+    "end": "0x6ca00a2",
+    "fields": [
+      {
+        "name": "MainCommitUnit",
+        "reference": "0x6c9ff47",
+        "string": "0x15ab94e"
+      },
+      {
+        "name": "type_conversion",
+        "reference": "0x6c9ff64",
+        "string": "0x15ab95c"
+      },
+      {
+        "name": "base",
+        "reference": "0x6c9ff89",
+        "string": "0x1624e84"
+      },
+      {
+        "name": "in_size",
+        "reference": "0x6c9ffa7",
+        "string": "0x15ab96b"
+      },
+      {
+        "name": "size",
+        "reference": "0x6c9ffc8",
+        "string": "0x1623f1c"
+      },
+      {
+        "name": "limits",
+        "reference": "0x6ca000e",
+        "string": "0x15ab972"
+      },
+      {
+        "name": "strides",
+        "reference": "0x6ca0054",
+        "string": "0x15ab978"
+      },
+      {
+        "name": "slice_enable_bitmap_mask",
+        "reference": "0x6ca006e",
+        "string": "0x15ab97f"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6c9ff1a",
+        "value": "rax, [rdi + 0xc]"
+      },
+      {
+        "instruction": "0x6c9ff23",
+        "value": "rax, [rdi + 0xd]"
+      },
+      {
+        "instruction": "0x6c9ff2c",
+        "value": "rax, [rdi + 0x10]"
+      },
+      {
+        "instruction": "0x6c9ff35",
+        "value": "rax, [rdi + 0x20]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca00b0",
+    "end": "0x6ca019f",
+    "fields": [
+      {
+        "name": "TransposeEngine",
+        "reference": "0x6ca00e2",
+        "string": "0x15ab997"
+      },
+      {
+        "name": "fetch_in_cols",
+        "reference": "0x6ca00fc",
+        "string": "0x15ab9a6"
+      },
+      {
+        "name": "fetch_in_rows",
+        "reference": "0x6ca0124",
+        "string": "0x15ab9b3"
+      },
+      {
+        "name": "fetch_out_rows",
+        "reference": "0x6ca013e",
+        "string": "0x15ab9c0"
+      },
+      {
+        "name": "data_type",
+        "reference": "0x6ca0158",
+        "string": "0x15ab9ce"
+      },
+      {
+        "name": "fetch_in_width_shift",
+        "reference": "0x6ca0172",
+        "string": "0x15ab9d7"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6ca01a0",
+    "end": "0x6ca0c64",
+    "fields": [
+      {
+        "name": "MainRegisterMap",
+        "reference": "0x6ca01af",
+        "string": "0x15ab9eb"
+      },
+      {
+        "name": "fetch_unit",
+        "reference": "0x6ca01c7",
+        "string": "0x15ab9fa"
+      },
+      {
+        "name": "data_path_route_main_context",
+        "reference": "0x6ca01f1",
+        "string": "0x15aba04"
+      },
+      {
+        "name": "data_path_route_channel_config",
+        "reference": "0x6ca0214",
+        "string": "0x15aba20"
+      },
+      {
+        "name": "dot_product_engine",
+        "reference": "0x6ca0252",
+        "string": "0x15aba48"
+      },
+      {
+        "name": "dot_product_engine",
+        "reference": "0x6ca029d",
+        "string": "0x15aba48"
+      },
+      {
+        "name": "transpose_engine",
+        "reference": "0x6ca02d7",
+        "string": "0x161dd60"
+      },
+      {
+        "name": "commit_unit",
+        "reference": "0x6ca0340",
+        "string": "0x15aba5a"
+      },
+      {
+        "name": "vector_route_unit",
+        "reference": "0x6ca0378",
+        "string": "0x15aba65"
+      },
+      {
+        "name": "vector_route_unit",
+        "reference": "0x6ca03bb",
+        "string": "0x15aba65"
+      },
+      {
+        "name": "vector_reduce_unit",
+        "reference": "0x6ca04bf",
+        "string": "0x15aba76"
+      },
+      {
+        "name": "vector_arithmetic_unit",
+        "reference": "0x6ca0bdf",
+        "string": "0x15abaa3"
+      },
+      {
+        "name": "vector_arithmetic_unit",
+        "reference": "0x6ca0c03",
+        "string": "0x15abaa3"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca01ea",
+        "value": "rcx, [rbx + 0x80]"
+      },
+      {
+        "instruction": "0x6ca020d",
+        "value": "rcx, [rbx + 0x84]"
+      },
+      {
+        "instruction": "0x6ca027c",
+        "value": "rcx, [rbx + 0xf8]"
+      },
+      {
+        "instruction": "0x6ca0296",
+        "value": "rcx, [rbx + 0x88]"
+      },
+      {
+        "instruction": "0x6ca0339",
+        "value": "rcx, [rbx + 0x100]"
+      },
+      {
+        "instruction": "0x6ca0371",
+        "value": "rcx, [rbx + 0x160]"
+      },
+      {
+        "instruction": "0x6ca04b8",
+        "value": "rcx, [rbx + 0x1c8]"
+      },
+      {
+        "instruction": "0x6ca08d4",
+        "value": "rdi, [rbx + 0x340]"
+      },
+      {
+        "instruction": "0x6ca08eb",
+        "value": "rdi, [rbx + 0x360]"
+      },
+      {
+        "instruction": "0x6ca0915",
+        "value": "rdi, [rbx + 0x380]"
+      },
+      {
+        "instruction": "0x6ca0931",
+        "value": "rdi, [rbx + 0x398]"
+      },
+      {
+        "instruction": "0x6ca098b",
+        "value": "rdi, [rbx + 0x3d8]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca0c70",
+    "end": "0x6ca1186",
+    "fields": [
+      {
+        "name": "DotProductEngine",
+        "reference": "0x6ca0d85",
+        "string": "0x161ca90"
+      },
+      {
+        "name": "reg_indexer_base",
+        "reference": "0x6ca0da2",
+        "string": "0x1619540"
+      },
+      {
+        "name": "acc_indexer_base",
+        "reference": "0x6ca0dca",
+        "string": "0x161d160"
+      },
+      {
+        "name": "flits_per_input",
+        "reference": "0x6ca0de4",
+        "string": "0x15abad8"
+      },
+      {
+        "name": "feed_input_transpose",
+        "reference": "0x6ca0e05",
+        "string": "0x15abae7"
+      },
+      {
+        "name": "initial_shift_dim",
+        "reference": "0x6ca0e1f",
+        "string": "0x15abafb"
+      },
+      {
+        "name": "shift_stride",
+        "reference": "0x6ca0e39",
+        "string": "0x15abb0c"
+      },
+      {
+        "name": "pop_dim",
+        "reference": "0x6ca0e53",
+        "string": "0x15abb18"
+      },
+      {
+        "name": "shift_dim",
+        "reference": "0x6ca0e6d",
+        "string": "0x15abb1f"
+      },
+      {
+        "name": "channel_config",
+        "reference": "0x6ca0e87",
+        "string": "0x15abb28"
+      },
+      {
+        "name": "feed_data_type",
+        "reference": "0x6ca0ea1",
+        "string": "0x15abb36"
+      },
+      {
+        "name": "initial_shift_elements",
+        "reference": "0x6ca0ef6",
+        "string": "0x15abb44"
+      },
+      {
+        "name": "iter_seq_limits",
+        "reference": "0x6ca0f4e",
+        "string": "0x15abb5a"
+      },
+      {
+        "name": "reg_indexer_strides",
+        "reference": "0x6ca0f9f",
+        "string": "0x15abb69"
+      },
+      {
+        "name": "acc_indexer_strides",
+        "reference": "0x6ca0ff0",
+        "string": "0x15abb7c"
+      },
+      {
+        "name": "acc_info",
+        "reference": "0x6ca100d",
+        "string": "0x1627298"
+      },
+      {
+        "name": "acc_init_value",
+        "reference": "0x6ca102b",
+        "string": "0x15abb8f"
+      },
+      {
+        "name": "mac_tree_operation",
+        "reference": "0x6ca104c",
+        "string": "0x15abb9d"
+      },
+      {
+        "name": "mac_tree_depth",
+        "reference": "0x6ca1069",
+        "string": "0x15abbaf"
+      },
+      {
+        "name": "mac_tree_types",
+        "reference": "0x6ca1086",
+        "string": "0x15abbbd"
+      },
+      {
+        "name": "mac_rows",
+        "reference": "0x6ca10a3",
+        "string": "0x1626bd0"
+      },
+      {
+        "name": "fp_ieee_nan_multiplication",
+        "reference": "0x6ca10c0",
+        "string": "0x15abbcb"
+      },
+      {
+        "name": "fxp_shift_rounding_mode",
+        "reference": "0x6ca10dd",
+        "string": "0x15abbe5"
+      },
+      {
+        "name": "reg_types",
+        "reference": "0x6ca10fa",
+        "string": "0x15abbfc"
+      },
+      {
+        "name": "reg_read_log_size",
+        "reference": "0x6ca1117",
+        "string": "0x15abc05"
+      },
+      {
+        "name": "reg_read_mode",
+        "reference": "0x6ca1134",
+        "string": "0x15abc16"
+      },
+      {
+        "name": "reg_read_cache_mode",
+        "reference": "0x6ca1151",
+        "string": "0x15abc23"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca0c9e",
+        "value": "rax, [rdi + 0xa]"
+      },
+      {
+        "instruction": "0x6ca0ca7",
+        "value": "rax, [rdi + 0xb]"
+      },
+      {
+        "instruction": "0x6ca0cb0",
+        "value": "rax, [rdi + 0xc]"
+      },
+      {
+        "instruction": "0x6ca0cb9",
+        "value": "rax, [rdi + 0xd]"
+      },
+      {
+        "instruction": "0x6ca0cc2",
+        "value": "rax, [rdi + 0xe]"
+      },
+      {
+        "instruction": "0x6ca0ccb",
+        "value": "rax, [rdi + 0xf]"
+      },
+      {
+        "instruction": "0x6ca0cd4",
+        "value": "rax, [rdi + 0x10]"
+      },
+      {
+        "instruction": "0x6ca0cdd",
+        "value": "rax, [rdi + 0x18]"
+      },
+      {
+        "instruction": "0x6ca0ce6",
+        "value": "rax, [rdi + 0x28]"
+      },
+      {
+        "instruction": "0x6ca0cef",
+        "value": "rax, [rdi + 0x48]"
+      },
+      {
+        "instruction": "0x6ca0cf8",
+        "value": "rax, [rdi + 0x58]"
+      },
+      {
+        "instruction": "0x6ca0d01",
+        "value": "rax, [rdi + 0x5c]"
+      },
+      {
+        "instruction": "0x6ca0d0d",
+        "value": "rax, [rdi + 0x60]"
+      },
+      {
+        "instruction": "0x6ca0d19",
+        "value": "rax, [rdi + 0x61]"
+      },
+      {
+        "instruction": "0x6ca0d25",
+        "value": "rax, [rdi + 0x62]"
+      },
+      {
+        "instruction": "0x6ca0d31",
+        "value": "rax, [rdi + 0x63]"
+      },
+      {
+        "instruction": "0x6ca0d3d",
+        "value": "rax, [rdi + 0x64]"
+      },
+      {
+        "instruction": "0x6ca0d49",
+        "value": "rax, [rdi + 0x65]"
+      },
+      {
+        "instruction": "0x6ca0d55",
+        "value": "rax, [rdi + 0x68]"
+      },
+      {
+        "instruction": "0x6ca0d61",
+        "value": "rax, [rdi + 0x69]"
+      },
+      {
+        "instruction": "0x6ca0d6d",
+        "value": "rax, [rdi + 0x6a]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca40c0",
+    "end": "0x6ca4170",
+    "fields": [
+      {
+        "name": "VectorReduceUnit",
+        "reference": "0x6ca410a",
+        "string": "0x161ae50"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca40d5",
+        "value": "r14, [rdi + 0x20]"
+      },
+      {
+        "instruction": "0x6ca40d9",
+        "value": "r13, [rdi + 0x38]"
+      },
+      {
+        "instruction": "0x6ca40dd",
+        "value": "rcx, [rdi + 0x50]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca4170",
+    "end": "0x6ca454f",
+    "fields": [
+      {
+        "name": "VectorRouteUnit",
+        "reference": "0x6ca4200",
+        "string": "0x15abdb3"
+      },
+      {
+        "name": "vector_route_unit_source",
+        "reference": "0x6ca421d",
+        "string": "0x15abdc2"
+      },
+      {
+        "name": "valid_generator_mode",
+        "reference": "0x6ca4240",
+        "string": "0x15abdda"
+      },
+      {
+        "name": "route_mask",
+        "reference": "0x6ca4261",
+        "string": "0x15abdee"
+      },
+      {
+        "name": "route_group_size",
+        "reference": "0x6ca427b",
+        "string": "0x161e820"
+      },
+      {
+        "name": "index_base",
+        "reference": "0x6ca4295",
+        "string": "0x15abdf8"
+      },
+      {
+        "name": "index_limits",
+        "reference": "0x6ca42eb",
+        "string": "0x15abe02"
+      },
+      {
+        "name": "index_strides",
+        "reference": "0x6ca4340",
+        "string": "0x15abe0e"
+      },
+      {
+        "name": "lowered_limit",
+        "reference": "0x6ca438a",
+        "string": "0x15abe1b"
+      },
+      {
+        "name": "lowered_stride",
+        "reference": "0x6ca43d4",
+        "string": "0x15abe28"
+      },
+      {
+        "name": "original_dim",
+        "reference": "0x6ca43f1",
+        "string": "0x15abe36"
+      },
+      {
+        "name": "original_valid_count",
+        "reference": "0x6ca4443",
+        "string": "0x15abe42"
+      },
+      {
+        "name": "slice_mask",
+        "reference": "0x6ca4494",
+        "string": "0x15abe56"
+      },
+      {
+        "name": "slice_match",
+        "reference": "0x6ca44de",
+        "string": "0x15abe60"
+      },
+      {
+        "name": "compaction_mode",
+        "reference": "0x6ca44fb",
+        "string": "0x15abe6b"
+      },
+      {
+        "name": "cast_compaction_mode",
+        "reference": "0x6ca4519",
+        "string": "0x15abe7a"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca41af",
+        "value": "rax, [rdi + 0x18]"
+      },
+      {
+        "instruction": "0x6ca41b8",
+        "value": "rax, [rdi + 0x28]"
+      },
+      {
+        "instruction": "0x6ca41c1",
+        "value": "rax, [rdi + 0x38]"
+      },
+      {
+        "instruction": "0x6ca41ca",
+        "value": "rax, [rdi + 0x48]"
+      },
+      {
+        "instruction": "0x6ca41d3",
+        "value": "rax, [rdi + 0x50]"
+      },
+      {
+        "instruction": "0x6ca41dc",
+        "value": "rax, [rdi + 0x58]"
+      },
+      {
+        "instruction": "0x6ca41e5",
+        "value": "rax, [rdi + 0x5c]"
+      },
+      {
+        "instruction": "0x6ca41ee",
+        "value": "rax, [rdi + 0x60]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca4550",
+    "end": "0x6ca464b",
+    "fields": [
+      {
+        "name": "DotProductEngineAccInfo",
+        "reference": "0x6ca455d",
+        "string": "0x15abf9c"
+      },
+      {
+        "name": "acc_limit",
+        "reference": "0x6ca458c",
+        "string": "0x15abfb3"
+      },
+      {
+        "name": "acc_cols",
+        "reference": "0x6ca45c2",
+        "string": "0x1626bc0"
+      },
+      {
+        "name": "acc_reset",
+        "reference": "0x6ca45f6",
+        "string": "0x15abfbc"
+      },
+      {
+        "name": "acc_major",
+        "reference": "0x6ca4622",
+        "string": "0x15abfc5"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6ca4790",
+    "end": "0x6ca4b11",
+    "fields": [
+      {
+        "name": "MainFetchUnit",
+        "reference": "0x6ca483b",
+        "string": "0x15abe8e"
+      },
+      {
+        "name": "mode_indirect_table",
+        "reference": "0x6ca4858",
+        "string": "0x15abe9b"
+      },
+      {
+        "name": "last_dim_info",
+        "reference": "0x6ca487d",
+        "string": "0x15abeae"
+      },
+      {
+        "name": "last_dim_rightmost_valid_count",
+        "reference": "0x6ca48d6",
+        "string": "0x15abebb"
+      },
+      {
+        "name": "base",
+        "reference": "0x6ca48fa",
+        "string": "0x1624e84"
+      },
+      {
+        "name": "size",
+        "reference": "0x6ca491b",
+        "string": "0x1623f1c"
+      },
+      {
+        "name": "limits",
+        "reference": "0x6ca4970",
+        "string": "0x15ab972"
+      },
+      {
+        "name": "strides",
+        "reference": "0x6ca49c1",
+        "string": "0x15ab978"
+      },
+      {
+        "name": "flit_count",
+        "reference": "0x6ca49de",
+        "string": "0x15abed9"
+      },
+      {
+        "name": "words_per_packet",
+        "reference": "0x6ca49f8",
+        "string": "0x161aa40"
+      },
+      {
+        "name": "zero_point_fetch_limit",
+        "reference": "0x6ca4a19",
+        "string": "0x15abee3"
+      },
+      {
+        "name": "fetch_network_topology_channel",
+        "reference": "0x6ca4a33",
+        "string": "0x15abef9"
+      },
+      {
+        "name": "outer_size_log",
+        "reference": "0x6ca4a51",
+        "string": "0x15abf17"
+      },
+      {
+        "name": "outer_dim0_size_log",
+        "reference": "0x6ca4a6b",
+        "string": "0x15abf25"
+      },
+      {
+        "name": "outer_dim1_size_log",
+        "reference": "0x6ca4a85",
+        "string": "0x15abf38"
+      },
+      {
+        "name": "outer_dim0_chunk_size",
+        "reference": "0x6ca4a9f",
+        "string": "0x15abf4b"
+      },
+      {
+        "name": "outer_dim1_chunk_size",
+        "reference": "0x6ca4ab9",
+        "string": "0x15abf60"
+      },
+      {
+        "name": "custom_snoop_bitmap_mask",
+        "reference": "0x6ca4ad6",
+        "string": "0x15abf75"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca47ae",
+        "value": "rax, [rdi + 0x10]"
+      },
+      {
+        "instruction": "0x6ca47b7",
+        "value": "rax, [rdi + 0x18]"
+      },
+      {
+        "instruction": "0x6ca47c0",
+        "value": "rax, [rdi + 0x1c]"
+      },
+      {
+        "instruction": "0x6ca47c9",
+        "value": "rax, [rdi + 0x20]"
+      },
+      {
+        "instruction": "0x6ca47d2",
+        "value": "rax, [rdi + 0x30]"
+      },
+      {
+        "instruction": "0x6ca47db",
+        "value": "rax, [rdi + 0x50]"
+      },
+      {
+        "instruction": "0x6ca47e4",
+        "value": "rax, [rdi + 0x54]"
+      },
+      {
+        "instruction": "0x6ca47ed",
+        "value": "rax, [rdi + 0x56]"
+      },
+      {
+        "instruction": "0x6ca47f6",
+        "value": "rax, [rdi + 0x58]"
+      },
+      {
+        "instruction": "0x6ca47ff",
+        "value": "rax, [rdi + 0x59]"
+      },
+      {
+        "instruction": "0x6ca4808",
+        "value": "rax, [rdi + 0x5a]"
+      },
+      {
+        "instruction": "0x6ca4811",
+        "value": "rax, [rdi + 0x5b]"
+      },
+      {
+        "instruction": "0x6ca481a",
+        "value": "rax, [rdi + 0x5c]"
+      },
+      {
+        "instruction": "0x6ca4823",
+        "value": "rax, [rdi + 0x5e]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca4b50",
+    "end": "0x6ca4b79",
+    "fields": [
+      {
+        "name": "TryFromIntError",
+        "reference": "0x6ca4b58",
+        "string": "0x15abf8d"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6ca4c20",
+    "end": "0x6ca4c64",
+    "fields": [
+      {
+        "name": "Some",
+        "reference": "0x6ca4c2e",
+        "string": "0x1626558"
+      },
+      {
+        "name": "None",
+        "reference": "0x6ca4c4f",
+        "string": "0x16257bc"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6ca4d00",
+    "end": "0x6ca5554",
+    "fields": [
+      {
+        "name": "VectorArithmeticUnit",
+        "reference": "0x6ca4f15",
+        "string": "0x15abfce"
+      },
+      {
+        "name": "branch_mode",
+        "reference": "0x6ca4f32",
+        "string": "0x15abfe2"
+      },
+      {
+        "name": "branch_read_base",
+        "reference": "0x6ca4f55",
+        "string": "0x1619ac0"
+      },
+      {
+        "name": "branch_read_limit",
+        "reference": "0x6ca4f76",
+        "string": "0x15abfed"
+      },
+      {
+        "name": "branch_scalar_registers",
+        "reference": "0x6ca4fcb",
+        "string": "0x15abffe"
+      },
+      {
+        "name": "rf_write_mode",
+        "reference": "0x6ca4fef",
+        "string": "0x15ac015"
+      },
+      {
+        "name": "logic_destination",
+        "reference": "0x6ca500d",
+        "string": "0x15ac022"
+      },
+      {
+        "name": "logic_and",
+        "reference": "0x6ca502b",
+        "string": "0x15ac033"
+      },
+      {
+        "name": "logic_or",
+        "reference": "0x6ca504c",
+        "string": "0x1627d28"
+      },
+      {
+        "name": "logic_xor",
+        "reference": "0x6ca5066",
+        "string": "0x15ac03c"
+      },
+      {
+        "name": "logic_lshift",
+        "reference": "0x6ca5080",
+        "string": "0x15ac045"
+      },
+      {
+        "name": "logic_rshift",
+        "reference": "0x6ca509a",
+        "string": "0x15ac051"
+      },
+      {
+        "name": "fxp_destination",
+        "reference": "0x6ca50b4",
+        "string": "0x15ac05d"
+      },
+      {
+        "name": "fxp_add",
+        "reference": "0x6ca50d2",
+        "string": "0x15ac06c"
+      },
+      {
+        "name": "fxp_lshift",
+        "reference": "0x6ca50ec",
+        "string": "0x15ac073"
+      },
+      {
+        "name": "fxp_mul",
+        "reference": "0x6ca5106",
+        "string": "0x15ac07d"
+      },
+      {
+        "name": "fxp_rshift",
+        "reference": "0x6ca5120",
+        "string": "0x15ac084"
+      },
+      {
+        "name": "fp_destination",
+        "reference": "0x6ca513a",
+        "string": "0x15ac08e"
+      },
+      {
+        "name": "fp_fma",
+        "reference": "0x6ca515b",
+        "string": "0x15ac09c"
+      },
+      {
+        "name": "fp_fpu",
+        "reference": "0x6ca517c",
+        "string": "0x15ac0a2"
+      },
+      {
+        "name": "fp_exp",
+        "reference": "0x6ca51a0",
+        "string": "0x15ac0a8"
+      },
+      {
+        "name": "fp_mul0",
+        "reference": "0x6ca51c1",
+        "string": "0x15ac0ae"
+      },
+      {
+        "name": "fp_mul1",
+        "reference": "0x6ca51de",
+        "string": "0x15ac0b5"
+      },
+      {
+        "name": "reduce_mode",
+        "reference": "0x6ca51fb",
+        "string": "0x15ac0bc"
+      },
+      {
+        "name": "accumulation_init",
+        "reference": "0x6ca5253",
+        "string": "0x15ac0c7"
+      },
+      {
+        "name": "acc_indexer_limits",
+        "reference": "0x6ca52a7",
+        "string": "0x15ac0d8"
+      },
+      {
+        "name": "acc_indexer_strides",
+        "reference": "0x6ca52fb",
+        "string": "0x15abb7c"
+      },
+      {
+        "name": "fp_div",
+        "reference": "0x6ca5318",
+        "string": "0x15ac0ea"
+      },
+      {
+        "name": "fxp_to_fp_mode",
+        "reference": "0x6ca5335",
+        "string": "0x15ac0f0"
+      },
+      {
+        "name": "fp_to_fxp_mode",
+        "reference": "0x6ca5359",
+        "string": "0x15ac0fe"
+      },
+      {
+        "name": "split_layer_mode",
+        "reference": "0x6ca5376",
+        "string": "0x161ab10"
+      },
+      {
+        "name": "concat_layer_mode",
+        "reference": "0x6ca539a",
+        "string": "0x15ac10c"
+      },
+      {
+        "name": "clip_destination",
+        "reference": "0x6ca53b7",
+        "string": "0x161bab0"
+      },
+      {
+        "name": "clip_add",
+        "reference": "0x6ca53d8",
+        "string": "0x1626d38"
+      },
+      {
+        "name": "clip_max",
+        "reference": "0x6ca53f5",
+        "string": "0x1627aa8"
+      },
+      {
+        "name": "clip_min",
+        "reference": "0x6ca5412",
+        "string": "0x1627b98"
+      },
+      {
+        "name": "indexer_modules",
+        "reference": "0x6ca5466",
+        "string": "0x15ac11d"
+      },
+      {
+        "name": "read_indexer_operations",
+        "reference": "0x6ca5483",
+        "string": "0x15ac12c"
+      },
+      {
+        "name": "write_indexer_operation",
+        "reference": "0x6ca54a4",
+        "string": "0x15ac143"
+      },
+      {
+        "name": "indexer_base",
+        "reference": "0x6ca54fc",
+        "string": "0x15ac15a"
+      },
+      {
+        "name": "indexers",
+        "reference": "0x6ca5519",
+        "string": "0x16278b0"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca4d2f",
+        "value": "rax, [rdi + 0x18]"
+      },
+      {
+        "instruction": "0x6ca4d38",
+        "value": "rax, [rdi + 0x20]"
+      },
+      {
+        "instruction": "0x6ca4d41",
+        "value": "rax, [rdi + 0x28]"
+      },
+      {
+        "instruction": "0x6ca4d4a",
+        "value": "rax, [rdi + 0x40]"
+      },
+      {
+        "instruction": "0x6ca4d53",
+        "value": "rax, [rdi + 0x58]"
+      },
+      {
+        "instruction": "0x6ca4d5c",
+        "value": "rax, [rdi + 0x70]"
+      },
+      {
+        "instruction": "0x6ca4d65",
+        "value": "rax, [rdi + 0x88]"
+      },
+      {
+        "instruction": "0x6ca4d71",
+        "value": "rax, [rdi + 0xa0]"
+      },
+      {
+        "instruction": "0x6ca4d7d",
+        "value": "rax, [rdi + 0xa8]"
+      },
+      {
+        "instruction": "0x6ca4d89",
+        "value": "rax, [rdi + 0xc0]"
+      },
+      {
+        "instruction": "0x6ca4d95",
+        "value": "rax, [rdi + 0xd8]"
+      },
+      {
+        "instruction": "0x6ca4da1",
+        "value": "rax, [rdi + 0xf0]"
+      },
+      {
+        "instruction": "0x6ca4dad",
+        "value": "rax, [rdi + 0x108]"
+      },
+      {
+        "instruction": "0x6ca4dbc",
+        "value": "rax, [rdi + 0x110]"
+      },
+      {
+        "instruction": "0x6ca4dcb",
+        "value": "rax, [rdi + 0x130]"
+      },
+      {
+        "instruction": "0x6ca4dda",
+        "value": "rax, [rdi + 0x148]"
+      },
+      {
+        "instruction": "0x6ca4de9",
+        "value": "rax, [rdi + 0x150]"
+      },
+      {
+        "instruction": "0x6ca4df8",
+        "value": "rax, [rdi + 0x168]"
+      },
+      {
+        "instruction": "0x6ca4e07",
+        "value": "rax, [rdi + 0x180]"
+      },
+      {
+        "instruction": "0x6ca4e16",
+        "value": "rax, [rdi + 0x188]"
+      },
+      {
+        "instruction": "0x6ca4e25",
+        "value": "rax, [rdi + 0x190]"
+      },
+      {
+        "instruction": "0x6ca4e34",
+        "value": "rax, [rdi + 0x1a0]"
+      },
+      {
+        "instruction": "0x6ca4e43",
+        "value": "rax, [rdi + 0x1a8]"
+      },
+      {
+        "instruction": "0x6ca4e52",
+        "value": "rax, [rdi + 0x1c0]"
+      },
+      {
+        "instruction": "0x6ca4e61",
+        "value": "rax, [rdi + 0x1c1]"
+      },
+      {
+        "instruction": "0x6ca4e70",
+        "value": "rax, [rdi + 0x1c2]"
+      },
+      {
+        "instruction": "0x6ca4e7f",
+        "value": "rax, [rdi + 0x1c3]"
+      },
+      {
+        "instruction": "0x6ca4e8e",
+        "value": "rax, [rdi + 0x1c8]"
+      },
+      {
+        "instruction": "0x6ca4e9d",
+        "value": "rax, [rdi + 0x1d0]"
+      },
+      {
+        "instruction": "0x6ca4eac",
+        "value": "rax, [rdi + 0x1e8]"
+      },
+      {
+        "instruction": "0x6ca4ebb",
+        "value": "rax, [rdi + 0x200]"
+      },
+      {
+        "instruction": "0x6ca4eca",
+        "value": "rax, [rdi + 0x218]"
+      },
+      {
+        "instruction": "0x6ca4ed9",
+        "value": "rax, [rdi + 0x220]"
+      },
+      {
+        "instruction": "0x6ca4ee8",
+        "value": "rax, [rdi + 0x225]"
+      },
+      {
+        "instruction": "0x6ca4ef7",
+        "value": "rax, [rdi + 0x228]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca5560",
+    "end": "0x6ca55d1",
+    "fields": [
+      {
+        "name": "RegisterFileInterleaving",
+        "reference": "0x6ca556a",
+        "string": "0x15ac166"
+      },
+      {
+        "name": "write_interleaving_flit_count",
+        "reference": "0x6ca55a4",
+        "string": "0x15ac17e"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6ca5730",
+    "end": "0x6ca57f1",
+    "fields": [
+      {
+        "name": "RngdIndex",
+        "reference": "0x6ca57c2",
+        "string": "0x15ac242"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6ca573a",
+        "value": "rcx, [rdi + 0x30]"
+      },
+      {
+        "instruction": "0x6ca5742",
+        "value": "rsi, [rdi + 0x10]"
+      },
+      {
+        "instruction": "0x6ca5746",
+        "value": "r8, [rdi + 0x18]"
+      },
+      {
+        "instruction": "0x6ca574a",
+        "value": "r9, [rdi + 0x20]"
+      },
+      {
+        "instruction": "0x6ca574e",
+        "value": "r10, [rdi + 0x28]"
+      }
+    ]
+  },
+  {
+    "start": "0x6ca5800",
+    "end": "0x6ca5829",
+    "fields": [
+      {
+        "name": "TryFromSliceError",
+        "reference": "0x6ca5808",
+        "string": "0x15ac24b"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6ca5830",
+    "end": "0x6ca5a12",
+    "fields": [
+      {
+        "name": "RegisterFileFetch",
+        "reference": "0x6ca5841",
+        "string": "0x15ac25c"
+      },
+      {
+        "name": "write_mode",
+        "reference": "0x6ca5872",
+        "string": "0x15ac26d"
+      },
+      {
+        "name": "write_mac_rows",
+        "reference": "0x6ca58ac",
+        "string": "0x15ac277"
+      },
+      {
+        "name": "write_skip_flit_count",
+        "reference": "0x6ca58df",
+        "string": "0x15abd30"
+      },
+      {
+        "name": "write_row_base",
+        "reference": "0x6ca591e",
+        "string": "0x15abd13"
+      },
+      {
+        "name": "write_mac_row_interleaving",
+        "reference": "0x6ca5949",
+        "string": "0x15ac285"
+      },
+      {
+        "name": "write_row_count",
+        "reference": "0x6ca597b",
+        "string": "0x15abd21"
+      },
+      {
+        "name": "write_flits_per_period",
+        "reference": "0x6ca59b3",
+        "string": "0x15ac29f"
+      },
+      {
+        "name": "write_valid_flits_per_period",
+        "reference": "0x6ca59e5",
+        "string": "0x15ac2b5"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6cb5880",
+    "end": "0x6cb633b",
+    "fields": [
+      {
+        "name": "Config",
+        "reference": "0x6cb5890",
+        "string": "0x15acad1"
+      },
+      {
+        "name": "num_pe",
+        "reference": "0x6cb58f0",
+        "string": "0x15acad7"
+      },
+      {
+        "name": "num_registers",
+        "reference": "0x6cb59ae",
+        "string": "0x15acadd"
+      },
+      {
+        "name": "size_dram",
+        "reference": "0x6cb5a6e",
+        "string": "0x15acaea"
+      },
+      {
+        "name": "size_dram_bulk",
+        "reference": "0x6cb5a8d",
+        "string": "0x15acaf3"
+      },
+      {
+        "name": "size_actual_sram_slice",
+        "reference": "0x6cb5b4d",
+        "string": "0x15acb01"
+      },
+      {
+        "name": "size_sram_slice_address_space",
+        "reference": "0x6cb5b70",
+        "string": "0x15acb17"
+      },
+      {
+        "name": "size_instruction_memory",
+        "reference": "0x6cb5b93",
+        "string": "0x15acb34"
+      },
+      {
+        "name": "num_operands",
+        "reference": "0x6cb5bb6",
+        "string": "0x15acb4b"
+      },
+      {
+        "name": "scalar_alignment",
+        "reference": "0x6cb5bd9",
+        "string": "0x161ca30"
+      },
+      {
+        "name": "io_alignment",
+        "reference": "0x6cb5bfc",
+        "string": "0x15acb57"
+      },
+      {
+        "name": "num_tasks",
+        "reference": "0x6cb5c1f",
+        "string": "0x15acb63"
+      },
+      {
+        "name": "operand_queue_depth",
+        "reference": "0x6cb5c42",
+        "string": "0x15acb6c"
+      },
+      {
+        "name": "hop_cycles",
+        "reference": "0x6cb5c65",
+        "string": "0x15acb7f"
+      },
+      {
+        "name": "ctrl_delay",
+        "reference": "0x6cb5c88",
+        "string": "0x15acb89"
+      },
+      {
+        "name": "shift_register_width",
+        "reference": "0x6cb5cab",
+        "string": "0x15acb93"
+      },
+      {
+        "name": "gat_data_width",
+        "reference": "0x6cb5cce",
+        "string": "0x15acba7"
+      },
+      {
+        "name": "gat_hop_cycles",
+        "reference": "0x6cb5cf1",
+        "string": "0x15acbb5"
+      },
+      {
+        "name": "num_slices",
+        "reference": "0x6cb5d14",
+        "string": "0x15acbc3"
+      },
+      {
+        "name": "mac_width",
+        "reference": "0x6cb5d37",
+        "string": "0x15acbcd"
+      },
+      {
+        "name": "mac_height",
+        "reference": "0x6cb5d5a",
+        "string": "0x15acbd6"
+      },
+      {
+        "name": "num_table_ports",
+        "reference": "0x6cb5d7d",
+        "string": "0x15acbe0"
+      },
+      {
+        "name": "sram_access_width",
+        "reference": "0x6cb5da0",
+        "string": "0x15acbef"
+      },
+      {
+        "name": "register_file_size",
+        "reference": "0x6cb5dc3",
+        "string": "0x15acc00"
+      },
+      {
+        "name": "accumulator_size",
+        "reference": "0x6cb5de6",
+        "string": "0x1618020"
+      },
+      {
+        "name": "ve_register_file_size",
+        "reference": "0x6cb5e09",
+        "string": "0x15acc12"
+      },
+      {
+        "name": "ve_max_access_width",
+        "reference": "0x6cb5e2c",
+        "string": "0x15acc27"
+      },
+      {
+        "name": "warmup_base",
+        "reference": "0x6cb5e4f",
+        "string": "0x15acc3a"
+      },
+      {
+        "name": "fetch_network_width",
+        "reference": "0x6cb5e72",
+        "string": "0x15acc45"
+      },
+      {
+        "name": "sfr_io_width",
+        "reference": "0x6cb5e95",
+        "string": "0x15acc58"
+      },
+      {
+        "name": "te_io_width",
+        "reference": "0x6cb5eb8",
+        "string": "0x15acc64"
+      },
+      {
+        "name": "completion_tag_width",
+        "reference": "0x6cb5edb",
+        "string": "0x15acc6f"
+      },
+      {
+        "name": "io_queue_depth",
+        "reference": "0x6cb5f01",
+        "string": "0x15acc83"
+      },
+      {
+        "name": "profiling_frequency_in_mhz",
+        "reference": "0x6cb5f27",
+        "string": "0x15acc91"
+      },
+      {
+        "name": "num_control_networks",
+        "reference": "0x6cb5f4d",
+        "string": "0x15accab"
+      },
+      {
+        "name": "num_data_memory_networks",
+        "reference": "0x6cb5f73",
+        "string": "0x15accbf"
+      },
+      {
+        "name": "tu_wait_completion_cycles",
+        "reference": "0x6cb5f99",
+        "string": "0x15accd7"
+      },
+      {
+        "name": "architecture_id",
+        "reference": "0x6cb5fbf",
+        "string": "0x15accf0"
+      },
+      {
+        "name": "dram_io_lsu_issue_cycles",
+        "reference": "0x6cb5fe5",
+        "string": "0x15accff"
+      },
+      {
+        "name": "dram_io_wait_state_transition_cycles",
+        "reference": "0x6cb600b",
+        "string": "0x15acd17"
+      },
+      {
+        "name": "max_dram_bandwidth_per_pe",
+        "reference": "0x6cb6031",
+        "string": "0x15acd3b"
+      },
+      {
+        "name": "version",
+        "reference": "0x6cb6057",
+        "string": "0x15acabc"
+      },
+      {
+        "name": "valid_length",
+        "reference": "0x6cb607d",
+        "string": "0x15acac3"
+      },
+      {
+        "name": "int_acc_width",
+        "reference": "0x6cb60a3",
+        "string": "0x15acd54"
+      },
+      {
+        "name": "fp_acc_width",
+        "reference": "0x6cb60c9",
+        "string": "0x15acd61"
+      },
+      {
+        "name": "sub_fetch_network_width",
+        "reference": "0x6cb60ef",
+        "string": "0x15acd6d"
+      },
+      {
+        "name": "ve_register_file_cache_size",
+        "reference": "0x6cb6115",
+        "string": "0x15acd84"
+      },
+      {
+        "name": "physical_pages",
+        "reference": "0x6cb613b",
+        "string": "0x15acd9f"
+      },
+      {
+        "name": "virtual_pages",
+        "reference": "0x6cb6161",
+        "string": "0x15acdad"
+      },
+      {
+        "name": "max_dram_access_width",
+        "reference": "0x6cb6187",
+        "string": "0x15acdba"
+      },
+      {
+        "name": "num_slices_per_pe",
+        "reference": "0x6cb61ad",
+        "string": "0x15acdcf"
+      },
+      {
+        "name": "num_clusters",
+        "reference": "0x6cb61d3",
+        "string": "0x15acde0"
+      },
+      {
+        "name": "num_chips",
+        "reference": "0x6cb61f9",
+        "string": "0x15acdec"
+      },
+      {
+        "name": "num_atu_entries",
+        "reference": "0x6cb621f",
+        "string": "0x15acdf5"
+      },
+      {
+        "name": "htod_scatter_io_alignment",
+        "reference": "0x6cb6241",
+        "string": "0x15ace04"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6cba1e0",
+    "end": "0x6cbb880",
+    "fields": [
+      {
+        "name": "NPU_GLOBAL_CONFIG_PATH",
+        "reference": "0x6cba1f4",
+        "string": "0x15ad039"
+      },
+      {
+        "name": "NVP_CONFIG_PATH",
+        "reference": "0x6cba220",
+        "string": "0x15ace1d"
+      },
+      {
+        "name": "num_pe",
+        "reference": "0x6cba5dc",
+        "string": "0x15acad7"
+      },
+      {
+        "name": "num_registers",
+        "reference": "0x6cba60d",
+        "string": "0x15acadd"
+      },
+      {
+        "name": "size_dram",
+        "reference": "0x6cba639",
+        "string": "0x15acaea"
+      },
+      {
+        "name": "size_dram_bulk",
+        "reference": "0x6cba665",
+        "string": "0x15acaf3"
+      },
+      {
+        "name": "size_actual_sram_slice",
+        "reference": "0x6cba691",
+        "string": "0x15acb01"
+      },
+      {
+        "name": "size_sram_slice_address_space",
+        "reference": "0x6cba6bd",
+        "string": "0x15acb17"
+      },
+      {
+        "name": "size_instruction_memory",
+        "reference": "0x6cba6e9",
+        "string": "0x15acb34"
+      },
+      {
+        "name": "num_operands",
+        "reference": "0x6cba715",
+        "string": "0x15acb4b"
+      },
+      {
+        "name": "scalar_alignment",
+        "reference": "0x6cba741",
+        "string": "0x161ca30"
+      },
+      {
+        "name": "io_alignment",
+        "reference": "0x6cba76d",
+        "string": "0x15acb57"
+      },
+      {
+        "name": "num_tasks",
+        "reference": "0x6cba799",
+        "string": "0x15acb63"
+      },
+      {
+        "name": "operand_queue_depth",
+        "reference": "0x6cba7c5",
+        "string": "0x15acb6c"
+      },
+      {
+        "name": "hop_cycles",
+        "reference": "0x6cba7f1",
+        "string": "0x15acb7f"
+      },
+      {
+        "name": "ctrl_delay",
+        "reference": "0x6cba81d",
+        "string": "0x15acb89"
+      },
+      {
+        "name": "shift_register_width",
+        "reference": "0x6cba849",
+        "string": "0x15acb93"
+      },
+      {
+        "name": "gat_data_width",
+        "reference": "0x6cba878",
+        "string": "0x15acba7"
+      },
+      {
+        "name": "gat_hop_cycles",
+        "reference": "0x6cba8a7",
+        "string": "0x15acbb5"
+      },
+      {
+        "name": "num_slices",
+        "reference": "0x6cba8d6",
+        "string": "0x15acbc3"
+      },
+      {
+        "name": "mac_width",
+        "reference": "0x6cba905",
+        "string": "0x15acbcd"
+      },
+      {
+        "name": "mac_height",
+        "reference": "0x6cba934",
+        "string": "0x15acbd6"
+      },
+      {
+        "name": "num_table_ports",
+        "reference": "0x6cba963",
+        "string": "0x15acbe0"
+      },
+      {
+        "name": "sram_access_width",
+        "reference": "0x6cba992",
+        "string": "0x15acbef"
+      },
+      {
+        "name": "register_file_size",
+        "reference": "0x6cba9c1",
+        "string": "0x15acc00"
+      },
+      {
+        "name": "accumulator_size",
+        "reference": "0x6cba9f0",
+        "string": "0x1618020"
+      },
+      {
+        "name": "ve_register_file_size",
+        "reference": "0x6cbaa1f",
+        "string": "0x15acc12"
+      },
+      {
+        "name": "ve_max_access_width",
+        "reference": "0x6cbaa4e",
+        "string": "0x15acc27"
+      },
+      {
+        "name": "warmup_base",
+        "reference": "0x6cbaa7d",
+        "string": "0x15acc3a"
+      },
+      {
+        "name": "fetch_network_width",
+        "reference": "0x6cbaaac",
+        "string": "0x15acc45"
+      },
+      {
+        "name": "sfr_io_width",
+        "reference": "0x6cbaadb",
+        "string": "0x15acc58"
+      },
+      {
+        "name": "te_io_width",
+        "reference": "0x6cbab0a",
+        "string": "0x15acc64"
+      },
+      {
+        "name": "completion_tag_width",
+        "reference": "0x6cbab39",
+        "string": "0x15acc6f"
+      },
+      {
+        "name": "io_queue_depth",
+        "reference": "0x6cbab68",
+        "string": "0x15acc83"
+      },
+      {
+        "name": "profiling_frequency_in_mhz",
+        "reference": "0x6cbab97",
+        "string": "0x15acc91"
+      },
+      {
+        "name": "num_control_networks",
+        "reference": "0x6cbabc6",
+        "string": "0x15accab"
+      },
+      {
+        "name": "num_data_memory_networks",
+        "reference": "0x6cbabf5",
+        "string": "0x15accbf"
+      },
+      {
+        "name": "tu_wait_completion_cycles",
+        "reference": "0x6cbac24",
+        "string": "0x15accd7"
+      },
+      {
+        "name": "architecture_id",
+        "reference": "0x6cbac53",
+        "string": "0x15accf0"
+      },
+      {
+        "name": "dram_io_lsu_issue_cycles",
+        "reference": "0x6cbac82",
+        "string": "0x15accff"
+      },
+      {
+        "name": "dram_io_wait_state_transition_cycles",
+        "reference": "0x6cbacb1",
+        "string": "0x15acd17"
+      },
+      {
+        "name": "max_dram_bandwidth_per_pe",
+        "reference": "0x6cbace0",
+        "string": "0x15acd3b"
+      },
+      {
+        "name": "version",
+        "reference": "0x6cbad0f",
+        "string": "0x15acabc"
+      },
+      {
+        "name": "valid_length",
+        "reference": "0x6cbad3e",
+        "string": "0x15acac3"
+      },
+      {
+        "name": "int_acc_width",
+        "reference": "0x6cbad6d",
+        "string": "0x15acd54"
+      },
+      {
+        "name": "fp_acc_width",
+        "reference": "0x6cbad9c",
+        "string": "0x15acd61"
+      },
+      {
+        "name": "sub_fetch_network_width",
+        "reference": "0x6cbadcb",
+        "string": "0x15acd6d"
+      },
+      {
+        "name": "ve_register_file_cache_size",
+        "reference": "0x6cbadfa",
+        "string": "0x15acd84"
+      },
+      {
+        "name": "physical_pages",
+        "reference": "0x6cbae29",
+        "string": "0x15acd9f"
+      },
+      {
+        "name": "virtual_pages",
+        "reference": "0x6cbae58",
+        "string": "0x15acdad"
+      },
+      {
+        "name": "max_dram_access_width",
+        "reference": "0x6cbae87",
+        "string": "0x15acdba"
+      },
+      {
+        "name": "num_slices_per_pe",
+        "reference": "0x6cbaeb6",
+        "string": "0x15acdcf"
+      },
+      {
+        "name": "num_clusters",
+        "reference": "0x6cbaee5",
+        "string": "0x15acde0"
+      },
+      {
+        "name": "num_chips",
+        "reference": "0x6cbaf14",
+        "string": "0x15acdec"
+      },
+      {
+        "name": "num_atu_entries",
+        "reference": "0x6cbaf43",
+        "string": "0x15acdf5"
+      },
+      {
+        "name": "htod_scatter_io_alignment",
+        "reference": "0x6cbaf72",
+        "string": "0x15ace04"
+      }
+    ],
+    "pointer_offsets": [
+      {
+        "instruction": "0x6cba47b",
+        "value": "rax, [rdi + 0x30]"
+      }
+    ]
+  },
+  {
+    "start": "0x6cbc2a0",
+    "end": "0x6cbc2b5",
+    "fields": [
+      {
+        "name": "field identifier",
+        "reference": "0x6cbc2a3",
+        "string": "0x1618680"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6cbc2c0",
+    "end": "0x6cbd570",
+    "fields": [
+      {
+        "name": "Config",
+        "reference": "0x6cbd2de",
+        "string": "0x15acad1"
+      }
+    ],
+    "pointer_offsets": []
+  },
+  {
+    "start": "0x6cbd5e0",
+    "end": "0x6cbd5f5",
+    "fields": [
+      {
+        "name": "struct Config",
+        "reference": "0x6cbd5e3",
+        "string": "0x15b115a"
+      }
+    ],
+    "pointer_offsets": []
+  }
+]

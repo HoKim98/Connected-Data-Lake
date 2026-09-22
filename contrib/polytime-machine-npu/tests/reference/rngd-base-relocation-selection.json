@@ -1,0 +1,116 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "entry": "0x1d4b830",
+  "selector_entry": "0x1d4b8ff",
+  "cases_passed": 21,
+  "cases": [
+    {
+      "selector": 0,
+      "empty_map_result": -1
+    },
+    {
+      "selector": 1,
+      "empty_map_result": -1
+    },
+    {
+      "selector": 2,
+      "empty_map_result": -1
+    },
+    {
+      "selector": 3,
+      "empty_map_result": -1
+    },
+    {
+      "field": "main_fetch",
+      "record_offset": "0x18",
+      "value": 0
+    },
+    {
+      "field": "main_fetch",
+      "record_offset": "0x18",
+      "value": 4096
+    },
+    {
+      "field": "main_fetch",
+      "record_offset": "0x18",
+      "value": 4886718345
+    },
+    {
+      "field": "main_commit",
+      "record_offset": "0x38",
+      "value": 0
+    },
+    {
+      "field": "main_commit",
+      "record_offset": "0x38",
+      "value": 4096
+    },
+    {
+      "field": "main_commit",
+      "record_offset": "0x38",
+      "value": 4886718345
+    },
+    {
+      "field": "sub_fetch",
+      "record_offset": "0x78",
+      "value": 0
+    },
+    {
+      "field": "sub_fetch",
+      "record_offset": "0x78",
+      "value": 4096
+    },
+    {
+      "field": "sub_fetch",
+      "record_offset": "0x78",
+      "value": 4886718345
+    },
+    {
+      "field": "sub_commit",
+      "record_offset": "0x98",
+      "value": 0
+    },
+    {
+      "field": "sub_commit",
+      "record_offset": "0x98",
+      "value": 4096
+    },
+    {
+      "field": "sub_commit",
+      "record_offset": "0x98",
+      "value": 4886718345
+    },
+    {
+      "selector": 0,
+      "missing_record": "0x0",
+      "endpoint": "0x1d4bd13",
+      "zero_offset": false
+    },
+    {
+      "selector": 1,
+      "missing_record": "0x0",
+      "endpoint": "0x1d4bd20",
+      "zero_offset": false
+    },
+    {
+      "selector": 2,
+      "missing_record": "0x60",
+      "endpoint": "0x1d4bd06",
+      "zero_offset": false
+    },
+    {
+      "selector": 1,
+      "missing_record": "0x20",
+      "endpoint": "0x1d4b95c",
+      "zero_offset": true
+    },
+    {
+      "selector": 3,
+      "missing_record": "0x80",
+      "endpoint": "0x1d4b95c",
+      "zero_offset": true
+    }
+  ],
+  "native_inference_verified": false,
+  "scope": "Empty-map function and post-lookup selector only; hash lookup, expression evaluation and SFR writes excluded."
+}

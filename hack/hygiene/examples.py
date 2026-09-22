@@ -23,8 +23,13 @@ def check_example(directory):
         errors.append(f"{source.relative_to(ROOT)}: Rust belongs in guest/ or runner/")
 
 
+GROUPS = ("web", "ai-inference")
 for directory in sorted(EXAMPLES.iterdir()):
-    if directory.is_dir() and directory.name not in ("web", "base"):
+    if directory.is_dir() and directory.name in GROUPS[1:]:
+        for member in sorted(directory.iterdir()):
+            if member.is_dir():
+                check_example(member)
+    elif directory.is_dir() and directory.name not in ("web", "base"):
         check_example(directory)
     elif directory.suffix == ".rs":
         errors.append(f"{directory.relative_to(ROOT)}: loose Rust example")

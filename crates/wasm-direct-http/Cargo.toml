@@ -21,6 +21,7 @@ workspace = true
 
 [features]
 default = []
+graphql = ["serde-json"]
 clap = ["dep:clap", "std", "wasm-direct-core/clap"]
 runtime = ["wasm-direct-core/runtime"]
 std = [

@@ -1,0 +1,72 @@
+{
+  "model": "Qwen/Qwen3-0.6B",
+  "revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "model_sha256": {
+    "config.json": "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101",
+    "model.safetensors": "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b"
+  },
+  "reference": {
+    "torch": "2.13.0+cu132",
+    "transformers": "5.17.0",
+    "dtype": "BF16",
+    "attention": "eager",
+    "device": "CPU"
+  },
+  "acceptance": {
+    "cosine_min": 0.999,
+    "rms_max": 0.1,
+    "max_abs_max": 0.5,
+    "token": "member of reference maximum tie set"
+  },
+  "native": {
+    "arithmetic": "RNGD direct DPE/FP/commit tasks",
+    "elapsed_ms": 366623,
+    "model": "Qwen3",
+    "position": 1,
+    "tokens": [
+      9707,
+      21806,
+      0
+    ]
+  },
+  "decoded": "Hello Answer!",
+  "cases": [
+    {
+      "position": 0,
+      "prefix": [
+        9707
+      ],
+      "count": 151936,
+      "cosine": 0.999985534659335,
+      "rms": 0.03042500927252581,
+      "max_abs": 0.1710367202758789,
+      "token": 21806,
+      "reference_maximum_tokens": [
+        21806
+      ],
+      "native_sha256": "c0521a78244587f2505e9d9a8e303fc5785045bd9f45dcbd08c9b52ea8be2792",
+      "passed": true
+    },
+    {
+      "position": 1,
+      "prefix": [
+        9707,
+        21806
+      ],
+      "count": 151936,
+      "cosine": 0.9997468149980269,
+      "rms": 0.06811137633864563,
+      "max_abs": 0.3227424621582031,
+      "token": 0,
+      "reference_maximum_tokens": [
+        0,
+        11
+      ],
+      "native_sha256": "3d03dbafa004265b81f584cf36aa1c19988e7a9f9b817910f95efe242beeacd1",
+      "passed": true
+    }
+  ],
+  "passed": true
+}

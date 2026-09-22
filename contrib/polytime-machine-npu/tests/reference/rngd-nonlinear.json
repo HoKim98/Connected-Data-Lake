@@ -1,0 +1,16 @@
+{
+ "scope": "Native sweep of every RNGD nonlinear activation mode: both four-bit unit mode fields, all 256 values of the commit engine conversion selector byte and seven composed activations, each driven with twenty-four IEEE special values",
+ "mode_field_contract": "The multi-function unit at arithmetic offset 0x130 and the exponential unit at 0x148 each select a function with the op_mode field the pinned VectorUnitOpMode layout at formatter 0x6c8af50 places at bits 0 through 3, so 16 mode values per unit span the encodable space and the arg_mode field at bits 4 through 7 stays clear",
+ "unit_contract": "The cluster source layout at formatter 0x6c79fc0 names five routable FP units with codes 1 through 5 and cluster input with code 6. The multi-function and exponential units are the pair that evaluate a function of one operand, and the fp_div slot at arithmetic offset 0x1a8 holds no route code, which keeps it outside this circuit",
+ "table_contract": "The vendor mode conversion table at 0x15aac38 publishes the multi-function modes 0, 1, 2 and 4 through 10, and the pinned sweep names divide, sqrt, tanh, sigmoid, erf, log, sin and cos among them",
+ "conversion_contract": "The commit conversion selector occupies one byte at commit block offset 0, so 256 codes span it. Code 1 rounds FP32 to BF16 and code 2 applies the rectifier ahead of that rounding",
+ "special_value_contract": "Both zeros, the subnormal endpoints, the smallest normal, the BF16 subnormal and finite endpoints, the largest finite FP32 magnitude, both infinities, the quiet and signaling NaNs and the unit anchors reach every mode with their sign pairs, and a result agrees when it matches the IEEE reference or its flush-to-zero form",
+ "recovery_contract": "A launch failure drops the session, reopens it with 40 attempts 1500 ms apart and continues with the next chunk, so one held task costs one chunk of one mode",
+ "nonlinear_verified": false,
+ "modes_enumerated": 295,
+ "special_values": 24,
+ "missed_cases": [],
+ "implementation": "src/arch/furiosa/rngd/float.rs, src/arch/furiosa/rngd/activation.rs",
+ "driver_example": "examples/rngd-nonlinear-probe.rs",
+ "cases": []
+}

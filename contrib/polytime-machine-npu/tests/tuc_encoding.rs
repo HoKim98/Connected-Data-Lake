@@ -1,6 +1,31 @@
 use polytime_machine_npu::arch::furiosa::rngd::tuc::{self, TensorDma};
 
 #[test]
+fn main_execution_mask_requires_each_iteration_limit() {
+    let mut map = [0; 0x528];
+    assert_eq!(tuc::main_subunit_bitmap(&map).unwrap(), 0);
+    for offset in [0x20, 0xa0, 0x110] {
+        for axis in 0..8 {
+            map[offset + axis * 2 + 1] = 1; // u16=256, low byte zero
+        }
+    }
+    map[0x160] = 0xa5; // high nibble is outside the vector mode
+    map[0xfa] = 128;
+    assert_eq!(tuc::main_subunit_bitmap(&map).unwrap(), 63);
+    for (offset, mask) in [(0x20, 3), (0xa0, 4), (0x110, 32)] {
+        for axis in 0..8 {
+            map[offset + axis * 2 + 1] = 0;
+            assert_eq!(tuc::main_subunit_bitmap(&map).unwrap(), 63 & !mask);
+            map[offset + axis * 2 + 1] = 1;
+        }
+    }
+    for mode in 6..16 {
+        map[0x160] = mode;
+        assert!(tuc::main_subunit_bitmap(&map).is_err());
+    }
+}
+
+#[test]
 fn controller_words_match_c_bitfield_oracle() {
     // C oracle and full reproduction are in REVERSE_ENGINEERING.md.
     assert_eq!(tuc::dma_write([1, 2, 3, 4]).unwrap(), [0x88, 0x41, 8, 0x2c]);
@@ -77,4 +102,12 @@ fn waits_distinguish_execution_context_and_dma_tag() {
     assert_eq!(tuc::wait_dma(31).unwrap(), [31, 0, 1, 0x22]);
     assert!(tuc::wait_dma(32).is_err());
     assert!(tuc::wait_dma(255).is_err());
+}
+
+#[test]
+fn stall_uses_a_register_without_claiming_tensor_completion() {
+    use polytime_machine_npu::arch::furiosa::rngd::tuc::stall;
+    assert_eq!(stall(9).unwrap(), 0x0e480000_u32.to_le_bytes());
+    assert_eq!(stall(63).unwrap(), 0x0ff80000_u32.to_le_bytes());
+    assert!(stall(64).is_err());
 }

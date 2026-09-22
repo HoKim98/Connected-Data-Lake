@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "mismatched_physical_slice": null,
+      "status": 0,
+      "reads": 22593
+    },
+    {
+      "mismatched_physical_slice": 0,
+      "status": 4,
+      "reads": 353
+    },
+    {
+      "mismatched_physical_slice": 63,
+      "status": 4,
+      "reads": 22592
+    },
+    {
+      "mismatched_physical_slice": 64,
+      "status": 0,
+      "reads": 22593
+    }
+  ],
+  "cases_passed": 4,
+  "native_inference_verified": false
+}

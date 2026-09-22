@@ -1,6 +1,6 @@
 //! Direct NPU and TPU machine support, organized by vendor architecture.
-//! No external NPU compiler is invoked. Tensor emission and inference are
-//! under development; image and transport tests alone do not prove them.
+//! Direct RNGD BF16 matrix/MLP and integer tensor emission; optional Linux
+//! inference runtime. No external NPU compiler or CPU fallback is invoked.
 #![cfg_attr(not(feature = "std"), no_std)]
 pub mod arch;
 pub mod error;

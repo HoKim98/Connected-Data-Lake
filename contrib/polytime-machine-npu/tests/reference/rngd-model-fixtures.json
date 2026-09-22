@@ -1,0 +1,11 @@
+[
+  {
+    "name": "qwen3:0.6b",
+    "architecture": "qwen3",
+    "checkpoint_format": "BF16 safetensors",
+    "remote_directory": "/tmp/polytime-qwen3-06b",
+    "input_token": 9707,
+    "generated_tokens": 2,
+    "reference": "pinned-qwen3-0.6b"
+  }
+]

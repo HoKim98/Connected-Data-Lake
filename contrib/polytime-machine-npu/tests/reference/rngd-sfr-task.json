@@ -1,0 +1,80 @@
+{
+  "task_sha256": "5205f038e528a3b705c8fecd4f263a42b2a241a95dd5973794796cbdf9d4d6d3",
+  "cases_passed": 12,
+  "cases": [
+    {
+      "tail": 0,
+      "scenario": "complete",
+      "status": 0,
+      "writes": 4
+    },
+    {
+      "tail": 0,
+      "scenario": "busy",
+      "status": 1,
+      "writes": 0
+    },
+    {
+      "tail": 0,
+      "scenario": "timeout",
+      "status": 2,
+      "writes": 4
+    },
+    {
+      "tail": 0,
+      "scenario": "high_stack",
+      "status": 3,
+      "writes": 0
+    },
+    {
+      "tail": 1,
+      "scenario": "complete",
+      "status": 0,
+      "writes": 4
+    },
+    {
+      "tail": 1,
+      "scenario": "busy",
+      "status": 1,
+      "writes": 0
+    },
+    {
+      "tail": 1,
+      "scenario": "timeout",
+      "status": 2,
+      "writes": 4
+    },
+    {
+      "tail": 1,
+      "scenario": "high_stack",
+      "status": 3,
+      "writes": 0
+    },
+    {
+      "tail": 63,
+      "scenario": "complete",
+      "status": 0,
+      "writes": 4
+    },
+    {
+      "tail": 63,
+      "scenario": "busy",
+      "status": 1,
+      "writes": 0
+    },
+    {
+      "tail": 63,
+      "scenario": "timeout",
+      "status": 2,
+      "writes": 4
+    },
+    {
+      "tail": 63,
+      "scenario": "high_stack",
+      "status": 3,
+      "writes": 0
+    }
+  ],
+  "hardware_verified": false,
+  "limitations": "Synthetic queue completion; timeout budget shortened to 8 iterations. No SFR semantics emulated."
+}

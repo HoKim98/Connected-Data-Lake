@@ -1,0 +1,18 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "constructor": "0x6c893d0",
+  "complete_block_bytes": 96,
+  "constructor_cases_passed": 128,
+  "conversion_patch_cases_passed": 256,
+  "typed_conversion_block_cases_passed": 384,
+  "conversion_names": [
+    "NoCommitConversion",
+    "CommitF32ToBf16",
+    "CommitF32ToBf16Relu"
+  ],
+  "typed_output_sha256": "ffd4b8c7d425c5e131e11b961be46466eb6b099c0945fd59b2c1a28250ca656c",
+  "original_and_rust_output_sha256": "09da2ec2b7b1ea1ccc6e4e61cb96bcc7cd308aaf452c08091a90f11187121212",
+  "compiler_pipeline_invoked": false,
+  "native_inference_verified": false,
+  "scope": "Constructor, conversion-byte patch and named selector lookup; rounding, special values and hardware execution excluded."
+}

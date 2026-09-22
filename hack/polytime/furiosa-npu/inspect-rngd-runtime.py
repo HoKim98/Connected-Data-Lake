@@ -47,6 +47,125 @@ def inspect(path, disassemble=False):
             if disassemble and name.endswith('-tuc.o'):
                 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
                 code = elf.get_section_by_name('.text').data()
+                # Preserve every named function, including local handlers and
+                # slow paths. Relocations resolve call names without linking.
+                text_index = elf.get_section_index('.text')
+                relocations = {}
+                for section in elf.iter_sections():
+                    if section['sh_type'] != 'SHT_RELA' or section['sh_info'] != text_index:
+                        continue
+                    table = elf.get_section(section['sh_link'])
+                    for relocation in section.iter_relocations():
+                        symbol = table.get_symbol(relocation['r_info_sym'])
+                        relocations[relocation['r_offset']] = {
+                            'symbol': symbol.name, 'symbol_value': symbol['st_value'],
+                            'symbol_section': symbol['st_shndx'],
+                            'addend': relocation['r_addend'],
+                            'type': relocation['r_info_type']}
+                functions = []
+                decoder = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
+                for symbol in symbols.iter_symbols():
+                    if symbol['st_info']['type'] != 'STT_FUNC' or symbol['st_shndx'] != text_index:
+                        continue
+                    start, length = symbol['st_value'], symbol['st_size']
+                    instructions = []
+                    for instruction in decoder.disasm(code[start:start+length], start):
+                        row = {'offset': instruction.address, 'bytes': instruction.bytes.hex(),
+                               'mnemonic': instruction.mnemonic, 'operands': instruction.op_str}
+                        if instruction.address in relocations:
+                            row['relocation'] = relocations[instruction.address]
+                        instructions.append(row)
+                    functions.append({'name': symbol.name, 'offset': start, 'size': length,
+                                      'decoded_bytes': sum(len(bytes.fromhex(i['bytes'])) for i in instructions),
+                                      'instructions': instructions})
+                entry['all_named_functions'] = sorted(functions, key=lambda function: function['offset'])
+                entry['all_named_functions_scope'] = 'Static disassembly and relocation provenance; no instruction execution or complete hardware-semantic claim'
+                entry['rodata_hex'] = elf.get_section_by_name('.rodata').data().hex()
+                entry['software_control_contracts'] = {
+                    'core_interrupt_dispatch': {
+                        'command_namespace': 'Firmware software block kind, distinct from the seven-bit hardware TUC opcode',
+                        'producer': 'push_core_interrupt_command(kind, ...); commit_block_inner copies u64 arguments and emits Interrupt opcode 18',
+                        'consumer': 'interrupt_handler dispatches the kind recorded in the completed block',
+                        'argument_counts': [0, 1, 0, 1, 2, 4],
+                        'argument_count_evidence': '.rodata+0x10: five little-endian u32 values for kinds 1..5; kind 0 follows the zero-argument branch',
+                        'commands': [
+                            {'kind': 0, 'name': 'none', 'arguments': [],
+                             'effect': 'Release the completed block resources and advance software heads',
+                             'example': {'arguments': [], 'additional_effect': 'none'}},
+                            {'kind': 1, 'name': 'pcie_dma', 'arguments': ['request_bitmap_u64'],
+                             'effect': 'Visit set bits in ascending order; reject indices above 31 or requests already ready/done; for nonzero size call dma_send(src,dst,size), retain its low-byte completion ID, then publish ready=1',
+                             'request_array': {'address': 0xfc880, 'stride': 32, 'count': 32},
+                             'dma_send_pointer_address': 0xfff90,
+                             'example': {'arguments': [5], 'visited_requests': [0, 2]},
+                             'zero_size': 'Skip dma_send, preserve existing completion ID, publish ready=1'},
+                            {'kind': 2, 'name': 'control_tu_clock', 'arguments': [],
+                             'effect': 'Producer calls prepare_tuc_clock_control with the current command tail before publishing Interrupt; consumer performs common release',
+                             'prepare_function_pointer_address': 0xfff88,
+                             'example': {'arguments': [], 'current_tail': 17, 'prepare_argument': 17}},
+                            {'kind': 3, 'name': 'sync_tuc_timestamp', 'arguments': ['timestamp_u64'],
+                             'effect': 'Store unsigned max(current_timestamp, argument) at 0xfc808',
+                             'wait_condition': 'Timestamp at 0xfc808 >= requested timestamp, unsigned comparison',
+                             'example': {'arguments': [9], 'before_timestamp': 12, 'after_timestamp': 12}},
+                            {'kind': 4, 'name': 'sync_ipc_queue_timestamp', 'arguments': ['destination_pointer', 'timestamp_u64'],
+                             'effect': 'Store timestamp through the destination pointer',
+                             'wait_condition': '*destination_pointer >= requested timestamp, unsigned comparison',
+                             'precondition': 'Live aligned writable u64 location on publication; live readable location while waiting',
+                             'example': {'arguments': ['p', 9], 'before_p': 12, 'after_p': 9}},
+                            {'kind': 5, 'name': 'sync_ipc_queue_timestamp_triple_clusters',
+                             'arguments': ['pointer0_or_null', 'pointer1_or_null', 'pointer2_or_null', 'timestamp_u64'],
+                             'effect': 'Store the timestamp to each non-null pointer',
+                             'wait_condition': 'Every non-null pointed timestamp >= requested timestamp, unsigned comparisons',
+                             'precondition': 'Every non-null pointer addresses a live aligned u64 location with the required access',
+                             'example': {'arguments': ['p', None, 'q', 9], 'after_p': 9, 'after_q': 9}},
+                        ],
+                        'common_release': {
+                            'block_address': '0xfc000 + 32*(block_head & 63)',
+                            'block_fields': {'interrupt_index_u32': 0, 'register_count_u64': 8,
+                                             'descriptor_count_u64': 16, 'kind_u8': 24},
+                            'effect': 'Add counts to register head 0xff110 and descriptor head 0xff148; advance core-word head 0xff138 by kind arity; set command head 0xff100 to u32(interrupt_index+1); increment block head 0xff120',
+                        },
+                        'wait_publication': {
+                            'effect': 'wait_core_interrupt_command queues a batch-tail publication behind a software timestamp predicate; it returns after enqueueing the dependency',
+                            'capacity': {'batch_entries': 32, 'wait_argument_words': 128},
+                            'wait_argument_counts_for_kinds_3_4_5': [1, 2, 4],
+                            'ready_effect': 'Consume wait arguments, write batch new_tail&63 to TUC tail 0x0c000028, advance batch head; stop at the first unsatisfied predicate',
+                        },
+                        'evidence_ranges': {'producer': [0x594, 0xad0], 'consumer': [0x2a0, 0x594],
+                                            'wait_enqueue': [0xc24, 0xe38], 'wait_publish': [0, 0x1d4]},
+                    },
+                    'wait_pcie_dma': {
+                        'text_range': [0xb00, 0xc24],
+                        'request_fields': {'done_u8': 0, 'ready_u8': 1,
+                                           'completion_id_u16': 2, 'size_u64': 24},
+                        'precondition': 'Live runtime request; ready is published by the interrupt handler after submitting or skipping DMA',
+                        'effect': 'Return if done; otherwise service queued work until ready; for nonzero size call shared trampoline with arg0=(completion_id|0x300), arg1=0, arg2=0; set done=1',
+                        'trampoline_pointer_address': 0xfffc0,
+                        'idle_wait_arguments': [0x200, 0, 0],
+                        'zero_size_example': {'before': {'done': 0, 'ready': 1, 'size': 0},
+                                              'after_done': 1, 'completion_trampoline_calls': 0},
+                        'scope': 'Static runtime control flow; firmware trampoline implementation and DMA completion effects are separate contracts'},
+                    'record_dma_push': {
+                        'text_range': [0x16e0, 0x1724],
+                        'precondition': 'Unique live completion ID in 0..31 and caller-reserved queue capacity',
+                        'state_addresses': {'usage': 0xff180, 'tail': 0xff190, 'queue': 0xffea8},
+                        'effect': 'usage |= sign_extend_i32(1_u32 << id); queue[tail]=id; tail=(tail+1)&31',
+                        'example': {'before_usage': 0, 'before_tail': 31, 'id': 3,
+                                    'after_usage': 8, 'after_tail': 0, 'queue_31': 3},
+                        'scope': 'Software bookkeeping only; submits no hardware DMA command'},
+                    'record_dma_wait': {
+                        'text_range': [0x1724, 0x17a8],
+                        'precondition': 'Usage bitmap and FIFO agree; every live ID is unique and the requested live ID occurs before the FIFO tail',
+                        'state_addresses': {'usage': 0xff180, 'head': 0xff188,
+                                            'queue': 0xffea8, 'deferred_descriptor_release': 0xff168},
+                        'effect': 'If requested usage bit is clear, return false; otherwise dequeue through the requested ID inclusive, XOR each signed-extended ID mask from usage, advance head modulo 32, add popped count to deferred descriptor release and return true',
+                        'example': {'before_usage': 24, 'before_head': 0, 'queue': [3, 4],
+                                    'requested_id': 4, 'after_usage': 0, 'after_head': 2,
+                                    'deferred_descriptor_release_increment': 2, 'return': True},
+                        'scope': 'Software bookkeeping only; caller supplies hardware completion ordering'},
+                    'evidence_kind': 'Static disassembly; examples are derived state transitions, not executed tests',
+                    'completion_id_31': 'AArch64 LSL W followed by SXTW makes the bit-31 mask 0xffffffff80000000; preserve this observed detail when interpreting the 64-bit usage word',
+                    'native_execution': None, 'vm_execution': None,
+                }
                 entry['batch_unblock'] = [f'{i.address:#x}: {i.mnemonic} {i.op_str}'
                     for i in Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN).disasm(code[:0x1d4], 0)]
                 entry['batch_wait_consumption_table_hex'] = elf.get_section_by_name('.rodata').data()[:12].hex()

@@ -24,6 +24,8 @@ extern crate std;
 mod client;
 #[cfg(any(feature = "serde-urlencoded", feature = "serde-xml"))]
 mod codec;
+#[cfg(feature = "graphql")]
+pub mod graphql;
 mod h1;
 mod server;
 mod url;
@@ -34,6 +36,7 @@ use core::{
     fmt::{self, NumBuffer},
     marker::Destruct,
     mem, ops,
+    pin::pin,
 };
 
 use bytes::{Buf as _, Bytes, BytesMut};
@@ -44,7 +47,7 @@ use wasm_direct_core::{
     builtins,
     error::{Error, bail, error},
     fd::{AsRawFd, RawFd},
-    futures::Stream,
+    futures::{Stream, StreamExt as _},
     primitive::{Primitive, SignedPrimitive, U64Primitive},
     result::Result,
 };
@@ -515,7 +518,7 @@ where
     #[inline]
     fn get_bytes(self, key: &str) -> Option<&'a [u8]> {
         self.into_iter()
-            .find(|header| header.name == key)
+            .find(|header| header.name.eq_ignore_ascii_case(key))
             .map(move |header| header.value)
     }
 }
@@ -691,6 +694,16 @@ where
     /// remainder is returned.
     #[inline]
     async fn body(&mut self) -> Result<Vec<u8>> {
+        // fill in the `chunk` buffer
+        if self.chunk_mode.chunked {
+            let mut body = Vec::new();
+            let mut chunks = pin!(self.byte_chunks());
+            while let Some(chunk) = chunks.next().await {
+                body.extend_from_slice(&chunk?);
+            }
+            return Ok(body);
+        }
+
         // create a new buffer
         let remaining = self.payload_remaining();
         let mut buf = Vec::<u8>::with_capacity(remaining.to_usize_or_max());
@@ -810,7 +823,52 @@ where
             loop {
                 // parse a chunk
                 match ::httparse::parse_chunk_size(&buf) {
-                    Ok(::httparse::Status::Complete((_, 0))) => return,
+                    Ok(::httparse::Status::Complete((offset, 0))) => {
+                        buf.advance(offset);
+                        loop {
+                            // handle the `last` chunk
+                            if buf.starts_with(TRAILING)
+                                || buf
+                                    .windows(4)
+                                    .any(|tail| tail == b"\r\n\r\n")
+                            {
+                                return;
+                            }
+
+                            // validate the chunk size
+                            if buf.len() >= CHUNK_SIZE {
+                                yield Err(error!(
+                                    InvalidData,
+                                    "HTTP trailers are too large"
+                                ));
+                                return;
+                            }
+
+                            // receive all remaining payload
+                            let src = fd;
+                            let dst = &mut buf;
+                            let count = 1024;
+                            let nonblock = true;
+                            match builtins::socket::recv(
+                                src, dst, count, nonblock,
+                            )
+                            .await
+                            {
+                                Ok(0) => {
+                                    yield Err(error!(
+                                        UnexpectedEof,
+                                        "incomplete HTTP trailers"
+                                    ));
+                                    return;
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    yield Err(error);
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     Ok(::httparse::Status::Complete((offset, len))) => {
                         // fill more
                         let end = offset
@@ -840,6 +898,10 @@ where
                                 }
                             };
                             if recv < count {
+                                yield Err(error!(
+                                    UnexpectedEof,
+                                    "incomplete HTTP chunk"
+                                ));
                                 return;
                             }
                             payload_used = payload_used.saturating_add(recv);
@@ -862,6 +924,7 @@ where
 
                         // consume
                         buf.advance(TRAILING_SIZE);
+                        continue;
                     }
                     Ok(::httparse::Status::Partial) => {
                         // no-op
@@ -899,7 +962,13 @@ where
                     match builtins::socket::recv(src, dst, count, nonblock)
                         .await
                     {
-                        Ok(0) => break,
+                        Ok(0) => {
+                            yield Err(error!(
+                                UnexpectedEof,
+                                "incomplete chunked HTTP body"
+                            ));
+                            break;
+                        }
                         Ok(count) => count,
                         Err(error) => {
                             yield Err(error);
@@ -1265,7 +1334,7 @@ where
         }
     }
 
-    async fn parse_response(&mut self) -> Result<()>
+    async fn parse_response(&mut self) -> Result<u16>
     where
         T: 'static,
     {
@@ -1387,8 +1456,9 @@ where
 
                     // validate the content length
                     *payload_offset = T::from_usize_or_max(pos);
-                    if buf.len().to_u64()
-                        > pos.to_u64().saturating_add(*content_length)
+                    if !chunk_mode.chunked
+                        && buf.len().to_u64()
+                            > pos.to_u64().saturating_add(*content_length)
                     {
                         self.regard_broken();
                         break Err(error!(
@@ -1398,7 +1468,7 @@ where
                     }
 
                     // complete parsing
-                    break Ok(());
+                    break Ok(response.code.unwrap_or_default());
                 }
                 Err(error) => {
                     self.regard_broken();

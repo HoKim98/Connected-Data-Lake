@@ -1,0 +1,34 @@
+{
+  "cases_passed": 4,
+  "cases": [
+    {
+      "initial_tail": 0,
+      "published_tails": [
+        6,
+        8
+      ]
+    },
+    {
+      "initial_tail": 1,
+      "published_tails": [
+        7,
+        9
+      ]
+    },
+    {
+      "initial_tail": 62,
+      "published_tails": [
+        4,
+        6
+      ]
+    },
+    {
+      "initial_tail": 63,
+      "published_tails": [
+        5,
+        7
+      ]
+    }
+  ],
+  "native_inference_verified": false
+}

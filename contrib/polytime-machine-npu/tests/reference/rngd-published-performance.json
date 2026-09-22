@@ -1,0 +1,29 @@
+{
+  "scope": "Published reference; native reproduction pending",
+  "model": "qwen3:32b",
+  "source_url": "https://furiosa.ai/blog/rngd-rtx-pro-6000-real-world-efficiency-benchmark-qwen3",
+  "source_excerpt": "batch size of 32 (b32) improved from approximately 750 TPS to 1,100 TPS",
+  "publication_date": "2026-04-02",
+  "chart_url": "https://cdn.prod.website-files.com/69289527195a1f9e06ade556/69d52953f7195b9966eb40b0_d7be0b6f.avif",
+  "chart_sha256": "bf532091860d64439708c2cf151c523d2576975e40a27cc6af74d5554b41abd5",
+  "conditions": {
+    "cards": 4,
+    "batch_size": 32,
+    "model_id": "Qwen/Qwen3-32B",
+    "precision": null,
+    "prompt_tokens": null,
+    "generated_tokens": null
+  },
+  "metric": "decode_tokens_per_second",
+  "published_tokens_per_second": 1100,
+  "published_value_is_approximate": true,
+  "missing_publication_conditions": [
+    "precision",
+    "prompt_tokens",
+    "generated_tokens",
+    "checkpoint_revision",
+    "throughput_timing_boundary"
+  ],
+  "native_measurement": null,
+  "passed": false
+}

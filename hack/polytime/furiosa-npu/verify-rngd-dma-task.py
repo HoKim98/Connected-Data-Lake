@@ -15,8 +15,15 @@ BASE, MMIO, EXIT = 0x200000, 0xc000000, 0x110c0
 
 
 def verify(task):
-    if len(task) != 512:
-        raise ValueError('expected 512-byte task with appended descriptor')
+    if len(task) not in (512, 1024):
+        raise ValueError('expected 512- or 1024-byte task with appended descriptors')
+    via = len(task) == 1024
+    code_size = 0xec if via else 192
+    descriptor_offsets = [512, 768] if via else [256]
+    opcodes = [0x2c002106, 0x22010000]
+    if via:
+        opcodes += [0x2c20a30e, 0x22010000]
+        assert task[536:544] == task[784:792], 'intermediate addresses differ'
     cases = []
     for tail in (0, 1, 62, 63):
         for mode in ('complete', 'busy', 'timeout'):
@@ -37,7 +44,7 @@ def verify(task):
             def guard(_uc, address, _size, _user):
                 if address == EXIT:
                     uc.emu_stop()
-                elif not BASE <= address < BASE + 192:
+                elif not BASE <= address < BASE + code_size:
                     raise AssertionError(f'unexpected instruction at {address:#x}')
             uc.hook_add(UC_HOOK_MEM_WRITE, write)
             uc.hook_add(UC_HOOK_CODE, guard)
@@ -48,17 +55,15 @@ def verify(task):
             if mode == 'busy':
                 assert writes == []
             else:
-                assert writes == [
-                    (MMIO + 0x200, 8, BASE + 256),
-                    (MMIO + 0x208, 8, 0xffffffff),
-                    (MMIO + 0x210, 8, 0xffffffff),
-                    (MMIO + 0x218, 8, 0xffffffff),
-                    (MMIO + 0x100 + tail * 4, 4, 0x2c002106),
-                    (MMIO + 0x100 + ((tail + 1) % 64) * 4, 4, 0x22010000),
-                    (MMIO + 0x28, 8, (tail + 2) % 64),
-                ], writes
+                expected = []
+                for bank, offset in enumerate(descriptor_offsets):
+                    expected.append((MMIO + 0x200 + bank*32, 8, BASE + offset))
+                    expected.extend((MMIO + 0x208 + bank*32 + i*8, 8, 0xffffffff) for i in range(3))
+                expected.extend((MMIO + 0x100 + ((tail+i)%64)*4, 4, op) for i,op in enumerate(opcodes))
+                expected.append((MMIO + 0x28, 8, (tail+len(opcodes))%64))
+                assert writes == expected, writes
             cases.append({'tail': tail, 'mode': mode, 'status': status})
-    return {'cases': cases, 'native_inference_verified': False,
+    return {'task_bytes': len(task), 'transfers': len(descriptor_offsets), 'cases': cases, 'native_inference_verified': False,
             'dma_emulated': False, 'compiler_pipeline_invoked': False}
 
 

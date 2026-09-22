@@ -37,6 +37,7 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제 안의 shell·Python 등 자동
 
 | 명령 | 설명 | runner |
 | --- | --- | --- |
+| `just example ai-inference/gpt-oss-120b` | GPT-OSS-120B 디코더를 PolyASM guest 로 RNGD 에 인스턴스화 | [소스](ai-inference/gpt-oss-120b/runner/) |
 | `just example polyasm-examples` | 기본 체크섬 데모 및 PolyASM 툴체인 컴파일 실행 | [소스](polyasm-examples/runner/) |
 | `just example base` | 공통 clap 설정, guest 빌드와 설정 템플릿 렌더링 | [소스](base/runner/) |
 | `just example connectable-connected-experiment` | 생성한 로그로 로컬 connected 실행 실험 | [소스](connectable-connected-experiment/runner/) |

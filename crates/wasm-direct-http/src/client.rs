@@ -4,12 +4,13 @@ use core::{fmt, net::SocketAddr};
 use wasm_direct_core::{
     buf::Buf,
     builtins,
+    error::bail,
     fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd},
     primitive::U64Primitive,
     result::Result,
 };
 
-use crate::{HttpMethod, HttpState, HttpVersion};
+use crate::{HttpHeaderMap, HttpMethod, HttpState, HttpVersion};
 
 /// A simple HTTP client.
 pub struct HttpClient {
@@ -50,6 +51,13 @@ impl HttpClient {
         Ok(Self { fd, state })
     }
 
+    /// Wraps a connection whose eDMA work ID is tracked by the caller.
+    #[inline]
+    pub fn from_fd(fd: OwnedFd) -> Self {
+        let state = HttpState::new(fd.as_raw_fd());
+        Self { fd, state }
+    }
+
     /// Closes the client.
     #[inline]
     pub async fn close(self) -> Result<()> {
@@ -58,8 +66,21 @@ impl HttpClient {
 }
 
 impl HttpClient {
+    /// Creates a `GET` request.
+    pub fn get<'a>(&'a mut self, path: &str) -> HttpRequestBuilder<'a> {
+        self.request(HttpMethod::GET, path)
+    }
+
     /// Creates a `POST` request.
     pub fn post<'a>(&'a mut self, path: &str) -> HttpRequestBuilder<'a> {
+        self.request(HttpMethod::POST, path)
+    }
+
+    fn request<'a>(
+        &'a mut self,
+        method: HttpMethod,
+        path: &str,
+    ) -> HttpRequestBuilder<'a> {
         // clear the headers
         self.state.headers_length = 0;
         self.state.content_length = 0;
@@ -69,7 +90,6 @@ impl HttpClient {
         buf.clear();
 
         // HTTP: method
-        let method = HttpMethod::POST;
         buf.extend_from_slice(method.as_str().as_bytes());
         buf.push(b' ');
 
@@ -165,6 +185,31 @@ impl<'a> HttpRequestBuilder<'a> {
         self.state.send_buf(self.state.buf.as_slice()).await
     }
 
+    /// Appends a validated HTTP header before sending the request.
+    pub fn header(&mut self, name: &str, value: &str) -> Result<&mut Self> {
+        if name.is_empty()
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || b"!#$%&'*+-.^_`|~".contains(&byte)
+            })
+            || value
+                .bytes()
+                .any(|byte| (byte < b' ' && byte != b'\t') || byte == 127)
+        {
+            bail!(InvalidInput, "invalid HTTP header");
+        }
+        if name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+        {
+            bail!(InvalidInput, "HTTP body framing is managed by the client");
+        }
+        self.state.buf.extend_from_slice(name.as_bytes());
+        self.state.buf.extend_from_slice(b": ");
+        self.state.buf.extend_from_slice(value.as_bytes());
+        self.state.buf.extend_from_slice(b"\r\n");
+        Ok(self)
+    }
+
     #[inline]
     const fn into_request(self) -> HttpRequest<'a> {
         HttpRequest(self.state)
@@ -210,7 +255,42 @@ impl<'a> HttpRequest<'a> {
     }
 
     #[inline]
-    async fn parse(&mut self) -> Result<()> {
+    async fn parse(&mut self) -> Result<u16> {
         self.0.parse_response().await
+    }
+
+    /// Reads the response status and headers before consuming its body.
+    pub async fn response(mut self) -> Result<HttpClientResponse<'a>> {
+        let status = self.parse().await?;
+        Ok(HttpClientResponse {
+            state: self.0,
+            status,
+        })
+    }
+}
+
+/// A parsed HTTP response borrowing its connection.
+pub struct HttpClientResponse<'a> {
+    state: &'a mut HttpState,
+    status: u16,
+}
+
+impl HttpClientResponse<'_> {
+    /// Downloads the response body, decoding chunk framing when present.
+    #[inline]
+    pub async fn body(self) -> Result<Vec<u8>> {
+        self.state.body().await
+    }
+
+    /// Returns the HTTP response headers.
+    #[inline]
+    pub fn headers(&self) -> HttpHeaderMap<'_, usize> {
+        HttpHeaderMap { state: self.state }
+    }
+
+    /// Returns the actual HTTP response status.
+    #[inline]
+    pub const fn status(&self) -> u16 {
+        self.status
     }
 }

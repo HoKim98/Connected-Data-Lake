@@ -11,6 +11,7 @@ pub mod embedding;
 pub mod feedforward;
 pub mod learning;
 pub mod linear;
+pub mod mixture;
 pub mod neural;
 pub mod quantized;
 pub mod sampling;

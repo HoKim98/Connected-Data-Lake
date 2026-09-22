@@ -1,0 +1,1477 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "conversion": "0x6a0ae00",
+  "scalar_size_helper": "0x6a0a2d0",
+  "cases_passed": 288,
+  "widths_by_type_tag": [
+    4,
+    2,
+    2,
+    1,
+    1,
+    0.5,
+    1,
+    8,
+    1,
+    0.5,
+    null,
+    1,
+    null,
+    1,
+    2,
+    4,
+    8,
+    1,
+    1,
+    4,
+    0.5,
+    1,
+    1,
+    8
+  ],
+  "cases": [
+    {
+      "type_tag": 0,
+      "elements": -1099511627776,
+      "bytes": -4398046511104
+    },
+    {
+      "type_tag": 0,
+      "elements": -33,
+      "bytes": -132
+    },
+    {
+      "type_tag": 0,
+      "elements": -3,
+      "bytes": -12
+    },
+    {
+      "type_tag": 0,
+      "elements": -2,
+      "bytes": -8
+    },
+    {
+      "type_tag": 0,
+      "elements": -1,
+      "bytes": -4
+    },
+    {
+      "type_tag": 0,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 0,
+      "elements": 1,
+      "bytes": 4
+    },
+    {
+      "type_tag": 0,
+      "elements": 2,
+      "bytes": 8
+    },
+    {
+      "type_tag": 0,
+      "elements": 3,
+      "bytes": 12
+    },
+    {
+      "type_tag": 0,
+      "elements": 33,
+      "bytes": 132
+    },
+    {
+      "type_tag": 0,
+      "elements": 4294967296,
+      "bytes": 17179869184
+    },
+    {
+      "type_tag": 0,
+      "elements": 1099511627776,
+      "bytes": 4398046511104
+    },
+    {
+      "type_tag": 1,
+      "elements": -1099511627776,
+      "bytes": -2199023255552
+    },
+    {
+      "type_tag": 1,
+      "elements": -33,
+      "bytes": -66
+    },
+    {
+      "type_tag": 1,
+      "elements": -3,
+      "bytes": -6
+    },
+    {
+      "type_tag": 1,
+      "elements": -2,
+      "bytes": -4
+    },
+    {
+      "type_tag": 1,
+      "elements": -1,
+      "bytes": -2
+    },
+    {
+      "type_tag": 1,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 1,
+      "elements": 1,
+      "bytes": 2
+    },
+    {
+      "type_tag": 1,
+      "elements": 2,
+      "bytes": 4
+    },
+    {
+      "type_tag": 1,
+      "elements": 3,
+      "bytes": 6
+    },
+    {
+      "type_tag": 1,
+      "elements": 33,
+      "bytes": 66
+    },
+    {
+      "type_tag": 1,
+      "elements": 4294967296,
+      "bytes": 8589934592
+    },
+    {
+      "type_tag": 1,
+      "elements": 1099511627776,
+      "bytes": 2199023255552
+    },
+    {
+      "type_tag": 2,
+      "elements": -1099511627776,
+      "bytes": -2199023255552
+    },
+    {
+      "type_tag": 2,
+      "elements": -33,
+      "bytes": -66
+    },
+    {
+      "type_tag": 2,
+      "elements": -3,
+      "bytes": -6
+    },
+    {
+      "type_tag": 2,
+      "elements": -2,
+      "bytes": -4
+    },
+    {
+      "type_tag": 2,
+      "elements": -1,
+      "bytes": -2
+    },
+    {
+      "type_tag": 2,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 2,
+      "elements": 1,
+      "bytes": 2
+    },
+    {
+      "type_tag": 2,
+      "elements": 2,
+      "bytes": 4
+    },
+    {
+      "type_tag": 2,
+      "elements": 3,
+      "bytes": 6
+    },
+    {
+      "type_tag": 2,
+      "elements": 33,
+      "bytes": 66
+    },
+    {
+      "type_tag": 2,
+      "elements": 4294967296,
+      "bytes": 8589934592
+    },
+    {
+      "type_tag": 2,
+      "elements": 1099511627776,
+      "bytes": 2199023255552
+    },
+    {
+      "type_tag": 3,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 3,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 3,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 3,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 3,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 3,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 3,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 3,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 3,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 3,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 3,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 3,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 4,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 4,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 4,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 4,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 4,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 4,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 4,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 4,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 4,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 4,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 4,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 4,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 5,
+      "elements": -1099511627776,
+      "bytes": -549755813888
+    },
+    {
+      "type_tag": 5,
+      "elements": -33,
+      "bytes": -17
+    },
+    {
+      "type_tag": 5,
+      "elements": -3,
+      "bytes": -2
+    },
+    {
+      "type_tag": 5,
+      "elements": -2,
+      "bytes": -1
+    },
+    {
+      "type_tag": 5,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 5,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 5,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 5,
+      "elements": 2,
+      "bytes": 1
+    },
+    {
+      "type_tag": 5,
+      "elements": 3,
+      "bytes": 2
+    },
+    {
+      "type_tag": 5,
+      "elements": 33,
+      "bytes": 17
+    },
+    {
+      "type_tag": 5,
+      "elements": 4294967296,
+      "bytes": 2147483648
+    },
+    {
+      "type_tag": 5,
+      "elements": 1099511627776,
+      "bytes": 549755813888
+    },
+    {
+      "type_tag": 6,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 6,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 6,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 6,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 6,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 6,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 6,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 6,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 6,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 6,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 6,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 6,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 7,
+      "elements": -1099511627776,
+      "bytes": -8796093022208
+    },
+    {
+      "type_tag": 7,
+      "elements": -33,
+      "bytes": -264
+    },
+    {
+      "type_tag": 7,
+      "elements": -3,
+      "bytes": -24
+    },
+    {
+      "type_tag": 7,
+      "elements": -2,
+      "bytes": -16
+    },
+    {
+      "type_tag": 7,
+      "elements": -1,
+      "bytes": -8
+    },
+    {
+      "type_tag": 7,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 7,
+      "elements": 1,
+      "bytes": 8
+    },
+    {
+      "type_tag": 7,
+      "elements": 2,
+      "bytes": 16
+    },
+    {
+      "type_tag": 7,
+      "elements": 3,
+      "bytes": 24
+    },
+    {
+      "type_tag": 7,
+      "elements": 33,
+      "bytes": 264
+    },
+    {
+      "type_tag": 7,
+      "elements": 4294967296,
+      "bytes": 34359738368
+    },
+    {
+      "type_tag": 7,
+      "elements": 1099511627776,
+      "bytes": 8796093022208
+    },
+    {
+      "type_tag": 8,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 8,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 8,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 8,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 8,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 8,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 8,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 8,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 8,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 8,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 8,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 8,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 9,
+      "elements": -1099511627776,
+      "bytes": -549755813888
+    },
+    {
+      "type_tag": 9,
+      "elements": -33,
+      "bytes": -17
+    },
+    {
+      "type_tag": 9,
+      "elements": -3,
+      "bytes": -2
+    },
+    {
+      "type_tag": 9,
+      "elements": -2,
+      "bytes": -1
+    },
+    {
+      "type_tag": 9,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 9,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 9,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 9,
+      "elements": 2,
+      "bytes": 1
+    },
+    {
+      "type_tag": 9,
+      "elements": 3,
+      "bytes": 2
+    },
+    {
+      "type_tag": 9,
+      "elements": 33,
+      "bytes": 17
+    },
+    {
+      "type_tag": 9,
+      "elements": 4294967296,
+      "bytes": 2147483648
+    },
+    {
+      "type_tag": 9,
+      "elements": 1099511627776,
+      "bytes": 549755813888
+    },
+    {
+      "type_tag": 10,
+      "elements": -1099511627776,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": -33,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": -3,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": -2,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": -1,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 0,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 1,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 2,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 3,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 33,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 4294967296,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 10,
+      "elements": 1099511627776,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 11,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 11,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 11,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 11,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 11,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 11,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 11,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 11,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 11,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 11,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 11,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 11,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 12,
+      "elements": -1099511627776,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": -33,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": -3,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": -2,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": -1,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 0,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 1,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 2,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 3,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 33,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 4294967296,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 12,
+      "elements": 1099511627776,
+      "result": "unsupported_size_branch"
+    },
+    {
+      "type_tag": 13,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 13,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 13,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 13,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 13,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 13,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 13,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 13,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 13,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 13,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 13,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 13,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 14,
+      "elements": -1099511627776,
+      "bytes": -2199023255552
+    },
+    {
+      "type_tag": 14,
+      "elements": -33,
+      "bytes": -66
+    },
+    {
+      "type_tag": 14,
+      "elements": -3,
+      "bytes": -6
+    },
+    {
+      "type_tag": 14,
+      "elements": -2,
+      "bytes": -4
+    },
+    {
+      "type_tag": 14,
+      "elements": -1,
+      "bytes": -2
+    },
+    {
+      "type_tag": 14,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 14,
+      "elements": 1,
+      "bytes": 2
+    },
+    {
+      "type_tag": 14,
+      "elements": 2,
+      "bytes": 4
+    },
+    {
+      "type_tag": 14,
+      "elements": 3,
+      "bytes": 6
+    },
+    {
+      "type_tag": 14,
+      "elements": 33,
+      "bytes": 66
+    },
+    {
+      "type_tag": 14,
+      "elements": 4294967296,
+      "bytes": 8589934592
+    },
+    {
+      "type_tag": 14,
+      "elements": 1099511627776,
+      "bytes": 2199023255552
+    },
+    {
+      "type_tag": 15,
+      "elements": -1099511627776,
+      "bytes": -4398046511104
+    },
+    {
+      "type_tag": 15,
+      "elements": -33,
+      "bytes": -132
+    },
+    {
+      "type_tag": 15,
+      "elements": -3,
+      "bytes": -12
+    },
+    {
+      "type_tag": 15,
+      "elements": -2,
+      "bytes": -8
+    },
+    {
+      "type_tag": 15,
+      "elements": -1,
+      "bytes": -4
+    },
+    {
+      "type_tag": 15,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 15,
+      "elements": 1,
+      "bytes": 4
+    },
+    {
+      "type_tag": 15,
+      "elements": 2,
+      "bytes": 8
+    },
+    {
+      "type_tag": 15,
+      "elements": 3,
+      "bytes": 12
+    },
+    {
+      "type_tag": 15,
+      "elements": 33,
+      "bytes": 132
+    },
+    {
+      "type_tag": 15,
+      "elements": 4294967296,
+      "bytes": 17179869184
+    },
+    {
+      "type_tag": 15,
+      "elements": 1099511627776,
+      "bytes": 4398046511104
+    },
+    {
+      "type_tag": 16,
+      "elements": -1099511627776,
+      "bytes": -8796093022208
+    },
+    {
+      "type_tag": 16,
+      "elements": -33,
+      "bytes": -264
+    },
+    {
+      "type_tag": 16,
+      "elements": -3,
+      "bytes": -24
+    },
+    {
+      "type_tag": 16,
+      "elements": -2,
+      "bytes": -16
+    },
+    {
+      "type_tag": 16,
+      "elements": -1,
+      "bytes": -8
+    },
+    {
+      "type_tag": 16,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 16,
+      "elements": 1,
+      "bytes": 8
+    },
+    {
+      "type_tag": 16,
+      "elements": 2,
+      "bytes": 16
+    },
+    {
+      "type_tag": 16,
+      "elements": 3,
+      "bytes": 24
+    },
+    {
+      "type_tag": 16,
+      "elements": 33,
+      "bytes": 264
+    },
+    {
+      "type_tag": 16,
+      "elements": 4294967296,
+      "bytes": 34359738368
+    },
+    {
+      "type_tag": 16,
+      "elements": 1099511627776,
+      "bytes": 8796093022208
+    },
+    {
+      "type_tag": 17,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 17,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 17,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 17,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 17,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 17,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 17,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 17,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 17,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 17,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 17,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 17,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 18,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 18,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 18,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 18,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 18,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 18,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 18,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 18,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 18,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 18,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 18,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 18,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 19,
+      "elements": -1099511627776,
+      "bytes": -4398046511104
+    },
+    {
+      "type_tag": 19,
+      "elements": -33,
+      "bytes": -132
+    },
+    {
+      "type_tag": 19,
+      "elements": -3,
+      "bytes": -12
+    },
+    {
+      "type_tag": 19,
+      "elements": -2,
+      "bytes": -8
+    },
+    {
+      "type_tag": 19,
+      "elements": -1,
+      "bytes": -4
+    },
+    {
+      "type_tag": 19,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 19,
+      "elements": 1,
+      "bytes": 4
+    },
+    {
+      "type_tag": 19,
+      "elements": 2,
+      "bytes": 8
+    },
+    {
+      "type_tag": 19,
+      "elements": 3,
+      "bytes": 12
+    },
+    {
+      "type_tag": 19,
+      "elements": 33,
+      "bytes": 132
+    },
+    {
+      "type_tag": 19,
+      "elements": 4294967296,
+      "bytes": 17179869184
+    },
+    {
+      "type_tag": 19,
+      "elements": 1099511627776,
+      "bytes": 4398046511104
+    },
+    {
+      "type_tag": 20,
+      "elements": -1099511627776,
+      "bytes": -549755813888
+    },
+    {
+      "type_tag": 20,
+      "elements": -33,
+      "bytes": -17
+    },
+    {
+      "type_tag": 20,
+      "elements": -3,
+      "bytes": -2
+    },
+    {
+      "type_tag": 20,
+      "elements": -2,
+      "bytes": -1
+    },
+    {
+      "type_tag": 20,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 20,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 20,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 20,
+      "elements": 2,
+      "bytes": 1
+    },
+    {
+      "type_tag": 20,
+      "elements": 3,
+      "bytes": 2
+    },
+    {
+      "type_tag": 20,
+      "elements": 33,
+      "bytes": 17
+    },
+    {
+      "type_tag": 20,
+      "elements": 4294967296,
+      "bytes": 2147483648
+    },
+    {
+      "type_tag": 20,
+      "elements": 1099511627776,
+      "bytes": 549755813888
+    },
+    {
+      "type_tag": 21,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 21,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 21,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 21,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 21,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 21,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 21,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 21,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 21,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 21,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 21,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 21,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 22,
+      "elements": -1099511627776,
+      "bytes": -1099511627776
+    },
+    {
+      "type_tag": 22,
+      "elements": -33,
+      "bytes": -33
+    },
+    {
+      "type_tag": 22,
+      "elements": -3,
+      "bytes": -3
+    },
+    {
+      "type_tag": 22,
+      "elements": -2,
+      "bytes": -2
+    },
+    {
+      "type_tag": 22,
+      "elements": -1,
+      "bytes": -1
+    },
+    {
+      "type_tag": 22,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 22,
+      "elements": 1,
+      "bytes": 1
+    },
+    {
+      "type_tag": 22,
+      "elements": 2,
+      "bytes": 2
+    },
+    {
+      "type_tag": 22,
+      "elements": 3,
+      "bytes": 3
+    },
+    {
+      "type_tag": 22,
+      "elements": 33,
+      "bytes": 33
+    },
+    {
+      "type_tag": 22,
+      "elements": 4294967296,
+      "bytes": 4294967296
+    },
+    {
+      "type_tag": 22,
+      "elements": 1099511627776,
+      "bytes": 1099511627776
+    },
+    {
+      "type_tag": 23,
+      "elements": -1099511627776,
+      "bytes": -8796093022208
+    },
+    {
+      "type_tag": 23,
+      "elements": -33,
+      "bytes": -264
+    },
+    {
+      "type_tag": 23,
+      "elements": -3,
+      "bytes": -24
+    },
+    {
+      "type_tag": 23,
+      "elements": -2,
+      "bytes": -16
+    },
+    {
+      "type_tag": 23,
+      "elements": -1,
+      "bytes": -8
+    },
+    {
+      "type_tag": 23,
+      "elements": 0,
+      "bytes": 0
+    },
+    {
+      "type_tag": 23,
+      "elements": 1,
+      "bytes": 8
+    },
+    {
+      "type_tag": 23,
+      "elements": 2,
+      "bytes": 16
+    },
+    {
+      "type_tag": 23,
+      "elements": 3,
+      "bytes": 24
+    },
+    {
+      "type_tag": 23,
+      "elements": 33,
+      "bytes": 264
+    },
+    {
+      "type_tag": 23,
+      "elements": 4294967296,
+      "bytes": 34359738368
+    },
+    {
+      "type_tag": 23,
+      "elements": 1099511627776,
+      "bytes": 8796093022208
+    }
+  ],
+  "compiler_pipeline_invoked": false,
+  "native_inference_verified": false,
+  "limitations": "Isolated conversion only; unsupported-size branches stop before error formatting. No claim about overflow handling, complete tensor configuration or hardware execution."
+}

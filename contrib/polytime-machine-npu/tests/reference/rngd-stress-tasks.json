@@ -1,0 +1,122 @@
+{
+  "tool_sha256": "d4ec5e851d549b4a033089a7e5f3a25c8c4a5f420a5342a7a68d5c28463c448f",
+  "maps": [
+    {
+      "file_offset": "0x68ce62",
+      "encoded_bytes": 1198066,
+      "shape": [
+        1,
+        2,
+        1,
+        265472
+      ],
+      "records": [
+        {
+          "cluster": 0,
+          "actual_bytes": 265168,
+          "entry_offset": "0x392a8",
+          "code_sha256": "e773e0b5762aa52c9d0722d62f6e2f9584d282892b2fd1b1272e7f5df6b8ba18",
+          "backtrace_records": 1384,
+          "notes": {
+            "Renegade::TuExec": 963,
+            "": 203,
+            "Cluster": 218
+          }
+        },
+        {
+          "cluster": 1,
+          "actual_bytes": 265408,
+          "entry_offset": "0x393a4",
+          "code_sha256": "320514b772a0c953a6a3ca65902d1bfa538cb178ed746bd7a3c94946701fb44e",
+          "backtrace_records": 1384,
+          "notes": {
+            "Renegade::TuExec": 963,
+            "": 203,
+            "Cluster": 218
+          }
+        }
+      ]
+    },
+    {
+      "file_offset": "0x7b3543",
+      "encoded_bytes": 256140,
+      "shape": [
+        1,
+        2,
+        1,
+        86528
+      ],
+      "records": [
+        {
+          "cluster": 0,
+          "actual_bytes": 85968,
+          "entry_offset": "0x8b38",
+          "code_sha256": "1c28452d64b4acdb64f36ab612e7f68e7ef22b9e356870af9654d0ce4349fedd",
+          "backtrace_records": 198,
+          "notes": {
+            "Renegade::TuExec": 71,
+            "": 57,
+            "Cluster": 64,
+            "Renegade::StoTrf": 6
+          }
+        },
+        {
+          "cluster": 1,
+          "actual_bytes": 86384,
+          "entry_offset": "0x8a64",
+          "code_sha256": "44758f7b5172b0fc9b4bb850c9c67705c32590e7dead0858342ad4e65da9144e",
+          "backtrace_records": 198,
+          "notes": {
+            "Renegade::TuExec": 71,
+            "": 57,
+            "Cluster": 64,
+            "Renegade::StoTrf": 6
+          }
+        }
+      ]
+    },
+    {
+      "file_offset": "0x7f3fd5",
+      "encoded_bytes": 400742,
+      "shape": [
+        1,
+        2,
+        1,
+        133376
+      ],
+      "records": [
+        {
+          "cluster": 0,
+          "actual_bytes": 133216,
+          "entry_offset": "0x102f8",
+          "code_sha256": "4a264deb1ff9d8434b643bdee69a54f260b9e9ea563c4d9695b205a44c13c7e8",
+          "backtrace_records": 309,
+          "notes": {
+            "Renegade::TuExec": 184,
+            "": 37,
+            "Cluster": 68,
+            "Renegade::StoTrf": 16,
+            "Renegade::ParallelCopy": 4
+          }
+        },
+        {
+          "cluster": 1,
+          "actual_bytes": 132880,
+          "entry_offset": "0x10204",
+          "code_sha256": "5ddfdb6eeec26aac98565e93dfa0ab9b20dc04d5ba419ca79e7b5f686f703055",
+          "backtrace_records": 309,
+          "notes": {
+            "Renegade::TuExec": 184,
+            "": 37,
+            "Cluster": 68,
+            "Renegade::StoTrf": 16,
+            "Renegade::ParallelCopy": 4
+          }
+        }
+      ]
+    }
+  ],
+  "compiler_pipeline_invoked": false,
+  "native_execution_verified": false,
+  "scope": "Static extraction and structural checks of shipped tasks; no numerical validation."
+}

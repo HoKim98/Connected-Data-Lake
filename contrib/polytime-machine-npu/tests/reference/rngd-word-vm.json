@@ -1,0 +1,2518 @@
+{
+  "execution": "ARM64 Unicorn with bounded RNGD FP model",
+  "cases_passed": 88,
+  "cases": [
+    {
+      "name": "LeftShift(0)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d6dddede0b1d9f1980181bf185e01716337f6b73fd021d6b16ae49b4324e56f2"
+      ]
+    },
+    {
+      "name": "LeftShift(0)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d6dddede0b1d9f1980181bf185e01716337f6b73fd021d6b16ae49b4324e56f2"
+      ]
+    },
+    {
+      "name": "LogicalRightShift(0)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d974c5705a099d1beb0cceb56a3108ed1dd1e2d8cf708daa8cf654802d9a02f9"
+      ]
+    },
+    {
+      "name": "LogicalRightShift(0)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d974c5705a099d1beb0cceb56a3108ed1dd1e2d8cf708daa8cf654802d9a02f9"
+      ]
+    },
+    {
+      "name": "ArithmeticRightShift(31)",
+      "tail": 0,
+      "outputs": [
+        -1,
+        -1,
+        -1,
+        -1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "0e1eba8b7d4d494099f2d8e6bc0dd4549133e76531a5bc1ce53a53eab800ee49"
+      ]
+    },
+    {
+      "name": "ArithmeticRightShift(31)",
+      "tail": 63,
+      "outputs": [
+        -1,
+        -1,
+        -1,
+        -1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "0e1eba8b7d4d494099f2d8e6bc0dd4549133e76531a5bc1ce53a53eab800ee49"
+      ]
+    },
+    {
+      "name": "SaturatingLeftShift(31)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        0,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "004d1ac5f494c1745a9417d87748bc79a8eef03d640bd488c8cfefe50967d536"
+      ]
+    },
+    {
+      "name": "SaturatingLeftShift(31)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        0,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "004d1ac5f494c1745a9417d87748bc79a8eef03d640bd488c8cfefe50967d536"
+      ]
+    },
+    {
+      "name": "And(2)",
+      "tail": 0,
+      "outputs": [
+        0,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0,
+        2
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "bf4bf09e967e148ded88c74ca94664b22f46f912c658f200a3a166d7bf37d761"
+      ]
+    },
+    {
+      "name": "And(2)",
+      "tail": 63,
+      "outputs": [
+        0,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0,
+        2
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "bf4bf09e967e148ded88c74ca94664b22f46f912c658f200a3a166d7bf37d761"
+      ]
+    },
+    {
+      "name": "Or(2)",
+      "tail": 0,
+      "outputs": [
+        -2147483646,
+        -1073741825,
+        -5,
+        -1,
+        2,
+        3,
+        1073741826,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "20016f6a7997c671b27e5615208945e31e4f7f02e286d32b82efabf30caaad73"
+      ]
+    },
+    {
+      "name": "Or(2)",
+      "tail": 63,
+      "outputs": [
+        -2147483646,
+        -1073741825,
+        -5,
+        -1,
+        2,
+        3,
+        1073741826,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "20016f6a7997c671b27e5615208945e31e4f7f02e286d32b82efabf30caaad73"
+      ]
+    },
+    {
+      "name": "Xor(2)",
+      "tail": 0,
+      "outputs": [
+        -2147483646,
+        -1073741827,
+        -5,
+        -3,
+        2,
+        3,
+        1073741826,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "472c6d055a585714376eded56434e8df1922ed9ec40a44321551c785a8998e75"
+      ]
+    },
+    {
+      "name": "Xor(2)",
+      "tail": 63,
+      "outputs": [
+        -2147483646,
+        -1073741827,
+        -5,
+        -3,
+        2,
+        3,
+        1073741826,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "472c6d055a585714376eded56434e8df1922ed9ec40a44321551c785a8998e75"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(2)",
+      "tail": 0,
+      "outputs": [
+        -2147483646,
+        -1073741823,
+        -5,
+        1,
+        2,
+        3,
+        1073741826,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "3b8d22b9a228d63ab3548fb425f8a3daac02ce2033627f9dcf3206c3f70d1a48"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(2)",
+      "tail": 63,
+      "outputs": [
+        -2147483646,
+        -1073741823,
+        -5,
+        1,
+        2,
+        3,
+        1073741826,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "3b8d22b9a228d63ab3548fb425f8a3daac02ce2033627f9dcf3206c3f70d1a48"
+      ]
+    },
+    {
+      "name": "Subtract(2)",
+      "tail": 0,
+      "outputs": [
+        2147483646,
+        -1073741827,
+        -9,
+        -3,
+        -2,
+        -1,
+        1073741822,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "ec950cc5f5f77431cde570d76938181d6e88ec156ddb8686b435968ea84567bf"
+      ]
+    },
+    {
+      "name": "Subtract(2)",
+      "tail": 63,
+      "outputs": [
+        2147483646,
+        -1073741827,
+        -9,
+        -3,
+        -2,
+        -1,
+        1073741822,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "ec950cc5f5f77431cde570d76938181d6e88ec156ddb8686b435968ea84567bf"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(2)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741827,
+        -9,
+        -3,
+        -2,
+        -1,
+        1073741822,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "73ad8ce499adf44c2d53711e4608337adb04669b0cb7bdce923d5c71ca44f167"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(2)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741827,
+        -9,
+        -3,
+        -2,
+        -1,
+        1073741822,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "73ad8ce499adf44c2d53711e4608337adb04669b0cb7bdce923d5c71ca44f167"
+      ]
+    },
+    {
+      "name": "Minimum(2)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        2,
+        2
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "dc59615eda00c4550c33d386692916392aa713f5c80237a0d974371c1b03827e"
+      ]
+    },
+    {
+      "name": "Minimum(2)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        2,
+        2
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "dc59615eda00c4550c33d386692916392aa713f5c80237a0d974371c1b03827e"
+      ]
+    },
+    {
+      "name": "Maximum(2)",
+      "tail": 0,
+      "outputs": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d56fa9350d788716dd4f059783f6cb9d3a2282bc4f26adb3aae5f2a017f182d7"
+      ]
+    },
+    {
+      "name": "Maximum(2)",
+      "tail": 63,
+      "outputs": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d56fa9350d788716dd4f059783f6cb9d3a2282bc4f26adb3aae5f2a017f182d7"
+      ]
+    },
+    {
+      "name": "ArithmeticRightShift(0)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "c89793b0fa9c8c6121885660224ab2772d4452a53eb29066e1f7bd16d80ee703"
+      ]
+    },
+    {
+      "name": "ArithmeticRightShift(0)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "c89793b0fa9c8c6121885660224ab2772d4452a53eb29066e1f7bd16d80ee703"
+      ]
+    },
+    {
+      "name": "And(4294967293)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741827,
+        -7,
+        -3,
+        0,
+        1,
+        1073741824,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "dadba3d9f99344429ebce38016477b6dc331a0f6ad676a9c053ca8ce80a6d040"
+      ]
+    },
+    {
+      "name": "And(4294967293)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741827,
+        -7,
+        -3,
+        0,
+        1,
+        1073741824,
+        2147483645
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "dadba3d9f99344429ebce38016477b6dc331a0f6ad676a9c053ca8ce80a6d040"
+      ]
+    },
+    {
+      "name": "Or(4294967293)",
+      "tail": 0,
+      "outputs": [
+        -3,
+        -1,
+        -3,
+        -1,
+        -3,
+        -3,
+        -3,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "cb6debe71522ddda43c204389ce3396bf1b42fd75b689201f68f10eef7be7edf"
+      ]
+    },
+    {
+      "name": "Or(4294967293)",
+      "tail": 63,
+      "outputs": [
+        -3,
+        -1,
+        -3,
+        -1,
+        -3,
+        -3,
+        -3,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "cb6debe71522ddda43c204389ce3396bf1b42fd75b689201f68f10eef7be7edf"
+      ]
+    },
+    {
+      "name": "Xor(4294967293)",
+      "tail": 0,
+      "outputs": [
+        2147483645,
+        1073741826,
+        4,
+        2,
+        -3,
+        -4,
+        -1073741827,
+        -2147483646
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d137a40818b87761558f401118a44b6b122c694f9c624a431a77ae801cb0275d"
+      ]
+    },
+    {
+      "name": "Xor(4294967293)",
+      "tail": 63,
+      "outputs": [
+        2147483645,
+        1073741826,
+        4,
+        2,
+        -3,
+        -4,
+        -1073741827,
+        -2147483646
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d137a40818b87761558f401118a44b6b122c694f9c624a431a77ae801cb0275d"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(-3)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741828,
+        -10,
+        -4,
+        -3,
+        -2,
+        1073741821,
+        2147483644
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "a4769bf2e79450eaf98647eac4ff596d51425d78415471c1eeeb13ad75f0f674"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(-3)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741828,
+        -10,
+        -4,
+        -3,
+        -2,
+        1073741821,
+        2147483644
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "a4769bf2e79450eaf98647eac4ff596d51425d78415471c1eeeb13ad75f0f674"
+      ]
+    },
+    {
+      "name": "Subtract(-3)",
+      "tail": 0,
+      "outputs": [
+        -2147483645,
+        -1073741822,
+        -4,
+        2,
+        3,
+        4,
+        1073741827,
+        -2147483646
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "822403e97e94d51347977588197a17c61137ae0d79d6d5781951724ea9603ee4"
+      ]
+    },
+    {
+      "name": "Subtract(-3)",
+      "tail": 63,
+      "outputs": [
+        -2147483645,
+        -1073741822,
+        -4,
+        2,
+        3,
+        4,
+        1073741827,
+        -2147483646
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "822403e97e94d51347977588197a17c61137ae0d79d6d5781951724ea9603ee4"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(-3)",
+      "tail": 0,
+      "outputs": [
+        -2147483645,
+        -1073741822,
+        -4,
+        2,
+        3,
+        4,
+        1073741827,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "af94b4bc5889ea511698e778051ec2dc2ef440ad6ce8e45dd4bafe5b33098543"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(-3)",
+      "tail": 63,
+      "outputs": [
+        -2147483645,
+        -1073741822,
+        -4,
+        2,
+        3,
+        4,
+        1073741827,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "af94b4bc5889ea511698e778051ec2dc2ef440ad6ce8e45dd4bafe5b33098543"
+      ]
+    },
+    {
+      "name": "Minimum(-3)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -3,
+        -3,
+        -3,
+        -3,
+        -3
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "c43c499cd6362c90edfbc50ce31beab6a141caa7b4ddcd36f2f5b95cd3ee8648"
+      ]
+    },
+    {
+      "name": "Minimum(-3)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -3,
+        -3,
+        -3,
+        -3,
+        -3
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "c43c499cd6362c90edfbc50ce31beab6a141caa7b4ddcd36f2f5b95cd3ee8648"
+      ]
+    },
+    {
+      "name": "Maximum(-3)",
+      "tail": 0,
+      "outputs": [
+        -3,
+        -3,
+        -3,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "72111c68eca4c674737e90ebc2fd6362585e48ba420ba68a5f92dfcd74518ddc"
+      ]
+    },
+    {
+      "name": "Maximum(-3)",
+      "tail": 63,
+      "outputs": [
+        -3,
+        -3,
+        -3,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "72111c68eca4c674737e90ebc2fd6362585e48ba420ba68a5f92dfcd74518ddc"
+      ]
+    },
+    {
+      "name": "And(2147483648)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        0,
+        0,
+        0,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "1a2ea5acbfc58777bde00c4bd0720e159c29d5d84cd218cc1b3843960ae80fd6"
+      ]
+    },
+    {
+      "name": "And(2147483648)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        0,
+        0,
+        0,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "1a2ea5acbfc58777bde00c4bd0720e159c29d5d84cd218cc1b3843960ae80fd6"
+      ]
+    },
+    {
+      "name": "Or(2147483648)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "fd1aea3ddcfa5c246b6b5a2e9086b2438d2151478bfe4b806f9cc9a81536201b"
+      ]
+    },
+    {
+      "name": "Or(2147483648)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "fd1aea3ddcfa5c246b6b5a2e9086b2438d2151478bfe4b806f9cc9a81536201b"
+      ]
+    },
+    {
+      "name": "SaturatingLeftShift(0)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "de42c216d9a110dd8d0e132a70599a8cff9f2986c43296504713dd01ad40f68f"
+      ]
+    },
+    {
+      "name": "SaturatingLeftShift(0)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "de42c216d9a110dd8d0e132a70599a8cff9f2986c43296504713dd01ad40f68f"
+      ]
+    },
+    {
+      "name": "Xor(2147483648)",
+      "tail": 0,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "e667d080c04bb9475236b29b7aaca6f33959db04aa157c000af365cd6b737f64"
+      ]
+    },
+    {
+      "name": "Xor(2147483648)",
+      "tail": 63,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "e667d080c04bb9475236b29b7aaca6f33959db04aa157c000af365cd6b737f64"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(-2147483648)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "0ab61ecad8b43067218c9510975a5d58ed3f14e532ef22fb45dbb869509fa172"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(-2147483648)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "0ab61ecad8b43067218c9510975a5d58ed3f14e532ef22fb45dbb869509fa172"
+      ]
+    },
+    {
+      "name": "Subtract(-2147483648)",
+      "tail": 0,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "06359be8a7878a030b1508f4cd7e19e50f7a0085aa93439220e1995fdbe3e861"
+      ]
+    },
+    {
+      "name": "Subtract(-2147483648)",
+      "tail": 63,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        -2147483648,
+        -2147483647,
+        -1073741824,
+        -1
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "06359be8a7878a030b1508f4cd7e19e50f7a0085aa93439220e1995fdbe3e861"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(-2147483648)",
+      "tail": 0,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "040f1377ba2204288cae002ad9abda23f04ce92d1688734d3eebb6226b0ee2d4"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(-2147483648)",
+      "tail": 63,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "040f1377ba2204288cae002ad9abda23f04ce92d1688734d3eebb6226b0ee2d4"
+      ]
+    },
+    {
+      "name": "Minimum(-2147483648)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d15d9ec7b4bb8c810915ec1bd2e306fa09c4303f8cbbac246f97119d040656f7"
+      ]
+    },
+    {
+      "name": "Minimum(-2147483648)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "d15d9ec7b4bb8c810915ec1bd2e306fa09c4303f8cbbac246f97119d040656f7"
+      ]
+    },
+    {
+      "name": "Maximum(-2147483648)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "f34eae8e2ca51614a858cc36da6be96ae529295776ad1c1150473f84efbd6c68"
+      ]
+    },
+    {
+      "name": "Maximum(-2147483648)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "f34eae8e2ca51614a858cc36da6be96ae529295776ad1c1150473f84efbd6c68"
+      ]
+    },
+    {
+      "name": "And(2147483647)",
+      "tail": 0,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "5c79a4a7d9a3172aca5a8049fc48e024aa56116431f8d7a6acd543995ea5623c"
+      ]
+    },
+    {
+      "name": "And(2147483647)",
+      "tail": 63,
+      "outputs": [
+        0,
+        1073741823,
+        2147483641,
+        2147483647,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "5c79a4a7d9a3172aca5a8049fc48e024aa56116431f8d7a6acd543995ea5623c"
+      ]
+    },
+    {
+      "name": "Or(2147483647)",
+      "tail": 0,
+      "outputs": [
+        -1,
+        -1,
+        -1,
+        -1,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "ec76f0f8cb1742f8eb4b3bb403451a99addd46a6d31d5c9d52c540a3028d1a14"
+      ]
+    },
+    {
+      "name": "Or(2147483647)",
+      "tail": 63,
+      "outputs": [
+        -1,
+        -1,
+        -1,
+        -1,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "ec76f0f8cb1742f8eb4b3bb403451a99addd46a6d31d5c9d52c540a3028d1a14"
+      ]
+    },
+    {
+      "name": "Xor(2147483647)",
+      "tail": 0,
+      "outputs": [
+        -1,
+        -1073741824,
+        -2147483642,
+        -2147483648,
+        2147483647,
+        2147483646,
+        1073741823,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "922696338597832d146f0371d14f2043fb9ac85432db0508c534a6d0a6cd27d8"
+      ]
+    },
+    {
+      "name": "Xor(2147483647)",
+      "tail": 63,
+      "outputs": [
+        -1,
+        -1073741824,
+        -2147483642,
+        -2147483648,
+        2147483647,
+        2147483646,
+        1073741823,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "922696338597832d146f0371d14f2043fb9ac85432db0508c534a6d0a6cd27d8"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(2147483647)",
+      "tail": 0,
+      "outputs": [
+        -1,
+        1073741822,
+        2147483640,
+        2147483646,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "1b23ae20b542c8afc4c6bb2c8d105c872b2be4f2b54752fc98c67723b9f3a2c6"
+      ]
+    },
+    {
+      "name": "SaturatingAdd(2147483647)",
+      "tail": 63,
+      "outputs": [
+        -1,
+        1073741822,
+        2147483640,
+        2147483646,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "1b23ae20b542c8afc4c6bb2c8d105c872b2be4f2b54752fc98c67723b9f3a2c6"
+      ]
+    },
+    {
+      "name": "LeftShift(2)",
+      "tail": 0,
+      "outputs": [
+        0,
+        -4,
+        -28,
+        -4,
+        0,
+        4,
+        0,
+        -4
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "2110c7692664601ed522fec94e16da988ebd280351b5ed095c003c30acf31479"
+      ]
+    },
+    {
+      "name": "LeftShift(2)",
+      "tail": 63,
+      "outputs": [
+        0,
+        -4,
+        -28,
+        -4,
+        0,
+        4,
+        0,
+        -4
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "2110c7692664601ed522fec94e16da988ebd280351b5ed095c003c30acf31479"
+      ]
+    },
+    {
+      "name": "Subtract(2147483647)",
+      "tail": 0,
+      "outputs": [
+        1,
+        1073741824,
+        2147483642,
+        -2147483648,
+        -2147483647,
+        -2147483646,
+        -1073741823,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "181f05bc00cdf03ae4db53d5ff11f378e96259aef1fc98c16c93dbad11d4d2b3"
+      ]
+    },
+    {
+      "name": "Subtract(2147483647)",
+      "tail": 63,
+      "outputs": [
+        1,
+        1073741824,
+        2147483642,
+        -2147483648,
+        -2147483647,
+        -2147483646,
+        -1073741823,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "181f05bc00cdf03ae4db53d5ff11f378e96259aef1fc98c16c93dbad11d4d2b3"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(2147483647)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483647,
+        -2147483646,
+        -1073741823,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "190965695c9f0942614bb03d717f22713104347eec169aa18608bd36bb19ad99"
+      ]
+    },
+    {
+      "name": "SaturatingSubtract(2147483647)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        -2147483647,
+        -2147483646,
+        -1073741823,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "190965695c9f0942614bb03d717f22713104347eec169aa18608bd36bb19ad99"
+      ]
+    },
+    {
+      "name": "Minimum(2147483647)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "bbcdec36a4eb50aee26eca157cb332e78e1cde89f38dc6b8aa73f3ee23084821"
+      ]
+    },
+    {
+      "name": "Minimum(2147483647)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -1073741825,
+        -7,
+        -1,
+        0,
+        1,
+        1073741824,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "bbcdec36a4eb50aee26eca157cb332e78e1cde89f38dc6b8aa73f3ee23084821"
+      ]
+    },
+    {
+      "name": "Maximum(2147483647)",
+      "tail": 0,
+      "outputs": [
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "a70a0a6473aa18667feaf5c887a57587a6e98fa037157e803136be017a07303f"
+      ]
+    },
+    {
+      "name": "Maximum(2147483647)",
+      "tail": 63,
+      "outputs": [
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "a70a0a6473aa18667feaf5c887a57587a6e98fa037157e803136be017a07303f"
+      ]
+    },
+    {
+      "name": "LogicalRightShift(2)",
+      "tail": 0,
+      "outputs": [
+        536870912,
+        805306367,
+        1073741822,
+        1073741823,
+        0,
+        0,
+        268435456,
+        536870911
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "4c2860202cdf32429602e3ed98a1d659cef369361ad81b633fe0f7185e2a64ee"
+      ]
+    },
+    {
+      "name": "LogicalRightShift(2)",
+      "tail": 63,
+      "outputs": [
+        536870912,
+        805306367,
+        1073741822,
+        1073741823,
+        0,
+        0,
+        268435456,
+        536870911
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "4c2860202cdf32429602e3ed98a1d659cef369361ad81b633fe0f7185e2a64ee"
+      ]
+    },
+    {
+      "name": "ArithmeticRightShift(2)",
+      "tail": 0,
+      "outputs": [
+        -536870912,
+        -268435457,
+        -2,
+        -1,
+        0,
+        0,
+        268435456,
+        536870911
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "2d0a7233813ebe31bd45a0255bc6e44b1ce666c1f59126595f5e16094c5c8f50"
+      ]
+    },
+    {
+      "name": "ArithmeticRightShift(2)",
+      "tail": 63,
+      "outputs": [
+        -536870912,
+        -268435457,
+        -2,
+        -1,
+        0,
+        0,
+        268435456,
+        536870911
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "2d0a7233813ebe31bd45a0255bc6e44b1ce666c1f59126595f5e16094c5c8f50"
+      ]
+    },
+    {
+      "name": "SaturatingLeftShift(2)",
+      "tail": 0,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -28,
+        -4,
+        0,
+        4,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "3218b054edad80b772077b4a37fcddff4ae2a44d146ec25b109f521fb7e55af0"
+      ]
+    },
+    {
+      "name": "SaturatingLeftShift(2)",
+      "tail": 63,
+      "outputs": [
+        -2147483648,
+        -2147483648,
+        -28,
+        -4,
+        0,
+        4,
+        2147483647,
+        2147483647
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "3218b054edad80b772077b4a37fcddff4ae2a44d146ec25b109f521fb7e55af0"
+      ]
+    },
+    {
+      "name": "LeftShift(31)",
+      "tail": 0,
+      "outputs": [
+        0,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        0,
+        -2147483648,
+        0,
+        -2147483648
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "1b8e2429721dae92b7c9ba56101ad427e8431d1eb4b5b6aa2ac74e4c2d3a3b94"
+      ]
+    },
+    {
+      "name": "LeftShift(31)",
+      "tail": 63,
+      "outputs": [
+        0,
+        -2147483648,
+        -2147483648,
+        -2147483648,
+        0,
+        -2147483648,
+        0,
+        -2147483648
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "1b8e2429721dae92b7c9ba56101ad427e8431d1eb4b5b6aa2ac74e4c2d3a3b94"
+      ]
+    },
+    {
+      "name": "LogicalRightShift(31)",
+      "tail": 0,
+      "outputs": [
+        1,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "715bee7f69d8d891238e8ca133419d6d2941dc39609c256509c51a9fec126826"
+      ]
+    },
+    {
+      "name": "LogicalRightShift(31)",
+      "tail": 63,
+      "outputs": [
+        1,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "operations": 1,
+      "chunks": 1,
+      "task_sha256": [
+        "715bee7f69d8d891238e8ca133419d6d2941dc39609c256509c51a9fec126826"
+      ]
+    }
+  ],
+  "rejections": [
+    {
+      "graph": "LeftShift(0)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "LeftShift(0)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "LeftShift(0)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "LogicalRightShift(0)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "LogicalRightShift(0)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "LogicalRightShift(0)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "ArithmeticRightShift(31)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "ArithmeticRightShift(31)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "ArithmeticRightShift(31)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingLeftShift(31)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingLeftShift(31)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingLeftShift(31)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "And(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "And(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "And(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Or(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Or(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Or(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Xor(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Xor(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Xor(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingAdd(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingAdd(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingAdd(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Subtract(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Subtract(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Subtract(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingSubtract(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingSubtract(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingSubtract(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Minimum(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Minimum(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Minimum(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Maximum(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Maximum(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Maximum(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "ArithmeticRightShift(0)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "ArithmeticRightShift(0)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "ArithmeticRightShift(0)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "And(4294967293)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "And(4294967293)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "And(4294967293)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Or(4294967293)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Or(4294967293)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Or(4294967293)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Xor(4294967293)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Xor(4294967293)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Xor(4294967293)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingAdd(-3)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingAdd(-3)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingAdd(-3)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Subtract(-3)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Subtract(-3)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Subtract(-3)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingSubtract(-3)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingSubtract(-3)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingSubtract(-3)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Minimum(-3)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Minimum(-3)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Minimum(-3)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Maximum(-3)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Maximum(-3)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Maximum(-3)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "And(2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "And(2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "And(2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Or(2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Or(2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Or(2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingLeftShift(0)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingLeftShift(0)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingLeftShift(0)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Xor(2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Xor(2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Xor(2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingAdd(-2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingAdd(-2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingAdd(-2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Subtract(-2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Subtract(-2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Subtract(-2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingSubtract(-2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingSubtract(-2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingSubtract(-2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Minimum(-2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Minimum(-2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Minimum(-2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Maximum(-2147483648)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Maximum(-2147483648)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Maximum(-2147483648)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "And(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "And(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "And(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Or(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Or(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Or(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Xor(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Xor(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Xor(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingAdd(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingAdd(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingAdd(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "LeftShift(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "LeftShift(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "LeftShift(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Subtract(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Subtract(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Subtract(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingSubtract(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingSubtract(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingSubtract(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Minimum(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Minimum(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Minimum(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "Maximum(2147483647)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "Maximum(2147483647)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "Maximum(2147483647)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "LogicalRightShift(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "LogicalRightShift(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "LogicalRightShift(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "ArithmeticRightShift(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "ArithmeticRightShift(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "ArithmeticRightShift(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "SaturatingLeftShift(2)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "SaturatingLeftShift(2)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "SaturatingLeftShift(2)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "LeftShift(31)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "LeftShift(31)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "LeftShift(31)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    },
+    {
+      "graph": "LogicalRightShift(31)",
+      "fault": "route",
+      "reason": "data route"
+    },
+    {
+      "graph": "LogicalRightShift(31)",
+      "fault": "FP route",
+      "reason": "unverified word arithmetic field"
+    },
+    {
+      "graph": "LogicalRightShift(31)",
+      "fault": "commit conversion",
+      "reason": "commit format"
+    }
+  ],
+  "failure_cases": [
+    {
+      "graph": "LeftShift(0)",
+      "status": 1
+    },
+    {
+      "graph": "LogicalRightShift(0)",
+      "status": 1
+    },
+    {
+      "graph": "ArithmeticRightShift(31)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingLeftShift(31)",
+      "status": 1
+    },
+    {
+      "graph": "And(2)",
+      "status": 1
+    },
+    {
+      "graph": "Or(2)",
+      "status": 1
+    },
+    {
+      "graph": "Xor(2)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingAdd(2)",
+      "status": 1
+    },
+    {
+      "graph": "Subtract(2)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingSubtract(2)",
+      "status": 1
+    },
+    {
+      "graph": "Minimum(2)",
+      "status": 1
+    },
+    {
+      "graph": "Maximum(2)",
+      "status": 1
+    },
+    {
+      "graph": "ArithmeticRightShift(0)",
+      "status": 1
+    },
+    {
+      "graph": "And(4294967293)",
+      "status": 1
+    },
+    {
+      "graph": "Or(4294967293)",
+      "status": 1
+    },
+    {
+      "graph": "Xor(4294967293)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingAdd(-3)",
+      "status": 1
+    },
+    {
+      "graph": "Subtract(-3)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingSubtract(-3)",
+      "status": 1
+    },
+    {
+      "graph": "Minimum(-3)",
+      "status": 1
+    },
+    {
+      "graph": "Maximum(-3)",
+      "status": 1
+    },
+    {
+      "graph": "And(2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "Or(2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingLeftShift(0)",
+      "status": 1
+    },
+    {
+      "graph": "Xor(2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingAdd(-2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "Subtract(-2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingSubtract(-2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "Minimum(-2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "Maximum(-2147483648)",
+      "status": 1
+    },
+    {
+      "graph": "And(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "Or(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "Xor(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingAdd(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "LeftShift(2)",
+      "status": 1
+    },
+    {
+      "graph": "Subtract(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingSubtract(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "Minimum(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "Maximum(2147483647)",
+      "status": 1
+    },
+    {
+      "graph": "LogicalRightShift(2)",
+      "status": 1
+    },
+    {
+      "graph": "ArithmeticRightShift(2)",
+      "status": 1
+    },
+    {
+      "graph": "SaturatingLeftShift(2)",
+      "status": 1
+    },
+    {
+      "graph": "LeftShift(31)",
+      "status": 1
+    },
+    {
+      "graph": "LogicalRightShift(31)",
+      "status": 1
+    }
+  ]
+}

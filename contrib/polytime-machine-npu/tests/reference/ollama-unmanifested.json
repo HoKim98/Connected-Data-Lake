@@ -1,0 +1,766 @@
+{
+ "scope": "Catalog entries whose latest tag carries no registry manifest",
+ "entries": 20,
+ "cloud_only": 14,
+ "resolved": 6,
+ "models": [
+  {
+   "name": "glm-5.3",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "glm-5.3-flash",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "deepseek-v4-flash",
+   "tags": [
+    "0731-cloud",
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "qwen3.8-flash-next",
+   "tags": [
+    "125b-a6b-bf16",
+    "125b-a6b-mlx-bf16",
+    "125b-a6b-nvfp4",
+    "125b-a6b-q4_K_M",
+    "125b-a6b-q8_0",
+    "125b-mlx"
+   ],
+   "weight_tags": [
+    "125b-a6b-bf16",
+    "125b-a6b-mlx-bf16",
+    "125b-a6b-nvfp4",
+    "125b-a6b-q4_K_M",
+    "125b-a6b-q8_0",
+    "125b-mlx"
+   ],
+   "cloud_only": false,
+   "tag": "125b-a6b-bf16",
+   "manifest_sha256": "860af341daa0f2df7184e5ff5aea60743cc5521bf47c9afb082f5181599a51fe",
+   "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {
+     "mediaType": "application/vnd.docker.container.image.v1+json",
+     "digest": "sha256:e0aeed92102ae006cee69dea2c344a59d8cd9d9ebf3d8f335fb0408be0a22f7a",
+     "size": 217
+    },
+    "layers": [
+     {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:a3de963c373b2c903bcfcec5d43a9183394ec8c490607634ed9f5bf2208edd95",
+      "size": 354029928512,
+      "from": "qwen3.8-flash-next:125b-a6b-bf16"
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.projector",
+      "digest": "sha256:375f156fdc1232f994c42f43813861fac4fdc791f0440a36c85e87b6907a7eee",
+      "size": 907542784,
+      "from": "qwen3.8-flash-next:125b-a6b-bf16"
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.license",
+      "digest": "sha256:9fc8eea719a230d8eae622605f56b5f094183df8b8d446c57eeb2628bc988313",
+      "size": 3220,
+      "from": "qwen3.8-flash-next:125b-a6b-bf16"
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.params",
+      "digest": "sha256:448d29437397713495b408d51b4ccbc5ba95240a7583643efb2304921950b111",
+      "size": 92
+     }
+    ]
+   },
+   "config": {
+    "model_format": "gguf",
+    "model_family": "qwen4exp",
+    "model_families": [
+     "qwen4exp"
+    ],
+    "model_type": "176.9B",
+    "file_type": "BF16",
+    "renderer": "qwen3.8",
+    "parser": "qwen3.5",
+    "requires": "0.33.3",
+    "architecture": "amd64",
+    "os": "linux"
+   },
+   "model_family": "qwen4exp"
+  },
+  {
+   "name": "deepseek-v4.1-flash",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "ornith-1.5",
+   "tags": [
+    "35b",
+    "397b",
+    "9b"
+   ],
+   "weight_tags": [
+    "35b",
+    "397b",
+    "9b"
+   ],
+   "cloud_only": false,
+   "tag": "9b",
+   "manifest_sha256": "e5df7dcdd8a263994df62d610317e07be0d6af23f96fcbd8543273058fce575e",
+   "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {
+     "mediaType": "application/vnd.docker.container.image.v1+json",
+     "digest": "sha256:3d561cca0c790e33a88dd2ce5e4be9ee59176212b2fc62d7c4c2654821bc59d1",
+     "size": 153
+    },
+    "layers": [
+     {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:852922174ee4f76621df26105333f1dfe2171cdfb60ebe5a4b013836681a8a77",
+      "size": 5629109056
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.projector",
+      "digest": "sha256:2635637dd72b4d39a97331373a73366b69a0a6a14151b2a1da0a97b311e2461f",
+      "size": 921704448,
+      "from": "mmproj-Ornith-1.5-9B-BF16.gguf"
+     }
+    ]
+   },
+   "config": {
+    "model_format": "gguf",
+    "model_family": "qwen35",
+    "model_families": [
+     "qwen35"
+    ],
+    "model_type": "9.0B",
+    "file_type": "Q4_K_M",
+    "architecture": "amd64",
+    "os": "linux"
+   },
+   "model_family": "qwen35"
+  },
+  {
+   "name": "glm-5.1",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "minimax-m3",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "nemotron3",
+   "tags": [
+    "33b",
+    "33b-bf16",
+    "33b-q4_K_M",
+    "33b-q8"
+   ],
+   "weight_tags": [
+    "33b",
+    "33b-bf16",
+    "33b-q4_K_M",
+    "33b-q8"
+   ],
+   "cloud_only": false,
+   "tag": "33b",
+   "manifest_sha256": "f6d8b7ff496ccc53429cc480ad53971d522b443ee4a5aa58a6da49e57acf42cf",
+   "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {
+     "mediaType": "application/vnd.docker.container.image.v1+json",
+     "digest": "sha256:de7e7edd5b20aa0138ae6878435fad270beedc5162e2eaeeeed58068fac10267",
+     "size": 416
+    },
+    "layers": [
+     {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:02025860dddec7ec009768f05966d941e0a89b470e805e136018149d1dabcf26",
+      "size": 27638621088,
+      "from": "nemotron3:33b-q4_K_M"
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.license",
+      "digest": "sha256:aab95a9bd775d0c5e89a596251101ad8bd5964fdd09d3c0805c81f91ee976fea",
+      "size": 10128,
+      "from": "nemotron3:33b-q4_K_M"
+     }
+    ]
+   },
+   "config": {
+    "model_format": "gguf",
+    "model_family": "nemotron_h_omni",
+    "model_families": [
+     "nemotron_h_omni"
+    ],
+    "model_type": "33.0B",
+    "file_type": "Q4_K_M",
+    "renderer": "nemotron-3-nano",
+    "parser": "nemotron-3-nano",
+    "architecture": "amd64",
+    "os": "linux",
+    "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+      "sha256:02025860dddec7ec009768f05966d941e0a89b470e805e136018149d1dabcf26",
+      "sha256:aab95a9bd775d0c5e89a596251101ad8bd5964fdd09d3c0805c81f91ee976fea"
+     ]
+    }
+   },
+   "model_family": "nemotron_h_omni"
+  },
+  {
+   "name": "glm-5.2",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "granite4.1",
+   "tags": [
+    "30b",
+    "30b-bf16",
+    "30b-q2_K",
+    "30b-q3_K_L",
+    "30b-q3_K_M",
+    "30b-q3_K_S",
+    "30b-q4_0",
+    "30b-q4_1",
+    "30b-q4_K_M",
+    "30b-q4_K_S",
+    "30b-q5_0",
+    "30b-q5_1",
+    "30b-q5_K_M",
+    "30b-q5_K_S",
+    "30b-q6_K",
+    "30b-q8_0",
+    "3b",
+    "3b-bf16",
+    "3b-q2_K",
+    "3b-q3_K_L",
+    "3b-q3_K_M",
+    "3b-q3_K_S",
+    "3b-q4_0",
+    "3b-q4_1",
+    "3b-q4_K_M",
+    "3b-q4_K_S",
+    "3b-q5_0",
+    "3b-q5_1",
+    "3b-q5_K_M",
+    "3b-q5_K_S",
+    "3b-q6_K",
+    "3b-q8_0",
+    "8b",
+    "8b-bf16",
+    "8b-q2_K",
+    "8b-q3_K_L",
+    "8b-q3_K_M",
+    "8b-q3_K_S",
+    "8b-q4_0",
+    "8b-q4_1",
+    "8b-q4_K_M",
+    "8b-q4_K_S",
+    "8b-q5_0",
+    "8b-q5_1",
+    "8b-q5_K_M",
+    "8b-q5_K_S",
+    "8b-q6_K",
+    "8b-q8_0"
+   ],
+   "weight_tags": [
+    "30b",
+    "30b-bf16",
+    "30b-q2_K",
+    "30b-q3_K_L",
+    "30b-q3_K_M",
+    "30b-q3_K_S",
+    "30b-q4_0",
+    "30b-q4_1",
+    "30b-q4_K_M",
+    "30b-q4_K_S",
+    "30b-q5_0",
+    "30b-q5_1",
+    "30b-q5_K_M",
+    "30b-q5_K_S",
+    "30b-q6_K",
+    "30b-q8_0",
+    "3b",
+    "3b-bf16",
+    "3b-q2_K",
+    "3b-q3_K_L",
+    "3b-q3_K_M",
+    "3b-q3_K_S",
+    "3b-q4_0",
+    "3b-q4_1",
+    "3b-q4_K_M",
+    "3b-q4_K_S",
+    "3b-q5_0",
+    "3b-q5_1",
+    "3b-q5_K_M",
+    "3b-q5_K_S",
+    "3b-q6_K",
+    "3b-q8_0",
+    "8b",
+    "8b-bf16",
+    "8b-q2_K",
+    "8b-q3_K_L",
+    "8b-q3_K_M",
+    "8b-q3_K_S",
+    "8b-q4_0",
+    "8b-q4_1",
+    "8b-q4_K_M",
+    "8b-q4_K_S",
+    "8b-q5_0",
+    "8b-q5_1",
+    "8b-q5_K_M",
+    "8b-q5_K_S",
+    "8b-q6_K",
+    "8b-q8_0"
+   ],
+   "cloud_only": false,
+   "tag": "3b",
+   "manifest_sha256": "6fd349357287c7ffc9e38189a93b48ea175d24fc566b38f09cfc564fb7f303eb",
+   "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {
+     "mediaType": "application/vnd.docker.container.image.v1+json",
+     "digest": "sha256:87d22d127f1607ac55c112473325a856df6e809244a96f5d91607db459185e0f",
+     "size": 417
+    },
+    "layers": [
+     {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:662b0626cd58f443baea23559b469df6576a81d349649c59413b36a9fb32eb29",
+      "size": 2099501664,
+      "from": "/Users/runner/.ollama/models/blobs/sha256-662b0626cd58f443baea23559b469df6576a81d349649c59413b36a9fb32eb29"
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.template",
+      "digest": "sha256:89a0ab46e638b17149f5a596060e815cb019117e9c7f745aa8861a02d63d66ef",
+      "size": 6843
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.license",
+      "digest": "sha256:58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "size": 11357
+     }
+    ]
+   },
+   "config": {
+    "model_format": "gguf",
+    "model_family": "granite",
+    "model_families": [
+     "granite"
+    ],
+    "model_type": "3.4B",
+    "file_type": "Q4_K_M",
+    "architecture": "amd64",
+    "os": "linux",
+    "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+      "sha256:662b0626cd58f443baea23559b469df6576a81d349649c59413b36a9fb32eb29",
+      "sha256:89a0ab46e638b17149f5a596060e815cb019117e9c7f745aa8861a02d63d66ef",
+      "sha256:58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+     ]
+    }
+   },
+   "model_family": "granite"
+  },
+  {
+   "name": "deepseek-v4-pro",
+   "tags": [
+    "0813-cloud",
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "kimi-k2.6",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "kimi-k2.7-code",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "kimi-k3",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "nemotron-3-ultra",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "granite4.1-guardian",
+   "tags": [
+    "8b",
+    "8b-bf16",
+    "8b-q2_K",
+    "8b-q3_K_L",
+    "8b-q3_K_M",
+    "8b-q3_K_S",
+    "8b-q4_0",
+    "8b-q4_1",
+    "8b-q4_K_M",
+    "8b-q4_K_S",
+    "8b-q5_0",
+    "8b-q5_1",
+    "8b-q5_K_M",
+    "8b-q5_K_S",
+    "8b-q6_K",
+    "8b-q8_0"
+   ],
+   "weight_tags": [
+    "8b",
+    "8b-bf16",
+    "8b-q2_K",
+    "8b-q3_K_L",
+    "8b-q3_K_M",
+    "8b-q3_K_S",
+    "8b-q4_0",
+    "8b-q4_1",
+    "8b-q4_K_M",
+    "8b-q4_K_S",
+    "8b-q5_0",
+    "8b-q5_1",
+    "8b-q5_K_M",
+    "8b-q5_K_S",
+    "8b-q6_K",
+    "8b-q8_0"
+   ],
+   "cloud_only": false,
+   "tag": "8b",
+   "manifest_sha256": "f82c0882cec110279601307cdd632d868e29f16eaa59947bef51096e5f740492",
+   "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {
+     "mediaType": "application/vnd.docker.container.image.v1+json",
+     "digest": "sha256:c2693c19ec8837aa37ba55f0070103ade01008a1f02e74bf44f35540d6d36545",
+     "size": 415
+    },
+    "layers": [
+     {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:0061355a4ef83a8f2bd1c39012b6c013c7679ab658b3845a64f39b5c52ada488",
+      "size": 6879294528,
+      "from": "/Users/runner/.ollama/models/blobs/sha256-0061355a4ef83a8f2bd1c39012b6c013c7679ab658b3845a64f39b5c52ada488"
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.template",
+      "digest": "sha256:c1724631173922a8a2cb88eda13d810224955a2edc7fa238413f9a0b4cac60eb",
+      "size": 13913
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.license",
+      "digest": "sha256:58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "size": 11357
+     }
+    ]
+   },
+   "config": {
+    "model_format": "gguf",
+    "model_family": "granite",
+    "model_families": [
+     "granite"
+    ],
+    "model_type": "8.4B",
+    "file_type": "Q6_K",
+    "architecture": "amd64",
+    "os": "linux",
+    "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+      "sha256:0061355a4ef83a8f2bd1c39012b6c013c7679ab658b3845a64f39b5c52ada488",
+      "sha256:c1724631173922a8a2cb88eda13d810224955a2edc7fa238413f9a0b4cac60eb",
+      "sha256:58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+     ]
+    }
+   },
+   "model_family": "granite"
+  },
+  {
+   "name": "minimax-m2.7",
+   "tags": [
+    "cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "mistral-large-3",
+   "tags": [
+    "675b-cloud"
+   ],
+   "weight_tags": [],
+   "cloud_only": true,
+   "availability": "Published for cloud execution"
+  },
+  {
+   "name": "wizardlm",
+   "tags": [
+    "13b-fp16",
+    "13b-llama2-fp16",
+    "13b-llama2-q2_K",
+    "13b-llama2-q3_K_L",
+    "13b-llama2-q3_K_M",
+    "13b-llama2-q3_K_S",
+    "13b-llama2-q4_0",
+    "13b-llama2-q4_1",
+    "13b-llama2-q4_K_M",
+    "13b-llama2-q4_K_S",
+    "13b-llama2-q5_0",
+    "13b-llama2-q5_1",
+    "13b-llama2-q5_K_M",
+    "13b-llama2-q5_K_S",
+    "13b-llama2-q6_K",
+    "13b-llama2-q8_0",
+    "13b-q2_K",
+    "13b-q3_K_L",
+    "13b-q3_K_M",
+    "13b-q3_K_S",
+    "13b-q4_0",
+    "13b-q4_1",
+    "13b-q4_K_M",
+    "13b-q4_K_S",
+    "13b-q5_0",
+    "13b-q5_1",
+    "13b-q5_K_M",
+    "13b-q5_K_S",
+    "13b-q6_K",
+    "13b-q8_0",
+    "30b-fp16",
+    "30b-q2_K",
+    "30b-q3_K_L",
+    "30b-q3_K_M",
+    "30b-q3_K_S",
+    "30b-q4_0",
+    "30b-q4_1",
+    "30b-q4_K_M",
+    "30b-q4_K_S",
+    "30b-q5_0",
+    "30b-q5_1",
+    "30b-q5_K_M",
+    "30b-q5_K_S",
+    "30b-q6_K",
+    "30b-q8_0",
+    "70b-llama2-q2_K",
+    "70b-llama2-q3_K_L",
+    "70b-llama2-q3_K_M",
+    "70b-llama2-q3_K_S",
+    "70b-llama2-q4_0",
+    "70b-llama2-q4_1",
+    "70b-llama2-q4_K_M",
+    "70b-llama2-q4_K_S",
+    "70b-llama2-q5_0",
+    "70b-llama2-q5_K_M",
+    "70b-llama2-q5_K_S",
+    "70b-llama2-q6_K",
+    "70b-llama2-q8_0",
+    "7b-fp16",
+    "7b-q2_K",
+    "7b-q3_K_L",
+    "7b-q3_K_M",
+    "7b-q3_K_S",
+    "7b-q4_0",
+    "7b-q4_1",
+    "7b-q4_K_M",
+    "7b-q4_K_S",
+    "7b-q5_0",
+    "7b-q5_1",
+    "7b-q5_K_M",
+    "7b-q5_K_S",
+    "7b-q6_K",
+    "7b-q8_0"
+   ],
+   "weight_tags": [
+    "13b-fp16",
+    "13b-llama2-fp16",
+    "13b-llama2-q2_K",
+    "13b-llama2-q3_K_L",
+    "13b-llama2-q3_K_M",
+    "13b-llama2-q3_K_S",
+    "13b-llama2-q4_0",
+    "13b-llama2-q4_1",
+    "13b-llama2-q4_K_M",
+    "13b-llama2-q4_K_S",
+    "13b-llama2-q5_0",
+    "13b-llama2-q5_1",
+    "13b-llama2-q5_K_M",
+    "13b-llama2-q5_K_S",
+    "13b-llama2-q6_K",
+    "13b-llama2-q8_0",
+    "13b-q2_K",
+    "13b-q3_K_L",
+    "13b-q3_K_M",
+    "13b-q3_K_S",
+    "13b-q4_0",
+    "13b-q4_1",
+    "13b-q4_K_M",
+    "13b-q4_K_S",
+    "13b-q5_0",
+    "13b-q5_1",
+    "13b-q5_K_M",
+    "13b-q5_K_S",
+    "13b-q6_K",
+    "13b-q8_0",
+    "30b-fp16",
+    "30b-q2_K",
+    "30b-q3_K_L",
+    "30b-q3_K_M",
+    "30b-q3_K_S",
+    "30b-q4_0",
+    "30b-q4_1",
+    "30b-q4_K_M",
+    "30b-q4_K_S",
+    "30b-q5_0",
+    "30b-q5_1",
+    "30b-q5_K_M",
+    "30b-q5_K_S",
+    "30b-q6_K",
+    "30b-q8_0",
+    "70b-llama2-q2_K",
+    "70b-llama2-q3_K_L",
+    "70b-llama2-q3_K_M",
+    "70b-llama2-q3_K_S",
+    "70b-llama2-q4_0",
+    "70b-llama2-q4_1",
+    "70b-llama2-q4_K_M",
+    "70b-llama2-q4_K_S",
+    "70b-llama2-q5_0",
+    "70b-llama2-q5_K_M",
+    "70b-llama2-q5_K_S",
+    "70b-llama2-q6_K",
+    "70b-llama2-q8_0",
+    "7b-fp16",
+    "7b-q2_K",
+    "7b-q3_K_L",
+    "7b-q3_K_M",
+    "7b-q3_K_S",
+    "7b-q4_0",
+    "7b-q4_1",
+    "7b-q4_K_M",
+    "7b-q4_K_S",
+    "7b-q5_0",
+    "7b-q5_1",
+    "7b-q5_K_M",
+    "7b-q5_K_S",
+    "7b-q6_K",
+    "7b-q8_0"
+   ],
+   "cloud_only": false,
+   "tag": "7b-fp16",
+   "manifest_sha256": "7b7b03c75a9cb00def6bcf5b634220b7ece79a12fce890ae7827b89b8c144a40",
+   "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {
+     "mediaType": "application/vnd.docker.container.image.v1+json",
+     "digest": "sha256:340c5965d4895112f3f48962c06dd030fcd1a20ca7a562ed6b63bbc0bf693c42",
+     "size": 454
+    },
+    "layers": [
+     {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:5e0a4b071fe68ac3b1f4b89b325b307495f45bf440bb00e5fa10acf5731c397c",
+      "size": 13478121120
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.template",
+      "digest": "sha256:2bc26986c1fd2c30ac97c420550a1a7f635d77de4afab82592d3b36b89dcae67",
+      "size": 45
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.system",
+      "digest": "sha256:1fa69e2371b762d1882b0bd98d284f312a36c27add732016e12e52586f98a9f5",
+      "size": 154
+     },
+     {
+      "mediaType": "application/vnd.ollama.image.params",
+      "digest": "sha256:d14264189a8aef72eb89b322adc7380afcda48b8815e37d0459736a26cb1434e",
+      "size": 31
+     }
+    ]
+   },
+   "config": {
+    "model_format": "gguf",
+    "model_family": "llama",
+    "model_type": "7B",
+    "file_type": "F16",
+    "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+      "sha256:5e0a4b071fe68ac3b1f4b89b325b307495f45bf440bb00e5fa10acf5731c397c",
+      "sha256:2bc26986c1fd2c30ac97c420550a1a7f635d77de4afab82592d3b36b89dcae67",
+      "sha256:1fa69e2371b762d1882b0bd98d284f312a36c27add732016e12e52586f98a9f5",
+      "sha256:d14264189a8aef72eb89b322adc7380afcda48b8815e37d0459736a26cb1434e"
+     ]
+    },
+    "architecture": "amd64",
+    "os": "linux"
+   },
+   "model_family": "llama"
+  }
+ ]
+}

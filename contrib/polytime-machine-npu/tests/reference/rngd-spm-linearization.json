@@ -1,0 +1,298 @@
+{
+  "driver_sha256": "32e7654f5f906ffd9c8542492f241b00e1ba3783105641cc6946d41f258ab049",
+  "entry": "0x6c9f690",
+  "cases_passed": 24,
+  "cases": [
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "linear": 0
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "linear": 4194304
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0
+      ],
+      "linear": 943718400
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        8
+      ],
+      "linear": 8
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        8
+      ],
+      "linear": 4194312
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        8
+      ],
+      "linear": 943718408
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        4096
+      ],
+      "linear": 4096
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        4096
+      ],
+      "linear": 4198400
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        4096
+      ],
+      "linear": 943722496
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        524287
+      ],
+      "linear": 524287
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        524287
+      ],
+      "linear": 4718591
+    },
+    {
+      "clusters": 1,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        524287
+      ],
+      "linear": 944242687
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "linear": 0
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "linear": 4194304
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0
+      ],
+      "linear": 1346371584
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        8
+      ],
+      "linear": 8
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        8
+      ],
+      "linear": 4194312
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        8
+      ],
+      "linear": 1346371592
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        4096
+      ],
+      "linear": 4096
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        4096
+      ],
+      "linear": 4198400
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        4096
+      ],
+      "linear": 1346375680
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        524287
+      ],
+      "linear": 524287
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        524287
+      ],
+      "linear": 4718591
+    },
+    {
+      "clusters": 2,
+      "coordinates": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        524287
+      ],
+      "linear": 1346895871
+    }
+  ],
+  "parameter_getter_substituted": true,
+  "native_inference_verified": false,
+  "scope": "Arithmetic linearization only; coordinate bounds and physical/SFR relocation excluded."
+}

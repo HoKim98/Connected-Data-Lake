@@ -1,0 +1,121 @@
+{
+  "model": "polytime-synthetic/qwen2-h32-l2",
+  "revision": "seed-20260923",
+  "model_sha256": {
+    "config.json": "1cf63b288f6e99e9b349cb95fc84ce458db1fd76f158b9412346745806701bb6",
+    "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
+    "model-00001-of-00006.safetensors": "7d3194b85c5404891c148082d70658c6515747fa466d7c3da3b250350603b3d5",
+    "model-00002-of-00006.safetensors": "e52d7a474c4cc89f73f188226c0780555735204a2d6539758c58ea0963c986d6",
+    "model-00003-of-00006.safetensors": "11b4bc765f3fd12ddf7210b082f6aed02a078a725260bf1ddc5776ee3e434276",
+    "model-00004-of-00006.safetensors": "e9dc561d5df652f27936af416cd4d8d5dfb3c5105a99823fce87d0a6a44f08f8",
+    "model-00005-of-00006.safetensors": "1c850410ac4d41077f154296ab84a1bcc7d278451d22fdb250fdd348b05209a1",
+    "model-00006-of-00006.safetensors": "36c55d3627d6370a22830506b63d55d767f5cd646b2447163f54177a78ccccca",
+    "model.safetensors.index.json": "a62a9efc7f0615f2ce9c8147929555118ee466ea7986dbbad1adffbe6382a294",
+    "tokenizer.json": "0a03d3d6bbe2120f46d8afc2ab45035d0c471d60f40a5f89bbd8f9d41e1f3e33",
+    "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
+  },
+  "reference": {
+    "torch": "2.13.0+cu132",
+    "transformers": "5.17.0",
+    "dtype": "BF16",
+    "attention": "eager",
+    "device": "CPU"
+  },
+  "acceptance": {
+    "cosine_min": 0.999,
+    "rms_max": 0.1,
+    "max_abs_max": 0.5,
+    "token": "member of reference maximum tie set"
+  },
+  "native": {
+    "arithmetic": "RNGD direct DPE/FP/commit tasks",
+    "elapsed_ms": 34,
+    "generated_tokens": 3,
+    "model": "qwen2",
+    "position": 6,
+    "prompt_tokens": 5,
+    "request_elapsed_ms": 223,
+    "token_elapsed_ms": [
+      154,
+      34,
+      34
+    ],
+    "tokens": [
+      1,
+      4,
+      5,
+      6,
+      7,
+      23,
+      43,
+      44
+    ]
+  },
+  "decoded": "[BOS]token_4token_5token_6token_7token_23token_43token_44",
+  "cases": [
+    {
+      "position": 0,
+      "prefix": [
+        1,
+        4,
+        5,
+        6,
+        7
+      ],
+      "count": 64,
+      "cosine": 0.9999990150057755,
+      "rms": 0.0001531970295014879,
+      "max_abs": 0.00047503411769866943,
+      "token": 23,
+      "reference_maximum_tokens": [
+        23
+      ],
+      "native_sha256": "9e73d144311c01c114cb4f741f63cef03819f470516cb94d19026210bdd1795d",
+      "passed": true
+    },
+    {
+      "position": 1,
+      "prefix": [
+        1,
+        4,
+        5,
+        6,
+        7,
+        23
+      ],
+      "count": 64,
+      "cosine": 0.9999980374075095,
+      "rms": 0.00021862998733528766,
+      "max_abs": 0.0008766055107116699,
+      "token": 43,
+      "reference_maximum_tokens": [
+        43
+      ],
+      "native_sha256": "e2cb15eed61de78ec62918822a7fab2a3e37f243fb658ee3bf37ea8a5eb7038e",
+      "passed": true
+    },
+    {
+      "position": 2,
+      "prefix": [
+        1,
+        4,
+        5,
+        6,
+        7,
+        23,
+        43
+      ],
+      "count": 64,
+      "cosine": 0.9999979515926843,
+      "rms": 0.00023810790347264613,
+      "max_abs": 0.0009618401527404785,
+      "token": 44,
+      "reference_maximum_tokens": [
+        44
+      ],
+      "native_sha256": "0a0169cc6d8e813d1eac09909e64ff894387cbfe49d19761f427a2ca072abaca",
+      "passed": true
+    }
+  ],
+  "passed": true
+}

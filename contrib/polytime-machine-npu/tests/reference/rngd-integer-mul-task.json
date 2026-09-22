@@ -1,0 +1,80 @@
+{
+  "task_sha256": "9849ebceb40ba5eade982e429c01624f9fb1ca7a95718fa588ef9f18b8ade98a",
+  "scope": "Queue, descriptors, SFR source and statuses only; no tensor computation is emulated.",
+  "cases_passed": 12,
+  "cases": [
+    {
+      "initial_tail": 0,
+      "outcome": "complete",
+      "published_tails": [
+        9
+      ]
+    },
+    {
+      "initial_tail": 0,
+      "outcome": "busy"
+    },
+    {
+      "initial_tail": 0,
+      "outcome": "timeout",
+      "published_tails": [
+        9
+      ]
+    },
+    {
+      "initial_tail": 1,
+      "outcome": "complete",
+      "published_tails": [
+        10
+      ]
+    },
+    {
+      "initial_tail": 1,
+      "outcome": "busy"
+    },
+    {
+      "initial_tail": 1,
+      "outcome": "timeout",
+      "published_tails": [
+        10
+      ]
+    },
+    {
+      "initial_tail": 62,
+      "outcome": "complete",
+      "published_tails": [
+        7
+      ]
+    },
+    {
+      "initial_tail": 62,
+      "outcome": "busy"
+    },
+    {
+      "initial_tail": 62,
+      "outcome": "timeout",
+      "published_tails": [
+        7
+      ]
+    },
+    {
+      "initial_tail": 63,
+      "outcome": "complete",
+      "published_tails": [
+        8
+      ]
+    },
+    {
+      "initial_tail": 63,
+      "outcome": "busy"
+    },
+    {
+      "initial_tail": 63,
+      "outcome": "timeout",
+      "published_tails": [
+        8
+      ]
+    }
+  ],
+  "native_inference_verified": false
+}

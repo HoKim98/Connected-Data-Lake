@@ -1,0 +1,4154 @@
+{
+  "started_at_utc": "2026-09-22T00:31:38.380576+00:00",
+  "passed": false,
+  "cases": [
+    {
+      "name": "build",
+      "passed": true,
+      "result": {
+        "log": "/tmp/polytime-complete-acceptance-run-1/build.log",
+        "sha256": "8d8a9b5f288905a534b9af1e43028896ad6c07796e394c7d27450f740d5370f5"
+      },
+      "elapsed_seconds": 0.6151707719545811
+    },
+    {
+      "name": "remote-directory",
+      "passed": true,
+      "result": {
+        "log": "/tmp/polytime-complete-acceptance-run-1/remote-directory.log",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "elapsed_seconds": 0.5149245699867606
+    },
+    {
+      "name": "upload",
+      "passed": true,
+      "result": {
+        "log": "/tmp/polytime-complete-acceptance-run-1/upload.log",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "elapsed_seconds": 0.865712605882436
+    },
+    {
+      "name": "model:synthetic-spectral-training-inference",
+      "passed": true,
+      "result": {
+        "vm": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/spectral-vm.log",
+          "sha256": "fb9615915f9b29987cf5847b348f089d959f410f24c2b51d3c00b69aa052615e"
+        },
+        "native": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/spectral-native.log",
+          "sha256": "79ea9dfb3644926eb72f05da67e24492394d89682df02ef60710ee8e7c345a89"
+        },
+        "max_absolute_error": {
+          "VM": 2.7822369352836773e-08,
+          "RNGD": 2.7822369352836773e-08
+        },
+        "scope": "DPE projection, FFT/IFFT, nonlinear features, CSR head, SGD updates and final inference",
+        "outputs": {
+          "VM": [
+            -0.015176575630903244,
+            0.03377050906419754,
+            0.05830587446689606,
+            0.01919882372021675,
+            0.24030447006225586,
+            0.2523593008518219,
+            0.25862759351730347,
+            0.24870865046977997,
+            0.13013993203639984,
+            -0.24521198868751526,
+            0.36496493220329285,
+            -0.13534015417099,
+            0.26259806752204895,
+            0.13772928714752197,
+            -0.3799060881137848,
+            0.49492335319519043,
+            0.22653460502624512
+          ],
+          "RNGD": [
+            -0.015176575630903244,
+            0.03377050906419754,
+            0.058305878192186356,
+            0.01919882372021675,
+            0.24030447006225586,
+            0.2523592710494995,
+            0.25862759351730347,
+            0.24870863556861877,
+            0.13013993203639984,
+            -0.24521198868751526,
+            0.36496493220329285,
+            -0.13534015417099,
+            0.26259806752204895,
+            0.13772928714752197,
+            -0.3799060881137848,
+            0.49492335319519043,
+            0.22653460502624512
+          ]
+        },
+        "expected": [
+          -0.015176571929965813,
+          0.03377051056642013,
+          0.0583058758190239,
+          0.019198821690410248,
+          0.24030446696104005,
+          0.25235928699939486,
+          0.25862759747552905,
+          0.24870864856403607,
+          0.13013994208536706,
+          -0.24521198398973026,
+          0.3649649136687796,
+          -0.13534014804557054,
+          0.2625980396996796,
+          0.1377292918409294,
+          -0.3799061110526489,
+          0.49492334927361187,
+          0.22653458481921449
+        ],
+        "whole_hardware_coverage": false
+      },
+      "elapsed_seconds": 2.0471086639445275
+    },
+    {
+      "name": "model:glm-5.3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 8.290866389870644e-06
+    },
+    {
+      "name": "model:glm-5.3-flash",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 5.598878487944603e-06
+    },
+    {
+      "name": "model:deepseek-v4-flash",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.830064088106155e-06
+    },
+    {
+      "name": "model:qwen3.8-flash-next",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.003980964422226e-06
+    },
+    {
+      "name": "model:deepseek-v4.1-flash",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1650997698307037e-06
+    },
+    {
+      "name": "model:qwen3.8",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9569491744041443e-06
+    },
+    {
+      "name": "model:qwen3.6",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0260998755693436e-06
+    },
+    {
+      "name": "model:ornith-1.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.895016223192215e-06
+    },
+    {
+      "name": "model:glm-5.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8759241104125977e-06
+    },
+    {
+      "name": "model:muse-glimmer",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.814922481775284e-06
+    },
+    {
+      "name": "model:ornith",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7120113372802734e-06
+    },
+    {
+      "name": "model:nemotron-3.5-lightning",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.834014594554901e-06
+    },
+    {
+      "name": "model:minimax-m3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8170179575681686e-06
+    },
+    {
+      "name": "model:nemotron3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.695014700293541e-06
+    },
+    {
+      "name": "model:glm-5.2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6370398700237274e-06
+    },
+    {
+      "name": "model:granite4.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.769986167550087e-06
+    },
+    {
+      "name": "model:granite4.2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8030481189489365e-06
+    },
+    {
+      "name": "model:mistral-medium-3.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6640482246875763e-06
+    },
+    {
+      "name": "model:deepseek-v4-pro",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6938505470752716e-06
+    },
+    {
+      "name": "model:kimi-k2.6",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6640482246875763e-06
+    },
+    {
+      "name": "model:kimi-k2.7-code",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.760905772447586e-06
+    },
+    {
+      "name": "model:medgemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.756016328930855e-06
+    },
+    {
+      "name": "model:laguna-s-2.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.783956006169319e-06
+    },
+    {
+      "name": "model:kimi-k3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6009511202573776e-06
+    },
+    {
+      "name": "model:laguna-xs-2.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7848873287439346e-06
+    },
+    {
+      "name": "model:lfm2.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.763001248240471e-06
+    },
+    {
+      "name": "model:medgemma1.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.801883965730667e-06
+    },
+    {
+      "name": "model:nemotron-3-ultra",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7599744498729706e-06
+    },
+    {
+      "name": "model:north-mini-code-1.0",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0579976737499237e-06
+    },
+    {
+      "name": "model:minicpm-v4.6",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1939707696437836e-06
+    },
+    {
+      "name": "model:minicpm-v4.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0458904802799225e-06
+    },
+    {
+      "name": "model:laguna-xs.2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.769986167550087e-06
+    },
+    {
+      "name": "model:granite4.1-guardian",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.727145329117775e-06
+    },
+    {
+      "name": "model:gemma4",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.877088263630867e-06
+    },
+    {
+      "name": "model:qwen3.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.763001248240471e-06
+    },
+    {
+      "name": "model:glm-ocr",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.735992893576622e-06
+    },
+    {
+      "name": "model:nemotron-3-super",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.730870619416237e-06
+    },
+    {
+      "name": "model:minimax-m2.7",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8230715543031693e-06
+    },
+    {
+      "name": "model:qwen3-vl",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6780180633068085e-06
+    },
+    {
+      "name": "model:translategemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8079375624656677e-06
+    },
+    {
+      "name": "model:qwen3-embedding",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.839835360646248e-06
+    },
+    {
+      "name": "model:glm-4.7-flash",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.830987796187401e-06
+    },
+    {
+      "name": "model:lfm2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.941116690635681e-06
+    },
+    {
+      "name": "model:lfm2.5-thinking",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8710346668958664e-06
+    },
+    {
+      "name": "model:ministral-3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9299408197402954e-06
+    },
+    {
+      "name": "model:devstral-small-2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.069872036576271e-06
+    },
+    {
+      "name": "model:granite4",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8870999813079834e-06
+    },
+    {
+      "name": "model:nomic-embed-text-v2-moe",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9171351343393326e-06
+    },
+    {
+      "name": "model:nemotron-3-nano",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.684071660041809e-06
+    },
+    {
+      "name": "model:rnj-1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7529895305633545e-06
+    },
+    {
+      "name": "model:deepseek-ocr",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.062887117266655e-06
+    },
+    {
+      "name": "model:olmo-3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9979273676872253e-06
+    },
+    {
+      "name": "model:devstral-2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.953922376036644e-06
+    },
+    {
+      "name": "model:olmo-3.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9259826987981796e-06
+    },
+    {
+      "name": "model:nemotron-cascade-2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8219074010849e-06
+    },
+    {
+      "name": "model:cogito-2.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7408823370933533e-06
+    },
+    {
+      "name": "model:functiongemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8118956834077835e-06
+    },
+    {
+      "name": "model:gpt-oss-safeguard",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9890798032283783e-06
+    },
+    {
+      "name": "model:mistral-large-3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7588102966547012e-06
+    },
+    {
+      "name": "model:deepseek-r1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.798158675432205e-06
+    },
+    {
+      "name": "model:llama3.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8798822313547134e-06
+    },
+    {
+      "name": "model:llama3.2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8279609978199005e-06
+    },
+    {
+      "name": "model:qwen3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9329676181077957e-06
+    },
+    {
+      "name": "model:gemma3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.780929207801819e-06
+    },
+    {
+      "name": "model:nomic-embed-text",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8049107640981674e-06
+    },
+    {
+      "name": "model:qwen2.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.734130248427391e-06
+    },
+    {
+      "name": "model:gpt-oss",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8230715543031693e-06
+    },
+    {
+      "name": "model:gemma2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.677086740732193e-06
+    },
+    {
+      "name": "model:qwen3-coder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.183959051966667e-06
+    },
+    {
+      "name": "model:qwen2.5-coder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.6330817490816116e-06
+    },
+    {
+      "name": "model:llama3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.796994522213936e-06
+    },
+    {
+      "name": "model:mistral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7781352400779724e-06
+    },
+    {
+      "name": "model:phi3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.7851201593875885e-06
+    },
+    {
+      "name": "model:mxbai-embed-large",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9280781745910645e-06
+    },
+    {
+      "name": "model:phi4",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9711518436670303e-06
+    },
+    {
+      "name": "model:qwen2.5vl",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0798837542533875e-06
+    },
+    {
+      "name": "model:llava",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.013061359524727e-06
+    },
+    {
+      "name": "model:bge-m3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.870103344321251e-06
+    },
+    {
+      "name": "model:llama3.2-vision",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.941116690635681e-06
+    },
+    {
+      "name": "model:embeddinggemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8810463845729828e-06
+    },
+    {
+      "name": "model:gemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9241200536489487e-06
+    },
+    {
+      "name": "model:minicpm-v",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8498470783233643e-06
+    },
+    {
+      "name": "model:dolphin3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.927146852016449e-06
+    },
+    {
+      "name": "model:mistral-nemo",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.922024577856064e-06
+    },
+    {
+      "name": "model:qwen2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9150396585464478e-06
+    },
+    {
+      "name": "model:qwen",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0579976737499237e-06
+    },
+    {
+      "name": "model:mistral-small3.2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8619542717933655e-06
+    },
+    {
+      "name": "model:deepseek-v3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0549708753824234e-06
+    },
+    {
+      "name": "model:llama3.3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.152061253786087e-06
+    },
+    {
+      "name": "model:olmo2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.927146852016449e-06
+    },
+    {
+      "name": "model:gemma3n",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.937857061624527e-06
+    },
+    {
+      "name": "model:smollm2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9329676181077957e-06
+    },
+    {
+      "name": "model:llama2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0260998755693436e-06
+    },
+    {
+      "name": "model:granite3.1-moe",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0370429158210754e-06
+    },
+    {
+      "name": "model:tinyllama",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.961140125989914e-06
+    },
+    {
+      "name": "model:cogito",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.114808350801468e-06
+    },
+    {
+      "name": "model:codellama",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0298251658678055e-06
+    },
+    {
+      "name": "model:falcon3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.995133399963379e-06
+    },
+    {
+      "name": "model:mistral-small",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.850079908967018e-06
+    },
+    {
+      "name": "model:llama4",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.474997356534004e-06
+    },
+    {
+      "name": "model:phi4-reasoning",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2400712370872498e-06
+    },
+    {
+      "name": "model:magistral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.061024472117424e-06
+    },
+    {
+      "name": "model:qwen3-coder-next",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0798837542533875e-06
+    },
+    {
+      "name": "model:deepseek-coder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.156019374728203e-06
+    },
+    {
+      "name": "model:qwq",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1460076570510864e-06
+    },
+    {
+      "name": "model:deepseek-coder-v2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0139926820993423e-06
+    },
+    {
+      "name": "model:all-minilm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2079406082630157e-06
+    },
+    {
+      "name": "model:codegemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.003980964422226e-06
+    },
+    {
+      "name": "model:snowflake-arctic-embed",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.074994310736656e-06
+    },
+    {
+      "name": "model:starcoder2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2298266887664795e-06
+    },
+    {
+      "name": "model:phi4-mini",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.079185262322426e-06
+    },
+    {
+      "name": "model:smollm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.092922270298004e-06
+    },
+    {
+      "name": "model:devstral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2030511647462845e-06
+    },
+    {
+      "name": "model:llava-llama3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9781367629766464e-06
+    },
+    {
+      "name": "model:mixtral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9529910534620285e-06
+    },
+    {
+      "name": "model:granite3.3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0139926820993423e-06
+    },
+    {
+      "name": "model:deepscaler",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.954155206680298e-06
+    },
+    {
+      "name": "model:deepseek-v3.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.4819822758436203e-06
+    },
+    {
+      "name": "model:orca-mini",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.030989319086075e-06
+    },
+    {
+      "name": "model:dolphin-llama3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1408853828907013e-06
+    },
+    {
+      "name": "model:hermes3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.308989107608795e-06
+    },
+    {
+      "name": "model:openthinker",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0100345611572266e-06
+    },
+    {
+      "name": "model:deepcoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9529910534620285e-06
+    },
+    {
+      "name": "model:moondream",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0009541660547256e-06
+    },
+    {
+      "name": "model:qwen3-next",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.967892214655876e-06
+    },
+    {
+      "name": "model:llama2-uncensored",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.959044650197029e-06
+    },
+    {
+      "name": "model:granite3.2-vision",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9280781745910645e-06
+    },
+    {
+      "name": "model:granite-code",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1390227377414703e-06
+    },
+    {
+      "name": "model:granite3.1-dense",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9890798032283783e-06
+    },
+    {
+      "name": "model:mistral-small3.1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.8919894248247147e-06
+    },
+    {
+      "name": "model:dolphin-mixtral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0889641493558884e-06
+    },
+    {
+      "name": "model:mistral-large",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.925051376223564e-06
+    },
+    {
+      "name": "model:exaone-deep",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1008385121822357e-06
+    },
+    {
+      "name": "model:command-r",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.093155100941658e-06
+    },
+    {
+      "name": "model:dolphin-mistral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9960647225379944e-06
+    },
+    {
+      "name": "model:aya-expanse",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.047054633498192e-06
+    },
+    {
+      "name": "model:granite3-dense",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.06498259305954e-06
+    },
+    {
+      "name": "model:codestral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.969987690448761e-06
+    },
+    {
+      "name": "model:llama-guard3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.993037924170494e-06
+    },
+    {
+      "name": "model:qwen2-math",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2389070838689804e-06
+    },
+    {
+      "name": "model:glm4",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2959505915641785e-06
+    },
+    {
+      "name": "model:sqlcoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1529925763607025e-06
+    },
+    {
+      "name": "model:yi-coder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.010965883731842e-06
+    },
+    {
+      "name": "model:dolphin-phi",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1439121812582016e-06
+    },
+    {
+      "name": "model:granite3-moe",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.02889384329319e-06
+    },
+    {
+      "name": "model:phi",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.030989319086075e-06
+    },
+    {
+      "name": "model:shieldgemma",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1420495361089706e-06
+    },
+    {
+      "name": "model:deepseek-v2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0510127544403076e-06
+    },
+    {
+      "name": "model:phi3.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.993037924170494e-06
+    },
+    {
+      "name": "model:reader-lm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0919909477233887e-06
+    },
+    {
+      "name": "model:wizardlm2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.144843503832817e-06
+    },
+    {
+      "name": "model:internlm2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2261013984680176e-06
+    },
+    {
+      "name": "model:llama3-groq-tool-use",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.141118213534355e-06
+    },
+    {
+      "name": "model:aya",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2249372452497482e-06
+    },
+    {
+      "name": "model:yi",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.139954060316086e-06
+    },
+    {
+      "name": "model:paraphrase-multilingual",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2230746001005173e-06
+    },
+    {
+      "name": "model:codeqwen",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.102002665400505e-06
+    },
+    {
+      "name": "model:llama3-chatqa",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1758099794387817e-06
+    },
+    {
+      "name": "model:openchat",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.17511148750782e-06
+    },
+    {
+      "name": "model:llama3-gradient",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.319932147860527e-06
+    },
+    {
+      "name": "model:openhermes",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.858935087919235e-06
+    },
+    {
+      "name": "model:deepseek-llm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.100140020251274e-06
+    },
+    {
+      "name": "model:starcoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 2.9779039323329926e-06
+    },
+    {
+      "name": "model:zephyr",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2039824873209e-06
+    },
+    {
+      "name": "model:stablelm2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1578820198774338e-06
+    },
+    {
+      "name": "model:dolphincoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2240059226751328e-06
+    },
+    {
+      "name": "model:stable-code",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1639356166124344e-06
+    },
+    {
+      "name": "model:nous-hermes2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1581148505210876e-06
+    },
+    {
+      "name": "model:opencoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2209791243076324e-06
+    },
+    {
+      "name": "model:nemotron-mini",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1820964068174362e-06
+    },
+    {
+      "name": "model:wizard-vicuna-uncensored",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.248918801546097e-06
+    },
+    {
+      "name": "model:neural-chat",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.5171397030353546e-06
+    },
+    {
+      "name": "model:vicuna",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.141118213534355e-06
+    },
+    {
+      "name": "model:nous-hermes",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.217952325940132e-06
+    },
+    {
+      "name": "model:falcon",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.217952325940132e-06
+    },
+    {
+      "name": "model:athene-v2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1709205359220505e-06
+    },
+    {
+      "name": "model:nemotron",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.335997462272644e-06
+    },
+    {
+      "name": "model:exaone3.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1909439712762833e-06
+    },
+    {
+      "name": "model:wizardcoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.3529940992593765e-06
+    },
+    {
+      "name": "model:granite3.2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1548552215099335e-06
+    },
+    {
+      "name": "model:solar",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0819792300462723e-06
+    },
+    {
+      "name": "model:starling-lm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2100360840559006e-06
+    },
+    {
+      "name": "model:xwinlm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.234017640352249e-06
+    },
+    {
+      "name": "model:command-r-plus",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 4.258938133716583e-06
+    },
+    {
+      "name": "model:llama-pro",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.5860575735569e-06
+    },
+    {
+      "name": "model:codegeex4",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.4389086067676544e-06
+    },
+    {
+      "name": "model:llama2-chinese",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.3171381801366806e-06
+    },
+    {
+      "name": "model:yarn-llama2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.277091309428215e-06
+    },
+    {
+      "name": "model:reflection",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.4209806472063065e-06
+    },
+    {
+      "name": "model:samantha-mistral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.451947122812271e-06
+    },
+    {
+      "name": "model:orca2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.3150427043437958e-06
+    },
+    {
+      "name": "model:wizard-math",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2389070838689804e-06
+    },
+    {
+      "name": "model:r1-1776",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.210967406630516e-06
+    },
+    {
+      "name": "model:bakllava",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.139954060316086e-06
+    },
+    {
+      "name": "model:meditron",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.323890268802643e-06
+    },
+    {
+      "name": "model:solar-pro",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1569506973028183e-06
+    },
+    {
+      "name": "model:yarn-mistral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2621901482343674e-06
+    },
+    {
+      "name": "model:phind-codellama",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2440293580293655e-06
+    },
+    {
+      "name": "model:stable-beluga",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.139954060316086e-06
+    },
+    {
+      "name": "model:nexusraven",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2079406082630157e-06
+    },
+    {
+      "name": "model:bespoke-minicheck",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2491516321897507e-06
+    },
+    {
+      "name": "model:snowflake-arctic-embed2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.228895366191864e-06
+    },
+    {
+      "name": "model:wizardlm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.201887011528015e-06
+    },
+    {
+      "name": "model:tinydolphin",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1918752938508987e-06
+    },
+    {
+      "name": "model:nuextract",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1958334147930145e-06
+    },
+    {
+      "name": "model:phi4-mini-reasoning",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.4351833164691925e-06
+    },
+    {
+      "name": "model:mathstral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.230990841984749e-06
+    },
+    {
+      "name": "model:sailor2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.284076228737831e-06
+    },
+    {
+      "name": "model:firefunction-v2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1869858503341675e-06
+    },
+    {
+      "name": "model:tulu3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.281049430370331e-06
+    },
+    {
+      "name": "model:mistral-openorca",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1918752938508987e-06
+    },
+    {
+      "name": "model:falcon2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.216788172721863e-06
+    },
+    {
+      "name": "model:granite-embedding",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.376975655555725e-06
+    },
+    {
+      "name": "model:medllama2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2498501241207123e-06
+    },
+    {
+      "name": "model:nous-hermes2-mixtral",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.0400697141885757e-06
+    },
+    {
+      "name": "model:command-r7b",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.152061253786087e-06
+    },
+    {
+      "name": "model:megadolphin",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.813067451119423e-06
+    },
+    {
+      "name": "model:wizardlm-uncensored",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.250082954764366e-06
+    },
+    {
+      "name": "model:duckdb-nsql",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.237975761294365e-06
+    },
+    {
+      "name": "model:granite3-guardian",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.363005816936493e-06
+    },
+    {
+      "name": "model:notus",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.127148374915123e-06
+    },
+    {
+      "name": "model:magicoder",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.134133294224739e-06
+    },
+    {
+      "name": "model:notux",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.220047801733017e-06
+    },
+    {
+      "name": "model:stablelm-zephyr",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.3010728657245636e-06
+    },
+    {
+      "name": "model:codeup",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2368116080760956e-06
+    },
+    {
+      "name": "model:mistrallite",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1888484954833984e-06
+    },
+    {
+      "name": "model:everythinglm",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1420495361089706e-06
+    },
+    {
+      "name": "model:command-a",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2889656722545624e-06
+    },
+    {
+      "name": "model:smallthinker",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.5080593079328537e-06
+    },
+    {
+      "name": "model:codebooga",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.295019268989563e-06
+    },
+    {
+      "name": "model:llava-phi3",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1869858503341675e-06
+    },
+    {
+      "name": "model:goliath",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.16486693918705e-06
+    },
+    {
+      "name": "model:wizard-vicuna",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2139942049980164e-06
+    },
+    {
+      "name": "model:open-orca-platypus2",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.1390227377414703e-06
+    },
+    {
+      "name": "model:dbrx",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.310851752758026e-06
+    },
+    {
+      "name": "model:deepseek-v2.5",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.218185156583786e-06
+    },
+    {
+      "name": "model:command-r7b-arabic",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2598618417978287e-06
+    },
+    {
+      "name": "model:bge-large",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2370444387197495e-06
+    },
+    {
+      "name": "model:marco-o1",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.3928081393241882e-06
+    },
+    {
+      "name": "model:alfred",
+      "passed": false,
+      "error": "No native driver and checkpoint fixture",
+      "elapsed_seconds": 3.2561365514993668e-06
+    },
+    {
+      "name": "model:qwen3:0.6b",
+      "passed": true,
+      "result": {
+        "native": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/model-240.log",
+          "sha256": "031260973d224cd5fb3f623584f00ad17ecd086596f23dfffaaf511d5fdee69d"
+        },
+        "reference": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/reference-240.log",
+          "sha256": "be315bf3e4297f8813378262c015107c3be6be9ae9c058e6319dc9194234cf34"
+        },
+        "prefix": "/tmp/polytime-acceptance-1126049-1790037099004889842/model-240",
+        "synthetic": false,
+        "architecture": "qwen3",
+        "native_manifest": {
+          "arithmetic": "RNGD direct DPE/FP/commit tasks",
+          "elapsed_ms": 368398,
+          "generated_tokens": 2,
+          "model": "qwen3",
+          "position": 1,
+          "prompt_tokens": 1,
+          "request_elapsed_ms": 734577,
+          "token_elapsed_ms": [
+            366162,
+            368398
+          ],
+          "tokens": [
+            9707,
+            21806,
+            0
+          ]
+        },
+        "native_manifest_sha256": "73d626e2bc7c1d3017c505b1dedaf5fa7000130e1b36954ddf2698bc781cd371",
+        "comparison_manifest": "/tmp/polytime-complete-acceptance-run-1/receipts-240/model-240-comparison.json",
+        "comparison_manifest_sha256": "df9cc2d72b658db83267353aa8d8852da4b0bba16742c01b0c76120a15770a90",
+        "model_id": "Qwen/Qwen3-0.6B",
+        "checkpoint_sha256": {
+          "config.json": "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd",
+          "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+          "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101",
+          "model.safetensors": "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b"
+        },
+        "execution_conditions": {
+          "cards": 1,
+          "batch_size": 1,
+          "precision": "BF16",
+          "driver": "direct-rngd-qwen"
+        }
+      },
+      "elapsed_seconds": 740.7746281130239
+    },
+    {
+      "name": "model:polytime-synthetic/qwen3-h32-l2",
+      "passed": true,
+      "result": {
+        "native": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/model-241.log",
+          "sha256": "d8ca3b3fd520757d45d8288ac0ab57713005f5c0dac2e055ed05416a98a752d8"
+        },
+        "reference": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/reference-241.log",
+          "sha256": "4fd0fea11746a11dd0dc003abf843e622085005beab21294a33895571c283d33"
+        },
+        "prefix": "/tmp/polytime-acceptance-1126049-1790037099004889842/model-241",
+        "synthetic": true,
+        "architecture": "qwen3",
+        "native_manifest": {
+          "arithmetic": "RNGD direct DPE/FP/commit tasks",
+          "elapsed_ms": 37,
+          "generated_tokens": 3,
+          "model": "qwen3",
+          "position": 6,
+          "prompt_tokens": 5,
+          "request_elapsed_ms": 244,
+          "token_elapsed_ms": [
+            170,
+            37,
+            37
+          ],
+          "tokens": [
+            1,
+            4,
+            5,
+            6,
+            7,
+            7,
+            7,
+            7
+          ]
+        },
+        "native_manifest_sha256": "434783d1b8e6d788c2a2193f5b5cd8fa91c74385accb61fb783c19ed4cd2e705",
+        "comparison_manifest": "/tmp/polytime-complete-acceptance-run-1/receipts-241/model-241-comparison.json",
+        "comparison_manifest_sha256": "3e932192a07425f71874101eb5c0f976770bf2cce3c99109996a3c4e20a39710",
+        "model_id": "polytime-synthetic/qwen3-h32-l2",
+        "checkpoint_sha256": {
+          "config.json": "ab504af0ad77e17afe8c607d3885b505ab31e165d06153cd5ddb924c37f945fd",
+          "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
+          "model-00001-of-00006.safetensors": "c6b32ef439f6b70837cd1705f335380b93a240cb11893e8fca82bc4665bf0db9",
+          "model-00002-of-00006.safetensors": "0804e06f596fedf4eca601ed4bf3f875ebe54f61b29d0fbd44044782bc24d766",
+          "model-00003-of-00006.safetensors": "5671e22955d89967cf460778b971055db35a983ecf064642080f31928b31e0f6",
+          "model-00004-of-00006.safetensors": "049853b213e62d8635bf30f01c42d5463322c2c15389aeb4bcb81a3d28f73b84",
+          "model-00005-of-00006.safetensors": "18ac59358f0aec0b9f32166de8a30f249073acfe8bbe4f3b27f95511dc333386",
+          "model-00006-of-00006.safetensors": "0c42cbe97771dad355b3f49aacad2c63a87e5c2dff4eb95f8a52ba29bc7b2334",
+          "model.safetensors.index.json": "3ff6464f59cf212ce76d70b30b5f27e81010c3d85cc9b7fdd93ebd5afd45d52b",
+          "tokenizer.json": "0a03d3d6bbe2120f46d8afc2ab45035d0c471d60f40a5f89bbd8f9d41e1f3e33",
+          "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
+        },
+        "execution_conditions": {
+          "cards": 1,
+          "batch_size": 1,
+          "precision": "BF16",
+          "driver": "direct-rngd-qwen"
+        }
+      },
+      "elapsed_seconds": 4.698942410061136
+    },
+    {
+      "name": "model:polytime-synthetic/qwen2-h32-l2",
+      "passed": true,
+      "result": {
+        "native": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/model-242.log",
+          "sha256": "bb8eed2c17ecc70a48276e51cf48b0bb04614dcee00553c5df45c561d62d761c"
+        },
+        "reference": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/reference-242.log",
+          "sha256": "e6d12107ff249c031438c45a7cbdfb6edf75cd1895cdb3a1606c7e8cbca5d3ce"
+        },
+        "prefix": "/tmp/polytime-acceptance-1126049-1790037099004889842/model-242",
+        "synthetic": true,
+        "architecture": "qwen2",
+        "native_manifest": {
+          "arithmetic": "RNGD direct DPE/FP/commit tasks",
+          "elapsed_ms": 34,
+          "generated_tokens": 3,
+          "model": "qwen2",
+          "position": 6,
+          "prompt_tokens": 5,
+          "request_elapsed_ms": 223,
+          "token_elapsed_ms": [
+            154,
+            34,
+            34
+          ],
+          "tokens": [
+            1,
+            4,
+            5,
+            6,
+            7,
+            23,
+            43,
+            44
+          ]
+        },
+        "native_manifest_sha256": "727cc13b2ba9cb78473cfc9c22d4815c23c2b3e4cf8f2c71c636affcda63da9e",
+        "comparison_manifest": "/tmp/polytime-complete-acceptance-run-1/receipts-242/model-242-comparison.json",
+        "comparison_manifest_sha256": "cead44cb18beba5c849950366f9b5f5ea4f37375e487b84630f95c18947bf5b9",
+        "model_id": "polytime-synthetic/qwen2-h32-l2",
+        "checkpoint_sha256": {
+          "config.json": "1cf63b288f6e99e9b349cb95fc84ce458db1fd76f158b9412346745806701bb6",
+          "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
+          "model-00001-of-00006.safetensors": "7d3194b85c5404891c148082d70658c6515747fa466d7c3da3b250350603b3d5",
+          "model-00002-of-00006.safetensors": "e52d7a474c4cc89f73f188226c0780555735204a2d6539758c58ea0963c986d6",
+          "model-00003-of-00006.safetensors": "11b4bc765f3fd12ddf7210b082f6aed02a078a725260bf1ddc5776ee3e434276",
+          "model-00004-of-00006.safetensors": "e9dc561d5df652f27936af416cd4d8d5dfb3c5105a99823fce87d0a6a44f08f8",
+          "model-00005-of-00006.safetensors": "1c850410ac4d41077f154296ab84a1bcc7d278451d22fdb250fdd348b05209a1",
+          "model-00006-of-00006.safetensors": "36c55d3627d6370a22830506b63d55d767f5cd646b2447163f54177a78ccccca",
+          "model.safetensors.index.json": "a62a9efc7f0615f2ce9c8147929555118ee466ea7986dbbad1adffbe6382a294",
+          "tokenizer.json": "0a03d3d6bbe2120f46d8afc2ab45035d0c471d60f40a5f89bbd8f9d41e1f3e33",
+          "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
+        },
+        "execution_conditions": {
+          "cards": 1,
+          "batch_size": 1,
+          "precision": "BF16",
+          "driver": "direct-rngd-qwen"
+        }
+      },
+      "elapsed_seconds": 4.699278096901253
+    },
+    {
+      "name": "model:polytime-synthetic/llama-h32-l2",
+      "passed": true,
+      "result": {
+        "native": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/model-243.log",
+          "sha256": "bde61e3f663b35783982609100b624c5c1991e75ea8344dc141b1ef8be81e5be"
+        },
+        "reference": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/reference-243.log",
+          "sha256": "3d5df8947d699b75adf496bc208e519fc32fb9eb5c8e7e5430013b7609b02463"
+        },
+        "prefix": "/tmp/polytime-acceptance-1126049-1790037099004889842/model-243",
+        "synthetic": true,
+        "architecture": "llama",
+        "native_manifest": {
+          "arithmetic": "RNGD direct DPE/FP/commit tasks",
+          "elapsed_ms": 33,
+          "generated_tokens": 3,
+          "model": "llama",
+          "position": 6,
+          "prompt_tokens": 5,
+          "request_elapsed_ms": 217,
+          "token_elapsed_ms": [
+            151,
+            32,
+            33
+          ],
+          "tokens": [
+            1,
+            4,
+            5,
+            6,
+            7,
+            33,
+            52,
+            36
+          ]
+        },
+        "native_manifest_sha256": "d2137a3c2ef7b75cd02e39ffc7627f386403a0d92a2591067d7b769a8113e42d",
+        "comparison_manifest": "/tmp/polytime-complete-acceptance-run-1/receipts-243/model-243-comparison.json",
+        "comparison_manifest_sha256": "e1f09cda4328e29b6c595e5c9914f40bc694f349a29fe994a29eef0ed3ab625e",
+        "model_id": "polytime-synthetic/llama-h32-l2",
+        "checkpoint_sha256": {
+          "config.json": "e3a3bec94c60ce2e4d225f3ea96c4daa18b8c8f2b33e14064cb8cf11a8646b24",
+          "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
+          "model-00001-of-00006.safetensors": "c93bb7c4b3a8ba8a6b142a76d11815cf1890a864e485cd6f83345b9c478ed4f9",
+          "model-00002-of-00006.safetensors": "7942bc1e0cf35167a150688e6e1585c19b685fe85e802c5b682eb7799494948e",
+          "model-00003-of-00006.safetensors": "33a05219551ea671c45e2a48996653f4d109cac586c3a6ea123cb61fc512a1b3",
+          "model-00004-of-00006.safetensors": "b8765ad26181fddcb6bdf960a66e1fd09d2e7cb156e283497e64d89cdeeae0dc",
+          "model-00005-of-00006.safetensors": "c0ba66aee257cf870b40e4cc1abb4c7ac0d687ff9dc0366cd050564bdb654dd9",
+          "model-00006-of-00006.safetensors": "d8383a1f3771b3c07910d9a6c7282c30d44fd939ae2e9ff5e48ea864e2b9b886",
+          "model.safetensors.index.json": "e232b2e8ff867784a6e7cf57aac8a371e790a0427240925eb41f8677196a444d",
+          "tokenizer.json": "0a03d3d6bbe2120f46d8afc2ab45035d0c471d60f40a5f89bbd8f9d41e1f3e33",
+          "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
+        },
+        "execution_conditions": {
+          "cards": 1,
+          "batch_size": 1,
+          "precision": "BF16",
+          "driver": "direct-rngd-qwen"
+        }
+      },
+      "elapsed_seconds": 4.598564476007596
+    },
+    {
+      "name": "model:polytime-synthetic/mistral-h32-l2",
+      "passed": false,
+      "error": "reference-244: exit=1; log=/tmp/polytime-complete-acceptance-run-1/reference-244.log",
+      "elapsed_seconds": 4.133131572976708
+    },
+    {
+      "name": "model:polytime-synthetic/granite-h32-l2",
+      "passed": true,
+      "result": {
+        "native": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/model-245.log",
+          "sha256": "f9f32fc0fb294a1de2ebca67cb4414d1f5427448ee5f709f7d0ddda18a704929"
+        },
+        "reference": {
+          "log": "/tmp/polytime-complete-acceptance-run-1/reference-245.log",
+          "sha256": "6a19e3a8a13b957051fe0cc9f8ab8f24265fd6f469ee8b4f7410d9fda33c9f2e"
+        },
+        "prefix": "/tmp/polytime-acceptance-1126049-1790037099004889842/model-245",
+        "synthetic": true,
+        "architecture": "granite",
+        "native_manifest": {
+          "arithmetic": "RNGD direct DPE/FP/commit tasks",
+          "elapsed_ms": 35,
+          "generated_tokens": 3,
+          "model": "granite",
+          "position": 6,
+          "prompt_tokens": 5,
+          "request_elapsed_ms": 228,
+          "token_elapsed_ms": [
+            157,
+            34,
+            35
+          ],
+          "tokens": [
+            1,
+            4,
+            5,
+            6,
+            7,
+            48,
+            43,
+            56
+          ]
+        },
+        "native_manifest_sha256": "41ac08732941c1125a26a5a52a773cdb1ec545273bab7171f3898ca8db2b5852",
+        "comparison_manifest": "/tmp/polytime-complete-acceptance-run-1/receipts-245/model-245-comparison.json",
+        "comparison_manifest_sha256": "e4871205998c669f44da380d766f60db3dedcde4ca0d3c72e367317de3f02688",
+        "model_id": "polytime-synthetic/granite-h32-l2",
+        "checkpoint_sha256": {
+          "config.json": "d7dceb1cd632924d0d513b85c12e56180cb2cfb2d45eaf108fb750f1c528cb79",
+          "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
+          "model-00001-of-00006.safetensors": "f870ed9976282bfdefa0bdae6e6a60f2e5827fff948749bf38077f20028155aa",
+          "model-00002-of-00006.safetensors": "31d34dec24f13811969d9cb441c897e0dffe3af870b43feefb1e0d2822b0d6ab",
+          "model-00003-of-00006.safetensors": "36792c8529b327fd62e74e765a63b83e640b41cfaeae31d8376582256d2eccf6",
+          "model-00004-of-00006.safetensors": "ad7fad223904470a10f6668634a5efe4924a8fa2a8556fcef4a741a2f5b88e2c",
+          "model-00005-of-00006.safetensors": "22d68e7ffb65d77408869636d1fc7789c1af86eaca64a1ca0cda8dec458b6ccc",
+          "model-00006-of-00006.safetensors": "ac53b2b52160ee7c4d3f05c2003c086e5621d5599777cfd4fa288a60ebaafde8",
+          "model.safetensors.index.json": "e232b2e8ff867784a6e7cf57aac8a371e790a0427240925eb41f8677196a444d",
+          "tokenizer.json": "0a03d3d6bbe2120f46d8afc2ab45035d0c471d60f40a5f89bbd8f9d41e1f3e33",
+          "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
+        },
+        "execution_conditions": {
+          "cards": 1,
+          "batch_size": 1,
+          "precision": "BF16",
+          "driver": "direct-rngd-qwen"
+        }
+      },
+      "elapsed_seconds": 4.698938450077549
+    },
+    {
+      "name": "complete-instruction-semantics",
+      "passed": false,
+      "error": "Instruction semantics require completion for opcodes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127]",
+      "elapsed_seconds": 5.1375944167375565e-05
+    },
+    {
+      "name": "all-hardware-functions",
+      "passed": false,
+      "error": "Complete hardware ISA universe is not established",
+      "elapsed_seconds": 6.644986569881439e-06
+    },
+    {
+      "name": "published-model-performance",
+      "passed": false,
+      "error": "Benchmark model did not pass native end-to-end execution in this run",
+      "elapsed_seconds": 6.953207775950432e-05
+    }
+  ],
+  "errors": [
+    {
+      "name": "glm-5.3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "glm-5.3-flash",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v4-flash",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3.8-flash-next",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v4.1-flash",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3.8",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3.6",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "ornith-1.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "glm-5.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "muse-glimmer",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "ornith",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron-3.5-lightning",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "minimax-m3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "glm-5.2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite4.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite4.2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-medium-3.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v4-pro",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "kimi-k2.6",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "kimi-k2.7-code",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "medgemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "laguna-s-2.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "kimi-k3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "laguna-xs-2.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "lfm2.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "medgemma1.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron-3-ultra",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "north-mini-code-1.0",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "minicpm-v4.6",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "minicpm-v4.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "laguna-xs.2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite4.1-guardian",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gemma4",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "glm-ocr",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron-3-super",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "minimax-m2.7",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3-vl",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "translategemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3-embedding",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "glm-4.7-flash",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "lfm2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "lfm2.5-thinking",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "ministral-3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "devstral-small-2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite4",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nomic-embed-text-v2-moe",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron-3-nano",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "rnj-1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-ocr",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "olmo-3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "devstral-2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "olmo-3.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron-cascade-2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "cogito-2.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "functiongemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gpt-oss-safeguard",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-large-3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-r1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3.2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gemma3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nomic-embed-text",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen2.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gpt-oss",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gemma2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3-coder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen2.5-coder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mxbai-embed-large",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi4",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen2.5vl",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llava",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "bge-m3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3.2-vision",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "embeddinggemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "minicpm-v",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dolphin3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-nemo",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-small3.2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3.3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "olmo2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "gemma3n",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "smollm2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3.1-moe",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "tinyllama",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "cogito",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codellama",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "falcon3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-small",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama4",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi4-reasoning",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "magistral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3-coder-next",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-coder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwq",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-coder-v2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "all-minilm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codegemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "snowflake-arctic-embed",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "starcoder2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi4-mini",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "smollm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "devstral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llava-llama3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mixtral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3.3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepscaler",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v3.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "orca-mini",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dolphin-llama3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "hermes3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "openthinker",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepcoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "moondream",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen3-next",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama2-uncensored",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3.2-vision",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite-code",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3.1-dense",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-small3.1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dolphin-mixtral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-large",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "exaone-deep",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "command-r",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dolphin-mistral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "aya-expanse",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3-dense",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codestral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama-guard3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "qwen2-math",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "glm4",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "sqlcoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "yi-coder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dolphin-phi",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3-moe",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "shieldgemma",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi3.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "reader-lm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizardlm2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "internlm2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3-groq-tool-use",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "aya",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "yi",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "paraphrase-multilingual",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codeqwen",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3-chatqa",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "openchat",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama3-gradient",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "openhermes",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-llm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "starcoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "zephyr",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "stablelm2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dolphincoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "stable-code",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nous-hermes2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "opencoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron-mini",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizard-vicuna-uncensored",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "neural-chat",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "vicuna",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nous-hermes",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "falcon",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "athene-v2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nemotron",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "exaone3.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizardcoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3.2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "solar",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "starling-lm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "xwinlm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "command-r-plus",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama-pro",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codegeex4",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llama2-chinese",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "yarn-llama2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "reflection",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "samantha-mistral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "orca2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizard-math",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "r1-1776",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "bakllava",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "meditron",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "solar-pro",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "yarn-mistral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phind-codellama",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "stable-beluga",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nexusraven",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "bespoke-minicheck",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "snowflake-arctic-embed2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizardlm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "tinydolphin",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nuextract",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "phi4-mini-reasoning",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mathstral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "sailor2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "firefunction-v2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "tulu3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistral-openorca",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "falcon2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite-embedding",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "medllama2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "nous-hermes2-mixtral",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "command-r7b",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "megadolphin",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizardlm-uncensored",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "duckdb-nsql",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "granite3-guardian",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "notus",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "magicoder",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "notux",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "stablelm-zephyr",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codeup",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "mistrallite",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "everythinglm",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "command-a",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "smallthinker",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "codebooga",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "llava-phi3",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "goliath",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "wizard-vicuna",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "open-orca-platypus2",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "dbrx",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "deepseek-v2.5",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "command-r7b-arabic",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "bge-large",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "marco-o1",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "alfred",
+      "error": "Missing end-to-end model implementation and fixture"
+    },
+    {
+      "name": "model:glm-5.3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:glm-5.3-flash",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v4-flash",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3.8-flash-next",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v4.1-flash",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3.8",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3.6",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:ornith-1.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:glm-5.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:muse-glimmer",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:ornith",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron-3.5-lightning",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:minimax-m3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:glm-5.2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite4.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite4.2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-medium-3.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v4-pro",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:kimi-k2.6",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:kimi-k2.7-code",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:medgemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:laguna-s-2.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:kimi-k3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:laguna-xs-2.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:lfm2.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:medgemma1.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron-3-ultra",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:north-mini-code-1.0",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:minicpm-v4.6",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:minicpm-v4.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:laguna-xs.2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite4.1-guardian",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gemma4",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:glm-ocr",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron-3-super",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:minimax-m2.7",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3-vl",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:translategemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3-embedding",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:glm-4.7-flash",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:lfm2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:lfm2.5-thinking",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:ministral-3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:devstral-small-2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite4",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nomic-embed-text-v2-moe",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron-3-nano",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:rnj-1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-ocr",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:olmo-3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:devstral-2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:olmo-3.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron-cascade-2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:cogito-2.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:functiongemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gpt-oss-safeguard",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-large-3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-r1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3.2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gemma3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nomic-embed-text",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen2.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gpt-oss",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gemma2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3-coder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen2.5-coder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mxbai-embed-large",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi4",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen2.5vl",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llava",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:bge-m3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3.2-vision",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:embeddinggemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:minicpm-v",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dolphin3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-nemo",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-small3.2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3.3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:olmo2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:gemma3n",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:smollm2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3.1-moe",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:tinyllama",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:cogito",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codellama",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:falcon3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-small",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama4",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi4-reasoning",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:magistral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3-coder-next",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-coder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwq",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-coder-v2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:all-minilm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codegemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:snowflake-arctic-embed",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:starcoder2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi4-mini",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:smollm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:devstral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llava-llama3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mixtral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3.3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepscaler",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v3.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:orca-mini",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dolphin-llama3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:hermes3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:openthinker",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepcoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:moondream",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen3-next",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama2-uncensored",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3.2-vision",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite-code",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3.1-dense",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-small3.1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dolphin-mixtral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-large",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:exaone-deep",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:command-r",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dolphin-mistral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:aya-expanse",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3-dense",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codestral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama-guard3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:qwen2-math",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:glm4",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:sqlcoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:yi-coder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dolphin-phi",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3-moe",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:shieldgemma",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi3.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:reader-lm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizardlm2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:internlm2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3-groq-tool-use",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:aya",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:yi",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:paraphrase-multilingual",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codeqwen",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3-chatqa",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:openchat",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama3-gradient",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:openhermes",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-llm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:starcoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:zephyr",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:stablelm2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dolphincoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:stable-code",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nous-hermes2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:opencoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron-mini",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizard-vicuna-uncensored",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:neural-chat",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:vicuna",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nous-hermes",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:falcon",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:athene-v2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nemotron",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:exaone3.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizardcoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3.2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:solar",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:starling-lm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:xwinlm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:command-r-plus",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama-pro",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codegeex4",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llama2-chinese",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:yarn-llama2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:reflection",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:samantha-mistral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:orca2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizard-math",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:r1-1776",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:bakllava",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:meditron",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:solar-pro",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:yarn-mistral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phind-codellama",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:stable-beluga",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nexusraven",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:bespoke-minicheck",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:snowflake-arctic-embed2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizardlm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:tinydolphin",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nuextract",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:phi4-mini-reasoning",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mathstral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:sailor2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:firefunction-v2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:tulu3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistral-openorca",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:falcon2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite-embedding",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:medllama2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:nous-hermes2-mixtral",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:command-r7b",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:megadolphin",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizardlm-uncensored",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:duckdb-nsql",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:granite3-guardian",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:notus",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:magicoder",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:notux",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:stablelm-zephyr",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codeup",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:mistrallite",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:everythinglm",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:command-a",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:smallthinker",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:codebooga",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:llava-phi3",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:goliath",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:wizard-vicuna",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:open-orca-platypus2",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:dbrx",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:deepseek-v2.5",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:command-r7b-arabic",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:bge-large",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:marco-o1",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:alfred",
+      "error": "No native driver and checkpoint fixture"
+    },
+    {
+      "name": "model:polytime-synthetic/mistral-h32-l2",
+      "error": "reference-244: exit=1; log=/tmp/polytime-complete-acceptance-run-1/reference-244.log"
+    },
+    {
+      "name": "complete-instruction-semantics",
+      "error": "Instruction semantics require completion for opcodes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127]"
+    },
+    {
+      "name": "all-hardware-functions",
+      "error": "Complete hardware ISA universe is not established"
+    },
+    {
+      "name": "published-model-performance",
+      "error": "Benchmark model did not pass native end-to-end execution in this run"
+    }
+  ],
+  "deadline_utc": "2026-09-22T01:30:00+00:00",
+  "scope": "All ISA/hardware requirements, VM, native computation, all catalog models, published model performance",
+  "cumulative_test_invocations": 1,
+  "test_category": "compute",
+  "source_snapshot": {
+    "contrib/polytime-machine-npu/src/arch/furiosa/device.rs": "8b70d7222c375699bccec3aaf28900ef2e937063c0fead69c1af83287dd788e8",
+    "contrib/polytime-machine-npu/src/arch/furiosa/mod.rs": "05edd74677290fbfcc96977d5c282f5d444d9e637c14a6e4e10b3a7c60cc1532",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/activation.rs": "ed1e2fb4fd7ef89390e0a544990efc7de4c4f23fae1dc713fb37327a98855a94",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/addressing.rs": "ac7cec9dde91a9d12cd1e4f63907ca9fe1953716c93aabc2058a2e4737e9b484",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/arithmetic.rs": "99103a440f92b057dabbdbb06cf9c551d5c83f4ae2d0a7378054f0fa9401adc7",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/commit.rs": "0ae29dbb36bac4c0fc5349924a998865520c260978fd4fc0cb4c9b45e8ded855",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/compute.rs": "aa0600fe999c7989aeaae2bf4dcedaf4aabad192353f0cfb333c17cda375f8fe",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/copy.rs": "5497ecd7b36b9c2e8dc07871349d77b442c4adb831ad95c250be9c3af2769133",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/dot.rs": "7d961d289f719ab6679269871bde03dbfa67afbe50a323cde55aa511034f350f",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/fetch.rs": "ec70119ac8ef240ac0246e61b973c3f58d1f6506c8828e0098ebb523ca0e1941",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/float.rs": "badc4fd8ed76a26cfaeda736d02978f6ff4d1ed786ab597d19f71b1b751ed682",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/image.rs": "de9b6a99e1c79b0206882e0248073184ff53fde71f01bb961f56c3ea8be12917",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/instruction.rs": "7b623a205fa1cb14fa93584b934e054b0e5c8e22423c1ebd9e85d42bb2d2265d",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/machine.rs": "d55e706b9c1d5fb852e4ca09044d6015aa6d53f2503164e8648f7ee9087a9e60",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/machine_rows.rs": "9810305c3ffe24f4e9eab54697fa030a6c61ab87a19fb5b5df317314748318c0",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/mapping.rs": "6390740d1dbe6509b70cb6188de315b2f123a83fc8735014be3ab3034191e0c5",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/model.rs": "7c338d8c35beea88a31a3009610ca9026d6d23a2624f679fbb6dafcda6a0620a",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/operand.rs": "c9e0b8528fa112c69bf346a52b58c74c66698097c0054b1471b0536bb5600beb",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/pcie.rs": "c8b159a8e2e29336e1ea3840aa30089ac28891391f2015c3e60e8eda27289416",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/pcie_mapping.rs": "29d7e4a94c431d288aae9c1e1833a4434b6d6a1110191914ded8b51a67301193",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/pipeline.rs": "b24c6565c7cdbf6ec8f802842f1be353a0b9526262c896cfda8b9886c850783f",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/queue.rs": "0e500b78cd7ce9449cb02ddb101c0e4e4e55ff8de25be4ecdefaf521312c0e90",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/register_file.rs": "d95a3e74761c3fd05f70e126f05016e5752162fd0cecdb94cb8f649e86bdc2c9",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/runtime.rs": "217be5e4f321bcd4a2205389e5f52a6a64879a365c72142610483c1e62ad8d0a",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/sfr.rs": "695fb232569906e1dfdf1ea84e32dc09ca130a7ebd6d5bc5fc9cf032c58eb924",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/task.rs": "c713cf4857911adc63d3f0b538b0599b042067f093f8421469e7f47bdc651a1f",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/tensor.rs": "67cb28a18179e798d3eea9aae35df2b4ee51517885df112dad988bfb236a7839",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/transport.rs": "91940cf74d636908a15a94257f629b8ca8286094598cbc711d63b4548bf11881",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/tuc.rs": "0d5a7d4a32638eb0e91c3b474075228d3d3bfe434e7222f6d8a254f096a61246",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/vector.rs": "c4b32a0f21c36cd5d408ac0fcb09059b644cf6dd6762b7217c13cd009d8a19b1",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd/word.rs": "ac424b44ca1f6d887c0abe1790c2739f8f283e8444b80b5cb02579d44da26b43",
+    "contrib/polytime-machine-npu/src/arch/furiosa/rngd.rs": "c4315c7906efcea10728a31292689a507fd6a446f2d62d616127606824a1b418",
+    "contrib/polytime-machine-npu/src/arch/furiosa/warboy.rs": "82c0f5e2f0f6a60e1a2d779436da29b7d84e6b46ef85ef3a38ae9feb1ad31749",
+    "contrib/polytime-machine-npu/src/arch/mod.rs": "e1784959c58f282abf8e2d06af09cab2589564d0ab1757632e8ceb1df826cbfe",
+    "contrib/polytime-machine-npu/src/error.rs": "585abc7936f7b6a9c898887f39f87cbc8339623d2b2b905d54323bf4cbb7f87d",
+    "contrib/polytime-machine-npu/src/lib.rs": "c0b88bdd78c01b246cd1e0d35e1b28d4e92742c8bdecd52a93056995aa11755b",
+    "contrib/polytime-machine-npu/src/pci.rs": "63b3103f2d6b4d57e8f738ead35b8720a53b77d8fc5b5ca2bc6e436551ee3b27",
+    "contrib/polytime-machine-npu/examples/discover.rs": "c1dea49c6b5b3f84f9fbbbaa8508a2dabc43d2bc87638ee226440026d6688c9d",
+    "contrib/polytime-machine-npu/examples/rngd-accumulate-probe.rs": "f5998b53e115d6d0d84d4d2a64c5064a614bba6f1c57d495dadcfcf0fa85597b",
+    "contrib/polytime-machine-npu/examples/rngd-boot.rs": "fb4c4cc19b08cbb6d25e840caa4a2c7eabf9e13ba3c4ec234f39d14daa8eac44",
+    "contrib/polytime-machine-npu/examples/rngd-cast-probe.rs": "baf55d4ba95dd87b7d862a357b3a094514bd3868ba4658d1220d15355ca2fcaf",
+    "contrib/polytime-machine-npu/examples/rngd-compute.rs": "39c033067aeb3292493f19ac16df1f5a9a053b6bca9ff227f43a16861c80318f",
+    "contrib/polytime-machine-npu/examples/rngd-emit.rs": "166272f04cf1f4f7591fe04903a5e723e97c807f034a0a08632dcc9c97ad089e",
+    "contrib/polytime-machine-npu/examples/rngd-fp-probe.rs": "ee5b8cbf1dcb4d49da91846873e09636a26a8b7701babe1fca0a22d890eaa9c0",
+    "contrib/polytime-machine-npu/examples/rngd-infer.rs": "058e3e3dfd50372bf40898d2b96e7dd8631d459a90b97cd12508befd52df4fc9",
+    "contrib/polytime-machine-npu/examples/rngd-instruction-probe.rs": "bb63dde49a446cff65fc8a754926c3dbd143967f2dfae48f4a23e2b81ac82041",
+    "contrib/polytime-machine-npu/examples/rngd-machine-run.rs": "f9337671f81a007817e4fecff59fde491192f21974580da9ec6cf29b3c2f2654",
+    "contrib/polytime-machine-npu/examples/rngd-network-probe.rs": "2f7dee85f0302dc477bd3b7144f7f9b9d81b8500a3578f287ff58ffb426c3cc1",
+    "contrib/polytime-machine-npu/examples/rngd-polyasm.rs": "8d29c3e6e3049ee0d3770fdbc77b14c0e08903281332c70a743ba2b805301d2c",
+    "contrib/polytime-machine-npu/examples/rngd-qwen.rs": "78d079692ba2a328191009eed31f2934627c3b6f0435874db94ee04b4f6be3d7",
+    "contrib/polytime-machine-npu/examples/rngd-stream-probe.rs": "bb25dbc5c3bb8ae90488bbd5532b1be465bcb9ff768f767875cc5b03c7675174",
+    "contrib/polytime-machine-npu/examples/rngd-unit-probe.rs": "60721ce9ab4a856d109e8890b2ce170c8de98db5c0edbdb2db59dcc4c7481af8",
+    "contrib/polytime-machine-npu/examples/rngd-virtual-model.rs": "ee3dfe2743d7cc7b50d236f25bcfdffd247c867b8456010c18e3ac0507a6c13c",
+    "contrib/polytime-machine-npu/examples/rngd-wide-probe.rs": "f507f4fdd92861eef1e4797a7119cef3a0b9d5e0e06206407b521ffad60aeeac",
+    "contrib/polytime-machine-npu/examples/rngd-word.rs": "aa8930be65b043a21850d522015ce4af68c1067e295b881d34a23d3641605bb6",
+    "hack/polytime/furiosa-npu/validate-rngd-end-to-end.py": "cd0d04ff19bbff0c48afe22143463f8efe30745b3e7ab44c113a83090d1943ec",
+    "hack/polytime/furiosa-npu/validate-rngd-qwen.py": "923530fce9faf6fb54df72cda513bb16a357f64bcef6061349c78147974abf72",
+    "hack/polytime/furiosa-npu/validate-rngd-virtual-model.py": "17943107e3fde1c538cf9ee60a469482616119f6da5c7caadcdb8df712df9ecb",
+    "hack/polytime/furiosa-npu/reference-python.py": "e62c63316e5c3a1d7340c4def984ae5b78eee222e30152393e55d4975c55c774",
+    "hack/polytime/furiosa-npu/verify-rngd-neural-vm.py": "a6492819f50b538a1c202eb98449a7031e341c799baceed0d6fe38ce2d67c8cf",
+    "hack/polytime/furiosa-npu/verify-rngd-compute-vm.py": "41767138c50ac6e4a0b57cc9d3e55af3cda9c870318869fb82ef4b8be955490d"
+  },
+  "synthetic_models": {
+    "path": "/tmp/polytime-synthetic-decoders-complete/models.json",
+    "sha256": "1e61bb3036be159707f18ac8871e444ff3ad9c35463581ddab93b12cff580ae0",
+    "names": [
+      "polytime-synthetic/qwen3-h32-l2",
+      "polytime-synthetic/qwen2-h32-l2",
+      "polytime-synthetic/llama-h32-l2",
+      "polytime-synthetic/mistral-h32-l2",
+      "polytime-synthetic/granite-h32-l2"
+    ]
+  },
+  "catalog": {
+    "path": "contrib/polytime-machine-npu/tests/reference/ollama-catalog.json",
+    "sha256": "5864750717f731264f0b6e48da9a278eb8dd67ef79ac1202fdf1c85ca2097f35",
+    "models": [
+      "glm-5.3",
+      "glm-5.3-flash",
+      "deepseek-v4-flash",
+      "qwen3.8-flash-next",
+      "deepseek-v4.1-flash",
+      "qwen3.8",
+      "qwen3.6",
+      "ornith-1.5",
+      "glm-5.1",
+      "muse-glimmer",
+      "ornith",
+      "nemotron-3.5-lightning",
+      "minimax-m3",
+      "nemotron3",
+      "glm-5.2",
+      "granite4.1",
+      "granite4.2",
+      "mistral-medium-3.5",
+      "deepseek-v4-pro",
+      "kimi-k2.6",
+      "kimi-k2.7-code",
+      "medgemma",
+      "laguna-s-2.1",
+      "kimi-k3",
+      "laguna-xs-2.1",
+      "lfm2.5",
+      "medgemma1.5",
+      "nemotron-3-ultra",
+      "north-mini-code-1.0",
+      "minicpm-v4.6",
+      "minicpm-v4.5",
+      "laguna-xs.2",
+      "granite4.1-guardian",
+      "gemma4",
+      "qwen3.5",
+      "glm-ocr",
+      "nemotron-3-super",
+      "minimax-m2.7",
+      "qwen3-vl",
+      "translategemma",
+      "qwen3-embedding",
+      "glm-4.7-flash",
+      "lfm2",
+      "lfm2.5-thinking",
+      "ministral-3",
+      "devstral-small-2",
+      "granite4",
+      "nomic-embed-text-v2-moe",
+      "nemotron-3-nano",
+      "rnj-1",
+      "deepseek-ocr",
+      "olmo-3",
+      "devstral-2",
+      "olmo-3.1",
+      "nemotron-cascade-2",
+      "cogito-2.1",
+      "functiongemma",
+      "gpt-oss-safeguard",
+      "mistral-large-3",
+      "deepseek-r1",
+      "llama3.1",
+      "llama3.2",
+      "qwen3",
+      "gemma3",
+      "nomic-embed-text",
+      "qwen2.5",
+      "gpt-oss",
+      "gemma2",
+      "qwen3-coder",
+      "qwen2.5-coder",
+      "llama3",
+      "mistral",
+      "phi3",
+      "mxbai-embed-large",
+      "phi4",
+      "qwen2.5vl",
+      "llava",
+      "bge-m3",
+      "llama3.2-vision",
+      "embeddinggemma",
+      "gemma",
+      "minicpm-v",
+      "dolphin3",
+      "mistral-nemo",
+      "qwen2",
+      "qwen",
+      "mistral-small3.2",
+      "deepseek-v3",
+      "llama3.3",
+      "olmo2",
+      "gemma3n",
+      "smollm2",
+      "llama2",
+      "granite3.1-moe",
+      "tinyllama",
+      "cogito",
+      "codellama",
+      "falcon3",
+      "mistral-small",
+      "llama4",
+      "phi4-reasoning",
+      "magistral",
+      "qwen3-coder-next",
+      "deepseek-coder",
+      "qwq",
+      "deepseek-coder-v2",
+      "all-minilm",
+      "codegemma",
+      "snowflake-arctic-embed",
+      "starcoder2",
+      "phi4-mini",
+      "smollm",
+      "devstral",
+      "llava-llama3",
+      "mixtral",
+      "granite3.3",
+      "deepscaler",
+      "deepseek-v3.1",
+      "orca-mini",
+      "dolphin-llama3",
+      "hermes3",
+      "openthinker",
+      "deepcoder",
+      "moondream",
+      "qwen3-next",
+      "llama2-uncensored",
+      "granite3.2-vision",
+      "granite-code",
+      "granite3.1-dense",
+      "mistral-small3.1",
+      "dolphin-mixtral",
+      "mistral-large",
+      "exaone-deep",
+      "command-r",
+      "dolphin-mistral",
+      "aya-expanse",
+      "granite3-dense",
+      "codestral",
+      "llama-guard3",
+      "qwen2-math",
+      "glm4",
+      "sqlcoder",
+      "yi-coder",
+      "dolphin-phi",
+      "granite3-moe",
+      "phi",
+      "shieldgemma",
+      "deepseek-v2",
+      "phi3.5",
+      "reader-lm",
+      "wizardlm2",
+      "internlm2",
+      "llama3-groq-tool-use",
+      "aya",
+      "yi",
+      "paraphrase-multilingual",
+      "codeqwen",
+      "llama3-chatqa",
+      "openchat",
+      "llama3-gradient",
+      "openhermes",
+      "deepseek-llm",
+      "starcoder",
+      "zephyr",
+      "stablelm2",
+      "dolphincoder",
+      "stable-code",
+      "nous-hermes2",
+      "opencoder",
+      "nemotron-mini",
+      "wizard-vicuna-uncensored",
+      "neural-chat",
+      "vicuna",
+      "nous-hermes",
+      "falcon",
+      "athene-v2",
+      "nemotron",
+      "exaone3.5",
+      "wizardcoder",
+      "granite3.2",
+      "solar",
+      "starling-lm",
+      "xwinlm",
+      "command-r-plus",
+      "llama-pro",
+      "codegeex4",
+      "llama2-chinese",
+      "yarn-llama2",
+      "reflection",
+      "samantha-mistral",
+      "orca2",
+      "wizard-math",
+      "r1-1776",
+      "bakllava",
+      "meditron",
+      "solar-pro",
+      "yarn-mistral",
+      "phind-codellama",
+      "stable-beluga",
+      "nexusraven",
+      "bespoke-minicheck",
+      "snowflake-arctic-embed2",
+      "wizardlm",
+      "tinydolphin",
+      "nuextract",
+      "phi4-mini-reasoning",
+      "mathstral",
+      "sailor2",
+      "firefunction-v2",
+      "tulu3",
+      "mistral-openorca",
+      "falcon2",
+      "granite-embedding",
+      "medllama2",
+      "nous-hermes2-mixtral",
+      "command-r7b",
+      "megadolphin",
+      "wizardlm-uncensored",
+      "duckdb-nsql",
+      "granite3-guardian",
+      "notus",
+      "magicoder",
+      "notux",
+      "stablelm-zephyr",
+      "codeup",
+      "mistrallite",
+      "everythinglm",
+      "command-a",
+      "smallthinker",
+      "codebooga",
+      "llava-phi3",
+      "goliath",
+      "wizard-vicuna",
+      "open-orca-platypus2",
+      "dbrx",
+      "deepseek-v2.5",
+      "command-r7b-arabic",
+      "bge-large",
+      "marco-o1",
+      "alfred"
+    ],
+    "observed_at_utc": "2026-09-21T23:09:51.192469+00:00"
+  },
+  "instruction_contract_sha256": "59f3eb98aad10172031b599e8a9a4b8bb7a27ac4ab73ba9798b45430c4ec01d3",
+  "finished_at_utc": "2026-09-22T00:44:26.479855+00:00"
+}

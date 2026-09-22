@@ -1,0 +1,6 @@
+{
+ "scope": "Every RNGD fetch conversion code, every fetch mode word and every LoadTable table geometry, probed in one hardware session",
+ "fetch_modes_verified": false,
+ "cases": [],
+ "modes_enumerated": 184
+}

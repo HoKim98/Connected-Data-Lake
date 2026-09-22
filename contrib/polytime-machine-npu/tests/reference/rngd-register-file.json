@@ -1,0 +1,14 @@
+{
+ "scope": "Native tensor and vector register-file load mode space for TUC opcodes 12 and 13, swept in one session run",
+ "mode_contract": "LoadRegisterFile and LoadVectorRegisterFile each name four TUC operand registers holding four packed argument records, and the fetch, conversion, write mode, sequencer, interleaving, topology, slice, row and stride fields occupy the bit positions the pinned packed-field formatters print",
+ "enumeration": "Every value of every selector four bits wide or narrower, every single bit and the saturated value of every wider field, the ten-bit interleaving flit count that spans two records, the saturated record set, the bits the formatters leave unnamed, the all-ones record set, the top of the 64-register operand index space, the tuc_command_t option bit, and the pinned BF16 dot schedule three-register load",
+ "enumerated_modes": 582,
+ "register_file_verified": false,
+ "implementation": "src/arch/furiosa/rngd/register_file.rs",
+ "task_builder": "src/arch/furiosa/rngd/register_file.rs:mode_probe",
+ "driver_example": "examples/rngd-register-file-probe.rs",
+ "verifier": "hack/polytime/furiosa-npu/verify-rngd-register-file.py",
+ "probe_record_window": "0xc010b00000",
+ "misses": [],
+ "cases": []
+}
