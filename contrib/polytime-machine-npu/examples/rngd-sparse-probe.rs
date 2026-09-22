@@ -2,31 +2,39 @@
 //! one session run.
 //!
 //! The embedded `dma_desc_t` gives each side eight iterator indexers with a
-//! `uint16_t` limit and a signed `int32_t` stride, a two-bit `metadata`
-//! opcode whose bit 0 names the source side and bit 1 the destination side,
-//! an indirect dimension in `indirect_access` bits [2:0], an entry kind in
-//! bit 8, and 32 signed `indirect_indices`. The embedded `run_parallel_dma`
-//! pairs a contiguous 32-byte axis 0 with a slice-spaced axis 1, which fixes
-//! the flat iteration order: axis 0 advances fastest. The additive index
-//! contract places iteration `i` of an indirect side at `base + i * stride +
-//! indices[i]`, so `indices[i] = (target - i) * stride` bends a walk onto any
-//! granule the caller names.
+//! `uint16_t` limit and an `int32_t` stride, a two-bit `metadata` opcode
+//! enumerating TensorLoop, SourceIndirect and DestinationIndirect, an
+//! indirect dimension in `indirect_access` bits [2:0], an entry kind in bit
+//! 8, and 32 `indirect_indices`. The embedded `run_parallel_dma` pairs a
+//! contiguous 32-byte axis 0 with a slice-spaced axis 1, which fixes the flat
+//! iteration order: axis 0 advances fastest, and both first-axis strides
+//! carry `TDMA_WORD_SIZE`.
 //!
-//! This run covers the dense iterator dimensions, descending and replaying
-//! strides on every indexer, the mixed-radix order three active indexers
-//! carry, gather and scatter through both entry kinds on every dimension,
-//! indirect walks nested under an outer indexer in both directions, the full
-//! 32-slot index table, tables that repeat a target and tables counted off a
-//! granule boundary, the dual opcode that drives both sides from one table,
-//! CSR row walks and CSC column walks over one sparse matrix, both
-//! dense expansions, and the sparse matrix-vector products the gathered
-//! operands feed into the dot engine. Each case prints one JSON line carrying
-//! its mode identity, the result an independent model in this example
-//! computes, the observed result, and a match flag.
+//! The address adder zero-extends every stride word and every index word into
+//! the 40-bit address, so the additive contract `base + i * stride +
+//! indices[i]` runs over unsigned byte deltas. A word that sets bit 31 adds
+//! four gibibytes less its magnitude and leaves the uploaded window, which is
+//! what the hardware answers for a descending stride and for an index below
+//! its own iteration. A walk that visits granules in any order therefore
+//! lowers the indexed side's base by a fixed retreat and raises every index
+//! by that retreat, which `permutation_indices` builds.
+//!
+//! This run covers the dense iterator dimensions, descending strides on every
+//! indexer, replaying strides on every indexer, the mixed-radix order three
+//! active indexers carry, gather and scatter through both entry kinds on
+//! every dimension, indirect walks nested under an outer indexer in both
+//! directions, the full 32-slot index table, tables that repeat a target and
+//! tables counted off a granule boundary, index words that reach the zero
+//! extension, the reserved fourth metadata opcode, CSR row walks and CSC
+//! column walks over one sparse matrix, both dense expansions, and the sparse
+//! matrix-vector products the gathered operands feed into the dot engine.
+//! Each case prints one JSON line carrying its mode identity, the rule it
+//! applies, the result an independent model in this example computes, the
+//! observed result, and a match flag.
 use polytime_machine_npu::arch::furiosa::rngd::{
     addressing::{
-        CompressedAxis, IteratorLoop, dual_indirect, permutation_indices,
-        tensor_dma,
+        CompressedAxis, IndexTable, IteratorLoop, permutation_indices,
+        reserved_opcode_dma, tensor_dma,
     },
     runtime::Session,
     task,
@@ -73,9 +81,16 @@ const REPEATED_SOURCE: [u16; 8] = [3, 3, 3, 3, 5, 5, 5, 5];
 const REPEATED_DESTINATION: [u16; 8] = [0, 1, 0, 1, 2, 3, 2, 3];
 /// Bytes an unaligned index adds, which is half a granule.
 const HALF_GRANULE: i32 = 16;
-/// Granule order the dual-opcode cases walk. Every sum `i + DUAL[i]` differs,
-/// so a doubled destination stride separates the two indexed sides.
+/// Granule order the reserved-opcode cases name in their index table. The
+/// engine retires the reserved opcode as a TensorLoop, so a doubled
+/// destination stride leaves the loop order in the destination image.
 const DUAL: [u16; 8] = [0, 2, 4, 6, 1, 3, 5, 7];
+/// Granule the axis 0 replay names on every iteration. It sits at the top of
+/// the tagged block, so every index stays non-negative with the base in
+/// place.
+const REPLAY_GRANULE: u16 = 7;
+/// Slots the zero-extension cases fill with a word below zero.
+const WRAPPED_SLOTS: [usize; 2] = [1, 5];
 /// Axis triples the mixed-radix cases drive, fastest axis first.
 const TRIPLES: [(usize, usize, usize); 6] = [
     (0, 1, 2),
@@ -136,17 +151,17 @@ enum Sides {
     Loop,
     /// One indexed side, opcode 1 or 2.
     One(Indirection),
-    /// Both indexed sides, opcode 3.
-    Both,
+    /// The reserved fourth opcode value, which the engine retires as a
+    /// TensorLoop and which leaves the index table unread.
+    Reserved,
 }
 
 impl Sides {
     /// Whether the named side reads the index table.
     fn indexed(self, side: Indirection) -> bool {
         match self {
-            Self::Loop => false,
+            Self::Loop | Self::Reserved => false,
             Self::One(one) => one == side,
-            Self::Both => true,
         }
     }
 
@@ -155,7 +170,7 @@ impl Sides {
         match self {
             Self::Loop => 0,
             Self::One(one) => one.opcode(),
-            Self::Both => 3,
+            Self::Reserved => 3,
         }
     }
 
@@ -165,9 +180,27 @@ impl Sides {
             Self::Loop => "none",
             Self::One(Indirection::Source) => "source",
             Self::One(Indirection::Destination) => "destination",
-            Self::Both => "both",
+            Self::Reserved => "reserved",
         }
     }
+}
+
+/// Image offset a reach names, for a reach whose whole granule the uploaded
+/// image holds.
+fn window(reach: i64, bytes: usize) -> Option<usize> {
+    let at = usize::try_from(reach).ok()?;
+    let end = at.checked_add(GRANULE)?;
+    (end <= bytes).then_some(at)
+}
+
+/// What one model run leaves behind: the image, the iterations the model
+/// places nowhere, the iterations it places outside the uploaded window, and
+/// the iterations that move an uploaded granule inside it.
+struct Placement {
+    image: Vec<u8>,
+    unmodelled: u64,
+    outside: u64,
+    placed: u64,
 }
 
 /// One descriptor under test, with everything the model needs.
@@ -179,7 +212,8 @@ struct Transfer {
     sides: Sides,
     dimension: usize,
     entry: IndirectEntry,
-    indices: [i32; 32],
+    table: IndexTable,
+    rule: &'static str,
 }
 
 impl Transfer {
@@ -198,7 +232,8 @@ impl Transfer {
             sides: Sides::Loop,
             dimension: 0,
             entry: IndirectEntry::Address,
-            indices: [0; 32],
+            table: IndexTable::verbatim([0; 32]),
+            rule: "axis-0-advances-fastest",
         }
     }
 
@@ -208,13 +243,55 @@ impl Transfer {
         sides: Sides,
         dimension: usize,
         entry: IndirectEntry,
-        indices: [i32; 32],
+        table: IndexTable,
+        rule: &'static str,
     ) -> Self {
         self.sides = sides;
         self.dimension = dimension;
         self.entry = entry;
-        self.indices = indices;
+        self.table = table;
+        self.rule = rule;
         self
+    }
+
+    /// The same transfer under the named rule.
+    fn naming(mut self, rule: &'static str) -> Self {
+        self.rule = rule;
+        self
+    }
+
+    /// Whether the engine bends the named side through the index table.
+    fn bent(&self, side: Indirection) -> bool {
+        self.sides.indexed(side) && self.entry == IndirectEntry::Address
+    }
+
+    /// Bytes the named side's base sits below its tensor, which is what keeps
+    /// every index word non-negative.
+    fn retreat(&self, side: Indirection) -> u64 {
+        if self.bent(side) {
+            self.table.retreat()
+        } else {
+            0
+        }
+    }
+
+    /// Tensor offset and walk the named side carries.
+    fn side(&self, side: Indirection) -> (usize, IteratorLoop) {
+        match side {
+            Indirection::Source => (self.source, self.source_walk),
+            Indirection::Destination => {
+                (self.destination, self.destination_walk)
+            }
+        }
+    }
+
+    /// Device address the named side's descriptor field carries.
+    fn base(&self, side: Indirection) -> Result<u64, Box<dyn Error>> {
+        let (tensor, _) = self.side(side);
+        WINDOW
+            .checked_add(u64::try_from(tensor)?)
+            .and_then(|at| at.checked_sub(self.retreat(side)))
+            .ok_or_else(|| "the index retreat leaves the window".into())
     }
 
     /// The 256 descriptor bytes the TUC reads.
@@ -223,12 +300,13 @@ impl Transfer {
             return Err("the two sides run one iteration count".into());
         }
         let loops = tensor_dma(
-            WINDOW + u64::try_from(self.source)?,
+            self.base(Indirection::Source)?,
             self.source_walk,
-            WINDOW + u64::try_from(self.destination)?,
+            self.base(Indirection::Destination)?,
             self.destination_walk,
         );
         let dimension = u8::try_from(self.dimension)?;
+        let indices = *self.table.indices();
         match self.sides {
             Sides::Loop => Ok(loops.encode()?),
             Sides::One(indirection) => Ok(IndirectDma {
@@ -236,74 +314,94 @@ impl Transfer {
                 indirection,
                 dimension,
                 entry: self.entry,
-                indices: self.indices,
+                indices,
             }
             .encode()?),
-            Sides::Both => {
-                Ok(dual_indirect(loops, dimension, self.entry, self.indices)?)
+            Sides::Reserved => {
+                Ok(reserved_opcode_dma(loops, dimension, self.entry, indices)?)
             }
         }
     }
 
-    /// Byte offset one side reaches at flat iteration `step`.
-    fn reach(
-        &self,
-        base: usize,
-        walk: IteratorLoop,
-        side: Indirection,
-        step: u64,
-    ) -> Option<usize> {
-        let indexed =
-            self.sides.indexed(side) && self.entry == IndirectEntry::Address;
-        let delta = if indexed {
-            walk.reached(step, self.dimension, &self.indices).ok()?
+    /// Image offset one side reaches at flat iteration `step`.
+    ///
+    /// The engine sums zero-extended deltas onto the descriptor base, and the
+    /// base sits `retreat` bytes below the tensor, so the offset the model
+    /// reports counts from the uploaded image.
+    fn reach(&self, side: Indirection, step: u64) -> Option<i64> {
+        let (tensor, walk) = self.side(side);
+        let delta = if self.bent(side) {
+            walk.reached(step, self.dimension, self.table.indices())
+                .ok()?
         } else {
             walk.offset(step).ok()?
         };
-        usize::try_from(i64::try_from(base).ok()?.checked_add(delta)?).ok()
+        i64::try_from(tensor)
+            .ok()?
+            .checked_sub(i64::try_from(self.retreat(side)).ok()?)?
+            .checked_add(i64::try_from(delta).ok()?)
     }
 
-    /// The image the additive model leaves behind, with the iterations the
-    /// model places outside the uploaded window. Iteration `step` moves one
-    /// granule from the source address to the destination address, and a list
-    /// entry keeps the loop addresses the pinned indirect run records for
-    /// that kind.
-    fn model(&self, image: &[u8]) -> (Vec<u8>, u64) {
+    /// The image the model leaves behind, the iterations the model places
+    /// nowhere, the iterations the model places outside the uploaded window,
+    /// and the iterations that move an uploaded granule inside it. Iteration
+    /// `step` moves one granule from the source address to the destination
+    /// address; a source outside the uploaded window carries the zeros that
+    /// surround it, and a destination outside the window leaves the window as
+    /// it stands.
+    fn model(&self, image: &[u8]) -> Placement {
         let mut result = image.to_vec();
+        let mut unmodelled = 0;
         let mut outside = 0;
+        let mut placed = 0;
         for step in 0..self.source_walk.iterations() {
             let (Some(from), Some(to)) = (
-                self.reach(
-                    self.source,
-                    self.source_walk,
-                    Indirection::Source,
-                    step,
-                ),
-                self.reach(
-                    self.destination,
-                    self.destination_walk,
-                    Indirection::Destination,
-                    step,
-                ),
+                self.reach(Indirection::Source, step),
+                self.reach(Indirection::Destination, step),
             ) else {
+                unmodelled += 1;
+                continue;
+            };
+            let Some(landing) = window(to, result.len()) else {
                 outside += 1;
                 continue;
             };
-            if from + GRANULE <= image.len() && to + GRANULE <= result.len() {
-                let granule: Vec<u8> = image[from..from + GRANULE].to_vec();
-                result[to..to + GRANULE].copy_from_slice(&granule);
-            } else {
-                outside += 1;
+            match window(from, image.len()) {
+                Some(lifted) => {
+                    let granule: Vec<u8> =
+                        image[lifted..lifted + GRANULE].to_vec();
+                    result[landing..landing + GRANULE]
+                        .copy_from_slice(&granule);
+                    placed += 1;
+                }
+                None => {
+                    outside += 1;
+                    result[landing..landing + GRANULE].fill(0);
+                }
             }
         }
-        (result, outside)
+        Placement {
+            image: result,
+            unmodelled,
+            outside,
+            placed,
+        }
+    }
+
+    /// Window offset one side's descriptor base sits at, which the retreat
+    /// lowers below the tensor.
+    fn placed(&self, side: Indirection) -> i64 {
+        let (tensor, _) = self.side(side);
+        i64::try_from(tensor)
+            .unwrap_or(0)
+            .saturating_sub(i64::try_from(self.retreat(side)).unwrap_or(0))
     }
 
     /// Mode identity for the printed line.
     fn identity(&self) -> serde_json::Value {
         let slots: &[i32] = match self.sides {
             Sides::Loop => &[],
-            _ => &self.indices,
+            _ => self.table.indices(),
         };
         serde_json::json!({
             "descriptor_opcode": self.sides.opcode(),
@@ -318,7 +416,11 @@ impl Transfer {
             "destination_limits": self.destination_walk.limits,
             "destination_strides": self.destination_walk.strides,
             "indices": slots,
+            "index_retreat": self.table.retreat(),
+            "source_base": self.placed(Indirection::Source),
+            "destination_base": self.placed(Indirection::Destination),
             "iterations": self.source_walk.iterations(),
+            "rule": self.rule,
         })
     }
 }
@@ -448,9 +550,10 @@ impl Probe {
     ) -> Result<Option<Vec<u8>>, Box<dyn Error>> {
         let descriptor = transfer.descriptor()?;
         let code = task::dma_descriptor_task(&descriptor)?;
-        let (expected, outside) = transfer.model(&self.image);
-        let expected =
-            expected[DESTINATION..DESTINATION + DESTINATION_BYTES].to_vec();
+        let placement = transfer.model(&self.image);
+        let expected = placement.image
+            [DESTINATION..DESTINATION + DESTINATION_BYTES]
+            .to_vec();
         let mut observed = vec![0_u8; DESTINATION_BYTES];
         let output = WINDOW + u64::try_from(DESTINATION)?;
         let launched = {
@@ -471,16 +574,22 @@ impl Probe {
         let mut row = transfer.identity();
         row["case"] = serde_json::json!(case);
         row["family"] = serde_json::json!(family);
-        row["unmodelled_iterations"] = serde_json::json!(outside);
+        row["unmodelled_iterations"] = serde_json::json!(placement.unmodelled);
+        row["outside_window_iterations"] = serde_json::json!(placement.outside);
+        row["placed_iterations"] = serde_json::json!(placement.placed);
         row["expected_granules"] =
             serde_json::json!(signature(&self.image, &expected));
         match launched {
             Ok(()) => {
                 row["observed_granules"] =
                     serde_json::json!(signature(&self.image, &observed));
-                // A model that leaves an iteration unplaced names no image,
-                // so the case counts as a miss whatever the slab holds.
-                let matched = observed == expected && outside == 0;
+                // A model that leaves an iteration unplaced names no
+                // image, and a model that moves every granule outside the
+                // window names a slab the run reproduces by standing still,
+                // so both count as a miss whatever the slab holds.
+                let matched = observed == expected
+                    && placement.unmodelled == 0
+                    && placement.placed > 0;
                 row["matches_model"] = serde_json::json!(matched);
                 self.publish(row, true)?;
                 Ok(Some(observed))
@@ -529,6 +638,8 @@ impl Probe {
             "descriptor_opcode": serde_json::Value::Null,
             "iterations": 0,
             "unmodelled_iterations": 0,
+            "outside_window_iterations": 0,
+            "rule": "an-empty-slice-moves-nothing",
             "zero_limit_rejected": IteratorLoop::linear(0).is_err(),
             "expected_granules": signature(&self.image, &expected),
         });
@@ -570,6 +681,8 @@ impl Probe {
             "input_lanes": input,
             "weight_lanes": weights,
             "expected": expected,
+            "unmodelled_iterations": 0,
+            "rule": "gathered-operands-feed-the-dot-engine",
         });
         let (Some(input), Some(weights)) = (input, weights) else {
             row["error"] =
@@ -649,15 +762,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?;
     }
 
-    // A negative stride on each indexer walks the tagged granules backwards
-    // while the destination advances, which reverses the eight granules.
+    // A stride below zero on each indexer reaches the zero extension the
+    // address adder applies: iteration 0 moves the granule the base names and
+    // every later iteration lands four gibibytes above the window, which
+    // delivers the zeros that surround the uploaded image.
     for dimension in 0..8 {
         let transfer = Transfer::direct(
             TAGS + 7 * GRANULE,
             IteratorLoop::on_dimension(dimension, 8, -stride())?,
             DESTINATION,
             IteratorLoop::linear(8)?,
-        );
+        )
+        .naming("zero-extended-stride-word");
         let _ = probe.transfer(
             &format!("descending-{dimension}"),
             "descending-stride",
@@ -665,15 +781,56 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?;
     }
 
-    // A zero stride on each indexer replays one granule across every
-    // iteration while the destination advances.
+    // A walk that descends keeps the base at the lowest granule it touches
+    // and reaches the rest through an index table, which is the reversal the
+    // unsigned adder carries.
+    let reversal = permutation_indices(&[7, 6, 5, 4, 3, 2, 1, 0], stride())?;
+    let reversed = Transfer::direct(
+        TAGS,
+        IteratorLoop::linear(8)?,
+        DESTINATION,
+        IteratorLoop::linear(8)?,
+    )
+    .indirect(
+        Sides::One(Indirection::Source),
+        0,
+        IndirectEntry::Address,
+        reversal,
+        "retreating-base-reverses-a-walk",
+    );
+    let _ =
+        probe.transfer("descending-indexed", "descending-stride", &reversed)?;
+
+    // A zero stride on each outer indexer replays one granule across every
+    // iteration while the destination advances. Axis 0 carries the transfer
+    // word stride the embedded `run_parallel_dma` always writes, so the
+    // replay on that indexer rides an index table naming one granule on every
+    // iteration.
+    let replay = permutation_indices(&[REPLAY_GRANULE; 8], stride())?;
     for dimension in 0..8 {
-        let transfer = Transfer::direct(
-            TAGS,
-            IteratorLoop::on_dimension(dimension, 8, 0)?,
-            DESTINATION,
-            IteratorLoop::linear(8)?,
-        );
+        let transfer = if dimension == 0 {
+            Transfer::direct(
+                TAGS,
+                IteratorLoop::linear(8)?,
+                DESTINATION,
+                IteratorLoop::linear(8)?,
+            )
+            .indirect(
+                Sides::One(Indirection::Source),
+                0,
+                IndirectEntry::Address,
+                replay,
+                "first-axis-carries-the-word-stride",
+            )
+        } else {
+            Transfer::direct(
+                TAGS,
+                IteratorLoop::on_dimension(dimension, 8, 0)?,
+                DESTINATION,
+                IteratorLoop::linear(8)?,
+            )
+            .naming("zero-stride-replays-one-granule")
+        };
         let _ = probe.transfer(
             &format!("replay-{dimension}"),
             "replaying-stride",
@@ -695,7 +852,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             (*slow, 2, 4 * stride()),
         ])?;
         let transfer =
-            Transfer::direct(TAGS, source_walk, DESTINATION, destination_walk);
+            Transfer::direct(TAGS, source_walk, DESTINATION, destination_walk)
+                .naming("mixed-radix-flat-order");
         let _ = probe.transfer(
             &format!("triple-{index}"),
             "triple-indexer",
@@ -717,12 +875,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 (IndirectEntry::Address, "address"),
                 (IndirectEntry::ListAddress, "list"),
             ] {
+                let rule = match entry {
+                    IndirectEntry::Address => "retreating-base-reorders-a-walk",
+                    IndirectEntry::ListAddress => {
+                        "a-list-entry-keeps-the-loop-address"
+                    }
+                };
                 let transfer = Transfer::direct(TAGS, walk, DESTINATION, walk)
                     .indirect(
                         Sides::One(indirection),
                         dimension,
                         entry,
                         permutation,
+                        rule,
                     );
                 let _ = probe.transfer(
                     &format!("{side}-{kind}-{dimension}"),
@@ -756,6 +921,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 dimension,
                 IndirectEntry::Address,
                 indices,
+                "the-named-coordinate-selects-the-index-slot",
             );
         let _ = probe.transfer(
             &format!("nested-gather-{dimension}"),
@@ -768,6 +934,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 dimension,
                 IndirectEntry::Address,
                 indices,
+                "the-named-coordinate-selects-the-index-slot",
             );
         let _ = probe.transfer(
             &format!("nested-scatter-{dimension}"),
@@ -785,7 +952,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         (Indirection::Destination, "scatter"),
     ] {
         let transfer = Transfer::direct(TAGS, wide, DESTINATION, wide)
-            .indirect(Sides::One(indirection), 0, IndirectEntry::Address, full);
+            .indirect(
+                Sides::One(indirection),
+                0,
+                IndirectEntry::Address,
+                full,
+                "retreating-base-reorders-a-walk",
+            );
         let _ = probe.transfer(
             &format!("full-{side}-32"),
             "full-index-table",
@@ -804,6 +977,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
             IndirectEntry::Address,
             permutation_indices(&REPEATED_SOURCE, stride())?,
+            "a-repeated-target-replays-its-granule",
         );
     let _ = probe.transfer(
         "duplicate-source",
@@ -816,6 +990,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
             IndirectEntry::Address,
             permutation_indices(&REPEATED_DESTINATION, stride())?,
+            "a-repeated-target-keeps-the-last-write",
         );
     let _ = probe.transfer(
         "duplicate-destination",
@@ -826,14 +1001,47 @@ fn main() -> Result<(), Box<dyn Error>> {
         Sides::One(Indirection::Source),
         0,
         IndirectEntry::Address,
-        [HALF_GRANULE; 32],
+        IndexTable::uniform(HALF_GRANULE)?,
+        "an-index-counts-bytes",
     );
     let _ = probe.transfer("unaligned-index", "index-aliasing", &unaligned)?;
 
-    // The fourth encodable metadata opcode drives both sides from one table.
-    // The destination stride doubles the source stride, so an address entry
-    // lands granule DUAL[i] at destination granule i + DUAL[i] and a list
-    // entry leaves both loop addresses in place.
+    // An index word below zero reaches the zero extension the address adder
+    // applies: the iteration lands four gibibytes above the tensor, so a
+    // gather delivers the zeros that surround the uploaded image and a
+    // scatter leaves the window as it stands.
+    let mut wrapped = [0_i32; 32];
+    for slot in WRAPPED_SLOTS {
+        let word = i32::try_from(slot)?
+            .checked_mul(-stride())
+            .ok_or("the wrapped index fits a signed word")?;
+        *wrapped
+            .get_mut(slot)
+            .ok_or("the wrapped slot lies inside the table")? = word;
+    }
+    for (indirection, side) in [
+        (Indirection::Source, "gather"),
+        (Indirection::Destination, "scatter"),
+    ] {
+        let transfer = Transfer::direct(TAGS, walk, DESTINATION, walk)
+            .indirect(
+                Sides::One(indirection),
+                0,
+                IndirectEntry::Address,
+                IndexTable::verbatim(wrapped),
+                "zero-extended-index-word",
+            );
+        let _ = probe.transfer(
+            &format!("wrap-{side}-index"),
+            "index-wrap",
+            &transfer,
+        )?;
+    }
+
+    // The reserved fourth metadata value carries a complete index table over
+    // an opcode field whose comment enumerates three modes. The engine
+    // retires it as a TensorLoop, so both sides walk their own iterators and
+    // the doubled destination stride leaves the loop order in the image.
     let dual = permutation_indices(&DUAL, stride())?;
     for (entry, kind) in [
         (IndirectEntry::Address, "address"),
@@ -845,7 +1053,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             DESTINATION,
             IteratorLoop::on_dimension(0, 8, 2 * stride())?,
         )
-        .indirect(Sides::Both, 0, entry, dual);
+        .indirect(
+            Sides::Reserved,
+            0,
+            entry,
+            dual,
+            "the-reserved-opcode-retires-as-a-tensor-loop",
+        );
         let _ = probe.transfer(
             &format!("dual-{kind}"),
             "dual-indirect",
@@ -868,6 +1082,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     0,
                     IndirectEntry::Address,
                     rows.walk_indices(row, stride())?,
+                    "a-row-walk-gathers-the-lanes-its-columns-name",
                 );
             probe.transfer(&case, "csr-row-walk", &transfer)?
         };
@@ -891,6 +1106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 0,
                 IndirectEntry::Address,
                 columns.walk_indices(column, stride())?,
+                "a-column-walk-scatters-into-the-rows-it-stores",
             );
         let _ = probe.transfer(&case, "csc-column-walk", &transfer)?;
     }
@@ -904,6 +1120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
             IndirectEntry::Address,
             rows.expansion_indices(ORDER, stride())?,
+            "an-expansion-lands-every-entry-in-slice-major-order",
         );
     let dense = probe.transfer("csr-expansion", "expansion", &row_expansion)?;
     let column_expansion =
@@ -912,6 +1129,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
             IndirectEntry::Address,
             columns.expansion_indices(ORDER, stride())?,
+            "an-expansion-lands-every-entry-in-slice-major-order",
         );
     let _ = probe.transfer("csc-expansion", "expansion", &column_expansion)?;
 

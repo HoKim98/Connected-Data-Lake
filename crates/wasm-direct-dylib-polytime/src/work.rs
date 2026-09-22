@@ -146,28 +146,29 @@ impl JitTemplate {
     /// Answers the namespace and the name this work is entered under.
     ///
     /// A work's numeric identity is a hash of the two and cannot be read back,
-    /// so the manifest is the only place the pair survives the compiler. It is
-    /// the same reading the object writer does when it publishes a symbol for
-    /// a work, which is what makes a name asked of a container and the same
-    /// name asked of the shared object beside it name one work and not two.
+    /// so the name is read off one of the records the lifecycle points at: the
+    /// compiler names those after the work, and the linker keeps a body's name
+    /// beside its bytes. It is the same reading the object writer does when it
+    /// publishes a symbol for a work, which is what makes a name asked of a
+    /// container and the same name asked of the shared object beside it name
+    /// one work and not two.
     ///
-    /// A work whose manifest is absent, is not text, carries no separator or
-    /// leaves either half empty answers nothing. That is a work no name
-    /// selects rather than a container that cannot be read: a module publishes
-    /// one work per offloadable graph unit and a caller asking for a name is
-    /// asking which of them, not whether all of them are named.
+    /// The manifest is not read here and cannot be. A work publishes there
+    /// whatever its guest declared — a route pattern, for the works a gateway
+    /// serves — and a declaration is not a symbol.
+    ///
+    /// A work whose record carries no such name, or leaves either half of it
+    /// empty, answers nothing. That is a work no name selects rather than a
+    /// container that cannot be read: a module publishes one work per
+    /// offloadable graph unit and a caller asking for a name is asking which
+    /// of them, not whether all of them are named.
     #[must_use]
     pub(crate) fn named(
         &self,
     ) -> Option<(alloc::string::String, alloc::string::String)> {
-        let manifest = self.template.manifest_str()?;
-        let (namespace, name) = manifest
-            .to_str()
-            .ok()?
-            .split_once(crate::consts::SYMBOL_SEPARATOR)?;
-        if namespace.is_empty() || name.is_empty() {
-            return None;
-        }
+        let role = ::polyasm_format::work::Role::Start;
+        let record = self.template.record_name(role)?;
+        let (namespace, name) = crate::symbol::work_label(record, role)?;
         Some((
             alloc::string::String::from(namespace),
             alloc::string::String::from(name),

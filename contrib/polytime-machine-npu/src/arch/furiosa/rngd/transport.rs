@@ -184,10 +184,40 @@ pub const FUSION_DESCRIPTOR_BASE: usize = 0x400;
 
 /// Address of `shared_field_t`, from `tuc.h SHARED_FIELDS_ADDR`.
 pub const SHARED_FIELDS: u64 = 0x0_EB000;
+/// Bytes `shared_field_t` spans, from the `tuc.h` size assertion.
+pub const SHARED_FIELDS_BYTES: u64 = 0x1_5000;
+/// Address a launched task image loads at, the first byte past
+/// `shared_field_t`. The runtime stages every task one megabyte above the
+/// firmware base, so the PE reads its own image at this address and a task
+/// that publishes `adr x, 0` records exactly this value.
+pub const TASK_IMAGE_BASE: u64 = SHARED_FIELDS + SHARED_FIELDS_BYTES;
 /// Address of the 4096-byte task-to-task `shared_area`.
 pub const SHARED_AREA: u64 = SHARED_FIELDS;
 /// Bytes the task-to-task `shared_area` spans, from `tuc.h SHARED_AREA_SIZE`.
 pub const SHARED_AREA_BYTES: u64 = 1 << 12;
+/// Base of the card's own DRAM, from `pe.h DRAM_BASE`.
+pub const DRAM_BASE: u64 = 0xc0_0000_0000;
+/// Address of `shared_field_t::dma_desc_arena`, the first field past the
+/// 4096-byte `shared_area`.
+pub const SHARED_DMA_DESC_ARENA: u64 = 0x0E_C000;
+/// Bytes `shared_field_t::dma_desc_arena` spans: `TUC_COMMAND_QUEUE_SIZE`
+/// requests of `TDMA_DESC_PER_REQUEST` descriptors, 256 bytes each. The end
+/// lands on the `tuc.h TUC_DMA_DESC_ARENA_END` anchor, which pins the field
+/// and every field the layout places after it.
+pub const SHARED_DMA_DESC_ARENA_BYTES: u64 = 0x1_0000;
+/// Address of `shared_field_t::dma_completion_id_usage`, the bitmask a task
+/// sets for each Tensor DMA completion identifier it puts in flight.
+pub const SHARED_DMA_COMPLETION_ID_USAGE: u64 = 0x0F_F180;
+/// Address of `shared_field_t::dma_queue_head`, the mirror index PERT
+/// advances as it retires completion identifiers.
+pub const SHARED_DMA_QUEUE_HEAD: u64 = 0x0F_F188;
+/// Address of `shared_field_t::dma_queue_tail`, the mirror index a task
+/// advances as it pushes a tagged request.
+pub const SHARED_DMA_QUEUE_TAIL: u64 = 0x0F_F190;
+/// Address of `shared_field_t::dma_queue`, the ring of
+/// [`DMA_COMPLETION_IDS`] one-byte `dma_completion_id_t` entries the mirror
+/// holds.
+pub const SHARED_DMA_QUEUE: u64 = 0x0F_FEA8;
 /// First address of the identity and callback tail this probe publishes.
 pub const SHARED_TAIL: u64 = 0x0F_FE80;
 /// Bytes the published identity and callback tail spans.
@@ -196,8 +226,11 @@ pub const SHARED_TAIL_BYTES: usize = 0x180;
 pub const SHARED_IS_ANY_VALID: u64 = 0x0F_FEC8;
 /// Address of `shared_field_t::dma_desc`.
 pub const SHARED_DMA_DESC: u64 = 0x0F_FED0;
-/// Address of `shared_field_t::self_remote_base`, the remote window the
-/// running PE publishes so its fused peers reach its descriptors.
+/// Address of `shared_field_t::self_remote_base`, the remote window slot the
+/// running task publishes so its fused peers reach its descriptors. The slot
+/// belongs to the task half of the shared fields, so PERT leaves it zero and a
+/// task that publishes it reads back
+/// [`self_cluster_pe_base`] of its own `npu_vid` and `pe_id`.
 pub const SHARED_SELF_REMOTE_BASE: u64 = 0x0F_FED8;
 /// Address of `shared_field_t::profile_count`.
 pub const SHARED_PROFILE_COUNT: u64 = 0x0F_FEE0;
@@ -233,7 +266,9 @@ pub const SHARED_PE_ID: u64 = 0x0F_FFE8;
 /// Address of `shared_field_t::_commit_fn`, the header's `F_FFF0` anchor. The
 /// header marks the slot deprecated, so it holds zero or a live entry point.
 pub const SHARED_COMMIT_FN: u64 = 0x0F_FFF0;
-/// Address of `shared_field_t::pert_isr`, the header's `F_FFF8` anchor.
+/// Address of `shared_field_t::pert_isr`, the header's `F_FFF8` anchor. The
+/// slot holds the interrupt service routine a task publishes for PERT, so PERT
+/// leaves it zero and it reads back the pointer a task stores.
 pub const SHARED_PERT_ISR: u64 = 0x0F_FFF8;
 
 /// Trampoline selector for task exit, from `tuc.h TRAMPOLINE_EXIT`.
@@ -243,13 +278,21 @@ pub const TRAMPOLINE_EXIT: u64 = 0;
 pub const TRAMPOLINE_RECV_MESSAGE: u64 = 1 << 8;
 /// Trampoline selector for an idle wait on the Tensor Unit Controller.
 pub const TRAMPOLINE_WAIT_FOR_TUC: u64 = 2 << 8;
-/// Trampoline selector for a Tensor DMA completion wait. The low bits carry
-/// the completion id.
+/// Trampoline selector for a PCIe DMA completion wait. The low bits carry the
+/// completion identifier PERT issues for one `dma_send` request.
+///
+/// The pinned `wait_pcie_dma` pins the binding: the routine waits for a
+/// nonzero-size request with `trampoline(completion_id | 0x300, 0, 0)`, and
+/// the `completion_id` it passes is the `pdma_request_t` field the interrupt
+/// handler fills once `dma_send` starts the transfer. A Tensor DMA tag rides
+/// `dma_w_operand0_t::dma_tag_id` and the TUC `WAIT` command retires it, so
+/// the two identifier spaces stay apart.
 pub const TRAMPOLINE_COMPLETE_DMA: u64 = 3 << 8;
 
-/// Tensor DMA completion identifiers the controller tracks, from
-/// `tuc.h NUM_DMA_COMPLETION_IDS`. A [`TRAMPOLINE_COMPLETE_DMA`] selector
-/// carries one of them in its low bits.
+/// Tensor DMA completion identifiers the software mirror of the Tensor DMA
+/// command queue tracks, from `tuc.h NUM_DMA_COMPLETION_IDS`. The mirror ring
+/// `dma_queue` holds this many entries, and [`record_dma_push`] indexes it
+/// modulo this count.
 pub const DMA_COMPLETION_IDS: u64 = 32;
 
 /// Bits `dma_w_operand0_t::pe0_desc_addr` occupies, from `tuc.h`.
@@ -388,6 +431,187 @@ pub fn base_raw_dram(npu: u64, chips: u64) -> Result<u64> {
     Ok(REMOTE_PE_DATA_BASE + REMOTE_ENTRY_SIZE * dram_entry_index(npu, chips)?)
 }
 
+/// Role one data-aperture entry carries inside an image of `npus` cards.
+///
+/// `get_base_raw` and `get_base_raw_dram` share the sixteen entries of the
+/// data aperture. The first `npus` entries hold the PE windows of the cards
+/// the image runs, and `get_base_raw_dram` places the DRAM of a card in the
+/// entries above them, from the entry [`dram_entry_index`] gives that card up
+/// to the entry it gives the next one. A card reaches its own DRAM at
+/// [`DRAM_BASE`], so the routing behind the aperture serves the DRAM of the
+/// companion cards of the image and leaves the running card's own partition
+/// entries unrouted. The core aperture keeps the window layout across all
+/// sixteen entries, so it carries one role throughout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryRole {
+    /// The entry serves the remote PE window of a card the image runs.
+    Window,
+    /// The entry serves a 4 GiB slice of a companion card's DRAM.
+    Dram,
+    /// The entry belongs to the running card's own DRAM partition, which the
+    /// card reaches at [`DRAM_BASE`], so the aperture routing leaves the
+    /// entry free and a read of it answers [`UNROUTED_ENTRY_WORDS`].
+    Unrouted,
+}
+
+impl EntryRole {
+    /// The name a probe record carries for this role.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Window => "pe-window",
+            Self::Dram => "dram-partition",
+            Self::Unrouted => "unrouted-entry",
+        }
+    }
+}
+
+/// Words a Tensor DMA read of an unrouted data-aperture entry answers with.
+///
+/// The fabric answers every unrouted data-aperture read with one fixed 32-byte
+/// response. The multi-PE sweep pins it across fifteen entries, eight PE
+/// sub-entries and both cards, 240 reads that agree word for word, so an
+/// [`EntryRole::Unrouted`] entry carries exactly these four words whatever
+/// address inside it the request names.
+pub const UNROUTED_ENTRY_WORDS: [u64; 4] = [
+    0xf768_0000_0000_006c,
+    0xf768_0000_0000_7829,
+    0xf768_0000_0000_7831,
+    0xf768_0000_0000_7839,
+];
+
+/// Role `get_base_raw_dram` assigns one data-aperture entry in an image of
+/// `npus` cards, as the card holding aperture entry `running` sees it.
+///
+/// An entry below the card count holds a PE window. An entry of the DRAM
+/// partition holds the DRAM of the card [`dram_entry_card`] names, which the
+/// running card reaches through the aperture for every companion card. The
+/// running card reaches its own DRAM at [`DRAM_BASE`], so the entries of its
+/// own partition stay [`EntryRole::Unrouted`] and answer
+/// [`UNROUTED_ENTRY_WORDS`].
+///
+/// # Errors
+/// Rejects a card count outside one through sixteen, an entry outside the
+/// sixteen the aperture holds and a running entry outside the image.
+pub fn data_entry_role(entry: u64, npus: u64, running: u64) -> Result<EntryRole> {
+    if npus == 0 || npus > NPU_ENTRIES || entry >= NPU_ENTRIES {
+        return Err(Error::Invalid("aperture entry leaves its image"));
+    }
+    if running >= npus {
+        return Err(Error::Invalid("running entry leaves its image"));
+    }
+    if entry < npus {
+        return Ok(EntryRole::Window);
+    }
+    if dram_entry_card(entry, npus)? == running {
+        Ok(EntryRole::Unrouted)
+    } else {
+        Ok(EntryRole::Dram)
+    }
+}
+
+/// Card whose DRAM one data-aperture entry of the partition carries.
+///
+/// [`dram_entry_index`] places card `k` of an image of `npus` cards at entry
+/// `npus + k * (16 - npus) / npus`, and those entry indices rise with the card
+/// index, so a partition entry belongs to the last card the partition opens at
+/// or below it. The formula lands card `npus` on entry sixteen, so the cards
+/// cover the partition from entry `npus` through entry fifteen.
+///
+/// # Errors
+/// Rejects an entry the image keeps as a PE window and a card count outside
+/// one through sixteen.
+pub fn dram_entry_card(entry: u64, npus: u64) -> Result<u64> {
+    if npus == 0 || npus > NPU_ENTRIES || entry >= NPU_ENTRIES {
+        return Err(Error::Invalid("aperture entry leaves its image"));
+    }
+    if entry < npus {
+        return Err(Error::Invalid("entry holds a PE window, and DRAM sits above it"));
+    }
+    let mut card = 0;
+    for candidate in 0..npus {
+        if dram_entry_index(candidate, npus)? <= entry {
+            card = candidate;
+        }
+    }
+    Ok(card)
+}
+
+/// DRAM address one data-aperture address names once its entry belongs to the
+/// DRAM partition.
+///
+/// The entry belongs to the card [`dram_entry_card`] names, and that card
+/// opens its DRAM at the entry [`dram_entry_index`] gives it. The address
+/// inside the partition carries straight through from there: the entries the
+/// card spans, the PE sub-entry stride and the byte offset add to the base of
+/// that card's DRAM.
+///
+/// # Errors
+/// Rejects an entry the image keeps as a PE window, a PE outside the eight one
+/// chip carries and an offset past one PE sub-entry.
+pub fn dram_alias(entry: u64, pe: u64, offset: u64, npus: u64) -> Result<u64> {
+    let card = dram_entry_card(entry, npus)?;
+    if pe >= PES_PER_CHIP || offset >= REMOTE_ENTRY_SIZE_PER_PE {
+        return Err(Error::Invalid("DRAM alias leaves its aperture entry"));
+    }
+    Ok(DRAM_BASE
+        + REMOTE_ENTRY_SIZE * (entry - dram_entry_index(card, npus)?)
+        + REMOTE_ENTRY_SIZE_PER_PE * pe
+        + offset)
+}
+
+/// Software mirror of the Tensor DMA queue that `record_dma_push` leaves in
+/// `shared_field_t` for one completion identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaPush {
+    /// `dma_completion_id_usage` once the identifier joins the flight.
+    pub usage: u64,
+    /// Address of the `dma_queue` byte the push fills.
+    pub slot: u64,
+    /// `dma_queue_tail` the push publishes.
+    pub tail: u64,
+}
+
+/// Mirror `record_dma_push` writes for one completion identifier.
+///
+/// `shared_field_t` carries a software mirror of the Tensor DMA command queue:
+/// `dma_completion_id_usage` marks the identifiers in flight, `dma_queue`
+/// holds the identifiers in push order and `dma_queue_head` and
+/// `dma_queue_tail` index that ring modulo [`DMA_COMPLETION_IDS`]. The mirror
+/// belongs to the task half of the shared fields: the pinned `record_dma_push`
+/// at `[0x16e0,0x1724)` fills it and the pinned `record_dma_wait` at
+/// `[0x1724,0x17a8)` drains it, both inside the task's own image, so a task
+/// that keeps the mirror keeps it for its own bookkeeping.
+///
+/// # Errors
+/// Rejects an identifier outside the thirty-two the controller tracks.
+pub fn record_dma_push(usage: u64, tail: u64, id: u64) -> Result<DmaPush> {
+    Ok(DmaPush {
+        usage: usage | completion_id_mask(id)?,
+        slot: SHARED_DMA_QUEUE + (tail % DMA_COMPLETION_IDS),
+        tail: tail.wrapping_add(1),
+    })
+}
+
+/// Usage mask the pinned `record_dma_push` and `record_dma_wait` form for one
+/// completion identifier.
+///
+/// Both routines shift a 32-bit one left by the identifier and sign extend the
+/// result into the 64-bit usage word, so identifier 31 carries
+/// `0xffff_ffff_8000_0000` and every identifier below it carries the plain
+/// bit. A mirror model that follows the routines reproduces that high half.
+///
+/// # Errors
+/// Rejects an identifier outside the thirty-two the controller tracks.
+pub fn completion_id_mask(id: u64) -> Result<u64> {
+    if id >= DMA_COMPLETION_IDS {
+        return Err(Error::Invalid("a DMA tag names one of 32 completion ids"));
+    }
+    let shift = u32::try_from(id)
+        .map_err(|_| Error::Invalid("a DMA tag names one of 32 completion ids"))?;
+    let bit = 1_i32.wrapping_shl(shift);
+    Ok(u64::from_le_bytes(i64::from(bit).to_le_bytes()))
+}
+
 /// Address `self_cluster_pe_base` computes. The helper masks its argument with
 /// `0b11`, so the result lands in the calling PE's own cluster.
 ///
@@ -435,12 +659,67 @@ pub fn peer_id(npu_vid: u64, pe_id: u64) -> Result<u64> {
     Ok(npu_vid * PES_PER_CHIP + pe_id)
 }
 
+/// True when `msg_send` returns without waiting for its destination.
+///
+/// `msg_send` selects the destination card by aperture entry, the index
+/// `npu_vid` carries, and the destination PE by its index inside that card. An
+/// entry other than the running PE's own posts the message into that entry's
+/// remote window and returns. The running PE's own entry hands the message to
+/// a PE of the same card, which returns once that PE drains the message
+/// through `msg_recv`, so a session that runs one PE holds the sending task on
+/// every destination inside its own entry.
+///
+/// # Errors
+/// Rejects an entry outside the sixteen aperture entries and a PE index
+/// outside the eight PEs one chip carries.
+pub fn send_returns_without_waiting(
+    npu_vid: u64,
+    entry: u64,
+    pe: u64,
+) -> Result<bool> {
+    peer_id(entry, pe)?;
+    peer_id(npu_vid, 0)?;
+    Ok(entry != npu_vid)
+}
+
+/// True when two cards reach each other through the message path.
+///
+/// `npu_base_id` folds `npu_vid` to the first entry of the group one image
+/// occupies, so the cards of one image hold distinct entries of a shared space
+/// and address each other by entry. Two cards booted as separate single-chip
+/// sessions each hold entry zero of their own space, so each reaches only
+/// itself.
+pub fn cards_reach_each_other(sender_vid: u64, receiver_vid: u64) -> bool {
+    sender_vid != receiver_vid
+}
+
 /// Trampoline argument `msg_recv` passes to receive from one peer.
 ///
 /// # Errors
 /// Matches [`peer_id`].
 pub fn receive_selector(npu_vid: u64, pe_id: u64) -> Result<u64> {
     Ok(TRAMPOLINE_RECV_MESSAGE | peer_id(npu_vid, pe_id)?)
+}
+
+/// True when a receive selector names a peer the trampoline waits for.
+///
+/// `msg_recv` folds its destination into `npu_vid * 8 + pe_id` and hands that
+/// peer identifier to the trampoline, which parks the task on that peer's
+/// mailbox. A peer identifier equal to the running PE's own names the
+/// receiver's own mailbox, which PERT refuses: the selector asks the PE to
+/// wait for a message it alone would send. The refusal ends the task with a
+/// nonzero launch status, so a receive answers, waits or refuses by the
+/// identity of the peer it names.
+///
+/// # Errors
+/// Matches [`peer_id`] for both peers.
+pub fn receive_waits_for_peer(running: u64, named: u64) -> Result<bool> {
+    for peer in [running, named] {
+        if peer >= NPU_ENTRIES * PES_PER_CHIP {
+            return Err(Error::Invalid("peer leaves the addressable PE space"));
+        }
+    }
+    Ok(running != named)
 }
 
 /// Response the controller gives a probed Tensor DMA request.
@@ -698,6 +977,9 @@ fn csel(rd: u32, rn: u32, rm: u32, condition: u32) -> u32 {
 fn blr(rn: u32) -> u32 {
     0xd63f_0000 | (rn << 5)
 }
+
+/// `ret`, the whole body of a handler that answers an interrupt and returns.
+const RET: u32 = 0xd65f_03c0;
 
 fn adr(rd: u32, delta: i32) -> u32 {
     let raw = signed(delta) & 0x001f_ffff;
@@ -979,22 +1261,63 @@ fn dma_request_sequence(
     Ok(())
 }
 
+/// Bytes the identity task image occupies.
+pub const SHARED_FIELD_TASK_BYTES: usize = 1024;
+/// Bytes the identity record holds: the 384-byte shared tail and one further
+/// cache line whose first word carries the address the task image loads at.
+pub const SHARED_FIELD_RECORD_BYTES: usize = SHARED_TAIL_BYTES + 64;
+/// Byte offset of the interrupt service routine the identity task publishes
+/// into `shared_field_t::pert_isr`. The handler answers with a single `ret`,
+/// so PERT returns immediately from any interrupt it dispatches while the slot
+/// carries this pointer.
+pub const SHARED_FIELD_HANDLER: usize = 768;
+
 /// Emit a task that publishes the live `shared_field_t` identity and callback
 /// tail, 384 bytes covering `is_any_valid` through `pert_isr`, into
 /// caller-owned DRAM.
 ///
-/// The task reads firmware-published memory and writes the caller's record
-/// only, so it retires on every launch and establishes the running PE's
-/// `npu_id`, `npu_vid`, `pe_id`, `num_peers`, `self_remote_base` and the
-/// `msg_send` and trampoline entry points in one observation.
+/// PERT fills the callback half of the tail and leaves the task half zero, so
+/// the task first publishes the two slots it owns: `self_remote_base` takes
+/// the [`self_cluster_pe_base`] address `run_tdma_bulk` derives from the live
+/// `npu_vid` and `pe_id`, and `pert_isr` takes the address of the `ret`
+/// handler this image carries at [`SHARED_FIELD_HANDLER`]. The copy follows
+/// the publication, so the record holds live values for the whole tail, and
+/// the task restores both slots to zero before it exits.
+///
+/// The record carries the address the task image loads at in the word past the
+/// tail, so the host names the handler `pert_isr` holds.
+///
+/// The task establishes the running PE's `npu_id`, `npu_vid`, `pe_id`,
+/// `num_peers`, `self_remote_base`, `pert_isr` and the `msg_send` and
+/// trampoline entry points in one observation.
 ///
 /// # Errors
-/// Rejects a record address outside a 64-byte boundary.
+/// Rejects a record address outside a 64-byte boundary and a task image whose
+/// code reaches the handler.
 pub fn shared_field_probe(record: u64) -> Result<Vec<u8>> {
     check_record(record)?;
     let words = u64::try_from(SHARED_TAIL_BYTES / 8)
         .map_err(|_| Error::Invalid("shared tail word count"))?;
     let mut code = Code::new();
+    // Publish the two task-owned slots before the copy, so the tail carries
+    // the values the running task supplies for the whole task half.
+    code.immediate(0, SHARED_NPU_VID);
+    code.push(ldr_offset(1, 0, 0));
+    code.immediate(0, SHARED_PE_ID);
+    code.push(ldr_offset(2, 0, 0));
+    code.immediate(3, PES_PER_CLUSTER - 1);
+    code.push(and_register(2, 2, 3));
+    code.immediate(4, REMOTE_PE_DATA_BASE);
+    code.immediate(5, REMOTE_ENTRY_SIZE);
+    code.immediate(6, REMOTE_ENTRY_SIZE_PER_PE);
+    code.push(madd(7, 1, 5, 4));
+    code.push(madd(7, 2, 6, 7));
+    code.immediate(0, SHARED_SELF_REMOTE_BASE);
+    code.push(str_offset(7, 0, 0));
+    code.adr_to(8, SHARED_FIELD_HANDLER)?;
+    code.immediate(0, SHARED_PERT_ISR);
+    code.push(str_offset(8, 0, 0));
+    code.push(DSB_SY);
     code.immediate(10, SHARED_TAIL);
     code.immediate(11, record);
     code.immediate(12, words);
@@ -1004,11 +1327,27 @@ pub fn shared_field_probe(record: u64) -> Result<Vec<u8>> {
     code.push(subs_immediate(12, 12, 1));
     let again = code.branch_if(CONDITION_NE);
     code.patch(again, top)?;
-    let bytes = u64::try_from(SHARED_TAIL_BYTES)
+    // The copy leaves x11 one word past the tail, so the image base lands in
+    // the record beside the tail and names the handler the slot carries.
+    code.adr_to(9, 0)?;
+    code.push(str_offset(9, 11, 0));
+    // Restore both slots, so the card leaves the launch in the state PERT set.
+    code.immediate(0, SHARED_SELF_REMOTE_BASE);
+    code.push(str_offset(31, 0, 0));
+    code.immediate(0, SHARED_PERT_ISR);
+    code.push(str_offset(31, 0, 0));
+    code.push(DSB_SY);
+    let bytes = u64::try_from(SHARED_FIELD_RECORD_BYTES)
         .map_err(|_| Error::Invalid("shared tail byte count"))?;
     code.publish(11, 12, record, record_lines(bytes));
     code.exit_zero();
-    code.bytes(512)
+    if code.here() * 4 > SHARED_FIELD_HANDLER {
+        return Err(Error::Invalid("the identity task covers its handler"));
+    }
+    let mut image = code.bytes(SHARED_FIELD_TASK_BYTES)?;
+    image[SHARED_FIELD_HANDLER..SHARED_FIELD_HANDLER + 4]
+        .copy_from_slice(&RET.to_le_bytes());
+    Ok(image)
 }
 
 /// Emit a kernel that evaluates the `pe.h` remote base helpers on the device.
@@ -1134,47 +1473,56 @@ pub fn peer_selector_probe(table: u64, rows: u64, record: u64) -> Result<Vec<u8>
 }
 
 /// Bytes the remote-window probe's outcome record occupies.
-pub const WINDOW_RECORD_BYTES: usize = 32;
+pub const WINDOW_RECORD_BYTES: usize = 64;
 /// Bytes the remote-window probe transfers out of the candidate window.
 pub const WINDOW_SAMPLE_BYTES: usize = 32;
+/// Byte offset of the first descriptor inside a window probe's task image.
+/// The image carries the aperture descriptor here and the DRAM-alias
+/// descriptor one 256-byte stride above it.
+pub const WINDOW_DESCRIPTOR_BASE: usize = 0x400;
+/// Bytes a window probe task image occupies, code and both descriptors.
+pub const WINDOW_TASK_BYTES: usize = 0x600;
+/// Outcome word a window probe publishes for its alias read when the entry
+/// carries a PE window, one past the three [`QueueOutcome`] discriminants.
+pub const ALIAS_ABSENT: u64 = 3;
 /// Bytes the fusion probe's outcome record occupies.
 pub const FUSION_RECORD_BYTES: usize = 128;
 /// Bytes one call probe's outcome record occupies.
 pub const CALL_RECORD_BYTES: usize = 64;
 
-/// Emit a task that plants a tag in the local `shared_area` and then reads the
-/// same offset through a candidate remote PE window.
+/// Emit a task that plants a tag in the local `shared_area`, reads the same
+/// offset through a candidate aperture address, and reads the DRAM address
+/// that aperture address aliases.
 ///
 /// The task writes 32 tag bytes at [`SHARED_AREA`], cleans that line, and runs
-/// a Tensor DMA whose source is `candidate + SHARED_AREA` and whose
-/// destination is `landing`. A window that aliases the running PE therefore
-/// returns the planted tag, and every other window returns other content. The
-/// record carries the queue outcome, the unspent poll budget, the last queue
-/// head and the tag, so one run classifies every aperture entry.
+/// a Tensor DMA whose source is `candidate` and whose destination is
+/// `landing`. `alias` names the DRAM address [`dram_alias`] assigns the same
+/// aperture address, and the task reads it through a second Tensor DMA into
+/// `landing + 32`, so one launch compares an aperture entry against the DRAM
+/// the partition places behind it. An entry the image keeps as a PE window
+/// carries no alias, and the second sample then stays as the host staged it.
+///
+/// The record carries the queue outcome, the unspent poll budget, the queue
+/// head and the tag of the aperture read, followed by the outcome and queue
+/// head of the alias read, so one run classifies every aperture entry.
 ///
 /// # Errors
-/// Rejects a record or landing address outside a 64-byte boundary and a
-/// candidate window whose sampled address overflows.
+/// Rejects a record or landing address outside a 64-byte boundary and a task
+/// image whose code reaches its descriptors.
 pub fn remote_window_probe(
     candidate: u64,
+    alias: Option<u64>,
     tag: u64,
     landing: u64,
     record: u64,
 ) -> Result<Vec<u8>> {
     check_record(record)?;
     check_record(landing)?;
-    let source = candidate
-        .checked_add(SHARED_AREA)
-        .ok_or(Error::Invalid("candidate window sample overflows"))?;
-    let descriptor = super::tuc::TensorDma {
-        source,
-        destination: landing,
-        source_limits: [1; 8],
-        source_strides: [32, 0, 0, 0, 0, 0, 0, 0],
-        destination_limits: [1; 8],
-        destination_strides: [32, 0, 0, 0, 0, 0, 0, 0],
-    }
-    .encode()?;
+    let sample = u64::try_from(WINDOW_SAMPLE_BYTES)
+        .map_err(|_| Error::Invalid("window sample width overflows"))?;
+    let second = landing
+        .checked_add(sample)
+        .ok_or(Error::Invalid("window alias landing overflows"))?;
     let mut code = Code::new();
     code.immediate(19, record);
     code.immediate(10, SHARED_AREA);
@@ -1187,7 +1535,7 @@ pub fn remote_window_probe(
     code.push(DSB_SY);
     code.immediate(20, super::tuc::BASE);
     dma_request_sequence(&mut code, 20, |code| {
-        code.adr_to(1, 0x200)?;
+        code.adr_to(1, WINDOW_DESCRIPTOR_BASE)?;
         code.push(str_offset(1, 20, 0x200));
         code.immediate(1, DESCRIPTOR_SENTINEL);
         for slot in 1..4 {
@@ -1199,28 +1547,69 @@ pub fn remote_window_probe(
     code.push(str_offset(15, 19, 8));
     code.push(str_offset(11, 19, 16));
     code.push(str_offset(21, 19, 24));
+    if alias.is_some() {
+        dma_request_sequence(&mut code, 20, |code| {
+            code.adr_to(1, WINDOW_DESCRIPTOR_BASE + 0x100)?;
+            code.push(str_offset(1, 20, 0x200));
+            code.immediate(1, DESCRIPTOR_SENTINEL);
+            for slot in 1..4 {
+                code.push(str_offset(1, 20, 0x200 + 8 * slot));
+            }
+            Ok(())
+        })?;
+    } else {
+        code.immediate(2, ALIAS_ABSENT);
+        code.immediate(11, 0);
+    }
+    code.push(str_offset(2, 19, 32));
+    code.push(str_offset(11, 19, 40));
     code.publish(11, 12, record, 1);
     code.exit_zero();
-    let mut image = code.bytes(0x300)?;
-    image[0x200..0x300].copy_from_slice(&descriptor);
+    if code.here() * 4 > WINDOW_DESCRIPTOR_BASE {
+        return Err(Error::Invalid("the window task covers its descriptors"));
+    }
+    let mut image = code.bytes(WINDOW_TASK_BYTES)?;
+    let aperture = super::tuc::TensorDma {
+        source: candidate,
+        destination: landing,
+        source_limits: [1; 8],
+        source_strides: [32, 0, 0, 0, 0, 0, 0, 0],
+        destination_limits: [1; 8],
+        destination_strides: [32, 0, 0, 0, 0, 0, 0, 0],
+    }
+    .encode()?;
+    image[WINDOW_DESCRIPTOR_BASE..WINDOW_DESCRIPTOR_BASE + 256]
+        .copy_from_slice(&aperture);
+    let mirror = super::tuc::TensorDma {
+        source: alias.unwrap_or(candidate),
+        destination: second,
+        source_limits: [1; 8],
+        source_strides: [32, 0, 0, 0, 0, 0, 0, 0],
+        destination_limits: [1; 8],
+        destination_strides: [32, 0, 0, 0, 0, 0, 0, 0],
+    }
+    .encode()?;
+    image[WINDOW_DESCRIPTOR_BASE + 0x100..WINDOW_DESCRIPTOR_BASE + 0x200]
+        .copy_from_slice(&mirror);
     Ok(image)
 }
 
 /// Emit a task that builds one Tensor DMA request from an active-slot mask
 /// and submits it.
 ///
-/// The task reads the live `self_remote_base` and `npu_vid`, publishes its own
-/// image base, forms the four descriptor slot operands exactly as
-/// `run_tdma_bulk` does, forms the remote base of every named member through
-/// the `get_base_raw` arithmetic, publishes all of that to the record, and
-/// then submits the request. Publishing the image base ties every slot to an
+/// The task derives its own remote base exactly as `run_tdma_bulk` does, from
+/// the live `npu_vid` and the low two bits of the live `pe_id`, reads the live
+/// `npu_vid`, publishes its own image base, forms the four descriptor slot
+/// operands, forms the remote base of every named member through the
+/// `get_base_raw` arithmetic, publishes all of that to the record, and then
+/// submits the request. Publishing the image base ties every slot to an
 /// address the host models: slot zero holds `image_base + 0x400` and slot `i`
 /// holds `self_remote_base + image_base + 0x400 + i * 0x100`.
 ///
 /// # Errors
 /// Rejects a mask that leaves the four descriptor slots, a member list longer
-/// than those slots, and a record, scratch or landing address outside a
-/// 64-byte boundary.
+/// than those slots, a record, scratch or landing address outside a 64-byte
+/// boundary, and a task image whose code reaches the descriptor arena.
 pub fn descriptor_request_probe(
     mask: u8,
     members: &[u64],
@@ -1244,14 +1633,17 @@ pub fn descriptor_request_probe(
     code.immediate(19, record);
     code.adr_to(4, 0)?;
     code.push(str_offset(4, 19, 104));
-    code.immediate(0, SHARED_SELF_REMOTE_BASE);
-    code.push(ldr_offset(21, 0, 0));
     code.immediate(0, SHARED_NPU_VID);
     code.push(ldr_offset(22, 0, 0));
+    code.immediate(0, SHARED_PE_ID);
+    code.push(ldr_offset(27, 0, 0));
+    code.immediate(28, PES_PER_CLUSTER - 1);
+    code.push(and_register(27, 27, 28));
     code.immediate(23, REMOTE_PE_DATA_BASE);
     code.immediate(24, REMOTE_ENTRY_SIZE);
     code.immediate(25, REMOTE_ENTRY_SIZE_PER_PE);
     code.push(madd(26, 22, 24, 23));
+    code.push(madd(21, 27, 25, 26));
     for slot in 0..4 {
         let offset = 48 + 8 * u32::try_from(slot)
             .map_err(|_| Error::Invalid("fusion slot index"))?;
@@ -1295,6 +1687,9 @@ pub fn descriptor_request_probe(
     code.push(str_offset(11, 19, 96));
     code.publish(11, 12, record, 2);
     code.exit_zero();
+    if code.here() * 4 > FUSION_DESCRIPTOR_BASE {
+        return Err(Error::Invalid("the request task covers its descriptors"));
+    }
     let mut image = code.bytes(0x800)?;
     for slot in 0..4 {
         let source = scratch
@@ -1441,13 +1836,133 @@ pub fn trampoline_probe(operation: u64, record: u64) -> Result<Vec<u8>> {
     code.bytes(512)
 }
 
+/// Bytes the PCIe completion probe's task image occupies.
+pub const PCIE_COMPLETION_TASK_BYTES: usize = 0x400;
+/// PCIe DMA requests PERT tracks at once, from `tuc.h NUM_PDMA_REQUEST_IDS`.
+/// The identifier a request carries indexes `shared_field_t::pdma_reqs`, and
+/// [`TRAMPOLINE_COMPLETE_DMA`] carries that identifier in its low bits.
+pub const PDMA_REQUEST_IDS: u64 = 32;
+/// Bytes the PCIe completion probe's record occupies: one 64-byte outcome
+/// line and one 64-bit slot for each of the [`PDMA_REQUEST_IDS`] identifiers
+/// a sweep puts in flight.
+pub const PCIE_RECORD_BYTES: usize = 64 + 8 * 32;
+
+/// Emit a task that puts `sends` PCIe DMA requests in flight through
+/// `shared_field_t::dma_send` and completes every identifier PERT answers.
+///
+/// `TRAMPOLINE_COMPLETE_DMA | id` names a PCIe DMA completion identifier PERT
+/// issues. The pinned `wait_pcie_dma` establishes that binding: the routine
+/// waits for a nonzero-size request with `trampoline(completion_id | 0x300,
+/// 0, 0)` and reads `completion_id` out of the `pdma_request_t` the interrupt
+/// handler fills. A Tensor DMA tag belongs to a separate space: `dma_w_operand0_t::dma_tag_id`
+/// rides the `DMA_W` request word and the TUC `WAIT` command retires it, the
+/// way `run_tdma_and_wait` retires tag zero with the command word
+/// `(17 << 25) | (1 << 16)`. An identifier reaches the trampoline through
+/// `dma_send`, so the task calls `dma_send` first and enters the trampoline
+/// with the identifier that call answers.
+///
+/// The task issues `sends` copies of `size` bytes from `source` to
+/// `destination`, keeping the identifier each call answers in the record, and
+/// then enters `TRAMPOLINE_COMPLETE_DMA | identifier` once for each of them in
+/// issue order. The record holds the returned `x0` and `x1` of the last
+/// completion, a marker, the selector base, the request count, the identifier
+/// and the selector the last completion carries, and the whole identifier list
+/// from its second cache line on, so one launch establishes which identifier
+/// PERT gives each request and that the trampoline completes it.
+///
+/// The marker reads one for a run that completes every identifier and zero
+/// for a shared tail whose `dma_send` or `trampoline` slot waits to be filled.
+///
+/// # Errors
+/// Rejects a request count outside one through [`PDMA_REQUEST_IDS`], a
+/// record, source or destination address outside a 64-byte boundary, and a
+/// task image whose code overruns it.
+pub fn pcie_completion_probe(
+    sends: u64,
+    source: u64,
+    destination: u64,
+    size: u64,
+    record: u64,
+) -> Result<Vec<u8>> {
+    check_record(record)?;
+    check_record(source)?;
+    check_record(destination)?;
+    if sends == 0 || sends > PDMA_REQUEST_IDS {
+        return Err(Error::Invalid("a completion sweep names one to 32 requests"));
+    }
+    let mut code = Code::new();
+    code.immediate(19, record);
+    code.immediate(20, TRAMPOLINE_COMPLETE_DMA);
+    code.immediate(25, sends);
+    code.immediate(26, source);
+    code.immediate(27, destination);
+    code.immediate(28, size);
+    code.immediate(29, 0xff);
+    code.immediate(0, SHARED_DMA_SEND);
+    code.push(ldr_offset(21, 0, 0));
+    code.push(cmp_immediate(21, 0));
+    let no_send = code.branch_if(CONDITION_EQ);
+    code.immediate(0, SHARED_TRAMPOLINE);
+    code.push(ldr_offset(22, 0, 0));
+    code.push(cmp_immediate(22, 0));
+    let no_trampoline = code.branch_if(CONDITION_EQ);
+    code.push(add_immediate(23, 19, 64));
+    code.immediate(24, 0);
+    let issue = code.here();
+    code.push(orr_register(0, 31, 26));
+    code.push(orr_register(1, 31, 27));
+    code.push(orr_register(2, 31, 28));
+    code.push(blr(21));
+    code.push(and_register(0, 0, 29));
+    code.push(str_post8(0, 23));
+    code.push(add_immediate(24, 24, 1));
+    code.push(cmp_register(24, 25));
+    let more_sends = code.branch_if(CONDITION_NE);
+    code.patch(more_sends, issue)?;
+    code.push(add_immediate(23, 19, 64));
+    code.immediate(24, 0);
+    let complete = code.here();
+    code.push(ldr_post8(0, 23));
+    code.push(str_offset(0, 19, 40));
+    code.push(orr_register(0, 0, 20));
+    code.push(str_offset(0, 19, 48));
+    code.immediate(1, 0);
+    code.immediate(2, 0);
+    code.push(blr(22));
+    code.push(str_offset(0, 19, 0));
+    code.push(str_offset(1, 19, 8));
+    code.push(add_immediate(24, 24, 1));
+    code.push(cmp_register(24, 25));
+    let more_waits = code.branch_if(CONDITION_NE);
+    code.patch(more_waits, complete)?;
+    code.immediate(3, 1);
+    let answered = code.branch();
+    code.land(no_send)?;
+    code.land(no_trampoline)?;
+    code.immediate(3, 0);
+    code.land(answered)?;
+    code.push(str_offset(3, 19, 16));
+    code.push(str_offset(20, 19, 24));
+    code.push(str_offset(25, 19, 32));
+    let lines = record_lines(u64::try_from(PCIE_RECORD_BYTES).map_err(|_| {
+        Error::Invalid("the completion record leaves the address space")
+    })?);
+    code.publish(11, 12, record, lines);
+    code.exit_zero();
+    code.bytes(PCIE_COMPLETION_TASK_BYTES)
+}
+
 /// Emit a task that calls the firmware `msg_send` entry with one destination
 /// and payload.
 ///
-/// `msg_send` returns without a value and without waiting, so the record's
-/// completion marker establishes that the send path runs to completion for the
-/// named peer. The record repeats the destination NPU, the destination PE and
-/// the payload, so the pinned evidence names the peer each send reaches.
+/// `msg_send` returns without a value, so the record's completion marker
+/// establishes that the send path runs to completion for the named peer. The
+/// record repeats the destination aperture entry, the destination PE and the
+/// payload, so the pinned evidence names the peer each send reaches.
+///
+/// `npu` names the destination aperture entry, the index `npu_vid` carries.
+/// [`send_returns_without_waiting`] states which destinations the send returns
+/// from.
 ///
 /// # Errors
 /// Rejects a record address outside a 64-byte boundary and a peer outside the
@@ -1493,8 +2008,9 @@ pub fn message_send_probe(
 ///
 /// The task calls `msg_send(npu, pe, payload)` and then enters the trampoline
 /// with the `msg_recv` selector, publishing the returned peer core id and
-/// payload. Sending to the running PE's own identity closes the loop inside one
-/// launch and establishes the whole send and receive path.
+/// payload. `npu` names the destination aperture entry, the index `npu_vid`
+/// carries, so a loop that closes inside one card names that card's own entry
+/// and the PE a peer of the session drains.
 ///
 /// # Errors
 /// Rejects a record address outside a 64-byte boundary and a peer outside the
@@ -1748,6 +2264,12 @@ mod multi_pe_tests {
         // SHARED_FIELDS_ADDR, and names the identity anchors F_FFD8..F_FFF8.
         assert_eq!(SHARED_FIELDS + 0x14f98, SHARED_MSG_SEND);
         assert_eq!(SHARED_FIELDS + 0x15000, 0x10_0000);
+        // The runtime stages every task image one megabyte above the firmware
+        // base, which is the first byte past shared_field_t, so a task that
+        // publishes its own position records exactly this address.
+        assert_eq!(SHARED_FIELDS_BYTES, 0x1_5000);
+        assert_eq!(TASK_IMAGE_BASE, 0x10_0000);
+        assert_eq!(TASK_IMAGE_BASE % 256, 0);
         assert_eq!(SHARED_NPU_ID, 0x0F_FFD8);
         assert_eq!(SHARED_NPU_VID, 0x0F_FFE0);
         assert_eq!(SHARED_PE_ID, 0x0F_FFE8);
@@ -1802,8 +2324,14 @@ mod multi_pe_tests {
             address_helper_probe(0xc0_10a0_0000, 784, record).expect("task"),
             dram_entry_probe(0xc0_10a0_0000, 136, record).expect("task"),
             peer_selector_probe(0xc0_10a0_0000, 128, record).expect("task"),
-            remote_window_probe(0x80_0000_0000, 7, record + 64, record)
-                .expect("task"),
+            remote_window_probe(
+                0x80_0000_0000 + SHARED_AREA,
+                None,
+                7,
+                record + 64,
+                record,
+            )
+            .expect("task"),
             fusion_probe(
                 Fusion::new(1, 0, 4).expect("fusion"),
                 record + 0x4000,
@@ -1812,6 +2340,8 @@ mod multi_pe_tests {
             )
             .expect("task"),
             trampoline_probe(TRAMPOLINE_WAIT_FOR_TUC, record).expect("task"),
+            trampoline_dma_probe(7, record + 0x4000, record + 0x6000, record)
+                .expect("task"),
             message_send_probe(1, 2, 3, record).expect("task"),
             message_loopback_probe(1, 0, TRAMPOLINE_RECV_MESSAGE, 9, record)
                 .expect("task"),
@@ -1947,6 +2477,163 @@ mod multi_pe_tests {
     }
 
     #[test]
+    fn the_identity_task_publishes_the_two_slots_pert_leaves_zero() {
+        let record = 0xc0_10a0_8000;
+        let task = shared_field_probe(record).expect("task");
+        assert_eq!(task.len(), SHARED_FIELD_TASK_BYTES);
+        assert_eq!(
+            u32::from_le_bytes(
+                task[SHARED_FIELD_HANDLER..SHARED_FIELD_HANDLER + 4]
+                    .try_into()
+                    .expect("handler")
+            ),
+            RET,
+            "the published handler answers with a return"
+        );
+        let words: Vec<u32> = task
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| u32::from_le_bytes(*bytes))
+            .collect();
+        let handler = words
+            .iter()
+            .enumerate()
+            .filter(|(slot, word)| {
+                let here = i32::try_from(slot * 4).expect("position");
+                let target = i32::try_from(SHARED_FIELD_HANDLER).expect("handler");
+                **word == adr(8, target - here)
+            })
+            .count();
+        assert_eq!(handler, 1, "one ADR reaches the published handler");
+        let publishes = |register: u32| {
+            words
+                .windows(5)
+                .filter(|window| {
+                    window[0] == movz(0, part(SHARED_SELF_REMOTE_BASE, 0), 0)
+                        && window[4] == str_offset(register, 0, 0)
+                })
+                .count()
+        };
+        assert_eq!(publishes(7), 1, "the base reaches the slot once");
+        assert_eq!(publishes(31), 1, "the slot returns to zero once");
+        let touches = |address: u64| {
+            words
+                .windows(5)
+                .filter(|window| {
+                    window[0] == movz(0, part(address, 0), 0)
+                        && window[1] == movk(0, part(address, 1), 1)
+                        && window[2] == movk(0, part(address, 2), 2)
+                        && window[3] == movk(0, part(address, 3), 3)
+                })
+                .count()
+        };
+        assert_eq!(touches(SHARED_PERT_ISR), 2, "publish and restore");
+        assert_eq!(touches(SHARED_NPU_VID), 1, "one live identity read");
+        assert_eq!(touches(SHARED_PE_ID), 1, "one live identity read");
+    }
+
+    #[test]
+    fn the_request_task_derives_its_base_from_the_live_identity() {
+        let record = 0xc0_10a0_8000;
+        let task = slot_mask_probe(0b1110, record + 0x4000, record + 0x6000, record)
+            .expect("task");
+        let words: Vec<u32> = task[..FUSION_DESCRIPTOR_BASE]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| u32::from_le_bytes(*bytes))
+            .collect();
+        assert!(
+            !words.contains(&movz(0, part(SHARED_SELF_REMOTE_BASE, 0), 0)),
+            "the request derives the base from the live identity"
+        );
+        assert!(words.contains(&movz(0, part(SHARED_PE_ID, 0), 0)));
+        assert!(words.contains(&movz(0, part(SHARED_NPU_VID, 0), 0)));
+        assert!(
+            words.contains(&madd(21, 27, 25, 26)),
+            "the base adds the per-PE entry to the card entry"
+        );
+        assert!(
+            words.contains(&and_register(27, 27, 28)),
+            "the PE index folds into its own cluster"
+        );
+    }
+
+    #[test]
+    fn the_completion_task_tags_the_request_it_waits_for() {
+        let record = 0xc0_10a0_8000;
+        for tag in 0..DMA_COMPLETION_IDS {
+            let task =
+                trampoline_dma_probe(tag, record + 0x4000, record + 0x6000, record)
+                    .expect("task");
+            assert_eq!(task.len(), TRAMPOLINE_DMA_TASK_BYTES);
+            let words: Vec<u32> = task[..FUSION_DESCRIPTOR_BASE]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| u32::from_le_bytes(*bytes))
+                .collect();
+            let operation = TRAMPOLINE_COMPLETE_DMA | tag;
+            assert!(
+                words.contains(&movz(20, part(operation, 0), 0)),
+                "the task carries its trampoline operation"
+            );
+            let shifted = tag << OPERAND0_TAG_SHIFT;
+            assert!(
+                words.contains(&movk(2, part(shifted, 2), 2)),
+                "the request word carries the tag at bit 40"
+            );
+            assert!(
+                words.contains(&str_offset(1, 23, 0x200)),
+                "the tagged word reaches the first DMA_W register"
+            );
+            let command = u32::from_le_bytes(
+                super::super::tuc::dma_write([0, 1, 2, 3]).expect("command"),
+            );
+            assert!(
+                words.contains(&movz(1, part(u64::from(command), 0), 0)),
+                "the task pushes the DMA_W command word"
+            );
+            let source = u64::from_le_bytes(
+                task[FUSION_DESCRIPTOR_BASE + 16..FUSION_DESCRIPTOR_BASE + 24]
+                    .try_into()
+                    .expect("source"),
+            );
+            assert_eq!(source, record + 0x4000);
+        }
+        assert!(trampoline_dma_probe(
+            DMA_COMPLETION_IDS,
+            record + 0x4000,
+            record + 0x6000,
+            record
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_send_returns_from_every_entry_but_the_running_card() {
+        for entry in 0..NPU_ENTRIES {
+            for pe in 0..PES_PER_CHIP {
+                assert_eq!(
+                    send_returns_without_waiting(0, entry, pe).expect("rule"),
+                    entry != 0,
+                    "entry {entry} pe {pe}"
+                );
+                assert_eq!(
+                    send_returns_without_waiting(3, entry, pe).expect("rule"),
+                    entry != 3,
+                    "entry {entry} pe {pe}"
+                );
+            }
+        }
+        assert!(send_returns_without_waiting(0, NPU_ENTRIES, 0).is_err());
+        assert!(send_returns_without_waiting(0, 0, PES_PER_CHIP).is_err());
+        assert!(cards_reach_each_other(0, 1));
+        assert!(!cards_reach_each_other(0, 0));
+    }
+
+    #[test]
     fn the_operand0_kernel_masks_every_field_before_it_places_it() {
         let task = operand0_probe(0xc0_10a0_0000, 1024, 0xc0_10a0_8000)
             .expect("task");
@@ -1982,22 +2669,128 @@ mod multi_pe_tests {
 
     #[test]
     fn the_window_task_samples_the_shared_area_of_its_candidate() {
-        let task = remote_window_probe(
-            base_raw(Aperture::Core, 2, 5).expect("base"),
-            0xa5,
-            0xc0_10a0_8040,
-            0xc0_10a0_8000,
-        )
-        .expect("task");
-        assert_eq!(task.len(), 0x300);
-        let source =
-            u64::from_le_bytes(task[0x210..0x218].try_into().expect("source"));
+        let window = base_raw(Aperture::Core, 2, 5).expect("base") + SHARED_AREA;
+        let task = remote_window_probe(window, None, 0xa5, 0xc0_10a0_8040, 0xc0_10a0_8000)
+            .expect("task");
+        assert_eq!(task.len(), WINDOW_TASK_BYTES);
+        let read = |at: usize| {
+            u64::from_le_bytes(task[at..at + 8].try_into().expect("descriptor"))
+        };
+        assert_eq!(read(WINDOW_DESCRIPTOR_BASE + 16), window);
+        assert_eq!(read(WINDOW_DESCRIPTOR_BASE + 24), 0xc0_10a0_8040);
+        assert_eq!(read(WINDOW_DESCRIPTOR_BASE + 0x100 + 16), window);
+        assert_eq!(read(WINDOW_DESCRIPTOR_BASE + 0x100 + 24), 0xc0_10a0_8060);
+    }
+
+    #[test]
+    fn a_window_task_reads_the_dram_its_entry_aliases() {
+        let entry = 5;
+        let pe = 3;
+        let window = base_raw(Aperture::Data, entry, pe).expect("base") + SHARED_AREA;
+        let alias = dram_alias(entry, pe, SHARED_AREA, 1).expect("alias");
+        let task =
+            remote_window_probe(window, Some(alias), 0xa5, 0xc0_10a0_8040, 0xc0_10a0_8000)
+                .expect("task");
+        let read = |at: usize| {
+            u64::from_le_bytes(task[at..at + 8].try_into().expect("descriptor"))
+        };
+        assert_eq!(read(WINDOW_DESCRIPTOR_BASE + 16), window);
+        assert_eq!(read(WINDOW_DESCRIPTOR_BASE + 0x100 + 16), alias);
         assert_eq!(
-            source,
-            base_raw(Aperture::Core, 2, 5).expect("base") + SHARED_AREA
+            alias,
+            DRAM_BASE + REMOTE_ENTRY_SIZE * 4 + REMOTE_ENTRY_SIZE_PER_PE * 3 + SHARED_AREA
         );
-        let destination =
-            u64::from_le_bytes(task[0x218..0x220].try_into().expect("landing"));
-        assert_eq!(destination, 0xc0_10a0_8040);
+    }
+
+    #[test]
+    fn the_completion_task_records_its_push_in_the_shared_mirror() {
+        let record = 0xc0_10a0_8000;
+        for tag in 0..DMA_COMPLETION_IDS {
+            let task =
+                trampoline_dma_probe(tag, record + 0x4000, record + 0x6000, record)
+                    .expect("task");
+            let words: Vec<u32> = task[..FUSION_DESCRIPTOR_BASE]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| u32::from_le_bytes(*bytes))
+                .collect();
+            assert!(
+                words.contains(&movz(6, part(1 << tag, 0), 0)),
+                "the task sets the usage bit of its identifier"
+            );
+            assert!(
+                words.contains(&str_byte(22, 7)),
+                "the task writes its identifier into the queue ring"
+            );
+            assert!(
+                words.contains(&orr_register(25, 31, 5)),
+                "the task keeps the usage mask it reads"
+            );
+            assert!(
+                words.contains(&orr_register(26, 31, 5)),
+                "the task keeps the queue tail it reads"
+            );
+            assert!(
+                words.contains(&str_offset(25, 19, 48)),
+                "the record carries the usage mask the push reads"
+            );
+            assert!(
+                words.contains(&str_offset(26, 19, 56)),
+                "the record carries the queue tail the push reads"
+            );
+            let push = record_dma_push(0, 0, tag).expect("push");
+            assert_eq!(push.usage, 1 << tag);
+            assert_eq!(push.slot, SHARED_DMA_QUEUE);
+            assert_eq!(push.tail, 1);
+        }
+    }
+
+    #[test]
+    fn the_data_aperture_splits_windows_from_the_dram_partition() {
+        for npus in 1..=NPU_ENTRIES {
+            for entry in 0..NPU_ENTRIES {
+                let role = data_entry_role(entry, npus).expect("role");
+                assert_eq!(
+                    role,
+                    if entry < npus {
+                        EntryRole::Window
+                    } else {
+                        EntryRole::Dram
+                    }
+                );
+                if role == EntryRole::Dram {
+                    let card = dram_entry_card(entry, npus).expect("card");
+                    let opens = dram_entry_index(card, npus).expect("opens");
+                    assert!(opens <= entry, "a card opens at or below its entry");
+                    assert!(
+                        card + 1 == npus
+                            || dram_entry_index(card + 1, npus).expect("next")
+                                > entry,
+                        "the next card opens above this entry"
+                    );
+                    assert_eq!(
+                        dram_alias(entry, 0, 0, npus).expect("alias"),
+                        DRAM_BASE + REMOTE_ENTRY_SIZE * (entry - opens)
+                    );
+                } else {
+                    assert!(dram_alias(entry, 0, 0, npus).is_err());
+                    assert!(dram_entry_card(entry, npus).is_err());
+                }
+            }
+            assert_eq!(
+                base_raw_dram(0, npus).expect("dram base"),
+                REMOTE_PE_DATA_BASE + REMOTE_ENTRY_SIZE * npus
+            );
+        }
+    }
+
+    #[test]
+    fn a_receive_waits_only_for_a_peer_other_than_the_running_pe() {
+        assert!(!receive_waits_for_peer(0, 0).expect("rule"));
+        assert!(receive_waits_for_peer(0, 1).expect("rule"));
+        assert!(receive_waits_for_peer(8, 0).expect("rule"));
+        assert!(receive_waits_for_peer(127, 0).expect("rule"));
+        assert!(receive_waits_for_peer(128, 0).is_err());
     }
 }

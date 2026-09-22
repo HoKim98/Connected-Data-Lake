@@ -131,9 +131,17 @@ pub fn arithmetic_defaults() -> [u8; ARITHMETIC_BYTES] {
 }
 
 /// Native mode for the fixed-point left-shift unit.
+///
+/// The cluster shifts one i32 lane by the low five bits of the immediate.
+/// [`FxpLeftShiftMode::Wrapping`] keeps the low thirty-two bits of the
+/// shifted value, and [`FxpLeftShiftMode::Saturating`] clamps the widened
+/// product to the signed thirty-two-bit range, so a lane leaving that range
+/// lands on `i32::MIN` or `i32::MAX` under its own sign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxpLeftShiftMode {
+    /// Shift keeping the low thirty-two bits of the result.
     Wrapping,
+    /// Shift clamping the result to the signed thirty-two-bit range.
     Saturating,
 }
 
@@ -149,11 +157,33 @@ impl FxpLeftShiftMode {
 }
 
 /// Native mode for the fixed-point right-shift unit.
+///
+/// The cluster shifts one i32 lane right by the low five bits of the
+/// immediate. [`FxpRightShiftMode::Arithmetic`] keeps the sign bit and drops
+/// the shifted-out bits, [`FxpRightShiftMode::Logical`] shifts the lane as an
+/// unsigned word, and [`FxpRightShiftMode::ArithmeticRounded`] keeps the sign
+/// bit and rounds the dropped bits half away from zero:
+/// [`fxp_right_shift_rounded`] computes that lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxpRightShiftMode {
+    /// Sign-preserving shift dropping the shifted-out bits.
     Arithmetic,
+    /// Sign-preserving shift rounding the dropped bits half away from zero.
     ArithmeticRounded,
+    /// Unsigned shift filling the vacated bits with zero.
     Logical,
+}
+
+/// Lane the rounded arithmetic right shift commits.
+///
+/// The unit keeps the sign bit, drops `count` low bits and adds one when the
+/// dropped bits exceed half of their span, which rounds half away from zero.
+/// The count reaches the unit through the low five bits of the immediate.
+pub const fn fxp_right_shift_rounded(lane: i32, count: u32) -> i32 {
+    let count = count & 31;
+    let mask = 1_i32.wrapping_shl(count).wrapping_sub(1);
+    let threshold = (mask >> 1) + if lane < 0 { 1 } else { 0 };
+    (lane >> count) + if (lane & mask) > threshold { 1 } else { 0 }
 }
 
 impl FxpRightShiftMode {
@@ -169,10 +199,34 @@ impl FxpRightShiftMode {
 }
 
 /// Native arithmetic mode for the fixed-point multiply unit.
+///
+/// [`FxpMulMode::Integer`] keeps the low thirty-two bits of the product.
+/// [`FxpMulMode::FixedPoint`] reads both operands as Q31 fractions, rounds
+/// the sixty-three-bit product to nearest with ties going up and saturates
+/// the single product that leaves the signed thirty-two-bit range:
+/// [`fxp_q31_product`] computes that lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxpMulMode {
+    /// Q31 fractional multiply, rounded to nearest and saturating.
     FixedPoint,
+    /// Integer multiply keeping the low thirty-two bits.
     Integer,
+}
+
+/// Lane the Q31 fractional multiply commits.
+///
+/// The unit widens both operands, rounds the sixty-third bit of the product
+/// to nearest with ties going up, and keeps bits 31 through 62. The pair of
+/// `i32::MIN` operands reaches `1.0` in Q31, which sits one step past the
+/// range, so the unit saturates that single lane to `i32::MAX`.
+pub fn fxp_q31_product(left: i32, right: i32) -> i32 {
+    if left == i32::MIN && right == i32::MIN {
+        return i32::MAX;
+    }
+    let product = i64::from(left) * i64::from(right);
+    let rounded = ((product >> 30) + 1) >> 1;
+    i32::try_from(rounded.clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
+        .unwrap_or(i32::MAX)
 }
 
 impl FxpMulMode {
@@ -187,11 +241,22 @@ impl FxpMulMode {
 }
 
 /// Arithmetic mode for the fixed-point add unit's native mode word.
+///
+/// The unit combines the operand pair the `arg_mode` nibble selects.
+/// [`FxpAddMode::Add`] and [`FxpAddMode::Subtract`] keep the low thirty-two
+/// bits of the result, and [`FxpAddMode::SaturatingAdd`] and
+/// [`FxpAddMode::SaturatingSubtract`] clamp a result leaving the signed
+/// thirty-two-bit range to `i32::MIN` or `i32::MAX` under its own sign. The
+/// unit rounds nothing: every mode commits an exact integer lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxpAddMode {
+    /// Wrapping sum of the operand pair.
     Add,
+    /// Sum clamped to the signed thirty-two-bit range.
     SaturatingAdd,
+    /// Wrapping difference of the operand pair.
     Subtract,
+    /// Difference clamped to the signed thirty-two-bit range.
     SaturatingSubtract,
 }
 
@@ -277,7 +342,8 @@ pub enum PredicateTarget {
     Register1,
     /// Third register operand port.
     Register2,
-    /// Right-hand-side immediate and register-file port.
+    /// Right-hand-side port, carrying either the staged immediate or the
+    /// register-file row that [`RhsSource`] names.
     RhsOrRegisterFile,
     /// Accumulator port.
     Accumulator,
@@ -338,9 +404,14 @@ impl Predicate {
 /// followed by the field that selects the cluster output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorCluster {
+    /// Five-unit logic cluster, route word at arithmetic offset `0x20`.
     Logic,
+    /// Four-unit fixed-point cluster, route word at arithmetic offset `0xa0`.
     FixedPoint,
+    /// Five-unit floating-point cluster, route word at arithmetic offset
+    /// `0x108`.
     Float,
+    /// Three-unit clipping cluster, route word at arithmetic offset `0x1c8`.
     Clip,
 }
 
@@ -375,6 +446,20 @@ impl VectorCluster {
         u64::from(self.units()) + 1
     }
 
+    /// Count of 32-bit lanes this cluster commits from one 32-byte packet.
+    ///
+    /// The floating-point cluster runs a four-lane data path: a task reading
+    /// a 32-byte source window receives four results in the low sixteen
+    /// destination bytes and zero in the four remaining destination words.
+    /// The logic, fixed-point and clipping clusters commit all eight lanes,
+    /// so the clip cluster's FP32 modes deliver eight f32 results.
+    pub const fn committed_lanes(self) -> usize {
+        match self {
+            Self::Float => 4,
+            Self::Logic | Self::FixedPoint | Self::Clip => 8,
+        }
+    }
+
     /// Route word feeding one unit from the cluster port and publishing that
     /// unit as the cluster output. `index` counts units from one.
     pub fn solo_route(self, index: u32) -> Result<u64> {
@@ -391,22 +476,39 @@ impl VectorCluster {
 /// floating-point units and three clipping units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorUnit {
+    /// Bitwise and, first unit of the logic cluster.
     LogicAnd,
+    /// Bitwise or, second unit of the logic cluster.
     LogicOr,
+    /// Bitwise exclusive or, third unit of the logic cluster.
     LogicXor,
+    /// Left shift, fourth unit of the logic cluster.
     LogicLeftShift,
+    /// Right shift, fifth unit of the logic cluster.
     LogicRightShift,
+    /// Add and subtract, first unit of the fixed-point cluster.
     FxpAdd,
+    /// Left shift, second unit of the fixed-point cluster.
     FxpLeftShift,
+    /// Multiply, third unit of the fixed-point cluster.
     FxpMultiply,
+    /// Right shift, fourth unit of the fixed-point cluster.
     FxpRightShift,
+    /// Add, first unit of the floating-point cluster.
     FloatAdd,
+    /// Divide, second unit of the floating-point cluster.
     FloatDivide,
+    /// Exponential, third unit of the floating-point cluster.
     FloatExp,
+    /// Multiply, fourth unit of the floating-point cluster.
     FloatMultiply,
+    /// Second multiply, fifth unit of the floating-point cluster.
     FloatMultiplySecond,
+    /// Add, first unit of the clipping cluster.
     ClipAdd,
+    /// Maximum, second unit of the clipping cluster.
     ClipMaximum,
+    /// Minimum, third unit of the clipping cluster.
     ClipMinimum,
 }
 
@@ -526,16 +628,230 @@ impl VectorUnit {
     pub fn solo_route(self) -> Result<u64> {
         self.cluster().solo_route(self.index())
     }
+
+    /// Count of 32-bit lanes this unit commits from one 32-byte packet,
+    /// following [`VectorCluster::committed_lanes`] for its cluster.
+    pub const fn committed_lanes(self) -> usize {
+        self.cluster().committed_lanes()
+    }
+}
+
+/// Operand pair the four-bit `arg_mode` nibble selects for a binary unit.
+///
+/// A binary unit reads two sources: the mainstream register stream the data
+/// path delivers, and the right-hand port that
+/// [`PredicateTarget::RhsOrRegisterFile`] gates. The nibble names the pair
+/// one bit at a time. Bit 1 sends the mainstream to the left operand when it
+/// is clear and sends the right-hand port there when it is set. Bit 0 gives
+/// the right operand the same source as the left operand when it is set and
+/// gives it the other source when it is clear. Bit 2 drives both operand
+/// ports to zero, and bit 3 leaves the selection alone. The four binary
+/// pairs carry the names the recovered `binary_arg_mode` table gives them:
+/// `00`, `01`, `10` and `11`, with the first symbol naming the left operand
+/// and the second the right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperandSelection {
+    /// Both operands read the mainstream register stream, so the right-hand
+    /// port stages nothing.
+    LeftLeft,
+    /// The left operand reads the mainstream register stream and the right
+    /// operand reads the right-hand port.
+    LeftRight,
+    /// The left operand reads the right-hand port and the right operand
+    /// reads the mainstream register stream.
+    RightLeft,
+    /// Both operands read the right-hand port.
+    RightRight,
+    /// Both operand ports carry zero, so the unit writes zero lanes.
+    Zero,
+}
+
+impl OperandSelection {
+    /// Every selection an `arg_mode` nibble reaches, in code order.
+    pub const ALL: [Self; 5] = [
+        Self::LeftLeft,
+        Self::LeftRight,
+        Self::RightLeft,
+        Self::RightRight,
+        Self::Zero,
+    ];
+
+    /// Selection one `arg_mode` nibble names.
+    ///
+    /// Bit 2 reaches [`OperandSelection::Zero`] and bit 3 keeps the selection
+    /// bits 0 and 1 name. Bit 1 names the source of the left operand: clear
+    /// reaches the mainstream register stream and set reaches the right-hand
+    /// port. Bit 0 names whether the right operand shares that source: set
+    /// repeats the left source and clear takes the other source. Nibble zero
+    /// therefore reaches [`OperandSelection::LeftRight`], the pair every
+    /// pinned single-immediate fixture publishes.
+    pub const fn from_argument_mode(arg_mode: u8) -> Self {
+        if arg_mode & 4 == 4 {
+            return Self::Zero;
+        }
+        let left_reads_the_port = arg_mode & 2 == 2;
+        let right_shares_the_source = arg_mode & 1 == 1;
+        match (left_reads_the_port, right_shares_the_source) {
+            (false, false) => Self::LeftRight,
+            (false, true) => Self::LeftLeft,
+            (true, false) => Self::RightLeft,
+            (true, true) => Self::RightRight,
+        }
+    }
+
+    /// Whether this selection stages the right-hand port on an operand.
+    ///
+    /// [`OperandSelection::LeftLeft`] reads the mainstream register stream on
+    /// both operands and [`OperandSelection::Zero`] reads neither source, so
+    /// those two stage nothing on the port. The three remaining selections
+    /// name the port, which supplies the value the port's predicate routes.
+    pub const fn stages_the_rhs_port(self) -> bool {
+        match self {
+            Self::LeftRight | Self::RightLeft | Self::RightRight => true,
+            Self::LeftLeft | Self::Zero => false,
+        }
+    }
+
+    /// Name the recovered lane evidence gives this selection.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LeftLeft => "00",
+            Self::LeftRight => "01",
+            Self::RightLeft => "10",
+            Self::RightRight => "11",
+            Self::Zero => "zero",
+        }
+    }
+
+    /// Lowest `arg_mode` nibble reaching this selection.
+    pub const fn argument_mode(self) -> u8 {
+        match self {
+            Self::LeftLeft => 1,
+            Self::LeftRight => 0,
+            Self::RightLeft => 2,
+            Self::RightRight => 3,
+            Self::Zero => 4,
+        }
+    }
+
+    /// Operand pair this selection delivers, given the lane the mainstream
+    /// register stream carries and the value the right-hand port stages.
+    /// A single-unit task stages the unit's own immediate slot on that port,
+    /// following [`RhsSource::ScalarRegisterSram`].
+    pub const fn operands(self, stream: i32, immediate: i32) -> (i32, i32) {
+        match self {
+            Self::LeftLeft => (stream, stream),
+            Self::LeftRight => (stream, immediate),
+            Self::RightLeft => (immediate, stream),
+            Self::RightRight => (immediate, immediate),
+            Self::Zero => (0, 0),
+        }
+    }
+}
+
+/// Source the right-hand port reads, following the recovered `RhsId` names.
+///
+/// One vector unit reads its right-hand operand through a single port, and
+/// the enum the pinned driver carries names the four values that port
+/// accepts. A single-unit task publishes [`RhsSource::ScalarRegisterSram`],
+/// the unit's own immediate slot in the four bytes following its
+/// `VectorUnitOpMode` word, so that immediate is the value an argument mode
+/// stages on the port. [`OperandSelection::stages_the_rhs_port`] names the
+/// argument modes that stage it.
+///
+/// The port's own condition selects which of the two halves of its
+/// `rhs_or_rf` name supplies the operand, and
+/// [`PredicateTarget::selects_the_port_source`] names that port. A condition
+/// that fails keeps the right-hand half, so the staged immediate slot
+/// reaches the operand. A condition that holds takes the register-file half,
+/// so the port reads [`RhsSource::VectorRegisterFile`] and leaves the
+/// immediate slot alone. [`rhs_source_under`] returns the source one
+/// condition outcome selects, and the hardware sweep of all 1024 field
+/// triples on that port establishes both halves: each of the 512 triples
+/// whose condition fails commits the register stream plus the immediate on
+/// all eight lanes, and each of the 512 triples whose condition holds reads
+/// the register file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RhsSource {
+    /// The unit's own immediate slot, in the four bytes following its mode
+    /// word.
+    ScalarRegisterSram,
+    /// One row of the vector register file.
+    VectorRegisterFile {
+        /// Row index the port reads.
+        row: u16,
+    },
+    /// The branch log the vector engine writes.
+    BranchLog,
+    /// The vector accumulator.
+    Accumulator,
+}
+
+impl RhsSource {
+    /// Every source the recovered `RhsId` enum names, in its own order.
+    pub const ALL: [Self; 4] = [
+        Self::VectorRegisterFile { row: 0 },
+        Self::BranchLog,
+        Self::ScalarRegisterSram,
+        Self::Accumulator,
+    ];
+
+    /// Lower-snake name of the recovered `RhsId` variant. The pinned driver
+    /// publishes `sve_rhs_vrf`, `sve_rhs_scalar_reg_sram` and `sve_rhs_vacc`
+    /// for the three sources its operand fields carry.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ScalarRegisterSram => "scalar_reg_sram",
+            Self::VectorRegisterFile { .. } => "vrf",
+            Self::BranchLog => "br_log",
+            Self::Accumulator => "vacc",
+        }
+    }
+
+    /// Whether a single-unit task publishes this source.
+    ///
+    /// A single-unit task writes one arithmetic block and one immediate
+    /// slot, so it publishes the scalar register SRAM alone. The three
+    /// remaining sources arrive through their own commands, and a program
+    /// naming one of them asks for state a single-unit task leaves unset.
+    pub const fn published_by_a_unit_task(self) -> bool {
+        matches!(self, Self::ScalarRegisterSram)
+    }
+}
+
+/// Source the `rhs_or_rf` port reads for one outcome of its own condition.
+///
+/// The port carries the two halves its name lists, and its condition picks
+/// between them. A condition that fails keeps the right-hand half, where the
+/// unit's own immediate slot supplies the operand. A condition that holds
+/// takes the register-file half, where one row of the vector register file
+/// supplies it. The register file answers from row zero, the row a published
+/// file starts at, and [`RhsSource::published_by_a_unit_task`] names which
+/// of the two sources a single-unit task carries.
+pub const fn rhs_source_under(condition_holds: bool) -> RhsSource {
+    if condition_holds {
+        RhsSource::VectorRegisterFile { row: 0 }
+    } else {
+        RhsSource::ScalarRegisterSram
+    }
 }
 
 /// Condition codes the recovered predicate formatter names. A gated operand
 /// reaches its unit when the condition holds for the running execution
-/// identifier.
+/// identifier. The hardware sweep of every condition, identifier and mask
+/// triple establishes that [`Comparison::Equal`] accepts the identifier the
+/// running execution publishes, [`Comparison::NotEqual`] accepts every other
+/// identifier, and the mask field leaves the comparison alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
+    /// Condition the port closes for every execution identifier.
     Never,
+    /// Condition the port opens for every execution identifier.
     Always,
+    /// Condition holding while the running identifier equals the field.
     Equal,
+    /// Condition holding while the running identifier differs from the
+    /// field.
     NotEqual,
 }
 
@@ -566,13 +882,15 @@ impl Comparison {
     }
 
     /// Outcome of the condition for one running execution identifier.
-    /// The masked comparison keeps the bits the mask selects.
-    pub const fn holds(self, execution_id: u8, id: u8, mask: u8) -> bool {
+    /// The comparison reads all four identifier bits, so the port's
+    /// `execution_id_mask` field keeps its value and leaves the outcome
+    /// alone.
+    pub const fn holds(self, execution_id: u8, id: u8) -> bool {
         match self {
             Self::Never => false,
             Self::Always => true,
-            Self::Equal => execution_id & mask == id & mask,
-            Self::NotEqual => execution_id & mask != id & mask,
+            Self::Equal => execution_id == id,
+            Self::NotEqual => execution_id != id,
         }
     }
 }
@@ -608,6 +926,17 @@ impl PredicateTarget {
             Self::Accumulator => "acc",
         }
     }
+
+    /// Whether this port's condition selects the source the port reads.
+    ///
+    /// The `rhs_or_rf` port carries two sources and its condition picks
+    /// between them, following [`rhs_source_under`]. The four remaining
+    /// ports each carry one source, so their conditions gate the operand
+    /// that source delivers and leave the lane model of the four unread
+    /// ports alone.
+    pub const fn selects_the_port_source(self) -> bool {
+        matches!(self, Self::RhsOrRegisterFile)
+    }
 }
 
 impl Predicate {
@@ -627,15 +956,14 @@ impl Predicate {
     };
 
     /// Outcome of this predicate for one running execution identifier.
+    /// The four-bit comparison reads the whole identifier, so a port with a
+    /// zero mask keeps the same outcome as a port with a full mask.
     pub fn holds(self, execution_id: u8) -> Result<bool> {
         if self.execution_id >= 16 || self.execution_id_mask >= 16 {
             return Err(Error::Invalid("RNGD vector predicate field out of range"));
         }
-        Ok(Comparison::from_code(self.comparison)?.holds(
-            execution_id,
-            self.execution_id,
-            self.execution_id_mask,
-        ))
+        Ok(Comparison::from_code(self.comparison)?
+            .holds(execution_id, self.execution_id))
     }
 }
 
@@ -675,6 +1003,38 @@ impl OperationWord {
         self
     }
 
+    /// Predicate this word carries on one operand port.
+    pub const fn predicate(&self, target: PredicateTarget) -> Predicate {
+        self.predicates[target.slot()]
+    }
+
+    /// Source the `rhs_or_rf` port reads while one execution identifier
+    /// runs.
+    ///
+    /// The port's own condition selects the source, following
+    /// [`rhs_source_under`], so a word whose condition fails reads the
+    /// unit's immediate slot and a word whose condition holds reads the
+    /// vector register file.
+    pub fn rhs_source(&self, execution_id: u8) -> Result<RhsSource> {
+        Ok(rhs_source_under(
+            self.predicate(PredicateTarget::RhsOrRegisterFile)
+                .holds(execution_id)?,
+        ))
+    }
+
+    /// Whether the `rhs_or_rf` port reads the vector register file while one
+    /// execution identifier runs.
+    ///
+    /// The vector register file arrives through its own load command and
+    /// carries the access window the operand validator accepts, so a program
+    /// reading it names state that command publishes.
+    pub fn reads_the_vector_register_file(
+        &self,
+        execution_id: u8,
+    ) -> Result<bool> {
+        Ok(!self.rhs_source(execution_id)?.published_by_a_unit_task())
+    }
+
     /// Pack the operation mode, argument selection and five predicates.
     /// Reserved bits stay zero, and each field range is checked first.
     pub fn encode(self) -> Result<[u8; 8]> {
@@ -696,7 +1056,9 @@ impl OperationWord {
 /// The recovered formatter names code 0 `MatchedOnly` and code 1 `Always`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexerProceed {
+    /// Rule the recovered formatter names `MatchedOnly`, field value 0.
     MatchedOnly,
+    /// Rule the recovered formatter names `Always`, field value 1.
     Always,
 }
 

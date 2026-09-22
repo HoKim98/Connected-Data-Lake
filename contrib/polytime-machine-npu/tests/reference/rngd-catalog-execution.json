@@ -1,0 +1,1691 @@
+{
+ "scope": "Every catalog model fixture published to RNGD and compared against an independent CPU reference in one sweep",
+ "method": "rngd-qwen loads each reduced BF16 safetensors checkpoint on chip 2 with a five-token prompt and three generated tokens, then validate-rngd-qwen.py loads the same checkpoint with transformers on the host CPU in binary32 and compares full logits and generated token ids.",
+ "models": 240,
+ "native_executing": 240,
+ "agreeing_with_the_reference": 234,
+ "native_sha256": "e5feedf99b78c46cde51e32e6895fcb680ba317ce15ba346138fd35ce06c42d8",
+ "reference_sha256": "8d5de2b7e853bab03e0bfe91eff9d15e0c8f6f22c016c89da61ae79ea21b9fec",
+ "results": [
+  {
+   "model": "alfred",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "all-minilm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "athene-v2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "aya",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "aya-expanse",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "bakllava",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "bespoke-minicheck",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "bge-large",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "bge-m3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codebooga",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codegeex4",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codegemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codellama",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codeqwen",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codestral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "codeup",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "cogito",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "cogito-2.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "command-a",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "command-r",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "command-r7b",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "command-r7b-arabic",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "command-r-plus",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dbrx",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepcoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepscaler",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-coder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-coder-v2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-llm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-ocr",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-r1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v2.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v3.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v4.1-flash",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v4-flash",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "deepseek-v4-pro",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "devstral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "devstral-2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "devstral-small-2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dolphin3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dolphincoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dolphin-llama3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dolphin-mistral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dolphin-mixtral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "dolphin-phi",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "duckdb-nsql",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "embeddinggemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "everythinglm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "exaone3.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "exaone-deep",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "falcon",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "falcon2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "falcon3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "firefunction-v2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "functiongemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gemma2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gemma3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gemma3n",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gemma4",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "glm4",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "glm-4.7-flash",
+   "native": true,
+   "open_step": null,
+   "reference": "failed",
+   "agrees": false
+  },
+  {
+   "model": "glm-5.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "glm-5.2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "glm-5.3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "glm-5.3-flash",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "glm-ocr",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "goliath",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gpt-oss",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "gpt-oss-safeguard",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3.1-dense",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3.1-moe",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3.2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3.2-vision",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3.3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3-dense",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3-guardian",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite3-moe",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite4",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite4.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite4.1-guardian",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite4.2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite-code",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "granite-embedding",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "hermes3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "internlm2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "kimi-k2.6",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "kimi-k2.7-code",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "kimi-k3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "laguna-s-2.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "laguna-xs.2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "laguna-xs-2.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "lfm2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "lfm2.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "lfm2.5-thinking",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama2-chinese",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama2-uncensored",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3.2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3.2-vision",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3.3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3-chatqa",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3-gradient",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama3-groq-tool-use",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama4",
+   "native": true,
+   "open_step": null,
+   "reference": "failed",
+   "agrees": false
+  },
+  {
+   "model": "llama-guard3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llama-pro",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llava",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llava-llama3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "llava-phi3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "magicoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "magistral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "marco-o1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mathstral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "medgemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "medgemma1.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "meditron",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "medllama2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "megadolphin",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "minicpm-v",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "minicpm-v4.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "minicpm-v4.6",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "minimax-m2.7",
+   "native": true,
+   "open_step": null,
+   "reference": "failed",
+   "agrees": false
+  },
+  {
+   "model": "minimax-m3",
+   "native": true,
+   "open_step": null,
+   "reference": "failed",
+   "agrees": false
+  },
+  {
+   "model": "ministral-3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-large",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-large-3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistrallite",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-medium-3.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-nemo",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-openorca",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-small",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-small3.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mistral-small3.2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mixtral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "moondream",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "muse-glimmer",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "mxbai-embed-large",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron-3.5-lightning",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron-3-nano",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron-3-super",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron-3-ultra",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron-cascade-2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nemotron-mini",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "neural-chat",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nexusraven",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nomic-embed-text",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nomic-embed-text-v2-moe",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "north-mini-code-1.0",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "notus",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "notux",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nous-hermes",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nous-hermes2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nous-hermes2-mixtral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "nuextract",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "olmo2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "olmo-3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "olmo-3.1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "openchat",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "opencoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "openhermes",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "open-orca-platypus2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "openthinker",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "orca2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "orca-mini",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "ornith",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "ornith-1.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "paraphrase-multilingual",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi3.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi4",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi4-mini",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi4-mini-reasoning",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phi4-reasoning",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "phind-codellama",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen2.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen2.5-coder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen2.5vl",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen2-math",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3.5",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3.6",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3.8",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3.8-flash-next",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3-coder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3-coder-next",
+   "native": true,
+   "open_step": null,
+   "reference": "failed",
+   "agrees": false
+  },
+  {
+   "model": "qwen3-embedding",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwen3-next",
+   "native": true,
+   "open_step": null,
+   "reference": "failed",
+   "agrees": false
+  },
+  {
+   "model": "qwen3-vl",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "qwq",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "r1-1776",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "reader-lm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "reflection",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "rnj-1",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "sailor2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "samantha-mistral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "shieldgemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "smallthinker",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "smollm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "smollm2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "snowflake-arctic-embed",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "snowflake-arctic-embed2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "solar",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "solar-pro",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "sqlcoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "stable-beluga",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "stable-code",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "stablelm2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "stablelm-zephyr",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "starcoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "starcoder2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "starling-lm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "tinydolphin",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "tinyllama",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "translategemma",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "tulu3",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "vicuna",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizardcoder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizardlm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizardlm2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizardlm-uncensored",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizard-math",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizard-vicuna",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "wizard-vicuna-uncensored",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "xwinlm",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "yarn-llama2",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "yarn-mistral",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "yi",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "yi-coder",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  },
+  {
+   "model": "zephyr",
+   "native": true,
+   "open_step": null,
+   "reference": "True",
+   "agrees": true
+  }
+ ]
+}

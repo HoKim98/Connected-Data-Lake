@@ -562,6 +562,16 @@ pub(crate) const READONLY_PAGE_ALIGNMENT: u32 = 4096;
 /// so a different harness is a flag, with no fork behind it.
 pub(crate) const GUEST_PREFIX: &str = "wasm-direct::guest::";
 
+/// The suffix a work's declared manifest bytes are named under.
+///
+/// A work's five lifecycle roles are records and this is a data object, so
+/// the two are spelled apart: a role is entered to run the work, and these
+/// bytes are read to describe it. The suffix follows the work's own label, so
+/// the object a work declares is `wasm-direct::guest::rpc::http::manifest`
+/// for the work `rpc::http`, and one image may carry one declaration per
+/// work.
+pub(crate) const MANIFEST_KIND: &str = "::manifest";
+
 /// The symbol the guest heap is allocated through.
 pub(crate) const HEAP_ALLOC: &str = "wasm-direct::alloc::alloc";
 

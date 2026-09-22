@@ -1,9 +1,14 @@
 //! The pinned sparse addressing run must agree with an independent
-//! recomputation of the iterator order, the additive index model and the
-//! CSR/CSC structures the same matrix produces in both orientations.
+//! recomputation of the iterator order, the unsigned additive index model and
+//! the CSR/CSC structures the same matrix produces in both orientations.
+//!
+//! The Tensor DMA address adder zero-extends every stride word and every
+//! index word into the 40-bit address, so a walk reaches its granules through
+//! non-negative deltas and a word that sets bit 31 lands four gibibytes above
+//! the uploaded window.
 use polytime_machine_npu::arch::furiosa::rngd::addressing::{
-    CompressedAxis, DUAL_INDIRECT_OPCODE, IteratorLoop, dual_indirect,
-    permutation_indices, tensor_dma,
+    CompressedAxis, IteratorLoop, RESERVED_METADATA_OPCODE, address_delta,
+    permutation_indices, reserved_opcode_dma, tensor_dma,
 };
 
 const ORDER: usize = 8;
@@ -16,7 +21,15 @@ const ROW_VALUE_GRANULE: usize = 0x0a00 / GRANULE;
 /// the probe compares.
 const REPORTED: usize = 128;
 /// Cases one complete sweep publishes.
-const MODES: usize = 112;
+const MODES: usize = 115;
+/// Granule the axis 0 replay names on every iteration.
+const REPLAY_GRANULE: i64 = 7;
+/// Slots the zero-extension cases fill with a word below zero.
+const WRAPPED_SLOTS: [usize; 2] = [1, 5];
+/// Four gibibytes, the delta a word that sets bit 31 contributes.
+const WRAP: u64 = 1 << 32;
+/// Granule the descending cases place at the base.
+const SUMMIT: i64 = 7;
 const PERMUTATION: [u16; 8] = [5, 3, 7, 1, 6, 0, 4, 2];
 const BLOCKS: [u16; 4] = [2, 0, 3, 1];
 /// Granule order the full 32-slot table walks.
@@ -167,26 +180,85 @@ fn row_and_column_compression_describe_one_sparse_matrix() {
 
 #[test]
 fn index_words_bend_a_linear_walk_onto_the_granules_they_name() {
-    let indices = permutation_indices(&PERMUTATION, 32).expect("indices");
+    let table = permutation_indices(&PERMUTATION, 32).expect("indices");
+    // The table lowers the base by the deepest distance it reaches back, so
+    // every index word stays non-negative and the adder sums bytes forward.
+    assert_eq!(table.retreat(), 160);
+    assert!(table.indices().iter().all(|index| *index >= 0));
+    let tensor = 0xc010_9e00_00_u64;
+    let base = table.base(tensor).expect("base");
+    assert_eq!(base, tensor - 160);
     let walk = IteratorLoop::linear(8).expect("walk");
     for (step, target) in PERMUTATION.iter().enumerate() {
         let iteration = u64::try_from(step).expect("iteration");
         assert_eq!(
-            walk.reached(iteration, 0, &indices).expect("reach"),
-            i64::from(*target) * 32,
+            base + walk.reached(iteration, 0, table.indices()).expect("reach"),
+            tensor + u64::from(*target) * 32,
             "iteration {step} reaches the granule the index names"
         );
     }
-    // A row walk reaches the vector lanes the row's columns name.
+    // A row walk reaches the vector lanes the row's columns name with its
+    // base in place, since storage order rises along the row.
     let rows = rows();
     let columns = rows.slice(6).expect("row 6");
-    let indices = rows.walk_indices(6, 32).expect("row indices");
+    let table = rows.walk_indices(6, 32).expect("row indices");
+    assert_eq!(table.retreat(), 0);
     let walk = IteratorLoop::linear(3).expect("walk");
     for (step, column) in columns.iter().enumerate() {
         let iteration = u64::try_from(step).expect("iteration");
         assert_eq!(
-            walk.reached(iteration, 0, &indices).expect("reach"),
-            i64::from(*column) * 32
+            walk.reached(iteration, 0, table.indices()).expect("reach"),
+            u64::from(*column) * 32
+        );
+    }
+}
+
+#[test]
+fn the_address_adder_zero_extends_every_descriptor_word() {
+    assert_eq!(address_delta(32), 32);
+    assert_eq!(address_delta(0), 0);
+    assert_eq!(address_delta(-32), WRAP - 32);
+    // A walk that reaches back therefore retreats its base and carries
+    // non-negative words.
+    let descending =
+        permutation_indices(&[7, 6, 5, 4, 3, 2, 1, 0], 32).expect("reversal");
+    assert_eq!(descending.retreat(), 224);
+    assert!(descending.indices().iter().all(|index| *index >= 0));
+    let walk = IteratorLoop::linear(8).expect("walk");
+    let granules: Vec<u64> = (0..8)
+        .map(|step| {
+            (walk.reached(step, 0, descending.indices()).expect("reach")
+                - descending.retreat())
+                / 32
+        })
+        .collect();
+    assert_eq!(granules, [7, 6, 5, 4, 3, 2, 1, 0]);
+    // A stride word below zero sends every later iteration above the window.
+    let backwards = IteratorLoop::on_dimension(0, 8, -32).expect("walk");
+    assert_eq!(backwards.offset(0).expect("offset"), 0);
+    assert_eq!(backwards.offset(1).expect("offset"), WRAP - 32);
+}
+
+#[test]
+fn axis_zero_carries_the_transfer_word_stride() {
+    // The embedded `run_parallel_dma` writes `TDMA_WORD_SIZE` into both
+    // first-axis strides on every transfer, and the encoder answers a value
+    // for a descriptor that leaves the first-axis stride at zero.
+    assert!(IteratorLoop::on_dimension(0, 8, 0).is_err());
+    assert!(IteratorLoop::over_axes(&[(0, 8, 0)]).is_err());
+    assert_eq!(
+        IteratorLoop::on_dimension(4, 8, 0).expect("replay").strides[0],
+        32
+    );
+    // A replay along axis 0 rides an index table that names one granule on
+    // every iteration, which keeps the word stride in place.
+    let table = permutation_indices(&[7; 8], 32).expect("replay table");
+    assert_eq!(table.retreat(), 0);
+    let walk = IteratorLoop::linear(8).expect("walk");
+    for step in 0..8 {
+        assert_eq!(
+            walk.reached(step, 0, table.indices()).expect("reach"),
+            u64::try_from(REPLAY_GRANULE * 32).expect("granule")
         );
     }
 }
@@ -412,7 +484,7 @@ fn sparse_products_reproduce_the_recomputed_matrix_vector_result() {
 }
 
 #[test]
-fn the_dual_opcode_names_both_descriptor_sides() {
+fn the_reserved_opcode_keeps_both_descriptor_walks() {
     let loops = tensor_dma(
         0xc010_9e00_00,
         IteratorLoop::linear(8).expect("source walk"),
@@ -420,22 +492,24 @@ fn the_dual_opcode_names_both_descriptor_sides() {
         IteratorLoop::on_dimension(0, 8, 64).expect("destination walk"),
     );
     let indices = permutation_indices(&DUAL, 32).expect("indices");
-    let bytes = dual_indirect(
+    let bytes = reserved_opcode_dma(
         loops,
         0,
         polytime_machine_npu::arch::furiosa::rngd::tuc::IndirectEntry::Address,
-        indices,
+        *indices.indices(),
     )
-    .expect("dual descriptor");
-    // Bit 0 names the source side and bit 1 the destination side, so the
-    // fourth encodable value of the two-bit opcode field drives both.
+    .expect("reserved-opcode descriptor");
+    // The two-bit metadata opcode field enumerates 0 TensorLoop, 1
+    // SourceIndirect and 2 DestinationIndirect, and the encoder places its
+    // reserved fourth value over an otherwise complete indirect descriptor.
     assert_eq!(
         u64::from_le_bytes(bytes[..8].try_into().expect("metadata word")),
-        DUAL_INDIRECT_OPCODE
+        RESERVED_METADATA_OPCODE
     );
-    assert_eq!(DUAL_INDIRECT_OPCODE, 3);
-    // An address entry sends iteration i to source granule DUAL[i] and, on a
-    // doubled destination stride, to destination granule i + DUAL[i].
+    assert_eq!(RESERVED_METADATA_OPCODE, 3);
+    // The host-side walk model stays the index model an address entry
+    // carries: iteration i reaches source granule DUAL[i] and, on a doubled
+    // destination stride, destination granule i + DUAL[i].
     let source = IteratorLoop::linear(8).expect("source walk");
     let destination =
         IteratorLoop::on_dimension(0, 8, 64).expect("destination walk");
@@ -443,49 +517,67 @@ fn the_dual_opcode_names_both_descriptor_sides() {
         let iteration = u64::try_from(step).expect("iteration");
         assert_eq!(
             source
-                .reached(iteration, 0, &indices)
+                .reached(iteration, 0, indices.indices())
                 .expect("source reach"),
-            i64::from(*target) * 32
+            indices.retreat()
+                + u64::try_from(i64::from(*target) * 32).expect("granule")
         );
         assert_eq!(
             destination
-                .reached(iteration, 0, &indices)
+                .reached(iteration, 0, indices.indices())
                 .expect("destination reach"),
-            (i64::try_from(step).expect("step") + i64::from(*target)) * 32
+            indices.retreat()
+                + u64::try_from(
+                    (i64::try_from(step).expect("step") + i64::from(*target))
+                        * 32
+                )
+                .expect("granule")
         );
     }
 }
 
 #[test]
-fn a_negative_stride_reverses_the_granules_on_every_indexer() {
+fn a_negative_stride_leaves_the_window_after_its_first_iteration() {
     if !established() {
         return;
     }
-    let reversed: Vec<(usize, i64)> = (0..8)
-        .map(|n| (n, 7 - i64::try_from(n).expect("granule")))
-        .collect();
+    // The adder zero-extends the stride word, so iteration 0 moves the
+    // granule the base names and every later iteration lands four gibibytes
+    // above the image and delivers the zeros that surround it.
+    let first = slab(&[(0, SUMMIT)]);
     for dimension in 0..ORDER {
         assert_eq!(
             observed(&format!("descending-{dimension}")),
-            slab(&reversed),
-            "indexer {dimension} walks the source backwards"
+            first,
+            "indexer {dimension} carries one iteration inside the window"
         );
     }
+    // A reversal keeps the base at the lowest granule and reaches the rest
+    // through the index table.
+    let reversed: Vec<(usize, i64)> = (0..8)
+        .map(|n| (n, SUMMIT - i64::try_from(n).expect("granule")))
+        .collect();
+    assert_eq!(observed("descending-indexed"), slab(&reversed));
 }
 
 #[test]
-fn a_zero_stride_replays_one_granule_on_every_indexer() {
+fn a_zero_stride_replays_one_granule_on_every_outer_indexer() {
     if !established() {
         return;
     }
-    let replayed: Vec<(usize, i64)> = (0..8).map(|n| (n, 0)).collect();
-    for dimension in 0..ORDER {
+    for dimension in 1..ORDER {
+        let replayed: Vec<(usize, i64)> = (0..8).map(|n| (n, 0)).collect();
         assert_eq!(
             observed(&format!("replay-{dimension}")),
             slab(&replayed),
             "indexer {dimension} keeps one address across the walk"
         );
     }
+    // Axis 0 carries the transfer word stride, so its replay rides an index
+    // table that names one granule on every iteration.
+    let named: Vec<(usize, i64)> =
+        (0..8).map(|n| (n, REPLAY_GRANULE)).collect();
+    assert_eq!(observed("replay-0"), slab(&named));
 }
 
 #[test]
@@ -529,22 +621,42 @@ fn the_full_index_table_reorders_every_one_of_its_thirty_two_slots() {
 }
 
 #[test]
-fn both_descriptor_sides_read_one_index_table() {
+fn the_reserved_opcode_retires_as_a_tensor_loop() {
     if !established() {
         return;
     }
-    let address: Vec<(usize, i64)> = DUAL
-        .iter()
-        .enumerate()
-        .map(|(step, target)| (step + usize::from(*target), i64::from(*target)))
-        .collect();
-    let list: Vec<(usize, i64)> = (0..8)
+    // The metadata opcode enumerates three modes, so the reserved fourth
+    // value leaves `indirect_indices` unread and both sides walk their own
+    // iterators. The doubled destination stride spreads the loop order across
+    // every other destination granule under both entry kinds.
+    let loops: Vec<(usize, i64)> = (0..8)
         .map(|step| (2 * step, i64::try_from(step).expect("tag")))
         .collect();
-    assert_eq!(observed("dual-address"), slab(&address));
-    assert_eq!(observed("dual-list"), slab(&list));
     for case in ["dual-address", "dual-list"] {
+        assert_eq!(observed(case), slab(&loops));
         assert_eq!(recorded(case)["descriptor_opcode"].as_u64(), Some(3));
+    }
+}
+
+#[test]
+fn an_index_word_below_zero_leaves_the_window() {
+    if !established() {
+        return;
+    }
+    // Slots the sweep fills with a word below zero send their iteration four
+    // gibibytes above the tensor, so a gather delivers a zero granule and a
+    // scatter leaves its destination granule as it stands. Every other
+    // iteration keeps the identity walk.
+    let identity: Vec<(usize, i64)> = (0..8)
+        .filter(|step| !WRAPPED_SLOTS.contains(step))
+        .map(|step| (step, i64::try_from(step).expect("tag")))
+        .collect();
+    for side in ["gather", "scatter"] {
+        assert_eq!(
+            observed(&format!("wrap-{side}-index")),
+            slab(&identity),
+            "{side} keeps the iterations whose index words stay in range"
+        );
     }
 }
 
@@ -604,6 +716,42 @@ fn repeated_and_unaligned_indices_keep_the_additive_contract() {
 }
 
 #[test]
+fn the_pinned_rules_name_the_recovered_model() {
+    let pinned: Vec<String> = evidence()["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .map(|rule| rule.as_str().expect("rule name").to_owned())
+        .collect();
+    for rule in [
+        "zero-extended-stride-word",
+        "zero-extended-index-word",
+        "retreating-base-reorders-a-walk",
+        "retreating-base-reverses-a-walk",
+        "first-axis-carries-the-word-stride",
+        "the-reserved-opcode-retires-as-a-tensor-loop",
+    ] {
+        assert!(
+            pinned.iter().any(|name| name == rule),
+            "{rule} stays pinned"
+        );
+    }
+    if !established() {
+        return;
+    }
+    // Every case names a rule the pinned model carries, so a run that meets
+    // a new rule names it here.
+    for row in evidence()["cases"].as_array().expect("cases") {
+        let rule = row["rule"].as_str().expect("rule name");
+        assert!(
+            pinned.iter().any(|name| name == rule),
+            "{} names a pinned rule",
+            row["case"]
+        );
+    }
+}
+
+#[test]
 fn sparse_evidence_declares_its_scope() {
     if !established() {
         return;
@@ -625,9 +773,24 @@ fn sparse_evidence_declares_its_scope() {
         assert_eq!(
             row["unmodelled_iterations"].as_u64(),
             Some(0),
-            "{} places every iteration inside the probed window",
+            "{} places every iteration the model computes",
             row["case"]
         );
+        assert!(
+            row["rule"].is_string(),
+            "{} names the rule it applies",
+            row["case"]
+        );
+        // A transfer that moves every granule outside the window reproduces
+        // a slab by standing still, so every descriptor case carries one
+        // iteration that lands an uploaded granule inside it.
+        if let Some(placed) = row["placed_iterations"].as_u64() {
+            assert!(
+                placed > 0,
+                "{} moves a granule the window holds",
+                row["case"]
+            );
+        }
     }
     assert_eq!(
         pinned["modes_enumerated"].as_u64(),

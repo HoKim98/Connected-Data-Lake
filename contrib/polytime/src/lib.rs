@@ -527,6 +527,27 @@ impl RuntimeImage {
     pub fn program(&self) -> &decode::Program {
         &self.program
     }
+
+    /// Answers the name the compiler gave one record of this image.
+    ///
+    /// The linker keeps a body's name beside its bytes, so this is the one
+    /// place a compiler-visible symbol survives into a loaded image. A caller
+    /// asks for it to name what a work is entered under: a work's numeric
+    /// identity is a hash of its namespace and its name and cannot be read
+    /// back, and its manifest is whatever the guest declared there rather than
+    /// a name. The records a lifecycle points at are named after the work, so
+    /// the name is read off one of them.
+    ///
+    /// Answers nothing for a record the image does not define, and an empty
+    /// name for one the compiler left unnamed.
+    #[inline]
+    pub fn record_name(&self, record: u32) -> Option<&str> {
+        self.linked
+            .functions
+            .iter()
+            .find(|function| function.record == record)
+            .map(|function| function.name.as_str())
+    }
 }
 
 /// The refusal this crate raises where a container does not hold together.
@@ -823,6 +844,20 @@ where
         } else {
             ::core::ffi::CStr::from_bytes_with_nul(manifest).ok()
         }
+    }
+
+    /// Answers the name the image gave the record one lifecycle role enters.
+    ///
+    /// The five records a work names are named after the work, so this is what
+    /// a caller reads to learn the symbol a work is entered under. It asks for
+    /// a role rather than answering one name, because which record carries the
+    /// spelling is the caller's to decide and every one of the five carries it.
+    #[inline]
+    pub fn record_name(
+        &self,
+        role: ::polyasm_format::work::Role,
+    ) -> Option<&str> {
+        self.image.record_name(self.work.function(role))
     }
 
     /// Creates one work over a newly allocated, permanently fixed memory.

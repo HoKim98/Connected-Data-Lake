@@ -1,6 +1,11 @@
 //! Exclusive physical-function PLDA DMA register transport.
+use core::mem::MaybeUninit;
 use std::{fs::File, os::fd::AsRawFd};
-use wasm_direct_core::{buf::Buf, mmap::Mmap, sys::bus::RegisterMap};
+use wasm_direct_core::{
+    buf::Buf,
+    mmap::Mmap,
+    sys::bus::{RegisterMap, pci::PciDevice},
+};
 
 use super::pcie::{
     self, BridgeVersion, Function, LinkStatus, RegisterWrite, Status, Transfer,
@@ -23,11 +28,36 @@ pub fn window_offset(address: u64) -> Result<usize> {
         .ok_or(Error::Invalid("PLDA register outside mapped bridge"))
 }
 
+/// Where a bridge window lives. Both backings expose the same 16 KiB PLDA
+/// block; they differ in who owns the mapping under it.
+enum Backing {
+    /// A caller-supplied node or device-model file, mapped at the bridge base
+    /// so the window starts at offset zero.
+    File { map: Mmap, _file: File },
+    /// BAR0 of a driverless function, whose PLDA block sits `base` bytes into
+    /// the VFIO mapping [`PciDevice`] owns.
+    Function { device: PciDevice, base: usize },
+}
+
+impl Backing {
+    /// Base pointer and byte length of the PLDA block this backing carries.
+    fn window(&self) -> (*mut MaybeUninit<u8>, usize) {
+        match self {
+            Self::File { map, .. } => (map.as_ptr().cast_mut(), map.capacity()),
+            // SAFETY: `from_function` established that the BAR0 mapping holds
+            // the whole bridge window at this displacement.
+            Self::Function { device, base } => (
+                unsafe { device.as_ptr().cast_mut().add(*base) },
+                MAPPED_BYTES,
+            ),
+        }
+    }
+}
+
 /// Owns a BAR0 bridge mapping and a caller-established channel reservation.
 /// DMA buffers and descriptor chains remain the caller's pinned resources.
 pub struct Bridge {
-    map: Mmap,
-    _file: File,
+    backing: Backing,
     channels: u8,
 }
 
@@ -56,7 +86,39 @@ impl Bridge {
             .shared()
             .build()
             .map_err(Error::Mapping)?;
-        Ok(Self { map, _file: file, channels })
+        Ok(Self { backing: Backing::File { map, _file: file }, channels })
+    }
+
+    /// Map the PF bridge inside the BAR0 window a driverless function owns.
+    /// The function reaches RNGD through vfio-pci, so no vendor node and no
+    /// vendor driver takes part in this transport.
+    ///
+    /// # Safety
+    /// The device must carry RNGD BAR0 at its native offsets, so that the
+    /// PLDA block stands at [`pcie::BRIDGE`] inside the BAR0 mapping. Every
+    /// selected channel must be exclusively reserved for this object. PCI bus
+    /// mastering, the DMA address space and MSI/MSI-X routing belong to the
+    /// caller's own configuration of the physical function, which completes
+    /// before this call. The mapping must remain accessible until drop; hot
+    /// removal requires external exclusion.
+    pub unsafe fn from_function(
+        device: PciDevice,
+        channels: u8,
+    ) -> Result<Self> {
+        if channels == 0 {
+            return Err(Error::Invalid("empty PLDA channel reservation"));
+        }
+        let base = usize::try_from(pcie::BRIDGE)
+            .map_err(|_| Error::Invalid("PLDA bridge base exceeds an address"))?;
+        let end = base
+            .checked_add(MAPPED_BYTES)
+            .ok_or(Error::Invalid("PLDA bridge window exceeds an address"))?;
+        if Buf::len(&device) < end {
+            return Err(Error::Unavailable(
+                "BAR0 mapping is smaller than the PLDA bridge window",
+            ));
+        }
+        Ok(Self { backing: Backing::Function { device, base }, channels })
     }
 
     /// Channel reservation bitmap this mapping owns, one bit per physical
@@ -78,8 +140,9 @@ impl Bridge {
     }
 
     fn registers(&self) -> RegisterMap {
+        let (base, bytes) = self.backing.window();
         // SAFETY: Self retains the device mapping for each temporary view.
-        unsafe { RegisterMap::from_raw_parts(self.map.as_ptr().cast_mut(), self.map.capacity()) }
+        unsafe { RegisterMap::from_raw_parts(base, bytes) }
     }
 
     fn offset(address: u64) -> Result<usize> {

@@ -34,7 +34,7 @@ use ::object::{
         SymbolSection,
     },
 };
-use ::polyasm_format::work::{Table, Work};
+use ::polyasm_format::work::{Role, Table, Work};
 use ::polytime_machine_host::{
     NativeEntryStub, NativeIndirectStub, NativeMachine,
     NativeManifestLengthStub, NativeManifestPointerStub, NativeRefusalStub,
@@ -204,10 +204,12 @@ pub(crate) fn write(
     let mut works: Vec<(&Work, &str, &str)> = Vec::new();
     let mut reserved: Vec<String> = Vec::new();
     for work in &image.lifecycle.works {
-        let Some((namespace, name)) = self::named(work) else {
+        let Some((namespace, name)) = self::named(work, names) else {
             refuse!(
                 InvalidData,
-                "a work carries no namespace and name to be entered under"
+                "the record work {:#010x} begins at carries no namespace and \
+                 name to be entered under",
+                work.id,
             )
         };
         for role in Work::roles() {
@@ -786,17 +788,23 @@ fn manifest_of(work: &Work) -> Vec<u8> {
 /// Answers the namespace and the name one published work is entered under.
 ///
 /// The image is the authority on this and nothing else is. A work carries a
-/// numeric identity that is a hash of the two and cannot be read back, and it
-/// carries the two themselves in its manifest, joined and terminated, which is
-/// the only place they survive the compiler. Deriving them from the file's own
-/// name instead would publish a library whose symbols name a work the image
-/// does not have.
-fn named(work: &Work) -> Option<(&str, &str)> {
-    let manifest = work.manifest.strip_suffix(&[0]).unwrap_or(&work.manifest);
-    let manifest = core::str::from_utf8(manifest).ok()?;
-    let (namespace, name) =
-        manifest.split_once(crate::consts::SYMBOL_SEPARATOR)?;
-    (!namespace.is_empty() && !name.is_empty()).then_some((namespace, name))
+/// numeric identity that is a hash of the two and cannot be read back, so the
+/// pair is read off the record its lifecycle enters as [`Role::Start`]: the
+/// compiler names that record after the work, and the linker keeps the name
+/// beside its bytes. Deriving them from the file's own name instead would
+/// publish a library whose symbols name a work the image does not have, and
+/// reading them out of the manifest would read whatever the guest declared
+/// there, which for a served work is a route pattern.
+fn named<'a>(
+    work: &Work,
+    names: &'a [(u32, u32, String)],
+) -> Option<(&'a str, &'a str)> {
+    let role = Role::Start;
+    let record = names
+        .iter()
+        .find(|(record, _, _)| *record == work.function(role))
+        .map(|(_, _, label)| label.as_str())?;
+    crate::symbol::work_label(record, role)
 }
 
 /// Lays one run of instructions down and names it.

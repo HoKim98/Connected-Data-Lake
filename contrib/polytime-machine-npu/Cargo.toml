@@ -18,7 +18,7 @@ workspace = true
 [features]
 default = []
 std = ["polytime-core?/std"]
-linux = ["std", "dep:io-uring", "dep:ring", "dep:wasm-direct-core", "wasm-direct-core/mmap", "wasm-direct-core/runtime", "wasm-direct-core/edma-blocking"]
+linux = ["std", "dep:io-uring", "dep:ring", "dep:wasm-direct-core", "wasm-direct-core/mmap", "wasm-direct-core/pci", "wasm-direct-core/runtime", "wasm-direct-core/edma-blocking"]
 polyasm = ["dep:polytime-core", "dep:polyasm-format", "dep:wasm-direct-core"]
 tracing = ["std", "dep:tracing"]
 

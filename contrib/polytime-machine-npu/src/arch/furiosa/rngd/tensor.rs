@@ -245,8 +245,8 @@ impl Plan {
 }
 
 use super::model::{
-    Architecture, AttentionShape, CheckpointEncoding, FeedForward, HeadNorm,
-    Normalization, ProjectionBias, Rotary,
+    Architecture, AttentionShape, CheckpointEncoding, HeadNorm, Mixer,
+    ProjectionBias, ResidualForm, Rotary, VocabularyHead,
 };
 use std::collections::BTreeMap;
 
@@ -265,6 +265,9 @@ pub struct Dimensions {
     pub kv_heads: usize,
     /// Width of one attention head.
     pub head_dim: usize,
+    /// Width of one value head, which the compressed latent layout names
+    /// apart from the score width and every other layout takes from it.
+    pub value_dim: usize,
     /// Width of the rotated part of one head.
     pub rope_dim: usize,
     /// Width of the compressed key and value latent.
@@ -283,6 +286,46 @@ pub struct Dimensions {
     pub positions: usize,
     /// Count of entries in the learned position table.
     pub max_positions: usize,
+    /// Width of the feed-forward branch on a layer that keeps a dense branch
+    /// inside a routed model.
+    pub dense_intermediate: usize,
+    /// Width of the always-on shared expert branch.
+    pub shared_intermediate: usize,
+    /// Count of layers one windowed and full attention pattern repeats over.
+    pub window_period: usize,
+    /// Width of the compressed query latent, zero when queries project from
+    /// the hidden state directly.
+    pub query_latent: usize,
+    /// Width of one per-layer input entry.
+    pub per_layer_hidden: usize,
+    /// Count of entries in the per-layer input table.
+    pub vocab_per_layer: usize,
+    /// Count of parallel hidden streams an alternating update carries.
+    pub altup_inputs: usize,
+    /// Width of the low-rank branch beside attention.
+    pub laurel_rank: usize,
+    /// Count of trailing layers that read the keys and values of an earlier
+    /// layer instead of projecting their own.
+    pub kv_shared_layers: usize,
+    /// Count of entries in the learned token-type table, one for every
+    /// segment identifier the encoder embedding sum reads.
+    pub segments: usize,
+    /// Count of key heads a gated delta recurrence projects.
+    pub linear_key_heads: usize,
+    /// Width of one key head of a gated delta recurrence.
+    pub linear_key_head_dim: usize,
+    /// Count of value heads a gated delta recurrence carries state for.
+    pub linear_value_heads: usize,
+    /// Width of one value head of a gated delta recurrence.
+    pub linear_value_head_dim: usize,
+    /// Count of positions one causal depthwise convolution reads.
+    pub conv_kernel: usize,
+    /// Width of the diagonal state one selective scan head carries.
+    pub state_size: usize,
+    /// Count of state groups one selective scan shares its projections over.
+    pub state_groups: usize,
+    /// Count of positions one chunked attention block spans.
+    pub chunk: usize,
 }
 
 impl Dimensions {
@@ -298,8 +341,9 @@ impl Dimensions {
             AttentionShape::MultiQuery => 1,
         };
         let head_dim = 4;
+        let value_dim = head_dim;
         let rope_dim = match architecture.rotary {
-            Rotary::Partial => 2,
+            Rotary::Partial | Rotary::PartialInterleaved => 2,
             _ => head_dim,
         };
         Self {
@@ -308,6 +352,7 @@ impl Dimensions {
             heads,
             kv_heads,
             head_dim,
+            value_dim,
             rope_dim: if architecture.attention
                 == AttentionShape::MultiHeadLatent
             {
@@ -323,7 +368,54 @@ impl Dimensions {
             window: 2,
             positions: 3,
             max_positions: 8,
+            dense_intermediate: 32,
+            shared_intermediate: 32,
+            window_period: 2,
+            query_latent: 0,
+            per_layer_hidden: if architecture.residual
+                == ResidualForm::AltUpPerLayer
+            {
+                4
+            } else {
+                0
+            },
+            vocab_per_layer: if architecture.residual
+                == ResidualForm::AltUpPerLayer
+            {
+                16
+            } else {
+                0
+            },
+            altup_inputs: if architecture.residual
+                == ResidualForm::AltUpPerLayer
+            {
+                4
+            } else {
+                0
+            },
+            laurel_rank: if architecture.residual
+                == ResidualForm::AltUpPerLayer
+            {
+                4
+            } else {
+                0
+            },
+            kv_shared_layers: 0,
+            segments: if architecture.embedding.segments() { 2 } else { 0 },
+            linear_key_heads: 2,
+            linear_key_head_dim: 4,
+            linear_value_heads: 4,
+            linear_value_head_dim: 4,
+            conv_kernel: 3,
+            state_size: 4,
+            state_groups: 1,
+            chunk: 2,
         }
+    }
+
+    /// Width of one row of the per-layer input table.
+    pub const fn per_layer_width(&self) -> usize {
+        self.layers * self.per_layer_hidden
     }
 
     /// Width of the part of a latent head that reaches the score product
@@ -342,6 +434,79 @@ impl Dimensions {
     pub const fn key_width(&self) -> usize {
         self.kv_heads * self.head_dim
     }
+
+    /// Width of the value projection output for a layout that projects
+    /// values directly.
+    pub const fn value_width(&self) -> usize {
+        self.kv_heads * self.value_dim
+    }
+
+    /// Width of the attention context the output projection reads.
+    pub const fn context_width(&self) -> usize {
+        self.heads * self.value_dim
+    }
+
+    /// Count of value heads one key head of a gated delta recurrence serves.
+    pub const fn linear_group(&self) -> usize {
+        if self.linear_key_heads == 0 {
+            return 1;
+        }
+        self.linear_value_heads / self.linear_key_heads
+    }
+
+    /// Width of one key-head group inside the fused gated delta projection,
+    /// which carries a query block, a key block, a value block and a gate
+    /// block.
+    pub const fn linear_group_width(&self) -> usize {
+        2 * self.linear_key_head_dim
+            + 2 * self.linear_group() * self.linear_value_head_dim
+    }
+
+    /// Width of the fused gated delta query, key, value and gate projection.
+    pub const fn linear_qkvz_width(&self) -> usize {
+        self.linear_key_heads * self.linear_group_width()
+    }
+
+    /// Width of the fused gated delta decay and gate projection.
+    pub const fn linear_ba_width(&self) -> usize {
+        self.linear_key_heads * 2 * self.linear_group()
+    }
+
+    /// Count of channels the gated delta causal convolution reads.
+    pub const fn linear_conv_width(&self) -> usize {
+        2 * self.linear_key_heads * self.linear_key_head_dim
+            + self.linear_value_heads * self.linear_value_head_dim
+    }
+
+    /// Width of the gated delta mixer output, before its own projection.
+    pub const fn linear_value_width(&self) -> usize {
+        self.linear_value_heads * self.linear_value_head_dim
+    }
+
+    /// Count of channels the selective scan causal convolution reads, which
+    /// carries the state input beside the two state projections.
+    pub const fn scan_conv_width(&self) -> usize {
+        self.linear_value_width() + 2 * self.state_groups * self.state_size
+    }
+
+    /// Width of the fused selective scan gate, state and time projection.
+    pub const fn scan_input_width(&self) -> usize {
+        2 * self.linear_value_width()
+            + 2 * self.state_groups * self.state_size
+            + self.linear_value_heads
+    }
+}
+
+/// Per-pair rotary factor vectors a long rotary scheme reads, together with
+/// the multiplier it applies to every cosine and sine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LongRope {
+    /// One factor per rotary pair, for runs inside the trained context.
+    pub short: Vec<f32>,
+    /// One factor per rotary pair, for runs past the trained context.
+    pub long: Vec<f32>,
+    /// Multiplier on every cosine and sine the scheme produces.
+    pub attention_factor: f32,
 }
 
 /// Configuration constants the synthetic checkpoints carry beside weights.
@@ -378,10 +543,45 @@ pub struct Constants {
     pub embedding_multiplier: f32,
     /// Multiplier the scaled logit policy applies.
     pub logit_scale: f32,
-    /// Cap the hyperbolic tangent policies bound their input to.
+    /// Cap the hyperbolic tangent policies bound attention scores to.
     pub soft_cap: f32,
+    /// Cap the hyperbolic tangent logit policy bounds every logit to.
+    pub logit_soft_cap: f32,
+    /// Floor the alternating update clamps a stream magnitude with.
+    pub altup_floor: f32,
+    /// Multiplier a routed branch applies to its combined expert output.
+    pub routed_scale: f32,
     /// Trained context length the dynamic frequency scheme extends beyond.
     pub dynamic_context: f32,
+    /// Magnitude scale a ramped rotary band applies to the latent score
+    /// product, squared inside the score scale. A band that names none
+    /// carries one.
+    pub yarn_mscale: f32,
+    /// True when the selected routing weights divide by their own sum, which
+    /// the configuration names as `norm_topk_prob`.
+    pub normalize_routing: bool,
+    /// Bound the fused query, key and value projection clamps to. A
+    /// configuration that names none carries zero, which leaves every
+    /// projected value unclamped.
+    pub qkv_clip: f32,
+    /// Multiplier the clamped expert gate applies inside its sigmoid, which
+    /// the published sink family sets to 1.702.
+    pub expert_alpha: f32,
+    /// Bound the clamped expert gate and up projection clamp to, which the
+    /// published sink family sets to 7.0.
+    pub expert_limit: f32,
+    /// Lowest time step a selective scan admits, which the published stacks
+    /// set to zero.
+    pub time_step_low: f32,
+    /// Highest time step a selective scan admits, which the published stacks
+    /// set to 100.
+    pub time_step_high: f32,
+    /// Divisor the attention temperature tuning floors each position by,
+    /// which the published chunked family sets to 8192.
+    pub attention_floor_scale: f32,
+    /// Multiplier the attention temperature tuning applies to the floored
+    /// logarithm, which the published chunked family sets to 0.1.
+    pub attention_temperature_scale: f32,
 }
 
 impl Constants {
@@ -402,7 +602,19 @@ impl Constants {
         embedding_multiplier: 1.5,
         logit_scale: 0.75,
         soft_cap: 8.0,
+        logit_soft_cap: 8.0,
+        altup_floor: 0.000_01,
+        routed_scale: 1.0,
         dynamic_context: 2.0,
+        yarn_mscale: 1.0,
+        normalize_routing: true,
+        qkv_clip: 0.0,
+        expert_alpha: 1.702,
+        expert_limit: 7.0,
+        time_step_low: 0.0,
+        time_step_high: 100.0,
+        attention_floor_scale: 8192.0,
+        attention_temperature_scale: 0.1,
     };
 }
 
@@ -912,6 +1124,55 @@ impl SyntheticCheckpoint {
                 false,
             )?;
         }
+        if architecture.embedding.segments() {
+            checkpoint.fill(
+                "token_type_embedding",
+                d.segments * d.hidden,
+                false,
+            )?;
+            checkpoint.fill("embedding_norm.weight", d.hidden, true)?;
+            if architecture.normalization.offsets() {
+                checkpoint.fill("embedding_norm.bias", d.hidden, false)?;
+            }
+        }
+        if architecture.vocabulary_head == VocabularyHead::TransformProjection
+        {
+            checkpoint.fill(
+                "head_transform.weight",
+                d.hidden * d.hidden,
+                false,
+            )?;
+            checkpoint.fill("head_transform.bias", d.hidden, false)?;
+        }
+        if architecture.residual == model::ResidualForm::AltUpPerLayer {
+            checkpoint.fill(
+                "per_layer_embedding",
+                d.vocab_per_layer * d.per_layer_width(),
+                false,
+            )?;
+            checkpoint.fill(
+                "per_layer_projection_in.weight",
+                d.per_layer_width() * d.hidden,
+                false,
+            )?;
+            checkpoint.fill(
+                "per_layer_projection_norm.weight",
+                d.per_layer_hidden,
+                true,
+            )?;
+            for slot in 0..d.altup_inputs.saturating_sub(1) {
+                checkpoint.fill(
+                    &format!("altup_projection.{slot}.weight"),
+                    d.hidden * d.hidden,
+                    false,
+                )?;
+                checkpoint.fill(
+                    &format!("altup_unembed.{slot}.weight"),
+                    d.hidden * d.hidden,
+                    false,
+                )?;
+            }
+        }
         checkpoint.norm_pair("final_norm")?;
         for layer in 0..d.layers {
             checkpoint.layer(layer)?;
@@ -919,10 +1180,145 @@ impl SyntheticCheckpoint {
         Ok(checkpoint)
     }
 
+    /// The tensors one published mixer reads, for the leading block of a
+    /// stack whose family names a mixer beside softmax attention.
+    fn mixer(&mut self, prefix: &str) -> Result<()> {
+        let d = self.dimensions;
+        match self.architecture.mixer {
+            Mixer::Attention => {}
+            Mixer::GatedDelta => {
+                self.fill(
+                    &format!("{prefix}.linear.qkvz.weight"),
+                    d.linear_qkvz_width() * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.linear.ba.weight"),
+                    d.linear_ba_width() * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.linear.conv.weight"),
+                    d.linear_conv_width() * d.conv_kernel,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.linear.a_log"),
+                    d.linear_value_heads,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.linear.dt_bias"),
+                    d.linear_value_heads,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.linear.norm.weight"),
+                    d.linear_value_head_dim,
+                    true,
+                )?;
+                self.fill(
+                    &format!("{prefix}.linear.out.weight"),
+                    d.hidden * d.linear_value_width(),
+                    false,
+                )?;
+            }
+            Mixer::SelectiveScan => {
+                self.fill(
+                    &format!("{prefix}.scan.in.weight"),
+                    d.scan_input_width() * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.scan.conv.weight"),
+                    d.scan_conv_width() * d.conv_kernel,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.scan.conv.bias"),
+                    d.scan_conv_width(),
+                    false,
+                )?;
+                for part in ["a_log", "d", "dt_bias"] {
+                    self.fill(
+                        &format!("{prefix}.scan.{part}"),
+                        d.linear_value_heads,
+                        false,
+                    )?;
+                }
+                self.fill(
+                    &format!("{prefix}.scan.norm.weight"),
+                    d.linear_value_width() / d.state_groups.max(1),
+                    true,
+                )?;
+                self.fill(
+                    &format!("{prefix}.scan.out.weight"),
+                    d.hidden * d.linear_value_width(),
+                    false,
+                )?;
+            }
+            Mixer::ShortConv => {
+                self.fill(
+                    &format!("{prefix}.short_conv.in.weight"),
+                    3 * d.hidden * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.short_conv.kernel.weight"),
+                    d.hidden * d.conv_kernel,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.short_conv.out.weight"),
+                    d.hidden * d.hidden,
+                    false,
+                )?;
+            }
+            Mixer::CrossAttention => {
+                self.fill(
+                    &format!("{prefix}.cross.q_proj.weight"),
+                    d.query_width() * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.cross.k_proj.weight"),
+                    d.key_width() * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.cross.v_proj.weight"),
+                    d.value_width() * d.hidden,
+                    false,
+                )?;
+                self.fill(
+                    &format!("{prefix}.cross.o_proj.weight"),
+                    d.hidden * d.context_width(),
+                    false,
+                )?;
+                for part in ["q_norm", "k_norm"] {
+                    self.fill(
+                        &format!("{prefix}.cross.{part}.weight"),
+                        d.head_dim,
+                        true,
+                    )?;
+                }
+                for part in ["attention_gate", "branch_gate"] {
+                    self.fill(&format!("{prefix}.cross.{part}"), 1, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn layer(&mut self, layer: usize) -> Result<()> {
         let d = self.dimensions;
         let architecture = self.architecture;
         let prefix = format!("layers.{layer}");
+        // The published hybrid stacks lead with the mixer the family names,
+        // which the plan places on the first block.
+        if layer == 0 {
+            self.mixer(&prefix)?;
+        }
         for name in [
             "input_norm",
             "post_attention_norm",
@@ -954,13 +1350,18 @@ impl SyntheticCheckpoint {
                     false,
                 )?;
                 self.fill(
+                    &format!("{prefix}.kv_a_norm.weight"),
+                    d.latent,
+                    true,
+                )?;
+                self.fill(
                     &format!("{prefix}.kv_b_key.weight"),
                     d.heads * d.latent_nope() * d.latent,
                     false,
                 )?;
                 self.fill(
                     &format!("{prefix}.kv_b_value.weight"),
-                    d.heads * d.head_dim * d.latent,
+                    d.heads * d.value_dim * d.latent,
                     false,
                 )?;
                 self.fill(
@@ -984,7 +1385,7 @@ impl SyntheticCheckpoint {
                 )?;
                 self.fill(
                     &format!("{prefix}.v_proj.weight"),
-                    d.key_width() * d.hidden,
+                    d.value_width() * d.hidden,
                     false,
                 )?;
                 if bias.attention() {
@@ -1000,7 +1401,7 @@ impl SyntheticCheckpoint {
                     )?;
                     self.fill(
                         &format!("{prefix}.v_proj.bias"),
-                        d.key_width(),
+                        d.value_width(),
                         false,
                     )?;
                 }
@@ -1009,7 +1410,7 @@ impl SyntheticCheckpoint {
         if architecture.attention != AttentionShape::GatedRecurrent {
             self.fill(
                 &format!("{prefix}.o_proj.weight"),
-                d.hidden * d.query_width(),
+                d.hidden * d.context_width(),
                 false,
             )?;
             if bias.everywhere() {
@@ -1031,6 +1432,55 @@ impl SyntheticCheckpoint {
                     )?;
                 }
             }
+        }
+        if architecture.residual == model::ResidualForm::AltUpPerLayer {
+            self.fill(
+                &format!("{prefix}.altup.router.weight"),
+                d.altup_inputs * d.hidden,
+                false,
+            )?;
+            self.fill(
+                &format!("{prefix}.altup.router_norm.weight"),
+                d.hidden,
+                true,
+            )?;
+            self.fill(
+                &format!("{prefix}.altup.prediction.weight"),
+                d.altup_inputs * d.altup_inputs * d.altup_inputs,
+                false,
+            )?;
+            self.fill(
+                &format!("{prefix}.altup.correction.weight"),
+                d.altup_inputs * d.altup_inputs,
+                false,
+            )?;
+            self.fill(&format!("{prefix}.altup.output_scale"), d.hidden, true)?;
+            self.fill(
+                &format!("{prefix}.laurel.down.weight"),
+                d.laurel_rank * d.hidden,
+                false,
+            )?;
+            self.fill(
+                &format!("{prefix}.laurel.up.weight"),
+                d.hidden * d.laurel_rank,
+                false,
+            )?;
+            self.fill(&format!("{prefix}.laurel.norm.weight"), d.hidden, true)?;
+            self.fill(
+                &format!("{prefix}.per_layer_gate.weight"),
+                d.per_layer_hidden * d.hidden,
+                false,
+            )?;
+            self.fill(
+                &format!("{prefix}.per_layer_out.weight"),
+                d.hidden * d.per_layer_hidden,
+                false,
+            )?;
+            self.fill(
+                &format!("{prefix}.per_layer_norm.weight"),
+                d.hidden,
+                true,
+            )?;
         }
         if architecture.attention_logits
             == super::model::AttentionLogits::Sink
@@ -1058,14 +1508,7 @@ impl SyntheticCheckpoint {
 
     fn branch(&mut self, prefix: &str) -> Result<()> {
         let d = self.dimensions;
-        let gated = matches!(
-            self.architecture.feed_forward,
-            FeedForward::GatedSilu
-                | FeedForward::GatedGelu
-                | FeedForward::MixtureSoftmaxTopK
-                | FeedForward::MixtureSoftmaxShared
-                | FeedForward::MixtureSigmoidShared
-        );
+        let gated = !self.architecture.feed_forward.ungated();
         if gated {
             self.fill(
                 &format!("{prefix}.gate.weight"),
@@ -1086,6 +1529,13 @@ impl SyntheticCheckpoint {
         if self.architecture.projection_bias == ProjectionBias::All {
             self.fill(&format!("{prefix}.up.bias"), d.intermediate, false)?;
             self.fill(&format!("{prefix}.down.bias"), d.hidden, false)?;
+            if gated {
+                self.fill(
+                    &format!("{prefix}.gate.bias"),
+                    d.intermediate,
+                    false,
+                )?;
+            }
         }
         Ok(())
     }
@@ -1093,10 +1543,7 @@ impl SyntheticCheckpoint {
     fn norm_pair(&mut self, prefix: &str) -> Result<()> {
         let d = self.dimensions;
         self.fill(&format!("{prefix}.weight"), d.hidden, true)?;
-        if matches!(
-            self.architecture.normalization,
-            Normalization::LayerNorm
-        ) {
+        if self.architecture.normalization.offsets() {
             self.fill(&format!("{prefix}.bias"), d.hidden, false)?;
         }
         Ok(())

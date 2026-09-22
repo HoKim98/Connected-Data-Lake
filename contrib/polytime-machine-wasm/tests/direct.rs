@@ -245,7 +245,7 @@ fn linked_fixture(machine: &mut Fixture) -> Table {
             dealloc: 6,
             drop: 5,
             id: 9,
-            manifest: b"build::linked\0".to_vec(),
+            manifest: b"{\"path\":\"^/build$\"}\0".to_vec(),
             poll: 4,
             start: 3,
         }],
@@ -356,6 +356,10 @@ fn linked_module_preserves_data_names_and_every_lifecycle_role() {
             LinkedModule {
                 data: &data,
                 lifecycle: &lifecycle,
+                names: &[(
+                    3,
+                    "wasm-direct::guest::build::linked::start",
+                )],
                 pointer_width: PointerWidth::Bits32,
             },
             &mut bytes,
@@ -458,5 +462,10 @@ fn linked_module_preserves_data_names_and_every_lifecycle_role() {
             &mut manifest,
         )
         .expect("the carried manifest is readable");
-    assert_eq!(manifest, b"build::linked");
+    assert_eq!(
+        manifest,
+        br#"{"path":"^/build$"}"#,
+        "the module carries what the work declared, and the work is named \
+         from the record it begins at"
+    );
 }

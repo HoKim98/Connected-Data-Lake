@@ -16,17 +16,29 @@
 //! trampoline exit, wait and all 32 DMA completion identifiers, all 128
 //! `msg_send` targets and the self-loop receive, and then both card-to-card
 //! directions.
+//!
+//! PERT fills the callback half of the shared tail and leaves the task half
+//! zero, so the identity task publishes `self_remote_base` and `pert_isr`
+//! before it reads them and restores both before it exits. A Tensor DMA
+//! request derives its own remote base the way `run_tdma_bulk` derives it,
+//! from the live `npu_vid` and `pe_id`. A DMA completion selector rides a
+//! request that carries the same tag. `msg_send` addresses its destination by
+//! aperture entry, so an entry other than the running card's own posts and
+//! returns while the running card's own entry returns once a PE of that card
+//! drains the message. Every case names the rule it applies, so the next run
+//! either matches its model or names a new rule.
 use polytime_machine_npu::arch::furiosa::rngd::{
     image::{Chunk, Image},
     runtime::Session,
     task,
     transport::{
-        self, Aperture, Fusion, HelperRow, QueueOutcome, CALL_RECORD_BYTES,
-        DESCRIPTOR_SENTINEL, DMA_COMPLETION_IDS, FUSION_DESCRIPTOR_BASE,
+        self, Aperture, EntryRole, Fusion, HelperRow, QueueOutcome,
+        CALL_RECORD_BYTES, DESCRIPTOR_SENTINEL, FUSION_DESCRIPTOR_BASE,
         FUSION_DESCRIPTOR_STRIDE, FUSION_RECORD_BYTES, HELPER_ROW_BYTES,
-        OPERAND0_ROW_BYTES, PAIR_ROW_BYTES, SHARED_TAIL, SHARED_TAIL_BYTES,
-        TRAMPOLINE_COMPLETE_DMA, TRAMPOLINE_RECV_MESSAGE,
-        TRAMPOLINE_WAIT_FOR_TUC, WINDOW_SAMPLE_BYTES,
+        OPERAND0_ROW_BYTES, PAIR_ROW_BYTES, PCIE_RECORD_BYTES,
+        PDMA_REQUEST_IDS, SHARED_FIELD_RECORD_BYTES, SHARED_TAIL,
+        SHARED_TAIL_BYTES, TRAMPOLINE_COMPLETE_DMA, TRAMPOLINE_RECV_MESSAGE,
+        TRAMPOLINE_WAIT_FOR_TUC, UNROUTED_ENTRY_WORDS, WINDOW_SAMPLE_BYTES,
     },
 };
 use serde_json::json;
@@ -60,9 +72,23 @@ const ENTRY_PER_PE: u64 = 0x2000_0000;
 const ENTRIES: u64 = 16;
 const PES: u64 = 8;
 const CLUSTER_PES: u64 = 4;
-/// Firmware text stays below the shared fields, so a live callback pointer and
-/// a loaded task image both land inside this range.
+/// Firmware text stays below the shared fields, so a live callback pointer
+/// lands inside this range.
 const SHARED_FIELDS: u64 = 0x0_eb000;
+/// Text the runtime answers with for a launch that never completes.
+///
+/// A task that waits inside firmware keeps the launch IPC outstanding until
+/// the session timeout, and the runtime names that exact condition. A task
+/// that runs to a nonzero exit answers "RNGD task launch failed" instead, so
+/// the two outcomes stay apart and a model that predicts a wait names this
+/// text.
+const HELD: &str = "missing or mismatched IPC completion";
+/// Text the runtime answers with for a launch that ends on a nonzero status.
+///
+/// PERT refuses a receive that names the running PE's own peer id, and the
+/// refusal leaves the task with a nonzero exit, so the runtime answers this
+/// text and the outstanding-completion text names a separate outcome.
+const REFUSED: &str = "RNGD task launch failed";
 
 /// Descriptor addresses the request-word sweep carries: a realistic slot
 /// address and the full 40-bit field.
@@ -104,6 +130,10 @@ impl Report {
 /// One card's session, held so any launch failure drops it and reopens before
 /// the next case runs. A held task occupies the controller queue and poisons
 /// the session, so every case starts from a session this holder reopened.
+///
+/// A chip accepts a new reservation once the previous session releases it and
+/// the chip settles, so every reopen releases first and waits before it
+/// reserves.
 struct Probe<'a> {
     chip: u8,
     boot: &'a [u8],
@@ -121,9 +151,16 @@ impl<'a> Probe<'a> {
         }
     }
 
-    /// Drop the session and reopen it with the bounded retry budget.
-    fn reopen(&mut self) {
+    /// Release the chip and wait for it to go idle.
+    fn release(&mut self) {
         self.session = None;
+        sleep(SETTLE_PAUSE);
+    }
+
+    /// Release the chip, let it settle, and reserve it again with the bounded
+    /// retry budget.
+    fn reopen(&mut self) {
+        self.release();
         self.session = open(self.chip, self.boot, self.firmware).ok();
         sleep(SETTLE_PAUSE);
     }
@@ -196,9 +233,19 @@ fn is_callback(value: u64) -> bool {
     value != 0 && value % 4 == 0 && value < SHARED_FIELDS
 }
 
-/// A loaded task image sits on a 256-byte boundary below the shared fields.
+/// Byte offset of the interrupt service routine the identity task publishes
+/// inside its own image.
+fn handler_offset() -> u64 {
+    u64::try_from(transport::SHARED_FIELD_HANDLER).expect("handler offset")
+}
+
+/// A loaded task image starts at the first byte past `shared_field_t`.
+///
+/// The runtime stages every task one megabyte above the firmware base, so a
+/// task that publishes its own position records
+/// [`transport::TASK_IMAGE_BASE`] exactly.
 fn is_image_base(value: u64) -> bool {
-    value != 0 && value % 256 == 0 && value < SHARED_FIELDS
+    value == transport::TASK_IMAGE_BASE
 }
 
 /// Hexadecimal rendering of a published word list.
@@ -349,17 +396,22 @@ struct Identity {
     npu_vid: u64,
     pe_id: u64,
     self_remote_base: u64,
+    num_peers: u64,
 }
 
 /// Publish and check the twenty live `shared_field_t` tail fields.
+///
+/// PERT fills the callback half of the tail and leaves the task half zero, so
+/// the identity task publishes the two slots the task owns and the record then
+/// carries a live value for every field.
 fn identity_phase(
     probe: &mut Probe,
     chip: u8,
     report: &mut Report,
 ) -> Result<Identity, Box<dyn Error>> {
     let task = transport::shared_field_probe(RECORD)?;
-    let zeros = vec![0_u8; SHARED_TAIL_BYTES];
-    let mut tail = vec![0_u8; SHARED_TAIL_BYTES];
+    let zeros = vec![0_u8; SHARED_FIELD_RECORD_BYTES];
+    let mut tail = vec![0_u8; SHARED_FIELD_RECORD_BYTES];
     let mut failure = Some("no identity launch ran".to_owned());
     for _ in 0..IDENTITY_ATTEMPTS {
         tail.iter_mut().for_each(|byte| *byte = 0);
@@ -372,72 +424,94 @@ fn identity_phase(
     let value = |address| shared(&tail, address);
     let npu_vid = value(transport::SHARED_NPU_VID);
     let pe_id = value(transport::SHARED_PE_ID);
+    let image_base = word(&tail, SHARED_TAIL_BYTES / 8);
     let identity = Identity {
         live,
         npu_id: value(transport::SHARED_NPU_ID),
         npu_vid,
         pe_id,
         self_remote_base: value(transport::SHARED_SELF_REMOTE_BASE),
+        num_peers: value(transport::SHARED_NUM_PEERS),
     };
     let expected_self = entry_base(APERTURE_DATA, npu_vid, pe_id & 3);
-    let fields: [(&str, u64, String, bool); 20] = [
+    let expected_handler = image_base.wrapping_add(handler_offset());
+    let fields: [(&str, u64, String, bool, &str); 20] = [
         ("is_any_valid", transport::SHARED_IS_ANY_VALID,
-         "zero or one".into(), value(transport::SHARED_IS_ANY_VALID) <= 1),
+         "zero while the task publishes no sparse axis".into(),
+         value(transport::SHARED_IS_ANY_VALID) == 0,
+         "task-half-slot-starts-at-zero"),
         ("dma_desc", transport::SHARED_DMA_DESC,
-         "zero or a 256-aligned descriptor arena address".into(), {
-            let address = value(transport::SHARED_DMA_DESC);
-            address == 0 || (address % 256 == 0 && (0xec000..0xfc000).contains(&address))
-        }),
+         "zero while the task allocates no arena descriptor".into(),
+         value(transport::SHARED_DMA_DESC) == 0,
+         "task-half-slot-starts-at-zero"),
         ("self_remote_base", transport::SHARED_SELF_REMOTE_BASE,
          format!("{expected_self:#x}"),
-         identity.self_remote_base == expected_self),
+         identity.self_remote_base == expected_self,
+         "task-publishes-self-cluster-pe-base"),
         ("profile_count", transport::SHARED_PROFILE_COUNT,
          "zero while profiling stays disabled".into(),
-         value(transport::SHARED_PROFILE_COUNT) == 0),
+         value(transport::SHARED_PROFILE_COUNT) == 0,
+         "task-half-slot-starts-at-zero"),
         ("num_peers", transport::SHARED_NUM_PEERS,
          "one peer for a single-PE session".into(),
-         value(transport::SHARED_NUM_PEERS) == 1),
+         value(transport::SHARED_NUM_PEERS) == 1,
+         "pert-publishes-the-peer-count"),
         ("prepare_tuc_clock_control", transport::SHARED_PREPARE_TUC_CLOCK_CONTROL,
          "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_PREPARE_TUC_CLOCK_CONTROL))),
+         is_callback(value(transport::SHARED_PREPARE_TUC_CLOCK_CONTROL)),
+         "pert-publishes-its-callbacks"),
         ("dma_send", transport::SHARED_DMA_SEND, "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_DMA_SEND))),
+         is_callback(value(transport::SHARED_DMA_SEND)),
+         "pert-publishes-its-callbacks"),
         ("msg_send", transport::SHARED_MSG_SEND, "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_MSG_SEND))),
+         is_callback(value(transport::SHARED_MSG_SEND)),
+         "pert-publishes-its-callbacks"),
         ("tuc_profile_level", transport::SHARED_TUC_PROFILE_LEVEL,
          "zero while profiling stays disabled".into(),
-         value(transport::SHARED_TUC_PROFILE_LEVEL) == 0),
+         value(transport::SHARED_TUC_PROFILE_LEVEL) == 0,
+         "pert-publishes-the-profile-level"),
         ("panic_message_ptr", transport::SHARED_PANIC_MESSAGE,
          "zero on a healthy PE".into(),
-         value(transport::SHARED_PANIC_MESSAGE) == 0),
+         value(transport::SHARED_PANIC_MESSAGE) == 0,
+         "panic-slots-stay-zero-on-a-healthy-pe"),
         ("panic_lr", transport::SHARED_PANIC_LR, "zero on a healthy PE".into(),
-         value(transport::SHARED_PANIC_LR) == 0),
+         value(transport::SHARED_PANIC_LR) == 0,
+         "panic-slots-stay-zero-on-a-healthy-pe"),
         ("panic", transport::SHARED_PANIC, "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_PANIC))),
+         is_callback(value(transport::SHARED_PANIC)),
+         "pert-publishes-its-callbacks"),
         ("trampoline", transport::SHARED_TRAMPOLINE,
          "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_TRAMPOLINE))),
+         is_callback(value(transport::SHARED_TRAMPOLINE)),
+         "pert-publishes-its-callbacks"),
         ("span_enter", transport::SHARED_SPAN_ENTER,
          "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_SPAN_ENTER))),
+         is_callback(value(transport::SHARED_SPAN_ENTER)),
+         "pert-publishes-its-callbacks"),
         ("span_leave", transport::SHARED_SPAN_LEAVE,
          "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_SPAN_LEAVE))),
+         is_callback(value(transport::SHARED_SPAN_LEAVE)),
+         "pert-publishes-its-callbacks"),
         ("npu_id", transport::SHARED_NPU_ID, format!("chip {chip}"),
-         identity.npu_id == u64::from(chip)),
+         identity.npu_id == u64::from(chip),
+         "pert-publishes-the-card-identity"),
         ("npu_vid", transport::SHARED_NPU_VID,
-         "an index inside the sixteen aperture entries".into(),
-         npu_vid < ENTRIES),
+         "entry zero of a single-chip image".into(), npu_vid == 0,
+         "pert-publishes-the-card-identity"),
         ("pe_id", transport::SHARED_PE_ID, "PE zero of the booted chip".into(),
-         pe_id == 0),
+         pe_id == 0,
+         "pert-publishes-the-card-identity"),
         ("commit_fn", transport::SHARED_COMMIT_FN,
-         "zero or a live entry point in the deprecated slot".into(),
-         value(transport::SHARED_COMMIT_FN) == 0
-             || is_callback(value(transport::SHARED_COMMIT_FN))),
-        ("pert_isr", transport::SHARED_PERT_ISR, "a live firmware callback".into(),
-         is_callback(value(transport::SHARED_PERT_ISR))),
+         "zero in the deprecated slot".into(),
+         value(transport::SHARED_COMMIT_FN) == 0,
+         "task-half-slot-starts-at-zero"),
+        ("pert_isr", transport::SHARED_PERT_ISR,
+         format!("{expected_handler:#x}"),
+         value(transport::SHARED_PERT_ISR) == expected_handler
+             && is_image_base(image_base),
+         "task-publishes-its-interrupt-service-routine"),
     ];
-    for (name, address, expected, matched) in fields {
+    for (name, address, expected, matched, rule) in fields {
         let mut row = json!({
             "case": format!("shared-field-{name}"),
             "phase": "shared-fields",
@@ -446,6 +520,8 @@ fn identity_phase(
             "address": format!("{address:#x}"),
             "expected": expected,
             "observed": format!("{:#x}", value(address)),
+            "image_base": format!("{image_base:#x}"),
+            "rule": rule,
         });
         if let Some(text) = failure.as_ref() {
             row["launch_error"] = json!(text);
@@ -490,6 +566,7 @@ fn helper_phase(
             "offset": row.offset,
             "expected": format!("{expected:#x}"),
             "observed": format!("{observed:#x}"),
+            "rule": "helpers-follow-the-header-entry-arithmetic",
         });
         if let Some(text) = failure.as_ref() {
             published["launch_error"] = json!(text);
@@ -533,6 +610,7 @@ fn dram_phase(
             "entry_index": (expected - APERTURE_DATA) / ENTRY,
             "expected": format!("{expected:#x}"),
             "observed": format!("{observed:#x}"),
+            "rule": "dram-entries-follow-the-header-partition",
         });
         if let Some(text) = failure.as_ref() {
             row["launch_error"] = json!(text);
@@ -574,6 +652,7 @@ fn selector_phase(
             "peer_id": npu * PES + pe,
             "expected": format!("{expected:#x}"),
             "observed": format!("{observed:#x}"),
+            "rule": "receive-selector-packs-the-peer-id",
         });
         if let Some(text) = failure.as_ref() {
             row["launch_error"] = json!(text);
@@ -622,6 +701,7 @@ fn operand0_phase(
             "profile_id": case.profile_id,
             "expected": format!("{:#x}", case.expected),
             "observed": format!("{observed:#x}"),
+            "rule": "request-word-packs-its-four-header-fields",
         });
         if let Some(text) = failure.as_ref() {
             row["launch_error"] = json!(text);
@@ -631,27 +711,55 @@ fn operand0_phase(
     Ok(())
 }
 
-/// Read every aperture entry through a live Tensor DMA and classify which one
-/// aliases the running PE.
+/// Read every aperture entry through a live Tensor DMA.
+///
+/// `get_base_raw` and `get_base_raw_dram` share the sixteen entries of the
+/// data aperture. The first `num_peers` entries serve the remote PE windows of
+/// the cards the image runs, and every entry above them serves a 4 GiB slice
+/// of a card's DRAM. A window serves the addressed PE through its own offset
+/// space, so a tag the sender plants at its local `shared_area` address stays
+/// outside every window sample and each window read returns zero words. A
+/// DRAM-partition entry carries the card's own DRAM, so the same launch reads
+/// the DRAM address the partition names and the two samples agree word for
+/// word. The core aperture keeps the window layout across all sixteen entries,
+/// so it carries no DRAM partition.
 fn window_phase(
     probe: &mut Probe,
     chip: u8,
     identity: Identity,
     report: &mut Report,
 ) -> Result<(), Box<dyn Error>> {
+    let peers = identity.num_peers.clamp(1, ENTRIES);
+    let running = identity.npu_vid.min(peers - 1);
     for (aperture, base) in
         [(Aperture::Data, APERTURE_DATA), (Aperture::Core, APERTURE_CORE)]
     {
         for npu in 0..ENTRIES {
             for pe in 0..PES {
                 let candidate = entry_base(base, npu, pe);
+                let source = candidate + transport::SHARED_AREA;
+                let role = if aperture == Aperture::Data {
+                    transport::data_entry_role(npu, peers, running)?
+                } else {
+                    EntryRole::Window
+                };
+                let alias = if role == EntryRole::Dram {
+                    Some(transport::dram_alias(
+                        npu,
+                        pe,
+                        transport::SHARED_AREA,
+                        peers,
+                    )?)
+                } else {
+                    None
+                };
                 let tag = 0xa5a5_0000_0000_0000 | (npu << 8) | pe;
                 let aliases = candidate == identity.self_remote_base;
                 let task =
-                    transport::remote_window_probe(candidate, tag, SAMPLE, RECORD)?;
-                // The sample lands one aligned cache line past the record,
-                // so a single readback returns both regions.
-                let cleared = vec![0_u8; 64 + WINDOW_SAMPLE_BYTES];
+                    transport::remote_window_probe(source, alias, tag, SAMPLE, RECORD)?;
+                // The samples land one aligned cache line past the record, so
+                // a single readback returns the record and both of them.
+                let cleared = vec![0_u8; 64 + 2 * WINDOW_SAMPLE_BYTES];
                 let mut published = cleared.clone();
                 let failure =
                     probe.run(&task, &[(RECORD, &cleared)], RECORD, &mut published);
@@ -663,13 +771,37 @@ fn window_phase(
                     "npu": npu,
                     "pe": pe,
                     "candidate": format!("{candidate:#x}"),
+                    "source": format!("{source:#x}"),
+                    "entry_role": role.name(),
+                    "num_peers": peers,
+                    "alias": alias.map(|address| format!("{address:#x}")),
                     "tag": format!("{tag:#x}"),
-                    "expected": if aliases {
-                        "the sample returns the planted tag"
-                    } else {
-                        "the sample returns other content"
+                    "expected": match role {
+                        EntryRole::Window => {
+                            "the sample returns four zero words"
+                        }
+                        EntryRole::Dram => {
+                            "the aperture sample repeats the DRAM the \
+                             partition places behind the entry"
+                        }
+                        EntryRole::Unrouted => {
+                            "the aperture sample repeats the fixed response \
+                             an unrouted entry answers with"
+                        }
                     },
+                    "unrouted_words": hex_list(&UNROUTED_ENTRY_WORDS),
                     "aliases_self_remote_base": aliases,
+                    "rule": match role {
+                        EntryRole::Window => {
+                            "a-window-serves-its-own-offset-space"
+                        }
+                        EntryRole::Dram => {
+                            "a-companion-card-entry-serves-that-card-dram"
+                        }
+                        EntryRole::Unrouted => {
+                            "the-running-card-own-partition-entry-stays-unrouted"
+                        }
+                    },
                 });
                 let mut matched = false;
                 let mut clean = false;
@@ -680,13 +812,32 @@ fn window_phase(
                             .unwrap_or("Unknown");
                         let sample: Vec<u64> =
                             (0..4).map(|slot| word(&published, 8 + slot)).collect();
+                        let mirror: Vec<u64> =
+                            (0..4).map(|slot| word(&published, 12 + slot)).collect();
                         let tagged = sample.iter().all(|value| *value == tag);
+                        let alias_outcome = word(&published, 4);
                         row["outcome"] = json!(outcome);
                         row["unspent_poll_budget"] = json!(word(&published, 1));
                         row["queue_head"] = json!(word(&published, 2));
                         row["observed"] = hex_list(&sample);
+                        row["alias_sample"] = hex_list(&mirror);
+                        row["alias_outcome"] = json!(alias_outcome);
                         row["sample_carries_tag"] = json!(tagged);
-                        matched = identity.live && tagged == aliases;
+                        matched = identity.live
+                            && outcome == "Retired"
+                            && match role {
+                                EntryRole::Window => {
+                                    alias_outcome == transport::ALIAS_ABSENT
+                                        && sample.iter().all(|value| *value == 0)
+                                }
+                                EntryRole::Dram => {
+                                    alias_outcome == 0 && sample == mirror
+                                }
+                                EntryRole::Unrouted => {
+                                    alias_outcome == transport::ALIAS_ABSENT
+                                        && sample[..] == UNROUTED_ENTRY_WORDS[..]
+                                }
+                            };
                         clean = outcome == "Retired";
                     }
                     Some(text) => {
@@ -734,10 +885,13 @@ fn request_row(
     for (slot, member) in members.iter().enumerate() {
         expected_members[slot] = entry_base(APERTURE_DATA, identity.npu_vid, *member);
     }
-    // A request that names one PE runs entirely on the booted PE, so the
-    // controller retires it; a request that names peers waits for PEs a
-    // single-PE session leaves absent.
-    let retires = mask & 0b1110 == 0;
+    // Every peer slot adds `self_cluster_pe_base`, which masks the PE index
+    // with three. A PE inside the first four positions therefore reads its own
+    // aperture window back, every slot lands in the descriptor arena of the
+    // running image, and the controller retires the request whatever the mask
+    // names. A PE at index four through seven reaches a companion PE, so the
+    // request waits for the peer that session carries.
+    let retires = identity.pe_id < CLUSTER_PES;
     let row = json!({
         "image_base": format!("{image_base:#x}"),
         "descriptor_addresses": hex_list(&descriptors),
@@ -830,8 +984,10 @@ fn fusion_phase(
             "members": members,
             "image_topologies": columns,
             "expected": "slot zero holds the image descriptor address, active \
-                         peer slots add self_remote_base, idle slots keep the \
-                         sentinel, and a single-PE request retires",
+                         peer slots add the self cluster PE base, idle slots \
+                         keep the sentinel, and a PE inside the first four \
+                         cluster positions retires every mask",
+            "rule": "a-request-derives-its-base-from-the-live-identity",
         });
         let mut matched = false;
         let mut clean = false;
@@ -885,10 +1041,12 @@ fn slot_mask_phase(
             "active_peer_slots": (1..4)
                 .filter(|slot| mask & (1 << slot) != 0)
                 .collect::<Vec<i32>>(),
-            "expected": "each active slot adds self_remote_base to its own \
-                         descriptor address and each idle slot keeps the \
-                         sentinel",
+            "expected": "each active slot adds the self cluster PE base to \
+                         its own descriptor address, each idle slot keeps the \
+                         sentinel, and a PE inside the first four cluster \
+                         positions retires every mask",
             "sentinel": format!("{DESCRIPTOR_SENTINEL:#x}"),
+            "rule": "a-request-derives-its-base-from-the-live-identity",
         });
         let mut matched = false;
         let mut clean = false;
@@ -924,6 +1082,11 @@ fn merge(row: &mut serde_json::Value, fields: serde_json::Value) {
 
 /// Exercise every trampoline operation the header names: the exit, the
 /// controller wait and all 32 DMA completion identifiers.
+///
+/// `TRAMPOLINE_COMPLETE_DMA | id` answers for a completion identifier an
+/// outstanding `DMA_W` carries in its request word, so every completion case
+/// stages a Tensor DMA request under that identifier and then enters the
+/// trampoline.
 fn trampoline_phase(
     probe: &mut Probe,
     chip: u8,
@@ -949,46 +1112,110 @@ fn trampoline_phase(
                     "the launch reports the nonzero status"
                 },
                 "observed": failure.clone().unwrap_or_else(|| "Launched".to_owned()),
+                "rule": "the-exit-selector-carries-the-launch-status",
             }),
             succeeded == (status == 0),
         );
     }
-    let mut operations = vec![("trampoline-wait-for-tuc".to_owned(), TRAMPOLINE_WAIT_FOR_TUC)];
-    for id in 0..DMA_COMPLETION_IDS {
-        operations.push((
-            format!("trampoline-complete-dma-id{id}"),
-            TRAMPOLINE_COMPLETE_DMA | id,
-        ));
+    let task = transport::trampoline_probe(TRAMPOLINE_WAIT_FOR_TUC, RECORD)?;
+    let cleared = vec![0_u8; CALL_RECORD_BYTES];
+    let mut published = cleared.clone();
+    let failure = probe.run(&task, &[(RECORD, &cleared)], RECORD, &mut published);
+    let mut row = json!({
+        "case": "trampoline-wait-for-tuc",
+        "phase": "trampoline",
+        "chip": chip,
+        "operation": format!("{TRAMPOLINE_WAIT_FOR_TUC:#x}"),
+        "expected": "the trampoline answers and the task publishes its marker",
+        "rule": "the-controller-wait-answers-on-an-idle-queue",
+    });
+    let mut matched = false;
+    match failure {
+        None => {
+            row["returned_x0"] = json!(format!("{:#x}", word(&published, 0)));
+            row["returned_x1"] = json!(format!("{:#x}", word(&published, 1)));
+            row["observed"] = json!(word(&published, 2));
+            matched = word(&published, 2) == 1
+                && word(&published, 3) == TRAMPOLINE_WAIT_FOR_TUC;
+        }
+        Some(text) => row["observed"] = json!(text),
     }
-    for (name, operation) in operations {
-        let task = transport::trampoline_probe(operation, RECORD)?;
-        let cleared = vec![0_u8; CALL_RECORD_BYTES];
+    report.emit(row, matched);
+    for id in 0..PDMA_REQUEST_IDS {
+        let operation = TRAMPOLINE_COMPLETE_DMA | id;
+        let sends = id + 1;
+        let task = transport::pcie_completion_probe(
+            sends,
+            SCRATCH,
+            LANDING,
+            u64::try_from(WINDOW_SAMPLE_BYTES)?,
+            RECORD,
+        )?;
+        let scratch = scratch_bytes();
+        let landing = vec![0_u8; 256];
+        let cleared = vec![0_u8; PCIE_RECORD_BYTES];
         let mut published = cleared.clone();
-        let failure = probe.run(&task, &[(RECORD, &cleared)], RECORD, &mut published);
+        let failure = probe.run(
+            &task,
+            &[(SCRATCH, &scratch), (LANDING, &landing), (RECORD, &cleared)],
+            RECORD,
+            &mut published,
+        );
         let mut row = json!({
-            "case": name,
+            "case": format!("trampoline-complete-dma-id{id}"),
             "phase": "trampoline",
             "chip": chip,
             "operation": format!("{operation:#x}"),
-            "expected": "the trampoline answers and the task publishes its marker",
+            "dma_tag_id": id,
+            "sends": sends,
+            "expected": "PERT answers identifier n for the nth dma_send of a \
+                         fresh session, so the last identifier names this \
+                         case and the trampoline completes every identifier \
+                         the run puts in flight",
+            "rule": "a-completion-id-names-a-pcie-request-pert-issues",
         });
         let mut matched = false;
         match failure {
             None => {
+                let identifiers: Vec<u64> = (0..sends)
+                    .map(|slot| word(&published, 8 + usize::try_from(slot).unwrap_or(0)))
+                    .collect();
+                let ordered = identifiers
+                    .iter()
+                    .enumerate()
+                    .all(|(slot, value)| u64::try_from(slot) == Ok(*value));
                 row["returned_x0"] = json!(format!("{:#x}", word(&published, 0)));
                 row["returned_x1"] = json!(format!("{:#x}", word(&published, 1)));
                 row["observed"] = json!(word(&published, 2));
+                row["selector_base"] = json!(format!("{:#x}", word(&published, 3)));
+                row["request_count"] = json!(word(&published, 4));
+                row["completed_id"] = json!(word(&published, 5));
+                row["completed_selector"] =
+                    json!(format!("{:#x}", word(&published, 6)));
+                row["identifiers"] = json!(identifiers);
                 matched = word(&published, 2) == 1
-                    && word(&published, 3) == operation;
+                    && word(&published, 3) == TRAMPOLINE_COMPLETE_DMA
+                    && word(&published, 4) == sends
+                    && word(&published, 5) == id
+                    && word(&published, 6) == operation
+                    && ordered;
             }
             Some(text) => row["observed"] = json!(text),
         }
         report.emit(row, matched);
+        if !matched {
+            probe.reopen();
+        }
     }
     Ok(())
 }
 
-/// Send one message to every PE of every addressable NPU entry.
+/// Send one message to every PE of every addressable aperture entry.
+///
+/// `msg_send` selects its destination by aperture entry, so an entry other
+/// than the running card's own posts the message into that entry's remote
+/// window and returns, while the running card's own entry hands the message to
+/// a PE of the same card and returns once that PE drains it.
 fn send_phase(
     probe: &mut Probe,
     chip: u8,
@@ -1003,27 +1230,39 @@ fn send_phase(
                 transport::message_send_probe(target_npu, pe, payload, RECORD)?;
             let cleared = vec![0_u8; CALL_RECORD_BYTES];
             let mut published = cleared.clone();
+            let returns = transport::send_returns_without_waiting(
+                identity.npu_vid,
+                target_npu,
+                pe,
+            )?;
             let failure =
                 probe.run(&task, &[(RECORD, &cleared)], RECORD, &mut published);
-            let role = if target_npu == identity.npu_id {
-                "local-card"
-            } else if target_npu == u64::from(peer_chip) {
-                "peer-card"
+            let role = if target_npu == identity.npu_vid {
+                "own-entry"
             } else {
-                "unpopulated-entry"
+                "remote-entry"
             };
             let mut row = json!({
                 "case": format!("message-send-npu{target_npu}-pe{pe}"),
                 "phase": "message-send",
                 "chip": chip,
+                "peer_chip": peer_chip,
+                "npu_vid": identity.npu_vid,
+                "num_peers": identity.num_peers,
                 "target_npu": target_npu,
                 "target_pe": pe,
                 "card_role": role,
                 "payload": format!("{payload:#x}"),
-                "expected": "msg_send returns without waiting and the record \
-                             echoes the peer it names",
+                "expected": if returns {
+                    "msg_send posts into the entry window and the record \
+                     echoes the peer it names"
+                } else {
+                    "msg_send waits for a PE of the running card to drain the \
+                     message, so a one-PE session holds the launch"
+                },
+                "rule": "a-send-returns-from-every-entry-but-the-running-card",
             });
-            let mut matched = false;
+            let matched;
             match failure {
                 None => {
                     row["observed"] = json!(word(&published, 0));
@@ -1031,12 +1270,16 @@ fn send_phase(
                     row["echoed_pe"] = json!(word(&published, 2));
                     row["echoed_payload"] =
                         json!(format!("{:#x}", word(&published, 3)));
-                    matched = word(&published, 0) == 1
+                    matched = returns
+                        && word(&published, 0) == 1
                         && word(&published, 1) == target_npu
                         && word(&published, 2) == pe
                         && word(&published, 3) == payload;
                 }
-                Some(text) => row["observed"] = json!(text),
+                Some(text) => {
+                    matched = !returns && text == HELD;
+                    row["observed"] = json!(text);
+                }
             }
             report.emit(row, matched);
         }
@@ -1044,7 +1287,13 @@ fn send_phase(
     Ok(())
 }
 
-/// Send one message to the running PE and receive it in the same launch.
+/// Send one message to the running card and receive it in the same launch.
+///
+/// The loop names the running card's own aperture entry, so the send waits for
+/// a PE of that card to drain the message. A session that runs one PE leaves
+/// the sending PE itself as the only drain, and that PE reaches its receive
+/// after the send returns, so the launch holds until the session carries a
+/// second PE.
 fn loopback_phase(
     probe: &mut Probe,
     chip: u8,
@@ -1054,8 +1303,9 @@ fn loopback_phase(
     let payload = 0x10c0_0000_0000_0001;
     let selector = TRAMPOLINE_RECV_MESSAGE | (identity.npu_vid * PES + identity.pe_id);
     let peer = identity.npu_vid * PES + identity.pe_id;
+    let drains = identity.num_peers > 1;
     let task = transport::message_loopback_probe(
-        identity.npu_id,
+        identity.npu_vid,
         identity.pe_id,
         selector,
         payload,
@@ -1071,23 +1321,34 @@ fn loopback_phase(
         "npu_id": identity.npu_id,
         "npu_vid": identity.npu_vid,
         "pe_id": identity.pe_id,
+        "num_peers": identity.num_peers,
         "selector": format!("{selector:#x}"),
         "peer_id": peer,
         "payload": format!("{payload:#x}"),
-        "expected": "the receive returns the sending peer id and the payload",
+        "expected": if drains {
+            "the receive returns the sending peer id and the payload"
+        } else {
+            "the send waits for a second PE of the running card, so a one-PE \
+             session holds the launch"
+        },
+        "rule": "a-send-returns-from-every-entry-but-the-running-card",
     });
-    let mut matched = false;
+    let matched;
     match failure {
         None => {
             row["observed_core_id"] = json!(word(&published, 0));
             row["observed_payload"] = json!(format!("{:#x}", word(&published, 1)));
             row["completed"] = json!(word(&published, 2));
             matched = identity.live
+                && drains
                 && word(&published, 2) == 1
                 && word(&published, 0) == peer
                 && word(&published, 1) == payload;
         }
-        Some(text) => row["observed"] = json!(text),
+        Some(text) => {
+            matched = identity.live && !drains && text == HELD;
+            row["observed"] = json!(text);
+        }
     }
     report.emit(row, matched);
     Ok(())
@@ -1115,6 +1376,17 @@ fn card_phases(
 }
 
 /// Send from one card and receive on the other.
+///
+/// `npu_base_id` folds `npu_vid` to the first entry of the group one image
+/// occupies, so the cards of one image hold distinct entries of a shared space
+/// and address each other by entry. Two cards booted as separate single-chip
+/// sessions each hold entry zero of their own space, so the send names the
+/// sender's own entry space and the receive waits for a peer the session
+/// leaves absent.
+///
+/// Both cards start the direction from a session this run reopens, which puts
+/// the two directions on one PERT state and gives the receive the same answer
+/// each way.
 fn card_to_card(
     sender: &mut Probe,
     receiver: &mut Probe,
@@ -1122,10 +1394,19 @@ fn card_to_card(
     to: Identity,
     report: &mut Report,
 ) -> Result<(), Box<dyn Error>> {
+    // The holder starts every other case from a session it reopens, and the
+    // pair follows that discipline for both cards, so the two directions read
+    // one PERT state and the send and the receive of each direction answer
+    // from a card the run just reserved.
+    sender.reopen();
+    receiver.reopen();
     let payload = 0xc2c0_0000_0000_0000 | (from.npu_id << 8) | to.npu_id;
     let peer = from.npu_vid * PES + from.pe_id;
     let selector = TRAMPOLINE_RECV_MESSAGE | peer;
-    let send = transport::message_send_probe(to.npu_id, to.pe_id, payload, RECORD)?;
+    let reaches = transport::cards_reach_each_other(from.npu_vid, to.npu_vid);
+    let running = transport::peer_id(to.npu_vid, to.pe_id)?;
+    let receive_waits = transport::receive_waits_for_peer(running, peer)?;
+    let send = transport::message_send_probe(to.npu_vid, to.pe_id, payload, RECORD)?;
     let cleared = vec![0_u8; CALL_RECORD_BYTES];
     let mut sent = cleared.clone();
     let submitted = sender.run(&send, &[(RECORD, &cleared)], RECORD, &mut sent);
@@ -1139,13 +1420,23 @@ fn card_to_card(
         "from_npu_vid": from.npu_vid,
         "from_pe_id": from.pe_id,
         "to_npu_id": to.npu_id,
+        "to_npu_vid": to.npu_vid,
         "to_pe_id": to.pe_id,
         "selector": format!("{selector:#x}"),
         "peer_id": peer,
+        "running_peer": running,
+        "receive_waits": receive_waits,
         "payload": format!("{payload:#x}"),
-        "expected": "the receiving card reports the sending peer id and payload",
+        "expected": if reaches {
+            "the receiving card reports the sending peer id and payload"
+        } else {
+            "each single-chip session holds entry zero of its own space, so \
+             the send names the sender's own entry and holds, and the receive \
+             names the receiving PE's own peer id, which PERT refuses"
+        },
+        "rule": "cards-reach-each-other-inside-one-image",
     });
-    let mut matched = false;
+    let matched;
     match (submitted, received) {
         (None, None) => {
             row["send_completed"] = json!(word(&sent, 0));
@@ -1154,6 +1445,7 @@ fn card_to_card(
             row["receive_completed"] = json!(word(&taken, 2));
             matched = from.live
                 && to.live
+                && reaches
                 && word(&sent, 0) == 1
                 && word(&taken, 2) == 1
                 && word(&taken, 0) == peer
@@ -1162,9 +1454,25 @@ fn card_to_card(
         (send_result, receive_result) => {
             row["observed"] = json!(format!(
                 "send {} receive {}",
-                send_result.unwrap_or_else(|| "Launched".to_owned()),
-                receive_result.unwrap_or_else(|| "Launched".to_owned())
+                send_result
+                    .clone()
+                    .unwrap_or_else(|| "Launched".to_owned()),
+                receive_result
+                    .clone()
+                    .unwrap_or_else(|| "Launched".to_owned())
             ));
+            // Both sessions hold entry zero of their own space, so the send
+            // names the sender's own entry and waits for a PE of that card to
+            // drain it, and the launch stays outstanding until the session
+            // timeout. The receive folds the sender into the peer id the
+            // receiving PE itself carries, so it names the receiver's own
+            // mailbox: PERT refuses that self-wait and the task exits nonzero.
+            let receive_text = if receive_waits { HELD } else { REFUSED };
+            matched = from.live
+                && to.live
+                && !reaches
+                && send_result.as_deref() == Some(HELD)
+                && receive_result.as_deref() == Some(receive_text);
         }
     }
     report.emit(row, matched);
@@ -1192,8 +1500,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut probe = Probe::new(card, &boot, &firmware);
         let identity = card_phases(&mut probe, card, other, &mut report)?;
         identities.push((card, identity));
+        probe.release();
         drop(probe);
-        sleep(SETTLE_PAUSE);
     }
     let mut first = Probe::new(chip, &boot, &firmware);
     let mut second = Probe::new(peer, &boot, &firmware);
@@ -1201,6 +1509,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         card_to_card(&mut first, &mut second, one, two, &mut report)?;
         card_to_card(&mut second, &mut first, two, one, &mut report)?;
     }
+    first.release();
+    second.release();
     drop(first);
     drop(second);
     println!(
@@ -1212,6 +1522,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "misses": report.misses,
             "expected": "every enumerated mode matches its model",
             "observed": report.misses,
+            "rule": "every-case-carries-the-rule-it-applies",
             "matches_model": report.misses == 0,
         })
     );

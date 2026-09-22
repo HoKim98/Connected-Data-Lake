@@ -203,6 +203,15 @@ pub(crate) struct Linked {
         ::alloc::vec::Vec<::polytime_core::portable::link::DataPlacement>,
     /// The work table, naming the record behind each lifecycle role.
     pub(crate) lifecycle: ::polyasm_format::work::Table,
+    /// The compiler-visible name of every record, by record.
+    ///
+    /// The linker keeps a body's name beside its bytes, and this carries the
+    /// pair past the decode that drops the bodies. It is where a work's
+    /// namespace and name are read from: the identity in the table above is a
+    /// hash of the two and cannot be read back, and the manifest beside it
+    /// carries whatever the guest declared about the work.
+    pub(crate) names:
+        ::alloc::vec::Vec<(u32, ::alloc::string::String)>,
     /// The width every guest address of this image is spelled at.
     pub(crate) pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Every record, linked and decoded.
@@ -257,6 +266,11 @@ pub(crate) fn linked_program(
              a lifecycle role is entered at"
         )
     };
+    let names = linked
+        .functions
+        .iter()
+        .map(|function| (function.record, function.name.clone()))
+        .collect();
     let program = crate::core_host::map_result(
         ::polytime_core::portable::decode::decode(&linked.functions),
     )?;
@@ -264,6 +278,7 @@ pub(crate) fn linked_program(
         data,
         data_placements,
         lifecycle,
+        names,
         pointer_width,
         program,
     })
@@ -355,6 +370,7 @@ pub(crate) fn compile_shared_object(
         data: _,
         data_placements,
         lifecycle,
+        names: _,
         pointer_width,
         program: _,
     } = self::linked_program(

@@ -571,7 +571,9 @@ impl LlvmFrontend {
             source_count: 0,
         };
         let mut sections = vec![section];
-        if let Some(lifecycle) = work::section(&index_of, &self.options)? {
+        if let Some(lifecycle) =
+            work::section(&index_of, image.data(), &self.options)?
+        {
             sections.push(lifecycle);
         }
         let header = Header {

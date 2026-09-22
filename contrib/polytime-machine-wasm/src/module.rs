@@ -83,6 +83,18 @@ pub struct LinkedModule<'a> {
     /// The heap and work lifecycle record authority.
     pub lifecycle: &'a Table,
 
+    /// The compiler-visible name of each record the image defines, by record.
+    ///
+    /// A work is entered under the namespace and the name the compiler put on
+    /// the records its lifecycle points at, so this is where the module reads
+    /// the pair it re-exports a work under. The identity beside the work is a
+    /// hash of the two and cannot be read back, and the manifest carries what
+    /// the guest declared about the work rather than what the work is called.
+    ///
+    /// A record this names nothing for is a record no work is exported under,
+    /// which the validation refuses before a name is written.
+    pub names: &'a [(u32, &'a str)],
+
     /// The address width the linked image was built for.
     pub pointer_width: PointerWidth,
 }
@@ -607,7 +619,8 @@ impl<
         }
         for (work_index, work) in linked.lifecycle.works.iter().enumerate() {
             for (symbol, name) in LINKED_WORK_SYMBOLS.iter().enumerate() {
-                at = self.linked_work_name(into, at, work, name)?;
+                at =
+                    self.linked_work_name(into, at, work, linked.names, name)?;
                 at = leb::byte(into, at, EXPORT_FUNC)?;
                 let work_index = u32::try_from(work_index).map_err(|_| {
                     error!(OutOfMemory, "too many works for an export table")
@@ -1091,9 +1104,10 @@ impl<
         into: &mut [u8],
         at: usize,
         work: &Work,
+        names: &[(u32, &str)],
         symbol: &str,
     ) -> Result<usize> {
-        let (namespace, name) = work_names(work)?;
+        let (namespace, name) = work_names(work, names)?;
         let length = LINKED_WORK_SYMBOL_PREFIX
             .len()
             .checked_add(namespace.len())
@@ -1222,7 +1236,7 @@ impl<
                 bail!(InvalidData, "linked work identities are not canonical")
             }
             previous = Some(work.id);
-            work_names(work)?;
+            work_names(work, linked.names)?;
             if u32::try_from(manifest_bytes(work).len()).is_err() {
                 bail!(OutOfMemory, "one manifest segment outgrew a module")
             }
@@ -1240,9 +1254,10 @@ impl<
                 .ok_or_else(|| {
                     error!(OutOfMemory, "linked manifests outgrew an address")
                 })?;
-            let (namespace, name) = work_names(work)?;
+            let (namespace, name) = work_names(work, linked.names)?;
             for other in linked.lifecycle.works.iter().skip(index + 1) {
-                let (other_namespace, other_name) = work_names(other)?;
+                let (other_namespace, other_name) =
+                    work_names(other, linked.names)?;
                 if namespace == other_namespace && name == other_name {
                     bail!(InvalidData, "two linked works publish the same name")
                 }
@@ -1381,12 +1396,32 @@ fn manifest_bytes(work: &Work) -> &[u8] {
 }
 
 /// Answers the compiler-visible namespace and name one work retained.
-fn work_names(work: &Work) -> Result<(&str, &str)> {
-    let carried =
-        ::core::str::from_utf8(manifest_bytes(work)).map_err(|_| {
-            error!(InvalidData, "a linked work name is not valid UTF-8")
-        })?;
-    let Some((namespace, name)) = carried.split_once(WORK_SYMBOL_JOIN) else {
+///
+/// Read off the record the work begins at, because the compiler names that
+/// record `wasm-direct::guest::<namespace>::<name>::start` and the linker
+/// keeps the name beside its bytes. The manifest is not read here: a work
+/// publishes there whatever its guest declared about it, which for a served
+/// work is a route pattern and never a symbol.
+fn work_names<'a>(
+    work: &Work,
+    names: &[(u32, &'a str)],
+) -> Result<(&'a str, &'a str)> {
+    let role = Role::Start;
+    let Some((_, carried)) =
+        names.iter().find(|(record, _)| *record == work.function(role))
+    else {
+        bail!(InvalidData, "a linked work begins at an unnamed record")
+    };
+    let Some(label) = carried.strip_prefix(LINKED_WORK_SYMBOL_PREFIX) else {
+        bail!(InvalidData, "a linked work begins outside the guest prefix")
+    };
+    let Some((label, held)) = label.rsplit_once(WORK_SYMBOL_JOIN) else {
+        bail!(InvalidData, "a linked work begins at a record naming no role")
+    };
+    if held != Work::kind(role) {
+        bail!(InvalidData, "a linked work begins at another role's record")
+    }
+    let Some((namespace, name)) = label.split_once(WORK_SYMBOL_JOIN) else {
         bail!(InvalidData, "a linked work carries no namespace and name")
     };
     if namespace.is_empty() || name.is_empty() {

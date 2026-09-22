@@ -12,13 +12,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use ::polyasm_format::{
     Section,
-    executable::{AbiParam, Extension, Purpose, ScalarType},
+    executable::{AbiParam, Data, Extension, Purpose, ScalarType},
     work::{Role, Symbol, Table, Work, compiler_id, encode, verify_functions},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-use crate::options::LlvmFrontendOptions;
+use crate::{consts, options::LlvmFrontendOptions};
 
 /// Answers the suffix each of the five roles is named by.
 ///
@@ -92,10 +92,16 @@ pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
 /// The table names its works in ascending identity, which is the order the
 /// section is verified in and not the order the records are found in.
 ///
+/// The image's data objects are read as well as its records, because a work
+/// declares its manifest as one: the bytes a host reads to describe a work
+/// stand in the image beside the work, and nothing else in the module says
+/// what they are.
+///
 /// Answers `None` when the image names no guest heap or no complete work,
 /// which is what a library of records is, short of a loadable guest.
 pub fn section(
     index_of: &HashMap<String, u32>,
+    data: &[Data],
     options: &LlvmFrontendOptions,
 ) -> Result<Option<Section>> {
     let (Some(heap_alloc), Some(heap_dealloc)) = (
@@ -157,8 +163,11 @@ pub fn section(
                 "the works {other} and {label} share one identity"
             );
         }
-        let Some(manifest) = manifest(symbol) else {
-            bail!(InvalidData, "the work {label} names a manifest with a NUL");
+        let Some(manifest) = manifest(label, data, options) else {
+            bail!(
+                InvalidData,
+                "the work {label} carries a manifest with an interior NUL"
+            );
         };
         built.push(Work {
             alloc: *alloc,
@@ -195,13 +204,42 @@ pub fn section(
     }
 }
 
-/// Answers the wire manifest one work is identified by.
+/// Answers the wire manifest one work publishes.
 ///
-/// The wire form is NUL-terminated and may carry no NUL of its own, so a
-/// label containing one has no manifest, and never a truncated one.
-fn manifest(symbol: Symbol<'_>) -> Option<Vec<u8>> {
-    let Symbol { namespace, name } = symbol;
-    let mut bytes = format!("{namespace}::{name}").into_bytes();
+/// A work declares its manifest by placing the bytes in a data object named
+/// after itself, which is the one place in an image those bytes stand under a
+/// name. The frontend reads them rather than deriving anything, so what a host
+/// reads out of the work table is what the guest wrote; a work that declares
+/// no such object is identified by its own label instead, which is what a work
+/// with nothing to say about itself has always published.
+///
+/// Answers `None` for a manifest carrying a NUL of its own, so a manifest is
+/// never truncated at one.
+fn manifest(
+    label: &str,
+    data: &[Data],
+    options: &LlvmFrontendOptions,
+) -> Option<Vec<u8>> {
+    let declared =
+        format!("{}{label}{}", options.guest_prefix, consts::MANIFEST_KIND);
+    let bytes = match data.iter().find(|held| held.name == declared) {
+        Some(held) => held.bytes.clone(),
+        None => label.as_bytes().to_vec(),
+    };
+    terminated(bytes)
+}
+
+/// Answers the wire form of one manifest's bytes.
+///
+/// The wire form is NUL-terminated and carries no NUL of its own, and a
+/// declaration arrives either with its terminator or without it, because a
+/// guest writes the bytes a host reads and a C string is how a host reads
+/// them. One trailing NUL is therefore the terminator and never payload, and
+/// any other NUL is a manifest this cannot carry whole.
+fn terminated(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.last() == Some(&0) {
+        bytes.pop();
+    }
     if bytes.contains(&0) {
         return None;
     }

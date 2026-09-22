@@ -123,6 +123,10 @@ const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
 
 const LIFECYCLE: &str = include_str!("fixtures/lifecycle.ll");
 
+/// The same lifecycle, under a work that declares a manifest of its own.
+const MANIFEST_LIFECYCLE: &str =
+    include_str!("fixtures/manifest-lifecycle.ll");
+
 const WIDE_POINTER_CLOCK: &str = include_str!("fixtures/wide-pointer-clock.ll");
 
 /// A crate-root Rust entry beside a record that sorts before its mangled name.
@@ -1005,5 +1009,55 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
     assert!(
         linked.lifecycle.is_some(),
         "a linked image keeps the lifecycle the loader drives it through"
+    );
+}
+
+/// The manifest bytes a guest declares reach the work table unchanged.
+///
+/// The declaration is a data object named after the work, so this asks the
+/// image for the object and the table for the record and holds the two to the
+/// same bytes. A derived label would read `rpc::http\0` here, which is what
+/// the record published before it carried what the guest wrote.
+#[test]
+fn a_declared_manifest_is_what_the_work_table_publishes() {
+    use ::polyasm_format::work::{
+        Symbol, compiler_id, decode_for_module,
+    };
+
+    const DECLARED: &[u8] = br#"{"arch":["CPU"],"method":"GET","protocol":["L7/http"],"path":"^/?$"}"#;
+
+    let image = emitted_at(MANIFEST_LIFECYCLE, "", 0);
+    let view = decode_container(&image).expect("the container decodes");
+    let sections = decode_sections(view.payload()).expect("the table decodes");
+    let table = decode_for_module(&sections, view.header().function_count)
+        .expect("the lifecycle decodes")
+        .expect("the image carries a lifecycle");
+
+    assert_eq!(table.works.len(), 1, "one export is one work");
+    let work = &table.works[0];
+    assert_eq!(
+        work.id,
+        compiler_id(Symbol {
+            namespace: "rpc",
+            name: "http",
+        }),
+        "a work is identified by its namespace and its name"
+    );
+
+    let mut declared = DECLARED.to_vec();
+    declared.push(0);
+    assert_eq!(
+        work.manifest, declared,
+        "the table carries the bytes the guest declared, terminated once"
+    );
+    assert_eq!(
+        object(&image, "wasm-direct::guest::rpc::http::manifest"),
+        declared,
+        "the declaration the table read stands in the image under its name"
+    );
+    assert_ne!(
+        work.manifest.as_slice(),
+        b"rpc::http\0",
+        "a declared manifest replaces the label a work would otherwise carry"
     );
 }

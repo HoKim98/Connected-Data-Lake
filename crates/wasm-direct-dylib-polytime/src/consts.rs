@@ -437,12 +437,21 @@ pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC_LOW: u32 =
 pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC_LOW: u32 =
     ::object::elf::R_RISCV_PCREL_LO12_I;
 
+/// What every lifecycle record of a guest work is named under.
+///
+/// The compiler puts the five records of a work at
+/// `wasm-direct::guest::<namespace>::<name>::<role>`, so this is the head of
+/// the one spelling a work's name survives the compiler in. It is what
+/// [`::wasm_direct_core::dylib::get_symbol`] writes, which is why a name read
+/// back off a record and a symbol built from that name select one work.
+pub(crate) const GUEST_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
+
 /// What separates the namespace from the name in one published work.
 ///
-/// A work carries the two joined in its manifest and nothing else names them,
-/// so this is how they are read back apart. It is the same separator
-/// `wasm-direct-core` joins a symbol with, which is why a work read out of the
-/// manifest and a symbol built from it agree.
+/// A work carries the two joined in the records its lifecycle points at, so
+/// this is how they are read back apart. It is the same separator
+/// `wasm-direct-core` joins a symbol with, which is why a work read off a
+/// record and a symbol built from it agree.
 pub(crate) const SYMBOL_SEPARATOR: &str = "::";
 
 /// Bytes of guest memory one host test drives.

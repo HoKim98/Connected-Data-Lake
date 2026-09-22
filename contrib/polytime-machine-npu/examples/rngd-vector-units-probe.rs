@@ -11,15 +11,31 @@
 //! operand ports, every argument-mode nibble under two operations that
 //! separate all four binary operand selections, and every accumulator indexer
 //! configuration. It prints one JSON line per case with the model the example
-//! computes for itself.
+//! computes for itself and the `rule` field naming the recovered rule that
+//! model applies.
+//!
+//! The hardware sweep establishes five rules the models follow. A predicate
+//! comparison reads the whole four-bit execution identifier, so the mask
+//! field leaves the outcome alone. The floating-point cluster commits four
+//! f32 lanes and writes zero into the four remaining destination words, while
+//! the clipping cluster commits eight. An `arg_mode` nibble carrying bit 2
+//! drives both operand ports to zero, so the unit writes zero lanes. The
+//! `RhsOrRegisterFile` port carries the two sources its name lists and its
+//! own condition selects between them: a condition that fails reads the
+//! immediate slot the argument mode stages, so the unit commits the register
+//! stream plus the immediate, and a condition that holds reads the vector
+//! register file. A unit task publishes the immediate slot alone, so a
+//! program whose `rhs_or_rf` condition holds names an unpublished register
+//! file and the firmware answers its image with a launch rejection.
 use polytime_machine_npu::arch::furiosa::rngd::{
     arithmetic::{unit_task, UnitProgram},
     operand::ReduceLayerMode,
     runtime::Session,
     vector::{
-        AccumulatorIndexer, Comparison, FxpAddMode, FxpLeftShiftMode,
-        FxpMulMode, FxpRightShiftMode, IndexerProceed, OperationWord,
-        Predicate, PredicateTarget, VectorUnit,
+        fxp_q31_product, fxp_right_shift_rounded, AccumulatorIndexer,
+        Comparison, FxpAddMode, FxpLeftShiftMode, FxpMulMode,
+        FxpRightShiftMode, IndexerProceed, OperandSelection, OperationWord,
+        Predicate, PredicateTarget, RhsSource, VectorUnit,
     },
 };
 use std::{
@@ -51,6 +67,45 @@ const REOPEN_ATTEMPTS: u32 = 40;
 const REOPEN_PAUSE: Duration = Duration::from_millis(1500);
 /// Immediate the operation-nibble universe publishes on every unit.
 const UNIVERSE_IMMEDIATE: i32 = 2;
+/// Immediate the predicate sweep publishes on the fixed-point add unit.
+const PREDICATE_IMMEDIATE: i32 = 2;
+
+/// Integer lane rule: the logic, fixed-point and clipping clusters commit all
+/// eight i32 lanes of a 32-byte packet.
+const RULE_INTEGER_LANES: &str = "eight-lane integer commit";
+/// Float lane rule: the floating-point cluster commits four f32 lanes in the
+/// low sixteen destination bytes and writes zero into the four remaining
+/// words, and the clipping cluster commits all eight f32 lanes.
+const RULE_CLUSTER_LANE_WIDTH: &str = "cluster lane width";
+/// Commit rule for an operation nibble the pinned tables leave unnamed: the
+/// committed lanes move together and the uncommitted words read zero.
+const RULE_UNIFORM_COMMIT: &str = "uniform commit over the committed lanes";
+/// Predicate rule: a comparison reads the whole four-bit execution
+/// identifier, and the `execution_id_mask` field leaves the outcome alone.
+const RULE_PREDICATE_COMPARISON: &str = "unmasked execution identifier compare";
+/// Operand-port rule: the `RhsOrRegisterFile` condition selects the source
+/// the port reads, so the sweep publishes the pair staging the immediate slot
+/// on that port and a condition that fails reads that slot.
+const RULE_RHS_PORT_SOURCE: &str = "rhs condition selects the port source";
+/// Register-file rule: an `RhsOrRegisterFile` condition that holds reads the
+/// vector register file, which arrives through its own load command, so a
+/// unit task publishing the immediate slot alone meets a launch rejection.
+const RULE_UNPUBLISHED_REGISTER_FILE: &str =
+    "open rhs condition reads the unpublished register file";
+/// Rejection the RNGD launch answers with when the firmware refuses the task
+/// image. A model holding this outcome names this text, and a case matches on
+/// the text itself, so the rejection the model names is the rejection the
+/// hardware answers.
+const REFUSED: &str = "RNGD task launch failed";
+/// Argument rule: bits 0 and 1 name the operand pair, bit 2 drives both
+/// operand ports to zero, and bit 3 leaves the selection alone.
+const RULE_ARGUMENT_NIBBLE: &str = "argument nibble operand selection";
+/// Encoder rule: a named fixed-point encoder writes its mode nibble and keeps
+/// every other field of the mode word.
+const RULE_FIXED_POINT_ENCODER: &str = "named fixed-point mode encoder";
+/// Indexer rule: the reduce channel stays unselected, so every accumulator
+/// indexer configuration keeps the arithmetic lane result.
+const RULE_UNSELECTED_REDUCE_CHANNEL: &str = "unselected reduce channel";
 
 fn open(chip: u8, boot: &[u8], firmware: &[u8]) -> Result<Session, Box<dyn Error>> {
     let mut last = None;
@@ -71,16 +126,33 @@ fn open(chip: u8, boot: &[u8], firmware: &[u8]) -> Result<Session, Box<dyn Error
 enum Model {
     /// Eight i32 lanes reproduced exactly.
     Integer(Vec<i32>),
-    /// Eight f32 lanes within a relative tolerance.
+    /// The cluster's committed f32 lanes within a relative tolerance,
+    /// beside the zero bit pattern every uncommitted destination word
+    /// carries.
     Float { values: Vec<f32>, tolerance: f32 },
-    /// One of the named lane outcomes, each identified by its code. A single
-    /// candidate states an exact expectation and names the selection it
-    /// establishes.
-    Candidates(Vec<(&'static str, Vec<i32>)>),
+    /// One exact lane vector, named by the operand selection the recovered
+    /// nibble table gives the case, beside the lane outcomes the operation
+    /// separates. The destination carries the named selection's vector, and
+    /// the class the observed lanes reach feeds the nibble join.
+    Selection {
+        /// Operand selection the recovered nibble table names.
+        expected: OperandSelection,
+        /// Exact lane vector the named selection writes.
+        lanes: Vec<i32>,
+        /// Lane outcomes this operation separates, each labelled by the
+        /// selections that outcome holds together.
+        outcomes: Vec<(&'static str, Vec<i32>)>,
+    },
     /// Uniform commit behavior for an operation nibble the pinned tables
     /// leave unnamed: the destination holds eight written lanes or the
     /// untouched poison fill.
     UniformCommit,
+    /// Launch rejection the firmware answers a program with, beside the gate
+    /// the program meets.
+    Rejected {
+        /// State the program names and the task image leaves unpublished.
+        gate: &'static str,
+    },
 }
 
 /// One probe case: its group, its name, the program it publishes, the model
@@ -94,6 +166,8 @@ struct Case {
     program: UnitProgram,
     /// Expected result the example computes from its own model.
     model: Model,
+    /// Recovered rule this case's model applies.
+    rule: &'static str,
     /// Extra fields this case contributes to its JSON line.
     detail: serde_json::Value,
 }
@@ -263,10 +337,7 @@ fn integer_model(unit: VectorUnit, mode: u8, immediate: u32) -> Vec<i32> {
                     x >> shift_count(immediate)
                 }
                 (VectorUnit::FxpRightShift, _) => {
-                    let count = shift_count(immediate);
-                    let mask = 1_i32.wrapping_shl(count).wrapping_sub(1);
-                    let threshold = (mask >> 1) + i32::from(x < 0);
-                    (x >> count) + i32::from((x & mask) > threshold)
+                    fxp_right_shift_rounded(x, shift_count(immediate))
                 }
                 (VectorUnit::FxpLeftShift, _) => i32::try_from(
                     (i64::from(x) << shift_count(immediate))
@@ -277,16 +348,7 @@ fn integer_model(unit: VectorUnit, mode: u8, immediate: u32) -> Vec<i32> {
                 (VectorUnit::FxpAdd, 2) | (VectorUnit::ClipAdd, _) => x.saturating_add(rhs),
                 (VectorUnit::FxpAdd, 3) => x.wrapping_sub(rhs),
                 (VectorUnit::FxpAdd, _) => x.saturating_sub(rhs),
-                (VectorUnit::FxpMultiply, 1) => {
-                    if x == i32::MIN && rhs == i32::MIN {
-                        i32::MAX
-                    } else {
-                        i32::try_from(
-                            (((i64::from(x) * i64::from(rhs)) >> 30) + 1) >> 1,
-                        )
-                        .expect("rounded Q31 product fits after the sole saturating case")
-                    }
-                }
+                (VectorUnit::FxpMultiply, 1) => fxp_q31_product(x, rhs),
                 (VectorUnit::FxpMultiply, _) => x.wrapping_mul(rhs),
                 (VectorUnit::ClipMaximum, 2) => magnitude_maximum_i32(x, rhs),
                 (VectorUnit::ClipMaximum, _) => x.max(rhs),
@@ -298,8 +360,29 @@ fn integer_model(unit: VectorUnit, mode: u8, immediate: u32) -> Vec<i32> {
         .collect()
 }
 
-/// Lane model for one floating-point unit and operation mode.
+/// Destination words one unit's cluster commits, followed by the zero fill
+/// the uncommitted words carry. The floating-point cluster runs a four-lane
+/// data path, so its low four source lanes reach the low sixteen destination
+/// bytes and the four remaining destination words read zero. The clipping
+/// cluster commits all eight f32 lanes.
+fn float_lanes(unit: VectorUnit, values: Vec<f32>) -> Vec<f32> {
+    let committed = unit.committed_lanes();
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(lane, value)| if lane < committed { value } else { 0.0 })
+        .collect()
+}
+
+/// Lane model for one floating-point unit and operation mode, over the lane
+/// width the unit's cluster commits.
 fn float_model(unit: VectorUnit, mode: u8, immediate: f32, bias: f32) -> Vec<f32> {
+    float_lanes(unit, float_values(unit, mode, immediate, bias))
+}
+
+/// Arithmetic one floating-point unit and operation mode applies to every
+/// input lane, before the cluster lane width reaches the destination.
+fn float_values(unit: VectorUnit, mode: u8, immediate: f32, bias: f32) -> Vec<f32> {
     FLOAT_INPUT
         .iter()
         .map(|x| {
@@ -443,7 +526,11 @@ fn arithmetic_cases() -> Vec<Case> {
                         name: format!("{name}/{operand}"),
                         program: UnitProgram::immediate(unit, mode, immediate),
                         model: Model::Integer(integer_model(unit, mode, immediate)),
-                        detail: serde_json::json!({"immediate": operand, "lanes": 8}),
+                        rule: RULE_INTEGER_LANES,
+                        detail: serde_json::json!({
+                            "immediate": operand,
+                            "lanes": unit.committed_lanes(),
+                        }),
                     });
                 }
             }
@@ -454,7 +541,11 @@ fn arithmetic_cases() -> Vec<Case> {
                         name: format!("{name}/{count}"),
                         program: UnitProgram::immediate(unit, mode, count),
                         model: Model::Integer(integer_model(unit, mode, count)),
-                        detail: serde_json::json!({"immediate": count, "lanes": 8}),
+                        rule: RULE_INTEGER_LANES,
+                        detail: serde_json::json!({
+                            "immediate": count,
+                            "lanes": unit.committed_lanes(),
+                        }),
                     });
                 }
             }
@@ -468,7 +559,11 @@ fn arithmetic_cases() -> Vec<Case> {
                             values: float_model(unit, mode, operand, 0.0),
                             tolerance: float_tolerance(unit, mode),
                         },
-                        detail: serde_json::json!({"immediate": f64::from(operand), "lanes": 8}),
+                        rule: RULE_CLUSTER_LANE_WIDTH,
+                        detail: serde_json::json!({
+                            "immediate": f64::from(operand),
+                            "lanes": unit.committed_lanes(),
+                        }),
                     });
                 }
             }
@@ -481,7 +576,11 @@ fn arithmetic_cases() -> Vec<Case> {
                         values: float_model(unit, mode, 0.0, 0.0),
                         tolerance: float_tolerance(unit, mode),
                     },
-                    detail: serde_json::json!({"immediate": 0.0, "lanes": 8}),
+                    rule: RULE_CLUSTER_LANE_WIDTH,
+                    detail: serde_json::json!({
+                        "immediate": 0.0,
+                        "lanes": unit.committed_lanes(),
+                    }),
                 });
             }
             Sweep::FloatFused => {
@@ -497,10 +596,11 @@ fn arithmetic_cases() -> Vec<Case> {
                             values: float_model(unit, mode, multiplier, bias),
                             tolerance: 0.0,
                         },
+                        rule: RULE_CLUSTER_LANE_WIDTH,
                         detail: serde_json::json!({
                             "immediate": f64::from(multiplier),
                             "bias": f64::from(bias),
-                            "lanes": 8,
+                            "lanes": unit.committed_lanes(),
                         }),
                     });
                 }
@@ -521,7 +621,7 @@ fn operation_nibble_universe() -> Vec<Case> {
             let entry = named
                 .iter()
                 .find(|(other, code, _, _)| *other == unit && *code == mode);
-            let (immediate, model, name, floating) = match entry {
+            let (immediate, model, name, floating, rule) = match entry {
                 Some((_, _, name, sweep)) => match sweep {
                     Sweep::FloatUnary => (
                         0_u32,
@@ -531,6 +631,7 @@ fn operation_nibble_universe() -> Vec<Case> {
                         },
                         *name,
                         true,
+                        RULE_CLUSTER_LANE_WIDTH,
                     ),
                     Sweep::FloatOperand | Sweep::FloatFused => (
                         bits(2.0),
@@ -540,6 +641,7 @@ fn operation_nibble_universe() -> Vec<Case> {
                         },
                         *name,
                         true,
+                        RULE_CLUSTER_LANE_WIDTH,
                     ),
                     _ => {
                         let immediate = UNIVERSE_IMMEDIATE.cast_unsigned();
@@ -548,6 +650,7 @@ fn operation_nibble_universe() -> Vec<Case> {
                             Model::Integer(integer_model(unit, mode, immediate)),
                             *name,
                             false,
+                            RULE_INTEGER_LANES,
                         )
                     }
                 },
@@ -556,6 +659,7 @@ fn operation_nibble_universe() -> Vec<Case> {
                     Model::UniformCommit,
                     "unnamed",
                     false,
+                    RULE_UNIFORM_COMMIT,
                 ),
             };
             cases.push(Case {
@@ -563,11 +667,12 @@ fn operation_nibble_universe() -> Vec<Case> {
                 name: format!("{unit:?}/{mode}"),
                 program: UnitProgram::immediate(unit, mode, immediate),
                 model,
+                rule,
                 detail: serde_json::json!({
                     "encoder": name,
                     "named": entry.is_some(),
                     "floating": floating,
-                    "lanes": 8,
+                    "lanes": unit.committed_lanes(),
                 }),
             });
         }
@@ -590,10 +695,12 @@ fn fixed_point_mode_cases() -> Vec<Case> {
             group: "fixed-point-mode",
             name: name.to_owned(),
             model: Model::Integer(integer_model(unit, mode, immediate)),
+            rule: RULE_FIXED_POINT_ENCODER,
             detail: serde_json::json!({
                 "encoder": name,
                 "mode_word": u64::from_le_bytes(word),
                 "immediate": immediate.cast_signed(),
+                "lanes": unit.committed_lanes(),
             }),
             program,
         });
@@ -641,12 +748,42 @@ fn fixed_point_mode_cases() -> Vec<Case> {
     cases
 }
 
+/// Lanes the fixed-point add unit writes under one operand selection, reading
+/// the register stream and the predicate sweep's immediate.
+fn predicate_lanes(selection: OperandSelection) -> Vec<i32> {
+    INTEGER_INPUT
+        .iter()
+        .map(|x| {
+            let (left, right) = selection.operands(*x, PREDICATE_IMMEDIATE);
+            left.wrapping_add(right)
+        })
+        .collect()
+}
+
+/// Operand pair every port sweep publishes.
+///
+/// [`OperandSelection::LeftRight`] pairs the mainstream register stream with
+/// the `RhsOrRegisterFile` port, so the unit's immediate slot stages that
+/// port and every field triple names the source that port reads. The pair
+/// keeps the lane model of the four gating ports together, and
+/// [`OperandSelection::stages_the_rhs_port`] states the property the sweep
+/// depends on.
+const PORT_SELECTION: OperandSelection = OperandSelection::LeftRight;
+
 /// Every predicate field triple on every operand port of the add unit.
+///
+/// The four ports carrying one source apply their condition to the operand
+/// that source delivers. The `rhs_or_rf` port carries two sources, so its
+/// condition selects between them: a condition that fails reads the staged
+/// immediate slot and a condition that holds reads the vector register file
+/// the unit task leaves unpublished, which the firmware answers with a
+/// launch rejection.
 fn predicate_cases() -> Vec<Case> {
     let mut cases = Vec::new();
-    let applied = integer_model(VectorUnit::FxpAdd, 1, 2);
     let retained: Vec<i32> = INTEGER_INPUT.to_vec();
     for target in PredicateTarget::ALL {
+        let selection = PORT_SELECTION;
+        let applied = predicate_lanes(selection);
         for comparison in Comparison::ALL {
             for execution_id in 0..16_u8 {
                 for execution_id_mask in 0..16_u8 {
@@ -657,19 +794,42 @@ fn predicate_cases() -> Vec<Case> {
                     };
                     let mut program =
                         UnitProgram::immediate(VectorUnit::FxpAdd, 1, 2);
+                    program.word = OperationWord {
+                        op_mode: program.word.op_mode,
+                        arg_mode: selection.argument_mode(),
+                        predicates: program.word.predicates,
+                    };
                     program.word = program.word.with(target, predicate);
-                    let holds = comparison.holds(
-                        EXECUTION_ID,
-                        execution_id,
-                        execution_id_mask,
-                    );
-                    // The pinned configuration reads its operand through
-                    // reg0, so the four remaining ports keep the result.
+                    let holds = comparison.holds(EXECUTION_ID, execution_id);
+                    let source = program
+                        .rhs_source(EXECUTION_ID)
+                        .expect("the rhs port names its source");
+                    let retires = program
+                        .retires(EXECUTION_ID)
+                        .expect("the program names its launch outcome");
+                    // The selected pair reads its left operand through reg0,
+                    // so that port gates the result and the three remaining
+                    // gating ports keep it.
                     let gates = matches!(target, PredicateTarget::Register0);
                     let lanes = if gates && !holds {
                         retained.clone()
                     } else {
                         applied.clone()
+                    };
+                    let (model, rule) = if retires {
+                        let rule = if target.selects_the_port_source() {
+                            RULE_RHS_PORT_SOURCE
+                        } else {
+                            RULE_PREDICATE_COMPARISON
+                        };
+                        (Model::Integer(lanes), rule)
+                    } else {
+                        (
+                            Model::Rejected {
+                                gate: "vector register file",
+                            },
+                            RULE_UNPUBLISHED_REGISTER_FILE,
+                        )
                     };
                     cases.push(Case {
                         group: "predicate",
@@ -679,15 +839,26 @@ fn predicate_cases() -> Vec<Case> {
                             comparison.code()
                         ),
                         program,
-                        model: Model::Integer(lanes),
+                        model,
+                        rule,
                         detail: serde_json::json!({
                             "target": target.name(),
+                            "rhs_source": RhsSource::ScalarRegisterSram.name(),
+                            "port_source": source.name(),
+                            "port_source_published": source
+                                .published_by_a_unit_task(),
+                            "selects_the_port_source": target
+                                .selects_the_port_source(),
+                            "stages_the_rhs_port": selection
+                                .stages_the_rhs_port(),
                             "comparison": comparison.code(),
                             "execution_id": execution_id,
                             "execution_id_mask": execution_id_mask,
                             "predicate_holds": holds,
                             "gates_the_operand": gates,
                             "running_execution_id": EXECUTION_ID,
+                            "operand_selection": selection.name(),
+                            "lanes": VectorUnit::FxpAdd.committed_lanes(),
                         }),
                     });
                 }
@@ -710,45 +881,45 @@ struct ArgumentProbe {
     operand: i32,
 }
 
-/// Lane outcomes one argument probe separates, each under the binary operand
-/// selections it distinguishes. A subtraction separates `01` from `10` and a
-/// multiplication separates `00` from `11`, so the pair resolves all four.
-fn argument_outcomes(probe: ArgumentProbe) -> Vec<(&'static str, Vec<i32>)> {
-    let operand = probe.operand;
-    match probe.unit {
-        VectorUnit::FxpMultiply => vec![
-            (
-                "00",
-                INTEGER_INPUT.iter().map(|x| x.wrapping_mul(*x)).collect(),
-            ),
-            (
-                "01|10",
-                INTEGER_INPUT.iter().map(|x| x.wrapping_mul(operand)).collect(),
-            ),
-            (
-                "11",
-                INTEGER_INPUT.iter().map(|_| operand.wrapping_mul(operand)).collect(),
-            ),
-        ],
-        _ => vec![
-            (
-                "01",
-                INTEGER_INPUT.iter().map(|x| x.wrapping_sub(operand)).collect(),
-            ),
-            (
-                "10",
-                INTEGER_INPUT.iter().map(|x| operand.wrapping_sub(*x)).collect(),
-            ),
-            ("00|11", INTEGER_INPUT.iter().map(|_| 0).collect()),
-        ],
-    }
+/// Lanes one argument probe writes under one operand selection. A
+/// subtraction separates `01` from `10`, a multiplication separates `00`
+/// from `11`, and both reach zero lanes under
+/// [`OperandSelection::Zero`].
+fn argument_lanes(
+    probe: ArgumentProbe,
+    selection: OperandSelection,
+) -> Vec<i32> {
+    INTEGER_INPUT
+        .iter()
+        .map(|x| {
+            let (left, right) = selection.operands(*x, probe.operand);
+            match probe.unit {
+                VectorUnit::FxpMultiply => left.wrapping_mul(right),
+                _ => left.wrapping_sub(right),
+            }
+        })
+        .collect()
 }
 
-/// Selection the pinned single-immediate fixtures establish for nibble zero.
-fn established_selection(probe: ArgumentProbe) -> &'static str {
+/// Lane outcomes one argument probe separates, each labelled by the operand
+/// selections that outcome holds together. A subtraction reaches zero lanes
+/// under `00`, `11` and the zero pair alike, and a multiplication separates
+/// the zero pair from `00` and from `11`, so the two classes resolve every
+/// nibble to one selection.
+fn argument_outcomes(probe: ArgumentProbe) -> Vec<(&'static str, Vec<i32>)> {
+    let lanes = |selection| argument_lanes(probe, selection);
     match probe.unit {
-        VectorUnit::FxpMultiply => "01|10",
-        _ => "01",
+        VectorUnit::FxpMultiply => vec![
+            ("00", lanes(OperandSelection::LeftLeft)),
+            ("01|10", lanes(OperandSelection::LeftRight)),
+            ("11", lanes(OperandSelection::RightRight)),
+            ("zero", lanes(OperandSelection::Zero)),
+        ],
+        _ => vec![
+            ("01", lanes(OperandSelection::LeftRight)),
+            ("10", lanes(OperandSelection::RightLeft)),
+            ("00|11|zero", lanes(OperandSelection::LeftLeft)),
+        ],
     }
 }
 
@@ -781,29 +952,27 @@ fn argument_mode_cases() -> Vec<Case> {
                 arg_mode,
                 predicates: program.word.predicates,
             };
-            let outcomes = argument_outcomes(probe);
-            // Nibble zero carries the selection every pinned native fixture
-            // establishes, so its model names one lane vector exactly.
-            let model = if arg_mode == 0 {
-                let established = established_selection(probe);
-                Model::Candidates(
-                    outcomes
-                        .into_iter()
-                        .filter(|(code, _)| *code == established)
-                        .collect(),
-                )
-            } else {
-                Model::Candidates(outcomes)
+            // The recovered nibble table names one selection for every
+            // nibble, so each case carries one exact lane vector beside the
+            // classes this operation separates.
+            let selection = OperandSelection::from_argument_mode(arg_mode);
+            let model = Model::Selection {
+                expected: selection,
+                lanes: argument_lanes(probe, selection),
+                outcomes: argument_outcomes(probe),
             };
             cases.push(Case {
                 group: "argument-mode",
                 name: format!("{}/{arg_mode}", probe.name),
                 program,
                 model,
+                rule: RULE_ARGUMENT_NIBBLE,
                 detail: serde_json::json!({
                     "arg_mode": arg_mode,
                     "operand": probe.operand,
                     "operation": probe.name,
+                    "operand_selection": selection.name(),
+                    "lanes": probe.unit.committed_lanes(),
                 }),
             });
         }
@@ -811,15 +980,28 @@ fn argument_mode_cases() -> Vec<Case> {
     cases
 }
 
-/// Binary operand selection the two argument probes agree on for one nibble.
+/// Operand selections one reported class covers, read from the class name.
+fn class_members(class: &str) -> Vec<OperandSelection> {
+    class
+        .split('|')
+        .filter_map(|code| {
+            OperandSelection::ALL
+                .into_iter()
+                .find(|selection| selection.name() == code)
+        })
+        .collect()
+}
+
+/// Operand selection the two argument probes agree on for one nibble. Each
+/// probe reports the class its own lane vector reaches, and the join keeps
+/// the one selection both classes carry.
 fn joined_selection(subtract: &str, multiply: &str) -> Option<&'static str> {
-    match (subtract, multiply) {
-        ("01", "01|10") => Some("01"),
-        ("10", "01|10") => Some("10"),
-        ("00|11", "00") => Some("00"),
-        ("00|11", "11") => Some("11"),
-        _ => None,
-    }
+    let shared = class_members(multiply);
+    let mut agreed = class_members(subtract)
+        .into_iter()
+        .filter(|selection| shared.contains(selection));
+    let first = agreed.next()?;
+    agreed.next().is_none().then(|| first.name())
 }
 
 /// Every reduce-mode field, including both indexer proceed rules and all 256
@@ -867,9 +1049,11 @@ fn indexer_cases() -> Vec<Case> {
                 name: format!("{field}/{value}"),
                 program,
                 model: Model::Integer(lanes.clone()),
+                rule: RULE_UNSELECTED_REDUCE_CHANNEL,
                 detail: serde_json::json!({
                     "field": field,
                     "value": value,
+                    "lanes": VectorUnit::FxpAdd.committed_lanes(),
                     "reduce_word": u64::from_le_bytes(reduce),
                     "data_path": record.data_path,
                     "num_rows": record.num_rows,
@@ -971,6 +1155,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         "group": case.group,
                         "case": case.name,
                         "unit": format!("{:?}", case.program.unit),
+                        "rule": case.rule,
                         "error": error.to_string(),
                         "matches_model": false,
                     })
@@ -981,8 +1166,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut row = serde_json::json!({
             "group": case.group,
             "case": case.name,
+            "rule": case.rule,
             "unit": format!("{:?}", case.program.unit),
             "cluster": format!("{:?}", case.program.unit.cluster()),
+            "committed_lanes": case.program.unit.committed_lanes(),
             "op_mode": case.program.word.op_mode,
             "arg_mode": case.program.word.arg_mode,
             "mode_word": encoded.mode_word,
@@ -997,6 +1184,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 row[key] = value.clone();
             }
         }
+        row["expected_outcome"] = serde_json::json!(match &case.model {
+            Model::Rejected { .. } => "launch-rejected",
+            _ => "committed-lanes",
+        });
+        row["expected_error"] = serde_json::json!(match &case.model {
+            Model::Rejected { .. } => Some(REFUSED),
+            _ => None,
+        });
         match &case.model {
             Model::Float { values, tolerance } => {
                 row["expected"] = float_json(values);
@@ -1005,8 +1200,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             Model::Integer(values) => {
                 row["expected"] = serde_json::json!(values);
             }
-            Model::Candidates(values) => {
-                row["expected"] = serde_json::json!(values
+            Model::Rejected { gate } => {
+                row["expected"] = serde_json::Value::Null;
+                row["gate"] = serde_json::json!(gate);
+            }
+            Model::Selection { expected, lanes, outcomes } => {
+                row["expected"] = serde_json::json!(vec![serde_json::json!({
+                    "selection": expected.name(),
+                    "lanes": lanes,
+                })]);
+                row["outcomes"] = serde_json::json!(outcomes
                     .iter()
                     .map(|(code, lanes)| serde_json::json!({
                         "selection": code,
@@ -1015,9 +1218,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .collect::<Vec<_>>());
             }
             Model::UniformCommit => {
-                row["expected"] = serde_json::json!(
-                    "eight written lanes or the untouched poison fill"
-                );
+                row["expected"] = serde_json::json!(format!(
+                    "{} written lanes or the untouched poison fill, \
+                     and zero in every uncommitted word",
+                    case.program.unit.committed_lanes()
+                ));
             }
         }
         let mut output = [0_u8; 32];
@@ -1040,17 +1245,32 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Model::Float { values, tolerance } => {
                         let observed = lanes_f32(&output);
                         row["observed"] = float_json(&observed);
-                        observed.len() == values.len()
+                        // The committed lanes carry the arithmetic inside
+                        // the relative distance, and every uncommitted word
+                        // reads the zero bit pattern exactly.
+                        let committed = case.program.unit.committed_lanes();
+                        let raw = lanes_u32(&output);
+                        let (_, filled) = raw.split_at(committed);
+                        let zeroed = filled.iter().all(|word| *word == 0);
+                        row["uncommitted_words_read_zero"] =
+                            serde_json::json!(zeroed);
+                        zeroed
+                            && observed.len() == values.len()
                             && observed
                                 .iter()
                                 .zip(values)
+                                .take(committed)
                                 .all(|(o, e)| close_enough(*e, *o, *tolerance))
                     }
-                    Model::Candidates(values) => {
+                    Model::Selection { lanes, outcomes, .. } => {
                         let observed = lanes_i32(&output);
                         row["observed"] = serde_json::json!(observed);
-                        let hit =
-                            values.iter().find(|(_, lanes)| lanes == &observed);
+                        // The class names the selections this operation
+                        // holds together, and the nibble join resolves the
+                        // two classes to one selection.
+                        let hit = outcomes
+                            .iter()
+                            .find(|(_, lanes)| lanes == &observed);
                         let selection =
                             hit.map_or("none", |(code, _)| *code);
                         row["selection"] = serde_json::json!(selection);
@@ -1064,26 +1284,44 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 selection.to_owned(),
                             );
                         }
-                        hit.is_some()
+                        &observed == lanes
                     }
                     Model::UniformCommit => {
                         let observed = lanes_u32(&output);
                         row["observed"] = serde_json::json!(observed);
+                        let committed = case.program.unit.committed_lanes();
+                        let (lanes, filled) = observed.split_at(committed);
                         let written =
-                            observed.iter().all(|lane| *lane != POISON);
+                            lanes.iter().all(|lane| *lane != POISON);
                         let retained =
-                            observed.iter().all(|lane| *lane == POISON);
+                            lanes.iter().all(|lane| *lane == POISON);
+                        let zeroed = filled.iter().all(|word| *word == 0);
                         row["written"] = serde_json::json!(written);
-                        written || retained
+                        row["uncommitted_words_read_zero"] =
+                            serde_json::json!(zeroed);
+                        zeroed && (written || retained)
+                    }
+                    // A program naming state the task image leaves
+                    // unpublished meets the firmware rejection, so a launch
+                    // that retires misses this model.
+                    Model::Rejected { .. } => {
+                        let observed = lanes_u32(&output);
+                        row["observed"] = serde_json::json!(observed);
+                        false
                     }
                 };
                 row["matches_model"] = serde_json::json!(matched);
                 failures += u32::from(!matched);
             }
             Err(error) => {
-                row["error"] = serde_json::json!(error.to_string());
-                row["matches_model"] = serde_json::json!(false);
-                failures += 1;
+                let reported = error.to_string();
+                // The model names the rejection text, so the case matches on
+                // that text alone.
+                let matched = matches!(case.model, Model::Rejected { .. })
+                    && reported == REFUSED;
+                row["error"] = serde_json::json!(reported);
+                row["matches_model"] = serde_json::json!(matched);
+                failures += u32::from(!matched);
             }
         }
         let clean = row.get("error").is_none();
@@ -1095,9 +1333,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             session = open(chip, &boot, &firmware)?;
         }
     }
-    // The two separating operations resolve each nibble to one binary operand
-    // selection, nibble zero reaches the selection the pinned fixtures
-    // establish, and the high two bits of the nibble leave that selection
+    // The two separating operations resolve each nibble to the selection the
+    // recovered table names: bits 0 and 1 carry the operand pair, bit 2
+    // drives both operand ports to zero, and bit 3 leaves the selection
     // alone.
     for arg_mode in 0..16_u8 {
         let subtract = selections
@@ -1109,17 +1347,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .cloned()
             .unwrap_or_else(|| "none".to_owned());
         let joined = joined_selection(&subtract, &multiply);
-        let low = selections
-            .get(&("fxp-subtract".to_owned(), arg_mode & 3))
-            .cloned()
-            .unwrap_or_else(|| "none".to_owned());
-        let low_multiply = selections
-            .get(&("fxp-multiply-integer".to_owned(), arg_mode & 3))
-            .cloned()
-            .unwrap_or_else(|| "none".to_owned());
-        let low_joined = joined_selection(&low, &low_multiply);
-        let expected = if arg_mode == 0 { Some("01") } else { low_joined };
-        let matched = joined.is_some() && joined == expected;
+        let expected = OperandSelection::from_argument_mode(arg_mode).name();
+        let matched = joined == Some(expected);
         failures += u32::from(!matched);
         println!(
             "{}",
@@ -1127,6 +1356,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "group": "argument-mode-join",
                 "case": format!("argument-mode-join/{arg_mode}"),
                 "arg_mode": arg_mode,
+                "rule": RULE_ARGUMENT_NIBBLE,
                 "subtract_selection": subtract,
                 "multiply_selection": multiply,
                 "expected": expected,

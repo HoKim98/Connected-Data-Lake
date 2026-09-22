@@ -332,6 +332,67 @@ impl Widened {
             Self::Float32 => "float32",
         }
     }
+
+    /// Element-type code the dot product engine bytes carry for this feed
+    /// width. The code is the position the pinned conversion table gives the
+    /// width, so the five widths cover the five element-type codes the
+    /// `mac_tree_types` field retires.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Int5 => 0,
+            Self::Int9 => 1,
+            Self::Int32 => 2,
+            Self::Bfloat16 => 3,
+            Self::Float32 => 4,
+        }
+    }
+
+    /// Feed width one element-type code names. Codes five through seven
+    /// reach past the named widths, and the controller holds a task that
+    /// carries one of them.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Int5),
+            1 => Some(Self::Int9),
+            2 => Some(Self::Int32),
+            3 => Some(Self::Bfloat16),
+            4 => Some(Self::Float32),
+            _ => None,
+        }
+    }
+
+    /// True when a two-bit element-type byte reaches this width. The
+    /// `feed_data_type` and `reg_types` bytes carry two bits, so the operand
+    /// codes stop at Bfloat16 and the MAC tree alone reaches Float32.
+    pub const fn fits_operand_byte(self) -> bool {
+        self.code() < 1 << REG_TYPES_BITS
+    }
+
+}
+
+/// Rendering of one exact contraction into the 32-bit lane word the commit
+/// unit publishes. The `mac_tree_types` code selects the rendering, and one
+/// hardware sweep of that byte over the verified BF16 8x16 carrier pins the
+/// rendering each code reaches in `MAC_CODE_RENDERINGS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneRendering {
+    /// Two's complement integer bits, which the integer MAC tree publishes.
+    TwosComplement,
+    /// Bfloat16 bits in the high half of the lane, with the low half clear.
+    Bfloat16,
+    /// IEEE 754 binary32 bits.
+    Binary32,
+}
+
+impl LaneRendering {
+    /// Name the evidence rows carry for this rendering.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TwosComplement => "twos-complement",
+            Self::Bfloat16 => "bfloat16",
+            Self::Binary32 => "binary32",
+        }
+    }
 }
 
 /// One value of the four-bit fetch `type_conversion` field at main-map byte
@@ -534,6 +595,18 @@ pub const REG_TYPES_OFFSET: usize = DOT_PRODUCT_ENGINE_OFFSET + 0x68;
 /// 256 values.
 pub const TYPE_FIELD_VALUES: usize = 256;
 
+/// Bits the engine decodes from the `feed_data_type` byte. A sweep of all
+/// 256 values of the byte answers with four distinct lane sets, one for each
+/// value of the low two bits, so the field is two bits wide and the higher
+/// bits ride along without reaching the datapath.
+pub const FEED_DATA_TYPE_BITS: u32 = 2;
+/// Bits the engine decodes from the `mac_tree_types` byte. A sweep of all
+/// 256 values answers with eight distinct outcomes, one for each value of
+/// the low three bits, so the field is three bits wide.
+pub const MAC_TREE_TYPES_BITS: u32 = 3;
+/// Bits the engine decodes from the `reg_types` byte, two by the same sweep.
+pub const REG_TYPES_BITS: u32 = 2;
+
 /// The three DPE element-type bytes of the 1320-byte main map, named by the
 /// pinned `DotProductEngine` formatter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -553,6 +626,458 @@ impl DpeTypes {
         mac_tree_types: 4,
         reg_types: 3,
     };
+
+    /// The triple one widened feed width names. The MAC tree byte carries the
+    /// width's own code, and the two operand bytes carry that code while two
+    /// bits hold it, with Bfloat16 serving the Float32 MAC tree. The Float32
+    /// width reproduces the verified BF16 triple.
+    pub const fn for_widened(widened: Widened) -> Self {
+        let mac = widened.code();
+        let operand = if widened.fits_operand_byte() {
+            mac
+        } else {
+            Widened::Bfloat16.code()
+        };
+        Self {
+            feed_data_type: operand,
+            mac_tree_types: mac,
+            reg_types: operand,
+        }
+    }
+
+    /// Code the engine decodes from the `feed_data_type` byte.
+    pub const fn feed_code(self) -> u8 {
+        self.feed_data_type & ((1_u8 << FEED_DATA_TYPE_BITS) - 1)
+    }
+
+    /// Code the engine decodes from the `mac_tree_types` byte.
+    pub const fn mac_code(self) -> u8 {
+        self.mac_tree_types & ((1_u8 << MAC_TREE_TYPES_BITS) - 1)
+    }
+
+    /// Code the engine decodes from the `reg_types` byte.
+    pub const fn reg_code(self) -> u8 {
+        self.reg_types & ((1_u8 << REG_TYPES_BITS) - 1)
+    }
+
+    /// The triple the three decoded codes name, with every higher bit clear.
+    /// Two bytes that share their decoded codes drive the same contraction.
+    pub const fn decoded(self) -> Self {
+        Self {
+            feed_data_type: self.feed_code(),
+            mac_tree_types: self.mac_code(),
+            reg_types: self.reg_code(),
+        }
+    }
+}
+
+/// One contraction mode at its full precision state: the width the MAC tree
+/// forms products and sums in, the fetch conversion that carries a source
+/// encoding to that width, the element encoding the uploaded images hold, and
+/// the three element-type codes the dot product engine bytes carry. A mode
+/// holds these as one set, and `conversion_retires` names the fetch codes
+/// that reach a retiring task while `integer_contraction_lanes` gives the
+/// lane words a retiring integer mode publishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidenedMode {
+    /// Name the probe and the evidence rows carry.
+    pub name: &'static str,
+    /// Width products and sums form in.
+    pub widened: Widened,
+    /// Fetch conversion that carries the source encoding to that width.
+    pub conversion: ConversionCode,
+    /// Element encoding the uploaded source and weight images hold.
+    pub precision: Precision,
+    /// Element-type codes the three dot product engine bytes carry.
+    pub types: DpeTypes,
+}
+
+/// One mode for each width the pinned conversion table targets. The Float32
+/// row is the verified BF16 8x16 kernel: bfloat16 operands, binary32 products
+/// and sums, and the fetch conversion that keeps the source encoding.
+pub const WIDENED_MODES: [WidenedMode; 5] = [
+    WidenedMode {
+        name: "int4-int5",
+        widened: Widened::Int5,
+        conversion: ConversionCode::named(super::fetch::Conversion::Int4ToInt5),
+        precision: Precision::Int4,
+        types: DpeTypes::for_widened(Widened::Int5),
+    },
+    WidenedMode {
+        name: "int8-int9",
+        widened: Widened::Int9,
+        conversion: ConversionCode::named(super::fetch::Conversion::Int8ToInt9),
+        precision: Precision::Int8,
+        types: DpeTypes::for_widened(Widened::Int9),
+    },
+    WidenedMode {
+        name: "int16-int32",
+        widened: Widened::Int32,
+        conversion: ConversionCode::named(
+            super::fetch::Conversion::Int16ToInt32,
+        ),
+        precision: Precision::Int16,
+        types: DpeTypes::for_widened(Widened::Int32),
+    },
+    WidenedMode {
+        name: "float8e4m3-bfloat16",
+        widened: Widened::Bfloat16,
+        conversion: ConversionCode::named(
+            super::fetch::Conversion::Float8e4m3ToBfloat16,
+        ),
+        precision: Precision::Float8e4m3,
+        types: DpeTypes::for_widened(Widened::Bfloat16),
+    },
+    WidenedMode {
+        name: "bfloat16-float32",
+        widened: Widened::Float32,
+        conversion: ConversionCode::NONE,
+        precision: Precision::Bfloat16,
+        types: DpeTypes::for_widened(Widened::Float32),
+    },
+];
+
+/// The full precision state one element-type code names. A code past the
+/// named widths leaves the mode open, and the controller holds a task that
+/// carries it.
+pub fn mode_for_code(code: u8) -> Option<WidenedMode> {
+    WIDENED_MODES
+        .into_iter()
+        .find(|mode| mode.widened.code() == code)
+}
+
+/// The full precision state one operand code names. The `feed_data_type` and
+/// `reg_types` bytes hold two bits, so operand code 3 names bfloat16 operands
+/// and pairs with the Float32 MAC tree the verified BF16 8x16 kernel carries.
+pub fn mode_for_operand_code(code: u8) -> Option<WidenedMode> {
+    WIDENED_MODES.into_iter().rev().find(|mode| {
+        mode.types.feed_code() == code && mode.types.reg_code() == code
+    })
+}
+
+/// The full precision state one fetch `type_conversion` code names, through
+/// the width the pinned conversion table gives that code.
+pub fn mode_for_conversion(conversion: ConversionCode) -> Option<WidenedMode> {
+    let named = CONTRACTION_MODES
+        .into_iter()
+        .find(|mode| mode.conversion == conversion)?;
+    let widened = named.widened?;
+    Some(WidenedMode {
+        name: named.name,
+        widened,
+        conversion,
+        precision: named.precision,
+        types: DpeTypes::for_widened(widened),
+    })
+}
+
+/// Output lanes one contraction task publishes.
+pub const CONTRACTION_LANES: usize = 8;
+
+/// Lane rendering the MAC tree publishes for each element-type code, in code
+/// order 0 through 4. One hardware sweep of the `mac_tree_types` byte over
+/// the verified BF16 8x16 carrier pins all five: codes 0 and 1 answer with
+/// two's complement lanes, code 2 answers with binary32 lanes, code 3 answers
+/// with a bfloat16 word in the high half of the lane, and code 4 answers with
+/// the binary32 lanes of the verified kernel. The rendering follows the code
+/// while the operand bytes hold bfloat16, so the code alone fixes it.
+pub const MAC_CODE_RENDERINGS: [LaneRendering; 5] = [
+    LaneRendering::TwosComplement,
+    LaneRendering::TwosComplement,
+    LaneRendering::Binary32,
+    LaneRendering::Bfloat16,
+    LaneRendering::Binary32,
+];
+
+/// Lane rendering one element-type code publishes. Codes five through seven
+/// reach past the five named widths, and the controller holds a task that
+/// carries one of them.
+pub fn rendering_for_code(code: u8) -> Option<LaneRendering> {
+    MAC_CODE_RENDERINGS.get(usize::from(code)).copied()
+}
+
+/// Fetch `type_conversion` codes that reach a retiring contraction task. The
+/// conversion sweep of both probe families pins the set: code 0 names no
+/// conversion, code 1 names `Int4ToInt5` and code 3 names `Int8ToInt9`, and
+/// the controller retires those three while it holds the other thirteen,
+/// whatever the three element-type bytes carry.
+pub const RETIRING_CONVERSIONS: [u8; 3] = [0, 1, 3];
+
+/// True when one fetch `type_conversion` code reaches a retiring task.
+pub fn conversion_retires(conversion: ConversionCode) -> bool {
+    RETIRING_CONVERSIONS.contains(&conversion.code())
+}
+
+/// Columns a retiring integer contraction forms. The engine reads the first
+/// eight bytes of each TRF weight slice, one column per byte.
+pub const INTEGER_CONTRACTION_COLUMNS: usize = 8;
+
+/// Source encoding one retiring integer conversion reads. Code 1 reads
+/// four-bit elements and code 3 reads eight-bit elements, and every other
+/// conversion code leaves the integer feed.
+pub const fn integer_conversion_precision(
+    conversion: ConversionCode,
+) -> Option<Precision> {
+    match conversion.code() {
+        1 => Some(Precision::Int4),
+        3 => Some(Precision::Int8),
+        _ => None,
+    }
+}
+
+/// Value one retiring integer conversion presents at one feed column, sign
+/// extended from the width the source encoding holds.
+///
+/// `Int8ToInt9` keeps the source byte pitch, so column `column` presents
+/// source byte `column`. `Int4ToInt5` widens each four-bit element into an
+/// eight-bit two's complement byte and clears the byte that follows it, so an
+/// even column presents source element `column / 2` and an odd column
+/// presents zero.
+///
+/// # Errors
+/// Rejects a conversion code outside the retiring integer pair and a column
+/// beyond the eight the engine reads.
+pub fn integer_feed_element(
+    conversion: ConversionCode,
+    window: &[u8; 32],
+    column: usize,
+) -> Result<i32> {
+    if column >= INTEGER_CONTRACTION_COLUMNS {
+        return Err(Error::Invalid("integer feed column leaves the engine"));
+    }
+    let byte = |index: usize| {
+        window
+            .get(index)
+            .copied()
+            .ok_or(Error::Invalid("integer feed byte leaves the window"))
+    };
+    match integer_conversion_precision(conversion) {
+        Some(Precision::Int8) => Ok(i32::from(i8::from_le_bytes([byte(
+            column,
+        )?]))),
+        Some(Precision::Int4) => {
+            if column % 2 == 1 {
+                return Ok(0);
+            }
+            let slot = column / 2;
+            let pair = byte(slot / 2)?;
+            let nibble =
+                i32::from(if slot % 2 == 0 { pair & 0x0f } else { pair >> 4 });
+            Ok(if nibble >= 8 { nibble - 16 } else { nibble })
+        }
+        _ => Err(Error::Invalid("conversion leaves the integer feed")),
+    }
+}
+
+/// Weight one integer MAC tree reads at one column of one TRF slice. The
+/// register file presents the low four bits of the weight byte, zero
+/// extended, so a weight column carries an unsigned four-bit value while the
+/// feed stays two's complement.
+///
+/// # Errors
+/// Rejects a column beyond the eight the engine reads and a row beyond the
+/// eight lanes the commit unit publishes.
+pub fn integer_weight_element(
+    image: &[u8; PACKED_WEIGHT_BYTES],
+    row: usize,
+    column: usize,
+) -> Result<i32> {
+    if column >= INTEGER_CONTRACTION_COLUMNS || row >= CONTRACTION_LANES {
+        return Err(Error::Invalid("integer weight leaves the engine"));
+    }
+    let offset = row * 64 + column;
+    let byte = image
+        .get(offset)
+        .copied()
+        .ok_or(Error::Invalid("integer weight leaves the image"))?;
+    Ok(i32::from(byte & 0x0f))
+}
+
+/// Lane words one retiring integer contraction publishes for the images the
+/// caller uploads. Each lane sums eight products of the sign-extended feed
+/// element and the zero-extended low nibble of the TRF weight byte at the
+/// same column, and the accumulator keeps the whole two's complement sum.
+///
+/// # Errors
+/// Rejects a conversion code outside the retiring integer pair.
+pub fn integer_contraction_lanes(
+    conversion: ConversionCode,
+    window: &[u8; 32],
+    image: &[u8; PACKED_WEIGHT_BYTES],
+) -> Result<[u32; CONTRACTION_LANES]> {
+    let mut lanes = [0; CONTRACTION_LANES];
+    for (row, lane) in lanes.iter_mut().enumerate() {
+        let mut total = 0_i32;
+        for column in 0..INTEGER_CONTRACTION_COLUMNS {
+            let feed = integer_feed_element(conversion, window, column)?;
+            let weight = integer_weight_element(image, row, column)?;
+            total = total.wrapping_add(feed.wrapping_mul(weight));
+        }
+        *lane = u32::from_le_bytes(total.to_le_bytes());
+    }
+    Ok(lanes)
+}
+
+/// Outcome one decoded code of one swept precision field reaches while every
+/// other precision field holds the verified BF16 8x16 carrier: the verified
+/// triple (3, 4, 3), fetch conversion 0 and a bfloat16 fetch window. The
+/// fetch conversion sweep keeps the same triple and packs the source encoding
+/// its own code names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarrierOutcome {
+    /// Decoded code the swept field carries.
+    pub code: u8,
+    /// Lane words the engine publishes. A held task carries `None`.
+    pub lanes: Option<[u32; CONTRACTION_LANES]>,
+}
+
+/// Outcome each `feed_data_type` code reaches over the verified carrier, from
+/// one hardware sweep of all 256 values of the byte. The four codes cover all
+/// 256 values, and code 3 reaches the verified BF16 lanes.
+pub const VERIFIED_CARRIER_FEED: [CarrierOutcome; 4] = [
+    CarrierOutcome {
+        code: 0,
+        lanes: Some([
+                0x4d97_bfb7, 0xcda4_7ff4, 0x4ccc_01d0, 0x4d98_bf92, 0xce1e_5fe8,
+                0x4e19_0049, 0xcd16_c10c, 0x4e1e_dff1,
+        ]),
+    },
+    CarrierOutcome {
+        code: 1,
+        lanes: Some([
+                0xc250_2000, 0xc197_e000, 0xc303_5400, 0x4227_b000, 0x4024_0000,
+                0x4297_c000, 0x4276_7000, 0xc127_0000,
+        ]),
+    },
+    CarrierOutcome {
+        code: 2,
+        lanes: Some([
+                0x424c_2000, 0x420f_8000, 0x4314_c400, 0x40fd_0000, 0xc1d8_a000,
+                0x4283_b000, 0xc25c_2000, 0x428d_8800,
+        ]),
+    },
+    CarrierOutcome { code: 3, lanes: Some(VERIFIED_CARRIER_LANES) },
+];
+
+/// Outcome each `mac_tree_types` code reaches over the verified carrier. The
+/// eight codes cover all 256 values of the byte, codes 0 through 4 retire,
+/// and codes 5 through 7 hold the queue.
+pub const VERIFIED_CARRIER_MAC: [CarrierOutcome; 8] = [
+    CarrierOutcome {
+        code: 0,
+        lanes: Some([
+                0x0000_0170, 0x0000_019c, 0x0000_01c8, 0x0000_02a6, 0x0000_00a0,
+                0x0000_0240, 0x0000_021b, 0x0000_0170,
+        ]),
+    },
+    CarrierOutcome {
+        code: 1,
+        lanes: Some([
+                0x0001_916f, 0x0003_37ef, 0x0002_a600, 0x0000_c190, 0xffff_a680,
+                0x0003_5980, 0x0002_fa31, 0x0001_8100,
+        ]),
+    },
+    CarrierOutcome {
+        code: 2,
+        lanes: Some([
+                0x4170_8000, 0xc087_0000, 0x4070_0000, 0xc147_4000, 0xc070_0000,
+                0x4070_0000, 0xc0e8_0000, 0x4160_0000,
+        ]),
+    },
+    CarrierOutcome {
+        code: 3,
+        lanes: Some([
+                0x4162_0000, 0xc08c_0000, 0x4060_0000, 0xc14d_0000, 0xc060_0000,
+                0x4060_0000, 0xc0d0_0000, 0x4140_0000,
+        ]),
+    },
+    CarrierOutcome { code: 4, lanes: Some(VERIFIED_CARRIER_LANES) },
+    CarrierOutcome { code: 5, lanes: None },
+    CarrierOutcome { code: 6, lanes: None },
+    CarrierOutcome { code: 7, lanes: None },
+];
+
+/// Outcome each `reg_types` code reaches over the verified carrier. The four
+/// codes cover all 256 values, and code 3 reaches the verified BF16 lanes.
+pub const VERIFIED_CARRIER_REG: [CarrierOutcome; 4] = [
+    CarrierOutcome {
+        code: 0,
+        lanes: Some([
+                0x4248_0000, 0x4288_0000, 0xc280_0000, 0x4000_0000, 0xc294_0000,
+                0x4260_0000, 0xc2a0_0000, 0xc1b0_0000,
+        ]),
+    },
+    CarrierOutcome {
+        code: 1,
+        lanes: Some([
+                0x8d7f_fe80, 0x0c65_0400, 0x8cff_ff00, 0x8dc0_1fdc, 0x0d80_0060,
+                0x8c7d_0200, 0x0da0_601c, 0x8d80_ff40,
+        ]),
+    },
+    CarrierOutcome {
+        code: 2,
+        lanes: Some([
+                0x4250_0000, 0xc1f0_0000, 0x4218_0000, 0xc248_0000, 0xc208_0000,
+                0xc080_0000, 0xc228_0000, 0x4100_0000,
+        ]),
+    },
+    CarrierOutcome { code: 3, lanes: Some(VERIFIED_CARRIER_LANES) },
+];
+
+/// Outcome each fetch `type_conversion` code reaches over the verified
+/// carrier, with the fetch window packed in the source encoding the code
+/// names. Codes 0, 1 and 3 retire, and the remaining thirteen hold the queue
+/// while the three element-type bytes keep the bfloat16 triple.
+pub const VERIFIED_CARRIER_CONVERSION: [CarrierOutcome; 16] = [
+    CarrierOutcome { code: 0, lanes: Some(VERIFIED_CARRIER_LANES) },
+    CarrierOutcome {
+        code: 1,
+        lanes: Some([
+                0x7f80_0000, 0xb065_b435, 0xe849_7600, 0x739a_f400, 0xc685_ae00,
+                0xff80_0000, 0x698f_1800, 0x7f80_0000,
+        ]),
+    },
+    CarrierOutcome { code: 2, lanes: None },
+    CarrierOutcome {
+        code: 3,
+        lanes: Some([
+                0x7f80_0000, 0x7f80_0000, 0x7f80_0000, 0x7f80_0000, 0xc1c5_cc80,
+                0x7f80_0000, 0x7fc0_0000, 0x7f80_0000,
+        ]),
+    },
+    CarrierOutcome { code: 4, lanes: None },
+    CarrierOutcome { code: 5, lanes: None },
+    CarrierOutcome { code: 6, lanes: None },
+    CarrierOutcome { code: 7, lanes: None },
+    CarrierOutcome { code: 8, lanes: None },
+    CarrierOutcome { code: 9, lanes: None },
+    CarrierOutcome { code: 10, lanes: None },
+    CarrierOutcome { code: 11, lanes: None },
+    CarrierOutcome { code: 12, lanes: None },
+    CarrierOutcome { code: 13, lanes: None },
+    CarrierOutcome { code: 14, lanes: None },
+    CarrierOutcome { code: 15, lanes: None },
+];
+
+/// Lane words the verified BF16 8x16 kernel publishes for the probe fixture:
+/// the binary32 form of the exact contractions 0, 1, -1, 2, -2, 3, -3 and 4.
+pub const VERIFIED_CARRIER_LANES: [u32; CONTRACTION_LANES] = [
+    0x0000_0000,
+    0x3f80_0000,
+    0xbf80_0000,
+    0x4000_0000,
+    0xc000_0000,
+    0x4040_0000,
+    0xc040_0000,
+    0x4080_0000,
+];
+
+/// Outcome one decoded code reaches in one pinned carrier table.
+pub fn carrier_outcome(
+    table: &[CarrierOutcome],
+    code: u8,
+) -> Option<CarrierOutcome> {
+    table.iter().copied().find(|outcome| outcome.code == code)
 }
 
 /// Main-map configuration for one contraction mode. The verified BF16 8x16

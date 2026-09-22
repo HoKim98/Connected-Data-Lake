@@ -26,11 +26,41 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
+# Several sessions build this workspace at once, so the run reads its
+# executables from the target directory its own build wrote, which
+# `CARGO_TARGET_DIR` names. A shared default directory hands the run whatever
+# binary another build left behind.
+TARGET = Path(os.environ.get('CARGO_TARGET_DIR', REPO / 'target'))
+REFERENCES = REPO / 'contrib/polytime-machine-npu/tests/reference'
+
+# Drivers that instantiate a guest on the accelerator through polytime. The
+# gpt-oss-120b reproduction runs through one of these and nothing else.
+POLYTIME_DRIVERS = ('wasm-direct run --machine rngd', 'wasm-direct gateway')
+# Driver the dense example binary carries.
+DIRECT_DRIVER = 'direct-rngd-qwen'
+# The one model whose published number the polytime path owns.
+POLYTIME_PERFORMANCE_MODEL = 'gpt-oss-120b'
 
 
 def sha(path):
     with Path(path).open('rb') as source:
         return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+def native_architectures(document):
+    """Architecture names the native decoder covers.
+
+    The set comes from the coverage document alone: its declared architecture
+    list, widened by every architecture a model marked decoder-ready names. An
+    empty result refuses every model instead of opening the gate.
+    """
+    names = {name for name in document.get('native_architectures') or () if name}
+    for row in document.get('models') or ():
+        if row.get('native_decoder_ready') and row.get('native_architecture'):
+            names.add(row['native_architecture'])
+    if not names:
+        raise RuntimeError('Model coverage names no architecture the native decoder covers')
+    return frozenset(names)
 
 
 class CompleteRngdAcceptance(unittest.TestCase):
@@ -138,17 +168,17 @@ class CompleteRngdAcceptance(unittest.TestCase):
             if name not in specs:
                 report['errors'].append({'name': name, 'error': 'Missing end-to-end model implementation and fixture'})
 
-        case('build', lambda: run('build', ['cargo', 'build', '--locked', '-p', 'polytime-machine-npu', '--all-features', '--example', 'rngd-qwen', '--example', 'rngd-virtual-model']))
+        case('build', lambda: run('build', ['cargo', 'build', '--offline', '-p', 'polytime-machine-npu', '--all-features', '--example', 'rngd-qwen', '--example', 'rngd-virtual-model']))
         # The acceptance contract permits whole-model execution only.
         # Component suites, opcode probes and standalone extraction are excluded.
 
         remote_dir = '/tmp/polytime-acceptance-' + str(os.getpid()) + '-' + str(time.time_ns())
         case('remote-directory', lambda: remote('remote-directory', ['mkdir', '-m', '700', remote_dir], 30))
         binaries = ['rngd-qwen', 'rngd-virtual-model']
-        case('upload', lambda: copy('upload', [REPO / 'target/debug/examples' / name for name in binaries] + [HERE / 'validate-rngd-qwen.py', HERE / 'reference-python.py']))
+        case('upload', lambda: copy('upload', [TARGET / 'debug/examples' / name for name in binaries] + [HERE / 'validate-rngd-qwen.py', HERE / 'reference-python.py']))
         def spectral_model():
             artifacts = args.output / 'spectral-model'
-            run('spectral-emit', [REPO / 'target/debug/examples/rngd-virtual-model', '--emit', artifacts])
+            run('spectral-emit', [TARGET / 'debug/examples/rngd-virtual-model', '--emit', artifacts])
             simulated = run('spectral-vm', [args.numerical_python, HERE / 'validate-rngd-virtual-model.py', '--evaluate-artifacts', artifacts])
             oracle = json.loads(Path(simulated['log']).read_text())
             native_run = remote('spectral-native', [remote_dir + '/rngd-virtual-model', args.chip, args.bootloader, args.firmware])
@@ -167,8 +197,21 @@ class CompleteRngdAcceptance(unittest.TestCase):
                     'outputs': outputs, 'expected': expected,
                     'whole_hardware_coverage': False}
         case('model:synthetic-spectral-training-inference', spectral_model)
-        # The dense decoder implements Qwen3/Qwen2/Llama/Mistral/Granite. Other architectures fail
-        # explicitly instead of being routed to Ollama CPU/GPU or vendor FXB.
+        # The architectures the native decoder covers come from the pinned model
+        # coverage document. Every other architecture fails explicitly instead of
+        # being routed to Ollama CPU/GPU or vendor FXB.
+        def decoder_architectures():
+            document = json.loads(args.model_coverage.read_text())
+            names = native_architectures(document)
+            return {'path': str(args.model_coverage), 'sha256': sha(args.model_coverage),
+                    'architectures': sorted(names),
+                    'models_with_a_ready_decoder': document.get('models_with_a_ready_decoder'),
+                    'models_awaiting_a_decoder': document.get('models_awaiting_a_decoder')}
+
+        coverage_row = case('native-decoder-architectures', decoder_architectures)
+        native_decoder_architectures = frozenset(
+            coverage_row['result']['architectures'] if coverage_row['passed'] else ())
+        report['model_coverage'] = coverage_row.get('result')
         model_receipts = {}
         report['model_attempts'] = {}
         for model_index, name in enumerate(dict.fromkeys([*required_models, *specs])):
@@ -176,10 +219,13 @@ class CompleteRngdAcceptance(unittest.TestCase):
                 spec = specs.get(name)
                 if not spec:
                     raise RuntimeError('No native driver and checkpoint fixture')
-                if spec.get('architecture') not in ('qwen3', 'qwen2', 'llama', 'mistral', 'granite') or spec.get('checkpoint_format') != 'BF16 safetensors':
+                if spec.get('architecture') not in native_decoder_architectures or spec.get('checkpoint_format') != 'BF16 safetensors':
                     raise RuntimeError('Native architecture/checkpoint implementation missing')
                 if spec.get('reference') != 'pinned-qwen3-0.6b' and not spec.get('remote_checkpoint_manifest'):
                     raise RuntimeError('Independent reference requires a pinned complete checkpoint manifest')
+                driver = spec.get('driver', DIRECT_DRIVER)
+                if driver not in (DIRECT_DRIVER, *POLYTIME_DRIVERS):
+                    raise RuntimeError('Unknown reproduction driver: ' + str(driver))
                 prefix = remote_dir + '/model-' + str(model_index)
                 native = remote('model-' + str(model_index), [remote_dir + '/rngd-qwen', args.chip, args.bootloader, args.firmware, spec['remote_directory'], spec['input_token'], spec['generated_tokens'], prefix], 1800)
                 receipts_dir = args.output / ('receipts-' + str(model_index))
@@ -212,8 +258,10 @@ class CompleteRngdAcceptance(unittest.TestCase):
                            'comparison_manifest_sha256': sha(comparison_manifest),
                            'model_id': comparison['model'],
                            'checkpoint_sha256': comparison['model_sha256'],
-                           'execution_conditions': {'cards': 1, 'batch_size': 1,
-                                                    'precision': 'BF16', 'driver': 'direct-rngd-qwen'}}
+                           'execution_conditions': {'cards': spec.get('cards', 1),
+                                                    'batch_size': spec.get('batch_size', 1),
+                                                    'precision': spec.get('precision', 'BF16'),
+                                                    'driver': driver}}
                 model_receipts[name] = receipt
                 report['model_attempts'][name]['reference_passed'] = True
                 return receipt
@@ -260,14 +308,36 @@ class CompleteRngdAcceptance(unittest.TestCase):
 
     @staticmethod
     def require_performance(path, receipts):
+        """Every published target reaches its number under its own conditions."""
         if path is None:
             raise RuntimeError('No native same-model/same-conditions published performance comparison')
         result = json.loads(path.read_text())
-        if result.get('model') not in receipts:
+        targets = result.get('targets')
+        if not targets:
+            raise RuntimeError('The published performance reference names no benchmark target')
+        names = [target.get('model') for target in targets]
+        if POLYTIME_PERFORMANCE_MODEL not in names:
+            raise RuntimeError('The published performance reference must carry the ' + POLYTIME_PERFORMANCE_MODEL + ' target')
+        observations = []
+        unmet = []
+        for target in targets:
+            try:
+                observations.append(CompleteRngdAcceptance.require_target(target, receipts))
+            except Exception as error:
+                unmet.append({'model': target.get('model'), 'error': str(error)})
+        if unmet:
+            raise RuntimeError('Published performance targets unmet: ' + json.dumps(unmet))
+        return observations
+
+    @staticmethod
+    def require_target(target, receipts):
+        """One published number, compared against one native receipt."""
+        model = target.get('model')
+        if model not in receipts:
             raise RuntimeError('Benchmark model did not pass native end-to-end execution in this run')
-        if receipts[result['model']].get('synthetic'):
+        receipt = receipts[model]
+        if receipt.get('synthetic'):
             raise RuntimeError('Reduced synthetic workload has different conditions from a published full-model benchmark')
-        receipt = receipts[result['model']]
         native = receipt['native_manifest']
         measured_conditions = {
             **receipt['execution_conditions'],
@@ -275,7 +345,7 @@ class CompleteRngdAcceptance(unittest.TestCase):
             'prompt_tokens': native['prompt_tokens'],
             'generated_tokens': native['generated_tokens'],
         }
-        expected_conditions = result['conditions']
+        expected_conditions = target['conditions']
         required = {'cards', 'batch_size', 'precision', 'model_id', 'prompt_tokens', 'generated_tokens'}
         if not required.issubset(expected_conditions):
             raise RuntimeError('Published conditions must specify exact model, precision, card/batch counts and token lengths')
@@ -283,28 +353,48 @@ class CompleteRngdAcceptance(unittest.TestCase):
                       for key, value in expected_conditions.items() if measured_conditions.get(key) != value}
         if mismatches:
             raise RuntimeError('Published benchmark conditions differ: ' + json.dumps(mismatches))
-        if not result.get('source_url') or not result.get('source_excerpt'):
+        if not target.get('source_url') or not target.get('source_excerpt'):
             raise RuntimeError('Published benchmark requires its source URL and supporting excerpt')
+        # The gpt-oss-120b reproduction is a polytime reproduction: its target
+        # names the wasm-direct drivers, and its receipt names one of them.
+        drivers = target.get('required_drivers')
+        if model == POLYTIME_PERFORMANCE_MODEL and sorted(drivers or ()) != sorted(POLYTIME_DRIVERS):
+            raise RuntimeError('The ' + model + ' target must require the polytime drivers: ' + json.dumps(list(POLYTIME_DRIVERS)))
+        if drivers is not None and measured_conditions.get('driver') not in drivers:
+            raise RuntimeError('Reproduction driver differs: ' + json.dumps(
+                {'required': drivers, 'measured': measured_conditions.get('driver')}))
         generated = native['generated_tokens']
         elapsed = native['request_elapsed_ms']
-        metric = result['metric']
-        if metric == 'decode_tokens_per_second':
+        metric = target['metric']
+        if metric in ('decode_tokens_per_second', 'time_per_output_token_ms'):
             generated -= 1
             elapsed -= native['token_elapsed_ms'][0]
         elif metric != 'request_tokens_per_second':
             raise RuntimeError('Unsupported benchmark metric')
         if generated <= 0 or elapsed <= 0:
             raise RuntimeError('Benchmark measurement requires positive token count and elapsed duration')
+        observation = {'model': model, 'metric': metric, 'conditions': measured_conditions,
+                       'source_url': target['source_url'],
+                       'measurement_sha256': receipt['native_manifest_sha256'],
+                       'numerical_comparison_sha256': receipt['comparison_manifest_sha256']}
+        if metric == 'time_per_output_token_ms':
+            measured = elapsed / generated
+            published = float(target['published_time_per_output_token_ms'])
+            if not math.isfinite(published) or published <= 0:
+                raise RuntimeError('Invalid published time per output token')
+            observation['measured_time_per_output_token_ms'] = measured
+            observation['published_time_per_output_token_ms'] = published
+            if measured > published:
+                raise RuntimeError('Published latency target missed: ' + json.dumps(observation))
+            return observation
         throughput = generated * 1000.0 / elapsed
-        published = float(result['published_tokens_per_second'])
+        published = float(target['published_tokens_per_second'])
         ratio = 1.0
         if not math.isfinite(published) or published <= 0:
             raise RuntimeError('Invalid published throughput')
-        observation = {'metric': metric, 'measured_tokens_per_second': throughput,
-                       'published_tokens_per_second': published, 'minimum_ratio': ratio,
-                       'conditions': measured_conditions, 'source_url': result['source_url'],
-                       'measurement_sha256': receipt['native_manifest_sha256'],
-                       'numerical_comparison_sha256': receipt['comparison_manifest_sha256']}
+        observation['measured_tokens_per_second'] = throughput
+        observation['published_tokens_per_second'] = published
+        observation['minimum_ratio'] = ratio
         if throughput < published * ratio:
             raise RuntimeError('Published throughput target missed: ' + json.dumps(observation))
         return observation
@@ -326,6 +416,9 @@ def main():
     parser.add_argument('--synthetic-models', type=Path,
                         help='Additional deterministic whole-model fixtures; retains the full catalog and performance requirements')
     parser.add_argument('--coverage', type=Path, required=True)
+    parser.add_argument('--model-coverage', type=Path,
+                        default=REFERENCES / 'rngd-model-coverage.json',
+                        help='Catalog-to-decoder mapping that names the architectures the native decoder covers')
     parser.add_argument('--instruction-contract', type=Path,
                         default=REPO / 'contrib/polytime-machine-npu/tests/reference/rngd-instruction-semantics.json')
     parser.add_argument('--test-counter', type=Path,

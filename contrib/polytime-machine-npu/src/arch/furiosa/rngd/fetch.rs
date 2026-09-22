@@ -63,6 +63,10 @@ pub fn write_direct_network(
     Ok(())
 }
 
+/// Fetch mode the `mode_indirect_table` word selects in its low four bits.
+///
+/// The RNGD fetch sequencer drives the three modes [`Mode::retires`] names,
+/// and [`RENEGADE_S_MODE`] ships on the renegade-s sequencer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Mode {
@@ -85,6 +89,19 @@ impl Mode {
             Self::TableLookUp => 2,
             Self::TensorLoopWithZeropoints => 3,
         }
+    }
+
+    /// Report whether the RNGD fetch sequencer retires a task image that
+    /// selects this mode.
+    ///
+    /// The linear loop, the indirect loop and the table lookup each drive an
+    /// RNGD fetch. [`RENEGADE_S_MODE`] belongs to the renegade-s sequencer,
+    /// so a task image that selects it answers with a launch rejection.
+    pub const fn retires(self) -> bool {
+        matches!(
+            self,
+            Self::TensorLoop | Self::IndirectLoop | Self::TableLookUp
+        )
     }
 }
 
@@ -235,8 +252,68 @@ pub const UNNAMED_CONVERSION_CODE: u8 = 15;
 /// `last_dim_info` occupies bytes 8 through 15 and the field sits at bit 48.
 pub const CONVERSION_BYTE: usize = 14;
 
-/// Elements one probed fetch packet carries.
-pub const PACKET_ELEMENTS: u32 = 8;
+/// Bytes one commit access carries. The commit unit holds this pinned
+/// 32-byte access for every conversion, and a conversion whose container is
+/// narrower than 32 bits fills the access with more elements.
+pub const COMMIT_ACCESS_BYTES: u8 = 32;
+/// Bytes one fetch access carries at most. The fetch network moves 32 bytes
+/// per access, and a source packet above that width arrives as several
+/// accesses.
+pub const FETCH_ACCESS_BYTES: u8 = 32;
+/// Bits the fetch mode SFR latches out of a written `mode_indirect_table`
+/// word: bits 0 through 58 together with bit 60. The hardware sweep reaches
+/// bits 59, 61 and 63 and reads zero at each, and bit 62 stays reserved,
+/// which [`ModeIndirectTable::encode`] holds at zero, so the mask clears it
+/// alongside them.
+pub const MODE_SFR_READBACK_MASK: u64 = 0x17ff_ffff_ffff_ffff;
+/// Zero-point words the fetch sequencer reads when the mode selects
+/// [`Mode::TensorLoopWithZeropoints`]. The sequencer reads one word per named
+/// zero point and one word when the mode names none.
+pub const ZERO_POINT_FETCH_WORDS: u16 = 1;
+/// Width in bits of the main data-path lane the fetch conversion stage
+/// converts against. The stage holds one conversion step, and that step
+/// either widens a narrow source encoding into this lane or narrows this lane
+/// into a narrow committed container.
+pub const MAIN_LANE_BITS: u16 = 32;
+/// The named conversions whose source encoding and committed container both
+/// stay narrower than [`MAIN_LANE_BITS`].
+///
+/// Each of these asks the conversion stage for two steps: one into the main
+/// lane and one back out of it. The stage holds one step, so an RNGD task
+/// image that selects one of these codes answers with a launch rejection.
+/// The pinned compiler reaches the same four integer codes through zero-point
+/// subtraction, which belongs to [`RENEGADE_S_MODE`].
+pub const TWO_STEP_CONVERSIONS: [Conversion; 6] = [
+    Conversion::Int4ToInt5,
+    Conversion::Int8ToInt9,
+    Conversion::Int4ToInt9,
+    Conversion::Int16ToInt9,
+    Conversion::Float8e4m3ToBfloat16,
+    Conversion::Float8e5m2ToBfloat16,
+];
+/// The one fetch mode the RNGD tensor unit leaves to its renegade-s sibling.
+///
+/// The pinned compiler states `TensorLoopWithZeropoints is supported for
+/// renegade-s only`, and an RNGD task image that selects the mode answers
+/// with a launch rejection. The fetch mode SFR latches the word across
+/// its whole field space, which [`mode_readback_word`] reports.
+pub const RENEGADE_S_MODE: Mode = Mode::TensorLoopWithZeropoints;
+/// Fetch map byte that carries the `zero_point_dims` field of
+/// `last_dim_info`, which sits at bit 56 of the word at map offset 8.
+pub const ZERO_POINT_DIMS_BYTE: usize = 15;
+/// Fetch map offset of the `zero_point_fetch_limit` halfword.
+pub const ZERO_POINT_FETCH_LIMIT: usize = 0x56;
+/// Offset of the tensor DMA descriptor that stages the source window in SRAM
+/// inside the emitted probe task.
+pub const SOURCE_DESCRIPTOR_OFFSET: usize = 512;
+/// Offset of the first source limit inside one tensor DMA descriptor.
+pub const DESCRIPTOR_SOURCE_LIMIT: usize = 32;
+/// Offset of the first destination limit inside one tensor DMA descriptor.
+pub const DESCRIPTOR_DESTINATION_LIMIT: usize = 80;
+/// Bytes one staged tensor DMA iteration carries. The pinned copy descriptor
+/// names this stride on its innermost axis, so one iteration lands one
+/// [`FETCH_ACCESS_BYTES`] access in SRAM.
+pub const STAGED_ITERATION_BYTES: u8 = 32;
 /// Bytes the emitted fetch/commit probe task occupies.
 pub const PROBE_TASK_BYTES: usize = 1792;
 /// Offset of the 352-byte main register map inside the probe task.
@@ -306,33 +383,111 @@ impl Conversion {
         }
     }
 
-    /// Bytes one [`PACKET_ELEMENTS`]-element source packet occupies.
-    pub fn source_packet_bytes(self) -> crate::Result<u8> {
-        packet_bytes(self.source_bits())
+    /// Elements one commit access holds for this conversion. The commit
+    /// access keeps [`COMMIT_ACCESS_BYTES`], so a narrow container raises the
+    /// element count: 8 for a 32-bit container, 16 for a halfword and 32 for
+    /// a byte.
+    pub const fn packet_elements(self) -> u16 {
+        match self.committed_bits() {
+            8 => 32,
+            16 => 16,
+            _ => 8,
+        }
     }
 
-    /// Bytes one [`PACKET_ELEMENTS`]-element committed packet occupies.
-    pub fn committed_packet_bytes(self) -> crate::Result<u8> {
-        packet_bytes(self.committed_bits())
+    /// Bytes one source packet occupies: the element count at the source
+    /// element width.
+    ///
+    /// # Errors
+    /// Reports a packet wider than the access-width field.
+    pub fn source_packet_bytes(self) -> crate::Result<u8> {
+        let bits =
+            u32::from(self.packet_elements()) * u32::from(self.source_bits());
+        u8::try_from(bits / 8).map_err(|_| {
+            crate::Error::Invalid("RNGD fetch packet exceeds an access width")
+        })
+    }
+
+    /// Bytes one committed packet occupies: the pinned
+    /// [`COMMIT_ACCESS_BYTES`] commit access, whatever the conversion
+    /// commits into it.
+    pub const fn committed_packet_bytes(self) -> u8 {
+        COMMIT_ACCESS_BYTES
+    }
+
+    /// Bytes one fetch access reads for this conversion. A packet inside
+    /// [`FETCH_ACCESS_BYTES`] arrives in one access of its own width, and a
+    /// wider packet arrives in accesses of the full network width.
+    ///
+    /// # Errors
+    /// Reports a packet wider than the access-width field.
+    pub fn fetch_access_bytes(self) -> crate::Result<u8> {
+        let packet = self.source_packet_bytes()?;
+        Ok(packet.min(FETCH_ACCESS_BYTES))
+    }
+
+    /// Fetch accesses one source packet needs.
+    ///
+    /// # Errors
+    /// Reports a packet wider than the access-width field.
+    pub fn fetch_accesses(self) -> crate::Result<u16> {
+        let packet = u16::from(self.source_packet_bytes()?);
+        let access = u16::from(self.fetch_access_bytes()?);
+        packet.checked_div(access).ok_or(crate::Error::Invalid(
+            "RNGD fetch access width names zero bytes",
+        ))
+    }
+
+    /// Report whether one side of the conversion occupies the whole
+    /// [`MAIN_LANE_BITS`] main data-path lane.
+    ///
+    /// A widening conversion reads a narrow source encoding into the lane and
+    /// a narrowing conversion writes the lane into a narrow container, so
+    /// each of them holds one conversion step. A conversion that keeps both
+    /// sides narrow appears in [`TWO_STEP_CONVERSIONS`].
+    pub const fn crosses_main_lane(self) -> bool {
+        self.source_bits() == MAIN_LANE_BITS
+            || self.committed_bits() == MAIN_LANE_BITS
+    }
+
+    /// Report whether the RNGD fetch unit retires a task image that selects
+    /// this conversion.
+    ///
+    /// The conversion stage holds one step against the main lane, so the
+    /// fetch unit retires exactly the conversions
+    /// [`Conversion::crosses_main_lane`] names.
+    pub const fn retires(self) -> bool {
+        self.crosses_main_lane()
     }
 }
 
-fn packet_bytes(element_bits: u16) -> crate::Result<u8> {
-    let bits = u32::from(element_bits) * PACKET_ELEMENTS;
-    u8::try_from(bits / 8).map_err(|_| {
-        crate::Error::Invalid("RNGD fetch packet exceeds an access width")
-    })
+/// Word the fetch mode SFR returns for one written `mode_indirect_table`
+/// value. The SFR latches [`MODE_SFR_READBACK_MASK`] and returns zero at
+/// `table_base_mode`, at the high bit of `indirect_table_pointer_size` and at
+/// `zero_point_tail_mode`.
+pub const fn mode_readback_word(written: u64) -> u64 {
+    written & MODE_SFR_READBACK_MASK
 }
 
 /// Emit the pinned native 32-byte fetch/commit copy with one named fetch
 /// conversion selected in `last_dim_info`.
 ///
 /// [`Conversion::None`] keeps the pinned copy geometry, so it serves as the
-/// control case. Every other conversion sizes the fetch access width to one
-/// eight-element source packet and the commit access widths to the container
-/// the conversion produces, leaving one access per iteration. Shares the
-/// firmware, queue, SRAM and DRAM ownership contract of
-/// `task::tensor_copy_32`, and writes at most 32 bytes at `destination`.
+/// control case. Every other conversion sizes the fetch access width to the
+/// source packet, repeats the access until the packet arrives, and keeps the
+/// pinned [`COMMIT_ACCESS_BYTES`] commit access, so one commit access holds
+/// [`Conversion::packet_elements`] containers. The staging descriptor carries
+/// one [`STAGED_ITERATION_BYTES`] iteration per fetch access, so the whole
+/// source packet reaches SRAM ahead of the fetch. Shares the firmware, queue,
+/// SRAM and DRAM ownership contract of `task::tensor_copy_32`, reads
+/// [`Conversion::source_packet_bytes`] at `source`, and writes at most 32
+/// bytes at `destination`.
+///
+/// The emitted image drives a fetch for every conversion
+/// [`Conversion::retires`] names. A conversion from [`TWO_STEP_CONVERSIONS`]
+/// asks the conversion stage for a second step, and the task image it
+/// produces answers with a launch rejection, which the fetch-mode probe
+/// records as the outcome its model holds.
 ///
 /// # Errors
 /// Reports unaligned DRAM windows and a packet wider than an access field.
@@ -350,15 +505,26 @@ pub fn conversion_task(
     if conversion == Conversion::None {
         return Ok(bytes);
     }
-    let fetch = conversion.source_packet_bytes()?;
-    let commit = conversion.committed_packet_bytes()?;
-    map[0x1c] = fetch;
-    map[0x20..0x22].copy_from_slice(&1_u16.to_le_bytes());
-    map[0x30..0x34].copy_from_slice(&i32::from(fetch).to_le_bytes());
-    map[0x10c] = commit;
-    map[0x10d] = commit;
-    map[0x120..0x124].copy_from_slice(&i32::from(commit).to_le_bytes());
+    let access = conversion.fetch_access_bytes()?;
+    let accesses = conversion.fetch_accesses()?;
+    map[0x1c] = access;
+    map[0x20..0x22].copy_from_slice(&accesses.to_le_bytes());
+    map[0x30..0x34].copy_from_slice(&i32::from(access).to_le_bytes());
+    stage_source_accesses(&mut bytes, accesses);
     Ok(bytes)
+}
+
+/// Carry one [`STAGED_ITERATION_BYTES`] iteration per fetch access in the
+/// descriptor that stages the source window, so the fetch unit reads the
+/// whole source packet from SRAM. One access keeps the pinned single
+/// iteration, so the task image stays byte for byte.
+fn stage_source_accesses(bytes: &mut [u8; PROBE_TASK_BYTES], accesses: u16) {
+    let staged = accesses.to_le_bytes();
+    let source = SOURCE_DESCRIPTOR_OFFSET + DESCRIPTOR_SOURCE_LIMIT;
+    let destination =
+        SOURCE_DESCRIPTOR_OFFSET + DESCRIPTOR_DESTINATION_LIMIT;
+    bytes[source..source + 2].copy_from_slice(&staged);
+    bytes[destination..destination + 2].copy_from_slice(&staged);
 }
 
 /// Emit the pinned native 32-byte fetch/commit copy with a raw
@@ -396,7 +562,13 @@ pub fn raw_conversion_task(
 ///
 /// The addressing, conversion and transfer fields keep the pinned copy
 /// values, so the destination bytes report what the selected mode does to a
-/// linear 32-byte fetch. Shares the ownership contract of `conversion_task`.
+/// linear 32-byte fetch. [`Mode::TensorLoopWithZeropoints`] additionally
+/// names one zero-point dimension in `last_dim_info` and a matching
+/// `zero_point_fetch_limit`, which supply the zero-point words the mode
+/// reads; [`RENEGADE_S_MODE`] names the sequencer that consumes them, so on
+/// RNGD the image that carries them answers with a launch rejection, and
+/// [`Mode::retires`] names the three modes the RNGD fetch sequencer drives.
+/// Shares the ownership contract of `conversion_task`.
 ///
 /// # Errors
 /// Reports unaligned DRAM windows and a mode field out of range.
@@ -407,9 +579,22 @@ pub fn mode_task(
 ) -> crate::Result<[u8; PROBE_TASK_BYTES]> {
     let mut bytes = super::task::tensor_copy_32(source, destination)?;
     let word = mode.encode()?;
-    bytes[CONFIGURATION_OFFSET..CONFIGURATION_OFFSET + 8]
-        .copy_from_slice(&word);
+    let map = &mut bytes[CONFIGURATION_OFFSET..CONFIGURATION_OFFSET + 352];
+    map[..8].copy_from_slice(&word);
+    if mode.mode == Mode::TensorLoopWithZeropoints {
+        let words = zero_point_fetch_limit(mode.num_zero_points);
+        map[ZERO_POINT_DIMS_BYTE] = 1;
+        map[ZERO_POINT_FETCH_LIMIT..ZERO_POINT_FETCH_LIMIT + 2]
+            .copy_from_slice(&words.to_le_bytes());
+    }
     Ok(bytes)
+}
+
+/// Zero-point words the fetch sequencer reads for one zero-point count. The
+/// sequencer reads one word per named zero point, and a mode that names none
+/// reads the single word [`ZERO_POINT_FETCH_WORDS`] holds.
+pub fn zero_point_fetch_limit(num_zero_points: u8) -> u16 {
+    u16::from(num_zero_points).max(ZERO_POINT_FETCH_WORDS)
 }
 
 /// Controller response one control probe records.
@@ -848,11 +1033,27 @@ mod tests {
             );
             assert!(matches!(conversion.source_bits(), 4 | 8 | 16 | 32));
             assert!(matches!(conversion.committed_bits(), 8 | 16 | 32));
+            let elements = conversion.packet_elements();
             let source = conversion.source_packet_bytes().expect("packet");
-            let committed =
-                conversion.committed_packet_bytes().expect("packet");
-            assert_eq!(u16::from(source), conversion.source_bits());
-            assert_eq!(u16::from(committed), conversion.committed_bits());
+            let committed = conversion.committed_packet_bytes();
+            assert_eq!(
+                u32::from(elements) * u32::from(conversion.committed_bits()),
+                u32::from(COMMIT_ACCESS_BYTES) * 8,
+                "one commit access holds the whole packet"
+            );
+            assert_eq!(
+                u32::from(source) * 8,
+                u32::from(elements) * u32::from(conversion.source_bits()),
+                "the source packet carries the same element count"
+            );
+            assert_eq!(
+                committed, COMMIT_ACCESS_BYTES,
+                "the commit access keeps its pinned width"
+            );
+            let access = conversion.fetch_access_bytes().expect("access");
+            let accesses = conversion.fetch_accesses().expect("accesses");
+            assert!(access <= FETCH_ACCESS_BYTES);
+            assert_eq!(u16::from(access) * accesses, u16::from(source));
         }
         assert!(Conversion::from_code(15).is_err());
     }
@@ -875,11 +1076,142 @@ mod tests {
         let map = &task[CONFIGURATION_OFFSET..CONFIGURATION_OFFSET + 352];
         assert_eq!(map[14], 4, "type_conversion occupies byte 6 of the word");
         assert_eq!(map[0x1c], 8, "eight int8 elements fill eight bytes");
-        assert_eq!(map[0x20..0x22], [1, 0], "one fetch iteration");
+        assert_eq!(map[0x20..0x22], [1, 0], "one fetch access");
         assert_eq!(map[0x30..0x34], [8, 0, 0, 0], "one eight-byte stride");
-        assert_eq!(map[0x10c], 32, "eight int32 elements fill 32 bytes");
+        assert_eq!(map[0x10c], 32, "the commit access keeps 32 bytes");
         assert_eq!(map[0x10d], 32);
         assert_eq!(map[0x120..0x124], [32, 0, 0, 0]);
+        // A narrow container raises the element count and keeps the commit
+        // access, and a wide source packet arrives as several accesses.
+        let narrow = conversion_task(
+            0xc010_9000_00,
+            0xc010_9001_00,
+            Conversion::Int4ToInt5,
+        )
+        .expect("task");
+        let map = &narrow[CONFIGURATION_OFFSET..CONFIGURATION_OFFSET + 352];
+        assert_eq!(map[0x1c], 16, "32 int4 elements fill 16 bytes");
+        assert_eq!(map[0x20..0x22], [1, 0], "one fetch access");
+        assert_eq!(map[0x10c], 32, "32 int5 containers fill 32 bytes");
+        assert_eq!(map[0x10d], 32);
+        let wide = conversion_task(
+            0xc010_9000_00,
+            0xc010_9001_00,
+            Conversion::Float32ToBfloat16,
+        )
+        .expect("task");
+        let map = &wide[CONFIGURATION_OFFSET..CONFIGURATION_OFFSET + 352];
+        assert_eq!(map[0x1c], 32, "the fetch network moves 32 bytes");
+        assert_eq!(map[0x20..0x22], [2, 0], "16 float32 elements fill 64");
+        assert_eq!(map[0x30..0x34], [32, 0, 0, 0], "a 32-byte stride");
+        assert_eq!(map[0x10c], 32, "16 bfloat16 containers fill 32 bytes");
+    }
+
+    #[test]
+    fn the_conversion_stage_holds_one_step_against_the_main_lane() {
+        for conversion in CONVERSIONS {
+            let crosses = conversion.source_bits() == MAIN_LANE_BITS
+                || conversion.committed_bits() == MAIN_LANE_BITS;
+            assert_eq!(
+                conversion.crosses_main_lane(),
+                crosses,
+                "{conversion:?} states the lane it converts against"
+            );
+            assert_eq!(
+                conversion.retires(),
+                crosses,
+                "{conversion:?} retires with one conversion step"
+            );
+            assert_eq!(
+                TWO_STEP_CONVERSIONS.contains(&conversion),
+                !crosses,
+                "{conversion:?} belongs to the two-step list exactly when \
+                 both of its sides stay narrow"
+            );
+        }
+        assert!(Conversion::None.retires());
+        assert!(Conversion::Int4ToInt32.retires());
+        assert!(Conversion::Float32ToBfloat16.retires());
+        assert!(!Conversion::Int8ToInt9.retires());
+        assert!(!Conversion::Float8e4m3ToBfloat16.retires());
+    }
+
+    #[test]
+    fn the_rngd_fetch_sequencer_drives_three_of_the_four_modes() {
+        assert!(Mode::TensorLoop.retires());
+        assert!(Mode::IndirectLoop.retires());
+        assert!(Mode::TableLookUp.retires());
+        assert!(!Mode::TensorLoopWithZeropoints.retires());
+        assert_eq!(RENEGADE_S_MODE, Mode::TensorLoopWithZeropoints);
+        assert_eq!(RENEGADE_S_MODE.code(), 3);
+        // The SFR keeps the whole mode field space, zero points included.
+        let word = ModeIndirectTable {
+            mode: RENEGADE_S_MODE,
+            num_zero_points: 3,
+            zero_points: [0x5a, 0xa5],
+            entry_size: 0,
+            tables: 0,
+            table_base: 0,
+            access_dimension: 0,
+            table_base_mode: false,
+            pointer_size: 0,
+            zero_point_tail_mode: true,
+        }
+        .encode()
+        .expect("mode word");
+        let written = u64::from_le_bytes(word);
+        assert_eq!(written & 0xff_ffff, 0xa5_5a_33);
+        assert_eq!(
+            mode_readback_word(written),
+            written & MODE_SFR_READBACK_MASK
+        );
+    }
+
+    #[test]
+    fn the_staging_descriptor_carries_the_whole_source_packet() {
+        let source = SOURCE_DESCRIPTOR_OFFSET + DESCRIPTOR_SOURCE_LIMIT;
+        let destination =
+            SOURCE_DESCRIPTOR_OFFSET + DESCRIPTOR_DESTINATION_LIMIT;
+        let pinned = super::super::task::tensor_copy_32(
+            0xc010_9000_00,
+            0xc010_9001_00,
+        )
+        .expect("pinned copy");
+        assert_eq!(pinned[source..source + 2], [1, 0], "one staged iteration");
+        for conversion in CONVERSIONS {
+            let task =
+                conversion_task(0xc010_9000_00, 0xc010_9001_00, conversion)
+                    .expect("task");
+            let accesses = if conversion == Conversion::None {
+                1
+            } else {
+                conversion.fetch_accesses().expect("accesses")
+            };
+            let staged = u16::from_le_bytes([
+                task[source],
+                task[source + 1],
+            ]);
+            assert_eq!(staged, accesses, "{conversion:?} stages its packet");
+            assert_eq!(
+                task[destination..destination + 2],
+                task[source..source + 2],
+                "{conversion:?} lands every staged iteration"
+            );
+            assert!(
+                u32::from(staged) * u32::from(STAGED_ITERATION_BYTES)
+                    >= u32::from(
+                        conversion.source_packet_bytes().expect("packet")
+                    ),
+                "{conversion:?} stages the whole source packet"
+            );
+            if accesses == 1 {
+                assert_eq!(
+                    task[..CONFIGURATION_OFFSET],
+                    pinned[..CONFIGURATION_OFFSET],
+                    "{conversion:?} keeps the pinned descriptors"
+                );
+            }
+        }
     }
 
     #[test]
@@ -943,6 +1275,47 @@ mod tests {
             plain[CONFIGURATION_OFFSET + 8..]
         );
         assert_eq!(task[..CONFIGURATION_OFFSET], plain[..CONFIGURATION_OFFSET]);
+        // The zero-point mode additionally names one zero-point dimension
+        // and the zero-point words the fetch sequencer reads.
+        let points = ModeIndirectTable {
+            mode: Mode::TensorLoopWithZeropoints,
+            num_zero_points: 3,
+            zero_points: [0x5a, 0xa5],
+            entry_size: 0,
+            tables: 0,
+            table_base: 0,
+            access_dimension: 0,
+            table_base_mode: false,
+            pointer_size: 0,
+            zero_point_tail_mode: true,
+        };
+        let task = mode_task(0xc010_9000_00, 0xc010_9001_00, points)
+            .expect("zero-point task");
+        let map = &task[CONFIGURATION_OFFSET..CONFIGURATION_OFFSET + 352];
+        assert_eq!(map[ZERO_POINT_DIMS_BYTE], 1, "one zero-point dimension");
+        assert_eq!(
+            map[ZERO_POINT_FETCH_LIMIT..ZERO_POINT_FETCH_LIMIT + 2],
+            [3, 0],
+            "three zero-point words"
+        );
+        assert_eq!(zero_point_fetch_limit(0), ZERO_POINT_FETCH_WORDS);
+        assert_eq!(zero_point_fetch_limit(3), 3);
+    }
+
+    #[test]
+    fn the_mode_sfr_returns_the_bits_it_latches() {
+        assert_eq!(mode_readback_word(0x0800_0000_0000_0002), 2);
+        assert_eq!(mode_readback_word(0x2000_0000_0000_0002), 2);
+        assert_eq!(
+            mode_readback_word(0x3000_0000_0000_0002),
+            0x1000_0000_0000_0002
+        );
+        assert_eq!(mode_readback_word(0x8000_0000_0000_0002), 2);
+        assert_eq!(
+            mode_readback_word(0x07ff_ffff_ffff_ffff),
+            0x07ff_ffff_ffff_ffff,
+            "every latched bit below 59 returns"
+        );
     }
 
     #[test]

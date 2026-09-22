@@ -48,8 +48,13 @@ fn every_required_model_carries_an_architecture_row() {
 
 #[test]
 fn ready_rows_name_an_architecture_the_decoder_executes() {
+    // The decoder executes every configuration the architecture table names,
+    // so the coverage map draws its architecture names from that table.
     let native: BTreeSet<&str> =
-        ["qwen3", "qwen2", "llama", "mistral", "granite"].into_iter().collect();
+        polytime_machine_npu::arch::furiosa::rngd::model::ARCHITECTURES
+            .iter()
+            .map(|architecture| architecture.name)
+            .collect();
     let map = coverage();
     let mut ready = 0;
     for row in map["models"].as_array().expect("rows") {
@@ -80,8 +85,13 @@ fn ready_rows_name_an_architecture_the_decoder_executes() {
 
 #[test]
 fn every_fixture_satisfies_the_acceptance_model_gate() {
+    // The decoder executes every configuration the architecture table names,
+    // so the coverage map draws its architecture names from that table.
     let native: BTreeSet<&str> =
-        ["qwen3", "qwen2", "llama", "mistral", "granite"].into_iter().collect();
+        polytime_machine_npu::arch::furiosa::rngd::model::ARCHITECTURES
+            .iter()
+            .map(|architecture| architecture.name)
+            .collect();
     let manifest = fixtures();
     let rows = manifest.as_array().expect("fixture rows");
     let mut seen = BTreeMap::new();

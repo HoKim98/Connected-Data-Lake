@@ -1,6 +1,6 @@
 //! Enumerate the whole reduce-layer accumulator mode space on hardware in one
-//! run. The pinned formatter `ReduceLayerMode` at `0x6c7a320` places
-//! `data_path` at bit 0, `num_rows` at bit 2, `depth` at bit 4,
+//! run. The pinned formatter `ReduceLayerMode` at `0x6c7a320` reads six bytes
+//! and places `data_path` at bit 0, `num_rows` at bit 2, `depth` at bit 4,
 //! `accumulation_mode` at bit 8, `acc_indexer_proceed` at bit 12,
 //! `fxp_shift_rounding_mode` at bit 14, `row0_op_mode` at bit 16,
 //! `row1_op_mode` at bit 20, `accumulation_limit` at bit 24 and
@@ -11,29 +11,47 @@
 //! operation codes 0..=5 IntAdd, IntMax, IntMin, FloatAdd, FloatMax and
 //! FloatMin, and data-path codes 0..=1 Snoop and Blocking.
 //!
+//! The `VectorArithmeticUnit` field order at `0x6ca4d00` continues
+//! `reduce_mode` with `accumulation_init`, `acc_indexer_limits`,
+//! `acc_indexer_strides`, `fp_div`, `fxp_to_fp_mode`, `fp_to_fxp_mode`,
+//! `split_layer_mode` and `concat_layer_mode`. Their pinned writers advance
+//! the object cursor by four bytes for each of the two initial-value halves,
+//! by two bytes for each of the eight indexer limits and by one byte for each
+//! of the eight indexer strides, so the 48-byte window holds the six-byte
+//! mode register, an eight-byte initial value, sixteen limit bytes, eight
+//! signed stride bytes, the four-byte `fp_div` register and four one-byte
+//! layer mode registers.
+//!
 //! The sweep answers for every encodable value of each field. The named codes
 //! run on both accumulation axes and on both data paths, the three-bit
 //! accumulation and row-operation fields and the two-bit rounding field also
 //! carry the codes the name tables leave open, the two-bit `num_rows` and
 //! `depth` fields carry all sixteen tree shapes, and the sixteen-bit
-//! accumulation limit, the eight-bit indexer base, the initial value and the
-//! eight signed indexer strides carry their range boundaries.
+//! accumulation limit, the eight-bit indexer base, the initial value, the
+//! eight signed byte strides, the mode-register tail, the `fp_div` register
+//! and the four layer mode bytes carry their range boundaries, and each bit
+//! the packed mode word carries between its named field ranges rides one case
+//! of its own.
 //!
-//! Each case loads one complete 48-byte accumulator block into the reduce
+//! Each case loads one complete 48-byte accumulator window into the reduce
 //! layer SFR through LOAD_SFR_FROM_MEMORY and reads the same 48 bytes back
 //! through the PE slice-0 SFR view. The expected block comes from a bit-field
-//! model this example packs on its own, so the run compares hardware retention
-//! against the recovered field table alone. The temporal shape holds one row
-//! and walks 32 accumulator iterations, and the spatial shape opens the
-//! four-row tree at full depth for one iteration.
+//! model this example packs on its own, together with the read-back storage
+//! masks the hardware sweep recovers, so the run compares hardware retention
+//! against the recovered field table alone. Every record names the rule its
+//! expectation applies, so the next run either matches or names a new rule.
+//! The temporal shape holds one row and walks 32 accumulator iterations, and
+//! the spatial shape opens the four-row tree at full depth for one iteration.
 //!
 //! `--enumerate` prints the whole case list and its models without touching a
 //! chip, so an operator confirms the sweep ahead of a hardware run.
 use polytime_machine_npu::arch::furiosa::rngd::{
     commit::{
-        accumulator_probe, AccumulationAxis, AccumulatorFields,
-        AccumulatorLayer, AccumulatorOutcome, IndexerProceed,
-        ACCUMULATOR_BLOCK_BYTES, ACCUMULATOR_RECORD_BYTES,
+        accumulator_probe, expected_readback, AccumulationAxis,
+        AccumulatorFields, AccumulatorLayer, AccumulatorOutcome,
+        IndexerProceed, ACCUMULATOR_BLOCK_BYTES, ACCUMULATOR_RECORD_BYTES,
+        DIVISION_MODE_OFFSET, INDEXER_LIMIT_OFFSET, INDEXER_STRIDE_OFFSET,
+        LAYER_MODE_OFFSET, MODE_GAP_BITS,
     },
     operand::{
         ReduceAccumulation, ReduceDataPath, ReduceRounding, ReduceRowOperation,
@@ -49,6 +67,34 @@ const RECORD: u64 = 0xc010_9600_00;
 const REOPEN_ATTEMPTS: u32 = 40;
 const REOPEN_PAUSE: Duration = Duration::from_millis(1500);
 const SETTLE_PAUSE: Duration = Duration::from_millis(200);
+
+/// The six-byte `ReduceLayerMode` register answers every named field except
+/// the rounding selection, so bits 14 and 15 answer zero for every code.
+const RULE_ROUNDING: &str = "reduce-mode-rounding-lanes-answer-zero";
+/// The mode register spans six bytes, so the window's two trailing mode bytes
+/// answer zero.
+const RULE_MODE_WIDTH: &str = "reduce-mode-register-spans-six-bytes";
+/// `acc_indexer_strides` holds one signed byte for each of the eight
+/// indexers, so the array closes at block offset 40.
+const RULE_STRIDES: &str = "indexer-strides-are-eight-signed-bytes";
+/// The four-byte `fp_div` register answers seven bits in its first lane, six
+/// in its second, four in its third and eight in its fourth.
+const RULE_DIVISION: &str = "division-mode-lanes-answer-seven-six-four-eight";
+/// `fxp_to_fp_mode`, `fp_to_fxp_mode`, `split_layer_mode` and
+/// `concat_layer_mode` each answer every bit of their one byte.
+const RULE_LAYER: &str = "layer-mode-bytes-answer-every-bit";
+/// The mode register implements the lanes its named fields occupy, so every
+/// bit between those ranges answers zero.
+const RULE_GAPS: &str = "mode-word-gap-bits-answer-zero";
+/// Every rule the read-back model applies to one 48-byte window.
+const RULES: [&str; 6] = [
+    RULE_ROUNDING,
+    RULE_MODE_WIDTH,
+    RULE_STRIDES,
+    RULE_DIVISION,
+    RULE_LAYER,
+    RULE_GAPS,
+];
 
 const DATA_PATHS: [(&str, u8, ReduceDataPath); 2] = [
     ("Snoop", 0, ReduceDataPath::Snoop),
@@ -92,7 +138,8 @@ const RESERVED_ROW_OPERATIONS: [u8; 2] = [6, 7];
 const LIMITS: [u16; 8] = [0, 1, 2, 0x00ff, 0x0100, 0x7fff, 0x8000, 0xffff];
 /// Indexer-base boundaries the eight-bit field carries.
 const BASES: [u8; 6] = [0, 1, 0x0f, 0x7f, 0x80, 0xff];
-/// Initial-value patterns the sixty-four-bit word carries.
+/// Initial-value patterns the sixty-four-bit word carries across its two
+/// thirty-two-bit halves.
 const INITIALS: [u64; 6] = [
     0,
     1,
@@ -101,18 +148,41 @@ const INITIALS: [u64; 6] = [
     0xffff_ffff_ffff_ffff,
     0x0123_4567_89ab_cdef,
 ];
-/// Indexer limit and stride walks, including the signed stride boundaries.
-const INDEXER_WALKS: [([u16; 8], [i16; 8]); 6] = [
+/// Indexer limit and stride walks, including the signed byte stride
+/// boundaries.
+const INDEXER_WALKS: [([u16; 8], [i8; 8]); 6] = [
     ([1, 1, 1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0, 0, 0]),
     ([32, 1, 1, 1, 1, 1, 1, 1], [1, 0, 0, 0, 0, 0, 0, 0]),
     ([1, 2, 3, 4, 5, 6, 7, 8], [-1, 2, -3, 4, -5, 6, -7, 8]),
     (
         [8, 7, 6, 5, 4, 3, 2, 1],
-        [i16::MIN, i16::MAX, -1, 1, -128, 128, -256, 256],
+        [i8::MIN, i8::MAX, -1, 1, -16, 16, -64, 64],
     ),
-    ([0xffff; 8], [i16::MAX; 8]),
-    ([0; 8], [i16::MIN; 8]),
+    ([0xffff; 8], [i8::MAX; 8]),
+    ([0; 8], [i8::MIN; 8]),
 ];
+/// Patterns the four-byte `fp_div` register carries, reaching every one of
+/// its thirty-two bits across the sweep.
+const DIVISIONS: [u32; 6] = [
+    0x0000_0000,
+    0xffff_ffff,
+    0xff0f_3f7f,
+    0x00f0_c080,
+    0x0123_4567,
+    0x8000_0001,
+];
+/// Patterns the four one-byte layer mode registers carry, reaching every one
+/// of their thirty-two bits across the sweep.
+const LAYER_MODES: [[u8; 4]; 4] = [
+    [0x00, 0x00, 0x00, 0x00],
+    [0xff, 0xff, 0xff, 0xff],
+    [0x80, 0x40, 0x20, 0x10],
+    [0x01, 0x02, 0x04, 0x08],
+];
+/// Halfword patterns the window carries past the six-byte mode register.
+const MODE_TAILS: [u16; 3] = [0x0001, 0x8000, 0xffff];
+/// Bits the packed mode word carries between its named field ranges.
+const GAP_BITS: [u32; 7] = [1, 6, 7, 11, 13, 19, 23];
 
 fn open(chip: u8, boot: &[u8], firmware: &[u8]) -> Result<Session, Box<dyn Error>> {
     let mut last = None;
@@ -137,7 +207,7 @@ struct AxisShape {
     base: u8,
     initial: u64,
     limits: [u16; 8],
-    strides: [i16; 8],
+    strides: [i8; 8],
 }
 
 /// Axis geometry this example models on its own from the recovered table.
@@ -177,9 +247,13 @@ struct Fields {
     rows: [u8; 2],
     limit: u16,
     base: u8,
+    reserved: u16,
+    gaps: u64,
     initial: u64,
     limits: [u16; 8],
-    strides: [i16; 8],
+    strides: [i8; 8],
+    division: u32,
+    layers: [u8; 4],
 }
 
 /// Field selection the width families vary one field at a time: the spatial
@@ -196,14 +270,18 @@ fn reference_fields() -> Fields {
         rows: [0, 3],
         limit: shape.limit,
         base: shape.base,
+        reserved: 0,
+        gaps: 0,
         initial: shape.initial,
         limits: shape.limits,
         strides: shape.strides,
+        division: 0,
+        layers: [0; 4],
     }
 }
 
-/// Pack the 48 block bytes straight from the recovered field table. This model
-/// stands apart from the crate encoder, so agreement between the two is
+/// Pack the 48 window bytes straight from the recovered field table. This
+/// model stands apart from the crate encoder, so agreement between the two is
 /// evidence and disagreement names a defect.
 fn model_block(fields: &Fields) -> [u8; ACCUMULATOR_BLOCK_BYTES] {
     let word = u64::from(fields.data_path)
@@ -215,26 +293,43 @@ fn model_block(fields: &Fields) -> [u8; ACCUMULATOR_BLOCK_BYTES] {
         | (u64::from(fields.rows[0]) << 16)
         | (u64::from(fields.rows[1]) << 20)
         | (u64::from(fields.limit) << 24)
-        | (u64::from(fields.base) << 40);
+        | (u64::from(fields.base) << 40)
+        | (u64::from(fields.reserved) << 48)
+        | fields.gaps;
     let mut block = [0; ACCUMULATOR_BLOCK_BYTES];
     block[..8].copy_from_slice(&word.to_le_bytes());
-    block[8..16].copy_from_slice(&fields.initial.to_le_bytes());
-    for (slot, limit) in
-        block[16..32].as_chunks_mut::<2>().0.iter_mut().zip(fields.limits)
+    block[8..INDEXER_LIMIT_OFFSET].copy_from_slice(&fields.initial.to_le_bytes());
+    for (slot, limit) in block[INDEXER_LIMIT_OFFSET..INDEXER_STRIDE_OFFSET]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(fields.limits)
     {
         slot.copy_from_slice(&limit.to_le_bytes());
     }
-    for (slot, stride) in
-        block[32..].as_chunks_mut::<2>().0.iter_mut().zip(fields.strides)
+    for (slot, stride) in block[INDEXER_STRIDE_OFFSET..DIVISION_MODE_OFFSET]
+        .iter_mut()
+        .zip(fields.strides)
     {
-        slot.copy_from_slice(&stride.to_le_bytes());
+        *slot = u8::from_le_bytes(stride.to_le_bytes());
     }
+    block[DIVISION_MODE_OFFSET..LAYER_MODE_OFFSET]
+        .copy_from_slice(&fields.division.to_le_bytes());
+    block[LAYER_MODE_OFFSET..].copy_from_slice(&fields.layers);
     block
+}
+
+/// Bytes the SFR view answers once it holds the modeled window. The read-back
+/// storage masks come from the hardware sweep and stand in the crate beside
+/// the field table.
+fn expected_block(fields: &Fields) -> [u8; ACCUMULATOR_BLOCK_BYTES] {
+    expected_readback(&model_block(fields))
 }
 
 /// One enumerated reduce-layer accumulator mode.
 struct Case {
     family: &'static str,
+    rule: &'static str,
     label: String,
     fields: Fields,
     typed: Option<AccumulatorLayer>,
@@ -247,21 +342,29 @@ impl Case {
     fn encoded(&self) -> polytime_machine_npu::Result<[u8; ACCUMULATOR_BLOCK_BYTES]> {
         match self.typed {
             Some(layer) => layer.encode(),
-            None => AccumulatorFields {
-                data_path_code: self.fields.data_path,
-                row_count_code: self.fields.row_count,
-                depth_code: self.fields.depth,
-                accumulation_code: self.fields.accumulation,
-                proceed_code: self.fields.proceed,
-                rounding_code: self.fields.rounding,
-                row_operation_codes: self.fields.rows,
-                accumulation_limit: self.fields.limit,
-                indexer_base: self.fields.base,
-                initial_value: self.fields.initial,
-                indexer_limits: self.fields.limits,
-                indexer_strides: self.fields.strides,
-            }
-            .encode(),
+            None => self.raw().encode(),
+        }
+    }
+
+    /// Raw field selection the crate encoder reads for this case.
+    fn raw(&self) -> AccumulatorFields {
+        AccumulatorFields {
+            data_path_code: self.fields.data_path,
+            row_count_code: self.fields.row_count,
+            depth_code: self.fields.depth,
+            accumulation_code: self.fields.accumulation,
+            proceed_code: self.fields.proceed,
+            rounding_code: self.fields.rounding,
+            row_operation_codes: self.fields.rows,
+            accumulation_limit: self.fields.limit,
+            indexer_base: self.fields.base,
+            mode_reserved: self.fields.reserved,
+            mode_gaps: self.fields.gaps,
+            initial_value: self.fields.initial,
+            indexer_limits: self.fields.limits,
+            indexer_strides: self.fields.strides,
+            division_mode: self.fields.division,
+            layer_modes: self.fields.layers,
         }
     }
 }
@@ -280,9 +383,13 @@ fn axis_fields(axis: &str, data_path: u8, accumulation: u8, proceed: u8,
         rows,
         limit: shape.limit,
         base: shape.base,
+        reserved: 0,
+        gaps: 0,
         initial: shape.initial,
         limits: shape.limits,
         strides: shape.strides,
+        division: 0,
+        layers: [0; 4],
     }
 }
 
@@ -307,8 +414,8 @@ fn typed_layer(axis: AccumulationAxis, data_path: ReduceDataPath,
 /// The complete enumeration. Named modes run on both axes and both data paths,
 /// the row tree carries its whole operation pairing, the tree shape carries
 /// all sixteen row-count and depth codes, the mode fields carry the codes the
-/// name tables leave open, and the limit, base, initial-value and indexer
-/// fields carry their range boundaries.
+/// name tables leave open, and the limit, base, initial-value, indexer,
+/// mode-tail, division and layer mode fields carry their range boundaries.
 fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (axis, selected) in AXES {
@@ -319,6 +426,7 @@ fn cases() -> Vec<Case> {
                         for (operation, operation_code, operation_item) in ROW_OPERATIONS {
                             cases.push(Case {
                                 family: "mode",
+                                rule: RULE_ROUNDING,
                                 label: format!(
                                     "mode-{axis}-{path}-{accumulation}-{proceed}-{rounding}-{operation}x{operation}"
                                 ),
@@ -345,6 +453,7 @@ fn cases() -> Vec<Case> {
             for (row1, row1_code, row1_item) in ROW_OPERATIONS {
                 cases.push(Case {
                     family: "rowpair",
+                    rule: RULE_ROUNDING,
                     label: format!("rowpair-{axis}-{row0}x{row1}"),
                     fields: axis_fields(axis, 0, 2, 1, 1, [row0_code, row1_code]),
                     typed: Some(typed_layer(
@@ -367,6 +476,7 @@ fn cases() -> Vec<Case> {
             fields.depth = depth;
             cases.push(Case {
                 family: "tree",
+                rule: RULE_ROUNDING,
                 label: format!("tree-rows{row_count}-depth{depth}"),
                 fields,
                 typed: None,
@@ -378,6 +488,7 @@ fn cases() -> Vec<Case> {
         fields.accumulation = code;
         cases.push(Case {
             family: "reserved",
+            rule: RULE_ROUNDING,
             label: format!("reserved-accumulation-{code}"),
             fields,
             typed: None,
@@ -388,6 +499,7 @@ fn cases() -> Vec<Case> {
         fields.rounding = code;
         cases.push(Case {
             family: "reserved",
+            rule: RULE_ROUNDING,
             label: format!("reserved-rounding-{code}"),
             fields,
             typed: None,
@@ -398,6 +510,7 @@ fn cases() -> Vec<Case> {
         fields.rows[0] = code;
         cases.push(Case {
             family: "reserved",
+            rule: RULE_ROUNDING,
             label: format!("reserved-row0-{code}"),
             fields,
             typed: None,
@@ -406,6 +519,7 @@ fn cases() -> Vec<Case> {
         fields.rows[1] = code;
         cases.push(Case {
             family: "reserved",
+            rule: RULE_ROUNDING,
             label: format!("reserved-row1-{code}"),
             fields,
             typed: None,
@@ -416,6 +530,7 @@ fn cases() -> Vec<Case> {
         fields.limit = limit;
         cases.push(Case {
             family: "limit",
+            rule: RULE_ROUNDING,
             label: format!("limit-{limit:#06x}"),
             fields,
             typed: None,
@@ -426,6 +541,7 @@ fn cases() -> Vec<Case> {
         fields.base = base;
         cases.push(Case {
             family: "base",
+            rule: RULE_ROUNDING,
             label: format!("base-{base:#04x}"),
             fields,
             typed: None,
@@ -436,6 +552,7 @@ fn cases() -> Vec<Case> {
         fields.initial = initial;
         cases.push(Case {
             family: "initial",
+            rule: RULE_ROUNDING,
             label: format!("initial-{initial:#018x}"),
             fields,
             typed: None,
@@ -447,11 +564,65 @@ fn cases() -> Vec<Case> {
         fields.strides = *strides;
         cases.push(Case {
             family: "indexer",
+            rule: RULE_STRIDES,
             label: format!("indexer-{walk}"),
             fields,
             typed: None,
         });
     }
+    for division in DIVISIONS {
+        let mut fields = reference_fields();
+        fields.division = division;
+        cases.push(Case {
+            family: "division",
+            rule: RULE_DIVISION,
+            label: format!("division-{division:#010x}"),
+            fields,
+            typed: None,
+        });
+    }
+    for (index, layers) in LAYER_MODES.iter().enumerate() {
+        let mut fields = reference_fields();
+        fields.layers = *layers;
+        cases.push(Case {
+            family: "layer",
+            rule: RULE_LAYER,
+            label: format!("layer-{index}"),
+            fields,
+            typed: None,
+        });
+    }
+    for tail in MODE_TAILS {
+        let mut fields = reference_fields();
+        fields.reserved = tail;
+        cases.push(Case {
+            family: "tail",
+            rule: RULE_MODE_WIDTH,
+            label: format!("tail-{tail:#06x}"),
+            fields,
+            typed: None,
+        });
+    }
+    for bit in GAP_BITS {
+        let mut fields = reference_fields();
+        fields.gaps = 1 << bit;
+        cases.push(Case {
+            family: "gap",
+            rule: RULE_GAPS,
+            label: format!("gap-bit{bit:02}"),
+            fields,
+            typed: None,
+        });
+    }
+    let mut fields = reference_fields();
+    fields.gaps = MODE_GAP_BITS;
+    cases.push(Case {
+        family: "gap",
+        rule: RULE_GAPS,
+        label: "gap-all".to_owned(),
+        fields,
+        typed: None,
+    });
     cases
 }
 
@@ -466,6 +637,8 @@ fn identity(index: usize, case: &Case) -> serde_json::Value {
         "case": case.label,
         "index": index,
         "family": case.family,
+        "rule": case.rule,
+        "rules": RULES,
         "data_path_code": case.fields.data_path,
         "row_count_code": case.fields.row_count,
         "depth_code": case.fields.depth,
@@ -476,7 +649,10 @@ fn identity(index: usize, case: &Case) -> serde_json::Value {
         "row1_operation_code": case.fields.rows[1],
         "accumulation_limit": case.fields.limit,
         "indexer_base": case.fields.base,
+        "mode_reserved": case.fields.reserved,
+        "division_mode": case.fields.division,
         "model_block": hex(&model_block(&case.fields)),
+        "expected_block": hex(&expected_block(&case.fields)),
         "typed_encoder": case.typed.is_some(),
     })
 }
@@ -504,6 +680,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (index, case) in cases().iter().enumerate() {
         let slot = u16::try_from(index).expect("case index fits a halfword");
         let model = model_block(&case.fields);
+        let expected = expected_block(&case.fields);
         let mut row = identity(index, case);
         // Every failure below records a miss and reopens the session, so one
         // held command leaves the rest of the sweep running.
@@ -548,7 +725,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 Ok((reported, outcome, observed)) => {
                                     healthy = reported == slot
                                         && outcome == AccumulatorOutcome::Retired;
-                                    matched = healthy && observed == model;
+                                    matched = healthy && observed == expected;
                                     row["outcome"] =
                                         serde_json::json!(outcome.name());
                                     row["reported_index"] =

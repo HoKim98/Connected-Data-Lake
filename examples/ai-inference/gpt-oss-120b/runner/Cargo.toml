@@ -20,6 +20,7 @@ workspace = true
 
 [dependencies]
 example-runner = { workspace = true }
+polyasm-format = { workspace = true, features = ["std"] }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 guest = { package = "gpt-oss-120b-guest", path = "../guest", features = ["std"] }
 serde-json = { workspace = true, features = ["std"] }

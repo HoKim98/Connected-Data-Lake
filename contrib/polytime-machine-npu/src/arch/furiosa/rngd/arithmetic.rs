@@ -111,18 +111,21 @@ pub const UNIT_TASK_BYTES: usize = 2816;
 /// its immediate operand and an optional reduce-mode word.
 ///
 /// The unit reads the caller's 32-byte source window and writes the caller's
-/// 32-byte destination window. Eight lanes carry i32 bit patterns and four
-/// lanes carry f32 bit patterns, following the cluster the unit belongs to.
+/// 32-byte destination window. The unit's cluster fixes the committed lane
+/// count that [`vector::VectorUnit::committed_lanes`] reports: the
+/// floating-point cluster commits four lanes and writes zero into the four
+/// remaining destination words, and the logic, fixed-point and clipping
+/// clusters commit all eight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnitProgram {
     /// Arithmetic unit the cluster route publishes on its port.
     pub unit: vector::VectorUnit,
     /// Complete `VectorUnitOpMode` word the unit receives.
     pub word: vector::OperationWord,
-    /// Immediate operand at four bytes past the mode word.
+    /// Immediate operand in the four bytes following the mode word.
     pub immediate: u32,
-    /// Second immediate at twenty bytes past the mode word, used by the
-    /// fused multiply-add mode of the floating-point add unit.
+    /// Second immediate twenty bytes past the start of the mode word, used
+    /// by the fused multiply-add mode of the floating-point add unit.
     pub bias: Option<u32>,
     /// Reduce-mode word at arithmetic offset `0x180`, carrying the
     /// accumulator indexer fields.
@@ -143,6 +146,24 @@ impl UnitProgram {
             bias: None,
             reduce: None,
         }
+    }
+
+    /// Source the `rhs_or_rf` port reads while one execution identifier
+    /// runs, following [`vector::OperationWord::rhs_source`].
+    pub fn rhs_source(self, execution_id: u8) -> crate::Result<vector::RhsSource> {
+        self.word.rhs_source(execution_id)
+    }
+
+    /// Whether the firmware accepts this program's image while one execution
+    /// identifier runs.
+    ///
+    /// A unit task publishes the scalar register SRAM alone, so a program
+    /// keeping the `rhs_or_rf` condition closed retires and commits its
+    /// lanes. A program whose `rhs_or_rf` condition holds reads the vector
+    /// register file, which a unit task leaves unpublished, and the firmware
+    /// answers that image with a launch rejection.
+    pub fn retires(self, execution_id: u8) -> crate::Result<bool> {
+        Ok(self.rhs_source(execution_id)?.published_by_a_unit_task())
     }
 
     /// Arithmetic block this program publishes, starting from the pinned
@@ -174,6 +195,23 @@ impl UnitProgram {
 /// Shares `task::integer_scalar_8`'s firmware, memory, register ownership and
 /// completion contract, and replaces the whole arithmetic block with the
 /// program's own cluster route, mode word, immediate and reduce-mode word.
+///
+/// The mode word's `arg_mode` nibble selects the operand pair that
+/// [`vector::OperandSelection::from_argument_mode`] names. A selection that
+/// [`vector::OperandSelection::stages_the_rhs_port`] accepts stages the
+/// unit's immediate slot on the `RhsOrRegisterFile` port, which is the
+/// [`vector::RhsSource::ScalarRegisterSram`] value a single-unit task
+/// publishes.
+///
+/// That port's own condition selects which source supplies the operand,
+/// following [`vector::rhs_source_under`]. A condition that fails reads the
+/// staged immediate slot, so the unit commits the lanes its operand pair
+/// names. A condition that holds reads the vector register file, which
+/// arrives through its own load command with the access window the operand
+/// validator accepts. A single-unit task carries one arithmetic block and
+/// one immediate slot, so the register file stays unpublished and the
+/// firmware answers such an image with a launch rejection.
+/// [`UnitProgram::retires`] names the programs the firmware accepts.
 pub fn unit_task(
     source: u64,
     destination: u64,

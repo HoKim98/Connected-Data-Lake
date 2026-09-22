@@ -10,12 +10,25 @@
 //!
 //! The checkpoint stays borrowed. A caller maps the published safetensors
 //! payload and hands this module byte ranges; nothing here copies a tensor.
+//!
+//! [`serving`] carries the HTTP surface: the route manifest
+//! `wasm-direct gateway` reads out of this container and the OpenAI-shaped
+//! chat completions exchange the decoder above answers. [`connection`] states
+//! and reads the exchange the gateway hands that record, [`checkpoint`] holds
+//! the borrowed payload the decoder reads, and [`json`] carries the reader and
+//! writer the exchange is encoded over, so the whole surface holds to
+//! `wasm-direct-core` as its one dependency.
 
+#![feature(type_alias_impl_trait)]
 #![no_std]
 
 extern crate alloc;
 
+pub mod checkpoint;
 pub mod config;
+pub mod connection;
+pub mod json;
+pub mod serving;
 
 use alloc::{vec, vec::Vec};
 use wasm_direct_core::math::{

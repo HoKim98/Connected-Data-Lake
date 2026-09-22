@@ -112,6 +112,7 @@ mod global;
 mod lane;
 mod object;
 mod publish;
+mod symbol;
 #[cfg(feature = "std")]
 mod wasm;
 #[cfg(feature = "std")]

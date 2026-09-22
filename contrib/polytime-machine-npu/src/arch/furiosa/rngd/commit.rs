@@ -58,10 +58,70 @@ use super::operand::{
 };
 use crate::{Error, Result};
 
-/// Bytes of the reduce-layer accumulator block: the packed `ReduceLayerMode`
-/// word, the accumulation initial value, the accumulator indexer limits and
-/// the accumulator indexer strides.
+/// Bytes of the reduce-layer accumulator window: the packed `ReduceLayerMode`
+/// word, the accumulation initial value, the accumulator indexer limits, the
+/// accumulator indexer strides, the `fp_div` mode register and the four
+/// one-byte convert and layer mode registers that follow it.
 pub const ACCUMULATOR_BLOCK_BYTES: usize = 48;
+
+/// Block offset of the accumulation initial value, which the arithmetic
+/// object carries as two thirty-two-bit halves.
+pub const ACCUMULATION_INIT_OFFSET: usize = 8;
+
+/// Block offset of the eight sixteen-bit accumulator indexer limits.
+pub const INDEXER_LIMIT_OFFSET: usize = 16;
+
+/// Block offset of the eight signed-byte accumulator indexer strides. The
+/// `acc_indexer_strides` array spans eight bytes, so the window reaches the
+/// `fp_div` mode register at offset 40.
+pub const INDEXER_STRIDE_OFFSET: usize = 32;
+
+/// Block offset of the four-byte `fp_div` mode register, which the
+/// `VectorArithmeticUnit` field order places straight after
+/// `acc_indexer_strides`.
+pub const DIVISION_MODE_OFFSET: usize = 40;
+
+/// Block offset of the one-byte `fxp_to_fp_mode`, `fp_to_fxp_mode`,
+/// `split_layer_mode` and `concat_layer_mode` registers.
+pub const LAYER_MODE_OFFSET: usize = 44;
+
+/// Bits the packed mode word carries between its named field ranges: bit 1
+/// below `num_rows`, bits 6 and 7 above `depth`, bit 11 above
+/// `accumulation_mode`, bit 13 above `acc_indexer_proceed`, bit 19 above
+/// `row0_op_mode` and bit 23 above `row1_op_mode`.
+pub const MODE_GAP_BITS: u64 = 0x0000_0000_0088_28c2;
+
+/// Bits the reduce-layer mode word answers on read-back. The
+/// `ReduceLayerMode` register spans six bytes and implements the lanes its
+/// named fields occupy, `fxp_shift_rounding_mode` apart, so bits 14 and 15,
+/// the gap bits between the named ranges and the window's two trailing mode
+/// bytes answer zero.
+pub const REDUCE_MODE_READBACK: u64 = 0x0000_ffff_ff77_173d;
+
+/// Bits the `fp_div` mode register answers on read-back: seven in its first
+/// byte lane, six in its second, four in its third and eight in its fourth.
+pub const DIVISION_MODE_READBACK: u32 = 0xff0f_3f7f;
+
+/// Block bytes the reduce-layer SFR view answers once it holds `block`. The
+/// storage masks come from the hardware sweep: the mode word keeps every
+/// named field except the rounding selection, the `fp_div` register keeps its
+/// four lane widths, and the initial value, the indexer limits, the signed
+/// byte strides and the four layer mode bytes keep every bit.
+pub fn expected_readback(
+    block: &[u8; ACCUMULATOR_BLOCK_BYTES],
+) -> [u8; ACCUMULATOR_BLOCK_BYTES] {
+    let mut expected = *block;
+    let mut mode = [0; 8];
+    mode.copy_from_slice(&block[..8]);
+    let retained = u64::from_le_bytes(mode) & REDUCE_MODE_READBACK;
+    expected[..8].copy_from_slice(&retained.to_le_bytes());
+    let mut division = [0; 4];
+    division.copy_from_slice(&block[DIVISION_MODE_OFFSET..LAYER_MODE_OFFSET]);
+    let retained = u32::from_le_bytes(division) & DIVISION_MODE_READBACK;
+    expected[DIVISION_MODE_OFFSET..LAYER_MODE_OFFSET]
+        .copy_from_slice(&retained.to_le_bytes());
+    expected
+}
 
 /// SFR offset of the reduce-layer accumulator block. The main register map
 /// loads at SFR offset `0x1000`, the arithmetic object begins at map offset
@@ -182,12 +242,13 @@ pub struct AccumulatorLayer {
     pub rounding: ReduceRounding,
     /// Row 0 and row 1 tree operations.
     pub row_operations: [ReduceRowOperation; 2],
-    /// Value the accumulation initial-value word carries.
+    /// Value the accumulation initial-value word carries across its two
+    /// thirty-two-bit halves.
     pub initial_value: u64,
-    /// Eight accumulator indexer limits.
+    /// Eight sixteen-bit accumulator indexer limits.
     pub indexer_limits: [u16; 8],
-    /// Eight signed accumulator indexer strides.
-    pub indexer_strides: [i16; 8],
+    /// Eight signed-byte accumulator indexer strides.
+    pub indexer_strides: [i8; 8],
 }
 
 impl AccumulatorLayer {
@@ -223,6 +284,8 @@ impl AccumulatorLayer {
             self.initial_value,
             self.indexer_limits,
             self.indexer_strides,
+            0,
+            [0; 4],
         ))
     }
 
@@ -243,9 +306,13 @@ impl AccumulatorLayer {
             ],
             accumulation_limit: geometry.accumulation_limit,
             indexer_base: geometry.indexer_base,
+            mode_reserved: 0,
+            mode_gaps: 0,
             initial_value: self.initial_value,
             indexer_limits: self.indexer_limits,
             indexer_strides: self.indexer_strides,
+            division_mode: 0,
+            layer_modes: [0; 4],
         }
     }
 }
@@ -290,26 +357,39 @@ const fn row_operation_code(operation: ReduceRowOperation) -> u8 {
     }
 }
 
-/// Lay one 48-byte accumulator block out in SFR order.
+/// Lay one 48-byte accumulator window out in SFR order: the six-byte mode
+/// register and its two trailing bytes, the two-half initial value, the eight
+/// sixteen-bit indexer limits, the eight signed-byte indexer strides, the
+/// four-byte `fp_div` register and the four one-byte layer mode registers.
 fn block_bytes(
     mode: [u8; 8],
     initial_value: u64,
     indexer_limits: [u16; 8],
-    indexer_strides: [i16; 8],
+    indexer_strides: [i8; 8],
+    division_mode: u32,
+    layer_modes: [u8; 4],
 ) -> [u8; ACCUMULATOR_BLOCK_BYTES] {
     let mut block = [0; ACCUMULATOR_BLOCK_BYTES];
     block[..8].copy_from_slice(&mode);
-    block[8..16].copy_from_slice(&initial_value.to_le_bytes());
-    for (slot, limit) in
-        block[16..32].as_chunks_mut::<2>().0.iter_mut().zip(indexer_limits)
+    block[ACCUMULATION_INIT_OFFSET..INDEXER_LIMIT_OFFSET]
+        .copy_from_slice(&initial_value.to_le_bytes());
+    for (slot, limit) in block[INDEXER_LIMIT_OFFSET..INDEXER_STRIDE_OFFSET]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(indexer_limits)
     {
         slot.copy_from_slice(&limit.to_le_bytes());
     }
-    for (slot, stride) in
-        block[32..].as_chunks_mut::<2>().0.iter_mut().zip(indexer_strides)
+    for (slot, stride) in block[INDEXER_STRIDE_OFFSET..DIVISION_MODE_OFFSET]
+        .iter_mut()
+        .zip(indexer_strides)
     {
-        slot.copy_from_slice(&stride.to_le_bytes());
+        *slot = u8::from_le_bytes(stride.to_le_bytes());
     }
+    block[DIVISION_MODE_OFFSET..LAYER_MODE_OFFSET]
+        .copy_from_slice(&division_mode.to_le_bytes());
+    block[LAYER_MODE_OFFSET..].copy_from_slice(&layer_modes);
     block
 }
 
@@ -337,21 +417,39 @@ pub struct AccumulatorFields {
     pub accumulation_limit: u16,
     /// Eight-bit `acc_indexer_base` field.
     pub indexer_base: u8,
-    /// Value the accumulation initial-value word carries.
+    /// Halfword the window carries past the six-byte mode register.
+    pub mode_reserved: u16,
+    /// Bits the packed mode word carries between its named field ranges,
+    /// inside `MODE_GAP_BITS`.
+    pub mode_gaps: u64,
+    /// Value the accumulation initial-value word carries across its two
+    /// thirty-two-bit halves.
     pub initial_value: u64,
-    /// Eight accumulator indexer limits.
+    /// Eight sixteen-bit accumulator indexer limits.
     pub indexer_limits: [u16; 8],
-    /// Eight signed accumulator indexer strides.
-    pub indexer_strides: [i16; 8],
+    /// Eight signed-byte accumulator indexer strides.
+    pub indexer_strides: [i8; 8],
+    /// Four-byte `fp_div` mode register the window reaches past the stride
+    /// array.
+    pub division_mode: u32,
+    /// One-byte `fxp_to_fp_mode`, `fp_to_fxp_mode`, `split_layer_mode` and
+    /// `concat_layer_mode` registers the window closes with.
+    pub layer_modes: [u8; 4],
 }
 
 impl AccumulatorFields {
     /// Pack the reduce-layer mode word straight from the raw codes.
     ///
     /// # Errors
-    /// Rejects a code wider than its hardware bit range.
+    /// Rejects a code wider than its hardware bit range and a gap selection
+    /// that reaches a bit one named field owns.
     pub fn mode_word(self) -> Result<[u8; 8]> {
-        ReduceLayerMode {
+        if self.mode_gaps & !MODE_GAP_BITS != 0 {
+            return Err(Error::Invalid(
+                "accumulator mode gap bits reach a named field range",
+            ));
+        }
+        let mut word = ReduceLayerMode {
             data_path: u64::from(self.data_path_code),
             num_rows: u64::from(self.row_count_code),
             depth: u64::from(self.depth_code),
@@ -363,11 +461,18 @@ impl AccumulatorFields {
             accumulation_limit: u64::from(self.accumulation_limit),
             acc_indexer_base: u64::from(self.indexer_base),
         }
-        .encode()
+        .encode()?;
+        let mut packed = [0; 8];
+        packed.copy_from_slice(&word);
+        let filled = u64::from_le_bytes(packed) | self.mode_gaps;
+        word.copy_from_slice(&filled.to_le_bytes());
+        word[6..].copy_from_slice(&self.mode_reserved.to_le_bytes());
+        Ok(word)
     }
 
-    /// Lay the whole 48-byte accumulator block out in SFR order: mode word,
-    /// initial value, eight indexer limits and eight signed indexer strides.
+    /// Lay the whole 48-byte accumulator window out in SFR order: mode word,
+    /// initial value, eight indexer limits, eight signed-byte indexer
+    /// strides, the `fp_div` register and the four layer mode bytes.
     ///
     /// # Errors
     /// Rejects a code wider than its hardware bit range.
@@ -377,7 +482,18 @@ impl AccumulatorFields {
             self.initial_value,
             self.indexer_limits,
             self.indexer_strides,
+            self.division_mode,
+            self.layer_modes,
         ))
+    }
+
+    /// Block bytes the reduce-layer SFR view answers once it holds this
+    /// window.
+    ///
+    /// # Errors
+    /// Rejects a code wider than its hardware bit range.
+    pub fn readback(self) -> Result<[u8; ACCUMULATOR_BLOCK_BYTES]> {
+        Ok(expected_readback(&self.encode()?))
     }
 }
 
@@ -680,7 +796,61 @@ mod accumulator_tests {
         assert_eq!(&block[..8], &layer().mode_word().expect("mode word"));
         assert_eq!(&block[8..16], &0x0123_4567_89ab_cdef_u64.to_le_bytes());
         assert_eq!(&block[16..20], &[1, 0, 2, 0]);
-        assert_eq!(&block[32..36], &[0xff, 0xff, 2, 0]);
+        assert_eq!(&block[32..40], &[0xff, 2, 0xfd, 4, 0xfb, 6, 0xf9, 8]);
+        assert_eq!(&block[40..], &[0; 8]);
+    }
+
+    #[test]
+    fn the_read_back_model_keeps_every_field_the_sfr_view_answers() {
+        let block = layer().encode().expect("block");
+        let expected = expected_readback(&block);
+        assert_eq!(&expected[8..40], &block[8..40], "storage holds its bits");
+        let mut word = [0; 8];
+        word.copy_from_slice(&expected[..8]);
+        let packed = u64::from_le_bytes(word);
+        assert_eq!((packed >> 14) & 3, 0, "the rounding lanes answer zero");
+        assert_eq!((packed >> 8) & 7, 4, "the accumulation mode answers back");
+        assert_eq!((packed >> 12) & 1, 1, "the proceed mode answers back");
+    }
+
+    #[test]
+    fn the_read_back_model_drops_every_mode_word_gap_bit() {
+        let mut fields = layer().fields();
+        fields.mode_gaps = MODE_GAP_BITS;
+        let mut written = [0; 8];
+        written.copy_from_slice(&fields.mode_word().expect("mode word")[..8]);
+        assert_eq!(
+            u64::from_le_bytes(written) & MODE_GAP_BITS,
+            MODE_GAP_BITS,
+            "the encoder carries every gap bit"
+        );
+        let expected = fields.readback().expect("read-back model");
+        let mut answered = [0; 8];
+        answered.copy_from_slice(&expected[..8]);
+        assert_eq!(
+            u64::from_le_bytes(answered) & MODE_GAP_BITS,
+            0,
+            "the gap lanes answer zero"
+        );
+    }
+
+    #[test]
+    fn the_mode_word_rejects_a_gap_selection_that_reaches_a_named_field() {
+        let mut fields = layer().fields();
+        fields.mode_gaps = 1;
+        assert!(fields.mode_word().is_err(), "bit 0 belongs to data_path");
+    }
+
+    #[test]
+    fn the_read_back_model_keeps_the_division_and_layer_mode_lanes() {
+        let mut fields = layer().fields();
+        fields.mode_reserved = 0xffff;
+        fields.division_mode = 0xffff_ffff;
+        fields.layer_modes = [0xff; 4];
+        let expected = fields.readback().expect("read-back model");
+        assert_eq!(&expected[6..8], &[0, 0], "the mode register spans six bytes");
+        assert_eq!(&expected[40..44], &[0x7f, 0x3f, 0x0f, 0xff], "fp_div lanes");
+        assert_eq!(&expected[44..], &[0xff; 4], "the layer mode bytes answer");
     }
 
     #[test]
@@ -815,10 +985,11 @@ mod accumulator_tests {
     #[test]
     fn signed_indexer_strides_survive_the_block_layout() {
         let mut fields = layer().fields();
-        fields.indexer_strides = [i16::MIN, i16::MAX, -1, 1, -128, 128, -256, 256];
+        fields.indexer_strides = [i8::MIN, i8::MAX, -1, 1, -16, 16, -64, 64];
         let block = fields.encode().expect("block");
-        assert_eq!(&block[32..36], &[0x00, 0x80, 0xff, 0x7f]);
-        assert_eq!(&block[36..40], &[0xff, 0xff, 0x01, 0x00]);
+        assert_eq!(&block[32..36], &[0x80, 0x7f, 0xff, 0x01]);
+        assert_eq!(&block[36..40], &[0xf0, 0x10, 0xc0, 0x40]);
+        assert_eq!(&block[40..], &[0; 8], "the stride array closes at offset 40");
     }
 
     #[test]

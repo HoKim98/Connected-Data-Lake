@@ -250,6 +250,13 @@ fn options(
 /// is retried geometrically, while a persistent semantic refusal reaches the
 /// caller after the bounded module-size ceiling.
 fn module(machine: &BuildMachine, linked: &Linked) -> Result<Vec<u8>> {
+    // The name each record was compiled under, which is where the module
+    // reads the namespace and the name it re-exports a work under.
+    let names: Vec<(u32, &str)> = linked
+        .names
+        .iter()
+        .map(|(record, name)| (*record, name.as_str()))
+        .collect();
     let manifests = linked
         .lifecycle
         .works
@@ -298,6 +305,7 @@ fn module(machine: &BuildMachine, linked: &Linked) -> Result<Vec<u8>> {
             LinkedModule {
                 data: &linked.data,
                 lifecycle: &linked.lifecycle,
+                names: &names,
                 pointer_width: linked.pointer_width,
             },
             &mut output,

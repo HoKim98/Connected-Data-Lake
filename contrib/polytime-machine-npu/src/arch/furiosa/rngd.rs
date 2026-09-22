@@ -42,6 +42,8 @@ pub mod word;
 pub mod mapping;
 #[cfg(all(feature = "linux", target_os = "linux", target_endian = "little"))]
 pub mod pcie_mapping;
+#[cfg(all(feature = "linux", target_os = "linux", target_endian = "little"))]
+pub mod virt;
 pub mod queue;
 #[cfg(all(feature = "linux", target_os = "linux", target_arch = "x86_64"))]
 pub mod runtime;

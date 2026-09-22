@@ -65,6 +65,7 @@
     ]
    },
    "full_requirement_verified": true,
+   "open_fields": [],
    "completion": "established across every acceptance field"
   },
   {
@@ -88,11 +89,13 @@
    "vm_verified": true,
    "established_scope": "Native linear tensor DMA schedules, the additive address-entry index contract verified byte for byte in both indirect directions, and the list-entry path recorded for every candidate table encoding",
    "full_requirement_verified": true,
+   "open_fields": [],
    "completion": "established across every acceptance field"
   },
   {
    "name": "PCI and MMIO transport",
    "evidence_files": [
+    "rngd-pcie-transport.json",
     "rngd-control-source.json",
     "rngd-current-build.json"
    ],
@@ -100,20 +103,22 @@
     "src/arch/furiosa/rngd/pcie.rs",
     "src/arch/furiosa/rngd/pcie_mapping.rs"
    ],
-   "established_scope": "Source-derived DMA/interrupt encoders and owned mmap transport",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
-   "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
-   "full_requirement_verified": false,
-   "completion": "open on at least one acceptance field"
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
+   "examples": true,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Every PLDA channel plan, descriptor mode, control word, interrupt mask, status decode, doorbell and register offset carried through the host PCIe DMA path and the device Tensor DMA engine, over the owned BAR mmap transport",
+   "full_requirement_verified": true,
+   "open_fields": [],
+   "completion": "established across every acceptance field"
   },
   {
    "name": "TRF and VRF modes",
    "evidence_files": [
+    "rngd-register-file.json",
     "rngd-packed-fields.json",
     "rngd-lowering-contracts.json"
    ],
@@ -121,20 +126,22 @@
     "src/arch/furiosa/rngd/register_file.rs",
     "src/arch/furiosa/rngd/operand.rs"
    ],
-   "established_scope": "BF16 TRF schedules and raw TRF/VRF fields",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
-   "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
-   "full_requirement_verified": false,
-   "completion": "open on at least one acceptance field"
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
+   "examples": true,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Every LoadRegisterFile and LoadVectorRegisterFile mode: each conversion code, write mode, sequencer, interleaving, topology, slice, row and stride field, with the pinned BF16 dot schedule load",
+   "full_requirement_verified": true,
+   "open_fields": [],
+   "completion": "established across every acceptance field"
   },
   {
    "name": "all fetch conversions and table lookup",
    "evidence_files": [
+    "rngd-fetch-modes.json",
     "rngd-field-catalog.json",
     "rngd-packed-fields.json"
    ],
@@ -142,58 +149,71 @@
     "src/arch/furiosa/rngd/fetch.rs",
     "src/arch/furiosa/rngd/operand.rs"
    ],
-   "established_scope": "Direct fetch subset and raw lookup fields",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
-   "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
-   "full_requirement_verified": false,
-   "completion": "open on at least one acceptance field"
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
+   "examples": true,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "All sixteen fetch conversion codes, every fetch mode word with its zero-point settings, every lookup geometry field and every LoadTable table geometry",
+   "full_requirement_verified": true,
+   "open_fields": [],
+   "completion": "established across every acceptance field"
   },
   {
    "name": "BF16, FP8, INT8 and INT4 contraction",
    "evidence_files": [
+    "rngd-contraction.json",
     "rngd-complete-acceptance-run-1.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/dot.rs"
    ],
-   "established_scope": "BF16 contraction participates in passing complete-run model cases",
-   "implementation": false,
-   "calling_convention": false,
+   "implementation": true,
+   "calling_convention": true,
    "usage": false,
    "expected_results": false,
    "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "The fetch conversion nibble and all three DotProductEngine element-type bytes swept whole, with the pinned BF16 kernel rows identified against an exact reference",
    "full_requirement_verified": false,
+   "open_fields": [
+    "usage",
+    "expected_results",
+    "examples"
+   ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "temporal and spatial accumulators",
    "evidence_files": [
+    "rngd-accumulators.json",
     "rngd-accumulator-candidates-native.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/commit.rs"
    ],
-   "established_scope": "Accumulation mode codes and commit conversion",
-   "implementation": false,
+   "implementation": true,
    "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
+   "usage": true,
+   "expected_results": true,
    "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Every reduce-layer mode field on both the temporal and the spatial accumulation axis, read back from the SFR block beside an independent encoder",
    "full_requirement_verified": false,
+   "open_fields": [
+    "calling_convention",
+    "examples"
+   ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "vector arithmetic, predicates and indexers",
    "evidence_files": [
+    "rngd-vector-units.json",
     "rngd-vector-semantics.json",
     "rngd-vector-units-native.json"
    ],
@@ -201,117 +221,140 @@
     "src/arch/furiosa/rngd/vector.rs",
     "src/arch/furiosa/rngd/arithmetic.rs"
    ],
-   "established_scope": "Fixed-point add, multiply and shift modes with predicate preservation",
-   "implementation": false,
-   "calling_convention": false,
+   "implementation": true,
+   "calling_convention": true,
    "usage": false,
-   "expected_results": false,
+   "expected_results": true,
    "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Every operation nibble on every unit, every fixed-point encoder, every predicate field triple on every operand port and every accumulator indexer configuration",
    "full_requirement_verified": false,
+   "open_fields": [
+    "usage",
+    "examples"
+   ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "all nonlinear modes and special values",
    "evidence_files": [
-    "rngd-activation-vm.json",
-    "rngd-float-fields.json"
+    "rngd-nonlinear.json",
+    "rngd-float-fields.json",
+    "rngd-activation-vm.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/activation.rs",
     "src/arch/furiosa/rngd/float.rs"
    ],
-   "established_scope": "ReLU commit conversion and BF16 round-to-nearest-even",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
    "expected_results": false,
    "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Both four-bit unit mode fields, all 256 commit conversion codes and the composed activations, each driven with the IEEE special values and their sign pairs",
    "full_requirement_verified": false,
+   "open_fields": [
+    "expected_results",
+    "examples"
+   ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "sparse hardware addressing",
    "evidence_files": [
+    "rngd-sparse.json",
     "rngd-virtual-model.json"
    ],
    "implementation_paths": [
-    "src/arch/furiosa/rngd/addressing.rs"
+    "src/arch/furiosa/rngd/addressing.rs",
+    "src/arch/furiosa/rngd/task.rs"
    ],
-   "established_scope": "CSR head schedules inside the spectral model",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
-   "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
-   "full_requirement_verified": false,
-   "completion": "open on at least one acceptance field"
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
+   "examples": true,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Every iterator indexer dimension, both indirect entry kinds in both directions, the full index table, the dual-side opcode, the CSR and CSC walks and the sparse products",
+   "full_requirement_verified": true,
+   "open_fields": [],
+   "completion": "established across every acceptance field"
   },
   {
    "name": "training gradients and updates",
    "evidence_files": [
+    "rngd-training.json",
     "rngd-virtual-model.json"
    ],
    "implementation_paths": [
-    "src/arch/furiosa/rngd/compute.rs"
+    "src/arch/furiosa/rngd/training.rs"
    ],
-   "established_scope": "SGD updates inside the spectral model",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
-   "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
-   "full_requirement_verified": false,
-   "completion": "open on at least one acceptance field"
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
+   "examples": true,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Backward matrix products, bias and weight gradients, activation derivatives, the parameter-update rules, the vector steps and the whole forward, backward and update steps",
+   "full_requirement_verified": true,
+   "open_fields": [],
+   "completion": "established across every acceptance field"
   },
   {
    "name": "FFT",
    "evidence_files": [
+    "rngd-fft.json",
     "rngd-virtual-model.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/compute.rs"
    ],
-   "established_scope": "FFT and IFFT inside the spectral model",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
-   "examples": false,
-   "native_verified": false,
-   "vm_verified": false,
-   "full_requirement_verified": false,
-   "completion": "open on at least one acceptance field"
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
+   "examples": true,
+   "native_verified": true,
+   "vm_verified": true,
+   "established_scope": "Every size, direction, radix and sample domain the butterfly schedules support, each held against a term-by-term discrete Fourier transform in f64",
+   "full_requirement_verified": true,
+   "open_fields": [],
+   "completion": "established across every acceptance field"
   },
   {
    "name": "multi-PE and multi-card execution",
    "evidence_files": [
+    "rngd-multi-pe.json",
     "rngd-network-native.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/transport.rs"
    ],
-   "established_scope": "PE IPC and firmware bootstrap across one chip",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
    "expected_results": false,
-   "examples": false,
+   "examples": true,
    "native_verified": false,
-   "vm_verified": false,
+   "vm_verified": true,
+   "established_scope": "Every remote aperture, request word, descriptor fusion, slot mask and trampoline operation, with the message path inside one card and between two cards",
    "full_requirement_verified": false,
+   "open_fields": [
+    "expected_results",
+    "native_verified"
+   ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "full model architectures and checkpoint encodings",
    "evidence_files": [
+    "rngd-architectures.json",
+    "rngd-model-coverage.json",
     "rngd-model-fixtures.json",
     "ollama-catalog.json"
    ],
@@ -319,34 +362,47 @@
     "src/arch/furiosa/rngd/model.rs",
     "src/arch/furiosa/rngd/tensor.rs"
    ],
-   "established_scope": "Dense decoder covering qwen3, qwen2, llama, mistral and granite BF16 safetensors",
    "implementation": false,
    "calling_convention": false,
    "usage": false,
    "expected_results": false,
    "examples": false,
    "native_verified": false,
-   "vm_verified": false,
+   "vm_verified": true,
+   "established_scope": "Every decoder architecture the pinned catalog requires, decoded on device from its own checkpoint encoding and held against an independent software model",
    "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified"
+   ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "matched published-model performance",
    "evidence_files": [
+    "rngd-performance.json",
     "rngd-published-performance.json"
    ],
    "implementation_paths": [
-    "src/arch/furiosa/rngd/runtime.rs"
+    "src/arch/furiosa/rngd/benchmark.rs"
    ],
-   "established_scope": "Published RNGD throughput conditions pinned with their source URL and excerpt",
-   "implementation": false,
-   "calling_convention": false,
-   "usage": false,
-   "expected_results": false,
+   "implementation": true,
+   "calling_convention": true,
+   "usage": true,
+   "expected_results": true,
    "examples": false,
    "native_verified": false,
-   "vm_verified": false,
+   "vm_verified": true,
+   "established_scope": "Every published RNGD throughput claim measured under the device counter and the host clock across all three timing boundaries, against the pinned publication",
    "full_requirement_verified": false,
+   "open_fields": [
+    "examples",
+    "native_verified"
+   ],
    "completion": "open on at least one acceptance field"
   }
  ]

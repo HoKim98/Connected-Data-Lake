@@ -162,6 +162,36 @@ impl Program {
         self.unary(product, Operation::Multiply(0.5))
     }
 
+    /// Tanh-approximated GELU: 0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3))),
+    /// the activation the gemma and phi lines specify.
+    pub fn gelu_tanh(&mut self, x: Value) -> Result<Value> {
+        let square = self.binary(x, x, Binary::Multiply)?;
+        let cube = self.binary(square, x, Binary::Multiply)?;
+        let weighted = self.unary(cube, Operation::Multiply(0.044_715))?;
+        let inner = self.binary(x, weighted, Binary::Add)?;
+        let scaled =
+            self.unary(inner, Operation::Multiply(0.797_884_56))?;
+        let bounded = self.unary(scaled, Operation::Tanh)?;
+        let plus = self.unary(bounded, Operation::Add(1.0))?;
+        let product = self.binary(x, plus, Binary::Multiply)?;
+        self.unary(product, Operation::Multiply(0.5))
+    }
+
+    /// Softplus: max(x,0) + log(1+exp(-|x|)). The exponential reads a value
+    /// at or below zero, so the result stays finite across the whole FP32
+    /// range and a time step built on it reaches its published clamp with a
+    /// real value.
+    pub fn softplus(&mut self, x: Value) -> Result<Value> {
+        let rectified = self.unary(x, Operation::Maximum(0.0))?;
+        let folded = self.unary(x, Operation::Minimum(0.0))?;
+        // min(x, 0) - max(x, 0) is the negated magnitude of x.
+        let negated = self.binary(folded, rectified, Binary::Subtract)?;
+        let exp = self.unary(negated, Operation::Exp)?;
+        let plus = self.unary(exp, Operation::Add(1.0))?;
+        let log = self.unary(plus, Operation::Log)?;
+        self.binary(rectified, log, Binary::Add)
+    }
+
     /// Mish: x*tanh(log(1+exp(x))). Finite-range formula; overflow-stable
     /// softplus requires additional range selection and is not claimed here.
     pub fn mish(&mut self, x: Value) -> Result<Value> {

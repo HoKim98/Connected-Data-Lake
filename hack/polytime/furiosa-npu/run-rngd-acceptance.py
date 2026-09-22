@@ -67,7 +67,7 @@ def main():
     merged_path = args.output / 'synthetic-models.json'
     merged_path.write_text(json.dumps(merged, indent=1) + '\n')
 
-    run(['cargo', 'build', '--locked', '-p', 'polytime-machine-npu',
+    run(['cargo', 'build', '--offline', '-p', 'polytime-machine-npu',
          '--all-features', '--example', 'rngd-qwen',
          '--example', 'rngd-virtual-model'])
 

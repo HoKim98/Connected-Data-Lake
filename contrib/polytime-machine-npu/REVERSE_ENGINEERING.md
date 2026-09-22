@@ -4816,12 +4816,12 @@ the map records their cloud availability. All 240 entries carry a row.
 | `mistral3` | 6 |
 | `deepseek2` | 6 |
 
-The native dense decoder executes `llama`, `qwen2`, `qwen3`, `mistral` and
-`granite`, which together answer 125 of the 240
-entries. The other 46 families name
-the decoder work that opens the rest, including mixture-of-experts routing,
-multi-head latent attention, hybrid Mamba stacks, sliding-window attention,
-bidirectional encoders and multimodal towers.
+The native decoder executes 29 families, which together answer 212 of the 240
+entries. Twelve families name the decoder work that opens the rest, covering
+gated delta linear attention, Mamba-2 state-space mixing, short convolution
+mixing, cross attention towers, chunked attention, clamped expert gating,
+clamped projections and bidirectional encoders. The section below names every
+architecture the decoder executes and the numerical contract it applies.
 
 `create-rngd-catalog-fixtures.py` builds one reduced BF16 safetensors
 checkpoint per model whose decoder stands. Each fixture keeps its
@@ -4836,6 +4836,83 @@ the published-performance gate. The whole set occupies 11 MB.
 catalog entry keeps an architecture row, every ready row names an architecture
 the decoder executes, every fixture satisfies the acceptance model gate, and
 the fixture set equals the ready set exactly.
+
+### Decoder architectures and numerical contracts
+
+`examples/rngd-qwen.rs` reads one published `config.json`, selects the entry of
+`model::ARCHITECTURES` whose twelve axes match it, and answers with the exact
+step a configuration waits on whenever the table carries an entry for every
+other axis and leaves that one open. An offline `--check` over the 240 staged
+catalog fixtures resolves 212 against the naming table and names an open step
+for the other 28. Every resolved row names the architecture below that carries
+its arithmetic, so the family label, the configuration and the executed
+contract agree on one answer.
+
+| Architecture | Catalog families | Numerical contract |
+| --- | --- | --- |
+| `llama-grouped-query` | `llama`, `exaone`, `solar`, `laguna`, `muse-glimmer` | Root mean square normalization with a learned weight ahead of each branch, one residual sum per branch, a sigmoid-linear gate times an up projection, half-split rotation over the whole head, a causal mask, and the inverse square root of the head width on every score. |
+| `dynamic-ntk-grouped-query` | `llama` releases naming a dynamic scaling, `internlm2` | The llama contract with the rotary base raised by the ratio of the run length to the trained length, taken to the head-width exponent. |
+| `qwen2-projection-bias` | `qwen2`, `qwen25vl` | The llama contract with a learned bias on the query, key and value projections. |
+| `qwen3-query-key-norm` | `qwen3`, `qwen35`, `qwen3vl` | The llama contract with a per-head root mean square normalization on the query heads and the key heads ahead of the rotation. |
+| `qwen3moe-query-key-norm-routing` | `qwen3moe`, `qwen35moe`, `qwen4exp` | The query and key head normalization with a softmax router, top-k selection and weights renormalized over the selection. `mlp_only_layers`, `decoder_sparse_step` and `moe_layers` place the dense layers of the stack. |
+| `mistral-sliding-window` | `mistral3`, `phi3` | The llama contract with every layer reading the most recent `sliding_window` positions. |
+| `granite-scaled-residual` | `granite` | The embedding row times `embedding_multiplier`, `attention_multiplier` on every score, `residual_multiplier` on each branch output, and the vocabulary projection divided by `logits_scaling`. |
+| `granitemoe-routing` | `granitemoe` | The granite scalars with a softmax router, top-k selection and renormalized weights. |
+| `gemma-unit-offset-norm` | `gemma` | Root mean square normalization scaled by one plus the learned weight, a Gaussian-error gate times an up projection, the embedding row times the brain float nearest the square root of the hidden width, and `query_pre_attn_scalar` setting the score scale. |
+| `gemma2-sliding-pattern` | `gemma2` | The unit-offset normalization on both sides of each branch, a hyperbolic tangent cap at `attn_logit_softcapping` on the scores, a cap at `final_logit_softcapping` on the logits, and the published layer type list naming the windowed layers. |
+| `gemma3-local-global-rope` | `gemma3`, `gemma4` | The gemma2 block with a per-head unit-offset normalization on the query and key heads, `rope_local_base_freq` on the windowed layers, `rope_theta` on the full-attention layers, and the layer type list naming which layers window. |
+| `gemma3n-altup-per-layer` | `gemma3n` | Four parallel streams that predict the block input and correct it against the block output, a low-rank Laurel branch joined to the attention output, a gated per-layer embedding added to every passive stream, value heads divided by their own root mean square, a unit score scale, a hyperbolic tangent cap on the logits, and `num_kv_shared_layers` trailing layers reading the keys and values of the matching earlier layer. |
+| `cohere-parallel-block` | `command-r` | Centering normalization with a learned weight alone, one normalization feeding attention and the feed-forward branch, a per-head centering normalization on the query and key heads, adjacent-entry rotation, and the logits times `logit_scale`. |
+| `cohere2-sliding-pattern` | `cohere2`, `cohere2moe` | The cohere block with the rotation reaching the windowed layers alone, the full-attention layers reading position-free scores, and the layer type list naming the windowed layers. |
+| `partial-rotary-projection-bias` | `chatglm` | Rotation over the leading `partial_rotary_factor` of each head, the tail carried through unchanged, and a learned bias on the query, key and value projections. |
+| `glm4v-sandwich-norm` | `glmocr` | The partial rotation with a normalization on the attention output and on the feed-forward output, and a learned bias on the query, key and value projections. |
+| `glm4-moe-shared-routing` | `glm4moelite` | A sigmoid router whose learned bias selects the experts, sigmoid weights renormalized over the selection, one always-on shared expert, `first_k_dense_replace` dense layers, and per-head root mean square normalization on the query and key heads. |
+| `deepseek-latent-attention-interleaved` | `deepseek2`, `deepseekocr` | A compressed key and value latent with its own normalization, a decoupled rotary key every head shares, a compressed query with its own normalization, adjacent-entry rotation over the rotary half, a sigmoid router whose learned bias selects the experts, weights renormalized and multiplied by `routed_scaling_factor`, and one shared expert. |
+| `olmo2-post-norm` | `olmo2` | Each branch reads the residual and normalizes its own output, with one wide root mean square weight over the whole query projection and one over the whole key projection. |
+| `olmo3-sliding-pattern` | `olmo3` | The post-norm block with the published layer type list naming the windowed layers and each layer kind reading its own rotary base. |
+| `exaone4-sliding-pattern` | `exaone4` | The post-norm block with a per-head root mean square weight on the query and key heads and the layer type list naming the windowed layers. |
+| `phi2-qk-layernorm-gelu-tanh` | `phi2` | One centering normalization feeding both branches, a per-head centering normalization on the query and key heads, rotation over the leading half of each head, a tanh-approximated Gaussian-error unit, and a learned bias on every projection. |
+| `falcon-parallel-split-norm` | `falcon` | Attention reads `ln_attn` and the feed-forward branch reads `ln_mlp`, both over the block input, one sum joins both outputs to the residual, the feed-forward branch takes the error-function Gaussian unit, and every projection carries a learned bias. |
+| `stablelm-parallel-qk-norm` | `stablelm` | One normalization feeding both branches, a per-head centering normalization on the query and key heads, rotation over the leading `partial_rotary_factor` of each head, and a bias on the query, key and value projections. |
+| `nemotron-unit-offset-partial-rotary` | `nemotron` | Centering normalization scaled by one plus the learned weight and shifted by the learned bias, a squared rectifier between the up and down projections, and rotation over the leading half of each head. |
+| `starcoder2-sliding-window` | `starcoder2` | Centering normalization with a learned bias, a tanh-approximated Gaussian-error unit, a bias on every projection, and every layer reading the most recent `sliding_window` positions. |
+| `gpt-bigcode-gelu-tanh` | `starcoder` | One key and value head serving every query head, a learned position table added to the embedding row, centering normalization with a learned bias, a tanh-approximated Gaussian-error unit, and a bias on every projection. |
+
+The axis table carries a further set of entries the refinement path reaches
+from a published configuration: `llama3-rope-scaling`, `linear-rope-scaling`,
+`yarn-rope-scaling`, `llama-multi-head` and `llama-multi-query` cover the
+rotary and head-layout answers a llama-shaped configuration names, and
+`gemma2-soft-capped-logits`, `cohere2-sliding-interleave`, `olmo2-post-norm`,
+`starcoder2-gelu-tanh`, `phi3-long-rope`, `phi3-long-rope-causal`,
+`partial-rotary` and `nemotron-squared-relu` hold the same block layout under
+the parity window, the causal mask or the plain centering operator.
+
+The plan carries one answer per layer for the window, the rotation, the
+routing, the branch width and the layer whose keys a layer reads, so one stack
+mixes windowed and full layers, dense and routed branches, and layers that
+share another layer's cache.
+
+Twelve families name the step that opens the rest of the catalog.
+
+| Family | Open step |
+| --- | --- |
+| `qwen3next` | The gated delta linear attention mixer: the causal depthwise convolution, the per-value-head delta rule recurrence and its gated normalization. |
+| `minimax` | The same gated delta linear attention mixer the qwen3next lineage carries. |
+| `nemotron_h_moe`, `nemotron_h_omni` | The Mamba-2 state-space mixer on the linear attention layers: the selective scan recurrence, its four-tap causal convolution and the `A_log` and `dt_bias` gate scalars. |
+| `lfm2` | The short convolution mixer on the convolution layers: the gated causal convolution over `in_proj`, `conv` and `out_proj`. |
+| `lfm2moe` | The same short convolution mixer, beside a routed branch and an expert bias router the table covers. |
+| `mllama` | The cross attention layers, whose image key and value states reach a decoder input. |
+| `llama4` | The chunked attention mask, the per-layer rotation `no_rope_layers` names, the position-dependent attention temperature, and the weight-free pairwise query and key normalization. |
+| `gptoss` | The expert gate: a clamped alpha-scaled sigmoid over a unit-shifted up projection, with a learned bias on each expert projection and on the router. |
+| `dbrx` | The clamp `clip_qkv` applies to the query, key and value projections. |
+| `bert`, `nomic-bert`, `nomic-bert-moe` | The segment embedding every token reads, the normalization of the embedding sum ahead of the first block, and the dense transform the final state passes before the vocabulary projection. |
+
+`tests/reference/rngd-model-coverage.json` records the architecture each of the
+212 resolved catalog entries executes and marks the 28 entries whose families
+appear above, and `tests/reference/rngd-catalog-fixtures.json` keeps one pinned
+BF16 fixture for each resolved entry. `tests/model_coverage.rs` holds the three
+artifacts to one universe, so the map, the fixture manifest and the
+architecture table answer together.
 
 ### PCIe controller source inventory and direct register plans
 

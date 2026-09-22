@@ -1,8 +1,8 @@
 use darling::FromMeta;
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use serde::Serialize;
-use syn::{Error, Ident, ItemFn, Result, parse};
+use syn::{Error, Ident, ItemFn, Result, parse2};
 
 #[expect(
     clippy::upper_case_acronyms,
@@ -76,8 +76,14 @@ struct Args {
     route: Option<String>,
 }
 
+/// Answers the tokens one annotated handler is replaced by.
+///
+/// The attribute arrives as a [`TokenStream`] of the shared crate and not of
+/// the compiler's own, because the compiler's is a handle into a running
+/// expansion and exists nowhere else: a caller that is not a macro cannot
+/// build one, so a test of what this writes could not be written at all.
 pub(super) fn expand(
-    attrs: ::proc_macro::TokenStream,
+    attrs: TokenStream,
     func: &mut ItemFn,
 ) -> Result<TokenStream> {
     let ItemFn {
@@ -92,7 +98,7 @@ pub(super) fn expand(
         method,
         protocol,
         route,
-    } = parse(attrs)?;
+    } = parse2(attrs)?;
 
     let ident = sig.ident.clone();
     let span = sig.ident.span();
@@ -113,6 +119,7 @@ pub(super) fn expand(
     let format_link =
         |kind: &str| format!("wasm-direct::guest::{namespace}::{name}::{kind}");
 
+    let link_manifest = format_link("manifest");
     let link_manifest_ptr = format_link("manifest-ptr");
     let link_manifest_len = format_link("manifest-len");
 
@@ -135,6 +142,13 @@ pub(super) fn expand(
         }
     };
 
+    // The manifest as the image carries it. A host that has loaded this guest
+    // calls the two readers below, and a compiler reading the container it
+    // emitted calls nothing, so the bytes are also placed under a name of
+    // their own: one array, three ways of being asked about it.
+    let manifest_bytes = Literal::byte_string(manifest_str.as_bytes());
+    let manifest_size = Literal::usize_unsuffixed(manifest_str.len());
+
     Ok(quote! {
         #(#fn_attrs)*
         #vis #sig #block
@@ -150,16 +164,17 @@ pub(super) fn expand(
         ) -> Result<()> {
             // Defines a RPC manifest
             const _: () = {
-                const MANIFEST: &str = #manifest_str;
+                #[unsafe(export_name = #link_manifest)]
+                static MANIFEST: [u8; #manifest_size] = *#manifest_bytes;
 
                 #[unsafe(export_name = #link_manifest_ptr)]
                 extern "C" fn manifest_ptr() -> *const u8 {
-                    MANIFEST.as_bytes().as_ptr()
+                    MANIFEST.as_ptr()
                 }
 
                 #[unsafe(export_name = #link_manifest_len)]
                 extern "C" fn manifest_len() -> usize {
-                    MANIFEST.as_bytes().len()
+                    MANIFEST.len()
                 }
             };
 
@@ -175,4 +190,92 @@ pub(super) fn expand(
             Ok(())
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+    use syn::parse_quote;
+
+    use super::*;
+
+    /// The handler an annotated route is written around.
+    fn handler() -> ItemFn {
+        parse_quote! {
+            fn handle(
+                request: Request,
+                response: Response,
+            ) -> Result<Response> {
+                response.with_body(&request, FileType::Json)
+            }
+        }
+    }
+
+    /// Answers one expansion as the text a reader would see.
+    fn expanded(attrs: TokenStream) -> String {
+        let mut func = handler();
+        expand(attrs, &mut func)
+            .expect("the attribute expands")
+            .to_string()
+    }
+
+    /// A route places its manifest bytes under a name and reads them back.
+    ///
+    /// The three spellings are asked for together because they are one
+    /// declaration: a host that loaded the guest calls the two readers, and a
+    /// compiler reading the emitted container finds the array by its name. A
+    /// reader that answered about a second copy of the bytes would pass a
+    /// test of either one alone.
+    #[test]
+    fn a_route_declares_its_manifest_under_a_name_it_reads_back() {
+        let written = expanded(quote! {
+            route = r"^/?$",
+            method = "GET",
+            arch = "CPU",
+            protocol = "L7/http"
+        });
+
+        assert!(
+            written.contains(
+                r#"export_name = "wasm-direct::guest::rpc::http::manifest""#
+            ),
+            "the manifest bytes are named: {written}"
+        );
+        assert!(
+            written.contains(
+                r#"static MANIFEST : [u8 ; 69] = * b"{\"arch\":[\"CPU\"],\"method\":\"GET\",\"protocol\":[\"L7/http\"],\"path\":\"^/?$\"}\0""#
+            ),
+            "the named array is the serialized manifest: {written}"
+        );
+        assert!(
+            written.contains("MANIFEST . as_ptr ()")
+                && written.contains("MANIFEST . len ()"),
+            "both readers answer about the named array: {written}"
+        );
+    }
+
+    /// A route that states nothing still publishes an empty manifest object.
+    #[test]
+    fn a_route_that_states_nothing_declares_an_empty_manifest() {
+        let written = expanded(TokenStream::new());
+
+        assert!(
+            written.contains(r#"static MANIFEST : [u8 ; 3] = * b"{}\0""#),
+            "the empty manifest is two braces and a terminator: {written}"
+        );
+    }
+
+    /// A handler under another name is refused rather than renamed.
+    #[test]
+    fn a_handler_under_another_name_is_refused() {
+        let mut func: ItemFn = parse_quote! {
+            fn serve() -> Result<Response> {
+                Err(Error)
+            }
+        };
+        let refusal = expand(TokenStream::new(), &mut func)
+            .expect_err("the attribute refuses");
+
+        assert_eq!(refusal.to_string(), "function name must be \"handle\"");
+    }
 }

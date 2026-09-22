@@ -4,7 +4,7 @@
 use super::{
     dot,
     image::{Chunk, Image},
-    model, transport,
+    model, pcie, pcie_mapping, queue, transport, virt,
 };
 use crate::{Error, Result};
 use io_uring::{
@@ -201,6 +201,41 @@ impl Session {
         Ok(result)
     }
 
+    /// The high and low brain float terms of one float vector. The high term
+    /// is the nearest brain float, and the low term is the nearest brain
+    /// float of the remainder, so the pair carries sixteen activation
+    /// mantissa bits into a contraction. The difference runs on the
+    /// floating-point cluster, so the split stays on the accelerator.
+    pub fn split_bf16(&mut self, input: &[f32]) -> Result<(Vec<u16>, Vec<u16>)> {
+        let high = self.to_bf16(input)?;
+        if high.len() != input.len() {
+            return Err(Error::Invalid("a brain float split changes length"));
+        }
+        let half = input.len();
+        let mut joined = Vec::with_capacity(half * 2);
+        joined.extend_from_slice(input);
+        joined.extend(
+            high.iter().map(|bits| f32::from_bits(u32::from(*bits) << 16)),
+        );
+        let mut program = super::compute::Program::new();
+        let mut values = Vec::with_capacity(joined.len());
+        for _ in &joined {
+            values.push(program.input()?);
+        }
+        let mut outputs = Vec::with_capacity(half);
+        for index in 0..half {
+            outputs.push(program.binary(
+                values[index],
+                values[half + index],
+                super::compute::Binary::Subtract,
+            )?);
+        }
+        program.outputs(&outputs)?;
+        let residue = self.run_program(&program, &joined)?;
+        let low = self.to_bf16(&residue)?;
+        Ok((high, low))
+    }
+
     /// Execute a direct FP32 graph with all intermediate arithmetic on RNGD.
     pub fn run_program(
         &mut self,
@@ -337,6 +372,75 @@ impl Session {
             ));
         }
         Ok(session)
+    }
+
+    /// Bring RNGD up through virt-pci, with no vendor driver and no vendor
+    /// node. `PciDevice` takes the function through vfio-pci, the PLDA bridge
+    /// in BAR0 carries every control write, and the PLDA DMA channels carry
+    /// the image transfers the vendor bootstrap and window ioctls perform.
+    ///
+    /// The opener walks [`virt::Stage::ORDER`]. It performs every stage this
+    /// specification carries a contract for, and answers with the contract
+    /// name of the first stage hardware establishes, which is [`virt::PENDING`].
+    /// Each performed stage answers with its own error value on a device that
+    /// declines it.
+    pub fn open_virt(
+        address: crate::pci::Address,
+        bootloader: &[u8],
+        firmware: &[u8],
+        timeout: Duration,
+    ) -> Result<Self> {
+        validate_firmware(bootloader, firmware)?;
+        if timeout.is_zero() || timeout > Duration::from_secs(60) {
+            return Err(Error::Invalid(
+                "IPC timeout must be in (0, 60] seconds",
+            ));
+        }
+        // Stage::OpenFunction and Stage::MatchIdentity.
+        let function = virt::Function::open(address)?;
+        if !function.covers(virt::BRIDGE_WINDOW)?
+            || !function.covers(virt::MANAGEMENT_WINDOW)?
+        {
+            return Err(Error::Unavailable(
+                "BAR0 mapping omits the PLDA bridge or the MSI-X source block",
+            ));
+        }
+        let submission = virt::queue_window(queue::PeRange::new(0, 1)?)?;
+        if !submission.fits(function.bar_size(virt::BAR_QUEUE)?)? {
+            return Err(Error::Unavailable(
+                "BAR2 is smaller than the PE0 submission window",
+            ));
+        }
+        // The staged images travel over the physical function's own channels,
+        // which this exclusive vfio-pci ownership reserves whole.
+        // SAFETY: vfio-pci ownership of the function excludes every other
+        // host writer, including the vendor driver, from these channels and
+        // from the BAR0 mapping the bridge reads and writes.
+        let mut bridge = unsafe {
+            pcie_mapping::Bridge::from_function(
+                function.into_device(),
+                pcie::CHANNEL_MASK_ALL,
+            )?
+        };
+        // Stage::ReadBridgeVersion.
+        if !bridge.identity()?.recognized() {
+            return Err(Error::Unavailable(
+                "BAR0 does not carry the PLDA bridge product identity",
+            ));
+        }
+        // Stage::ReadLinkStatus.
+        if bridge.link()?.link_width() == 0 {
+            return Err(Error::Unavailable(
+                "RNGD reports no negotiated PCIe lane",
+            ));
+        }
+        // Stage::QuiesceChannels: every channel starts idle and carries no
+        // stale end or error bit before the first staged transfer.
+        for channel in 0..pcie::CHANNELS {
+            bridge.request_stop(channel)?;
+            bridge.acknowledge(channel)?;
+        }
+        Err(virt::pending_refusal())
     }
 
     /// 8×16 row-major BF16 matrix times 16 BF16 inputs; eight FP32 results.

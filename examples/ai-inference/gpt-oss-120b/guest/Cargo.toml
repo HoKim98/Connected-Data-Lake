@@ -26,4 +26,11 @@ std = ["wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
+# One dependency, and the record's two hops name the features it is taken
+# with: `macros` publishes the record, and `builtins-socket` is the door the
+# record reads the request body through and writes its answer back over.
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-socket",
+    "macros",
+] }
