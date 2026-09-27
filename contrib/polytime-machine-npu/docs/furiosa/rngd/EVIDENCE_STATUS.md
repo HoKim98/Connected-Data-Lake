@@ -1,5 +1,330 @@
 # RNGD Probe Batch Evidence Status
 
+## Acceptance interpretation
+
+The `true` fields below are the historical coverage assembler's verdicts on
+its own fixture schema. They are not proof that every RNGD opcode or every
+operand mode executes with the claimed effect on silicon. The independent
+seven-bit opcode inventory in [ISA_128_CALLS.md](ISA_128_CALLS.md) records
+retirement under the archived schedules for 23 values and pending or failed
+completion for the other 105; the underlying raw sweep trace is absent. The
+strict per-opcode data-effect gate is **0/128**. The public-source audit in
+[REVERSE_ENGINEERING.md](../../../REVERSE_ENGINEERING.md) separates the
+128-value TUC field from the ARM64, VE/SFR, DMA and PCI command spaces. The
+current whole-model, all-opcode, all-device-feature VM acceptance result is
+**0%**. The current auxiliary Linux KVM suite at
+[`rngd-linux-vm.json`](../../../tests/reference/rngd-linux-vm.json) passed:
+91 harness rows, 89 executed, 2 feature-gated skips, 1,529 cases passed and
+zero failed in 42.316 guest seconds. Its
+[`VM console`](../../../tests/reference/rngd-linux-vm-console.log) and JSON
+have SHA-256 values
+`13b05b79a3f0aeb5d0cbfb76218034086f02b73c5838ab928ca84e5b2d8439e1`
+and `c2e92be5dfa4453366600340fa7e57542dc0b3131baa4df2751569513257b558`
+respectively. The suite validates encoder, bounded ARM64 model and host API
+tests in a Linux VM with a virtual device model. Physical RNGD VFIO Linux VM
+evidence covers the byte-exact BF16 and GPT-OSS checkpoint
+tiles recorded in [BF16_VM_CONTRACTION.md](BF16_VM_CONTRACTION.md).
+Historical flags and the batch-specific QEMU gate in sections 1–20 retain
+their original snapshot meaning so the earlier assembler can be audited
+without treating its `complete` label as the final acceptance result.
+The current strict [coverage assembly](../../../tests/reference/rngd-hardware-coverage-2026-09-24.json)
+accepts the fresh VM evidence and scores 14 of 105 requirement fields and
+zero of 15 complete hardware requirements. Its SHA-256 is
+`fd69cce025ef49770e91f6c1bcb68c9ad6eb80825faeaa9fe202b6961ef84c7d`.
+The missing witnessed raw runs and whole-task effects keep the final verdict
+at 0%.
+The independent [evidence integrity report](../../../tests/reference/rngd-evidence-integrity-2026-09-24.json)
+has SHA-256
+`4113af33b9b1c646acfa580ef4535d28f3fa4871380a6d1ad9eefd2115e39ed2`.
+It independently counted the 1,529 KVM cases and the own-driver 11/11
+transcript. Twelve of fourteen archived hardware run SHA-256 pins match;
+`architectures.jsonl` differs from its pin and `indirect-dma.jsonl` is absent.
+The direct 7,810-record guest serial proves the 32-byte output, while its
+command-to-guest binding and host restoration have separate provenance and
+remain unverified by that file alone.
+The fail-closed [local acceptance preflight](../../../tests/reference/rngd-acceptance-preflight-2026-09-24.json)
+has SHA-256
+`72c5e42a6dfb0c61cae0b6a045f330c74edaa46050c8dc5c5ae2c679836ec5f1`.
+It reports 0 of 4 complete gates and is a diagnostic over pinned files;
+the full VM acceptance runner remains the decisive test.
+
+## Final acceptance matrix (2026-09-24)
+
+The final percentage measures one complete run of every required model,
+hardware function, opcode effect and matched performance test through
+`wasm-direct run` or `wasm-direct gateway` in a Linux VM. It is **0%** until
+that run passes as a whole. The rows below distinguish measured work from
+the additional proof each requirement needs.
+
+| Requirement | Current measured result | Proof required for final acceptance |
+| --- | --- | --- |
+| T01: all 128 TUC opcodes | 128 callable encodings and four archived stimuli per value; 23 values retired under those stimuli | Fresh VM raw trace and complete legal operands, side effects, errors and ordering for every valid value |
+| T02: indirect DMA | Address-entry encoder and bounded fixtures | Both list and address modes, both directions, guards and fault outcomes on hardware |
+| T03: PCI, ring, DMA, recovery | Direct VFIO `wasm-direct run` retired BF16 checkpoint tile; host driver restored after every measured VM | Every BAR, SG/P2P path, IRQ, timeout, cancellation and reset ownership transition |
+| T04–T05: register files and fetch | BF16 packed TRF and direct fetch used by the physical tile | Complete TRF/VRF, conversion, table and padding mode space |
+| T06–T09: contraction, accumulation, vector and nonlinear | Physical BF16 8×16 result matched 32 expected bytes; bounded model fixtures passed in KVM | FP8/INT8/INT4, arbitrary shapes and hardware special-value results |
+| T10–T12: sparse, training and FFT | Encoder/model fixtures ran in the 1,529-case KVM suite | Full hardware results across required shapes, gradients and FFT sizes |
+| T13: multi-PE and multi-card | Four physical cards served official GPT-OSS-120B in Linux VM | Polytime multi-card execution and P2P/completion results |
+| T14: full models | Official GPT-OSS-120B produced HTTP 200; Polytime compiled marker ran one checkpoint tile | Polytime full GPT-OSS-120B and every September Ollama catalog model through VM gateway |
+| T15: published performance | Official four-card VM answered 20/20 repeated cURL requests; token-ID strict TPOT remained unscored | Same-condition Polytime gateway cURL loop and published two-card performance reproduction |
+| T16: semantic ledger | Strict coverage assembly scored 14/105 fields and 0/15 complete requirements | Complete independently witnessed receipts for every field |
+| T17: firmware lifecycle | VFIO one-PE tile, own-driver one-PE tile, own-driver four-card VM bind/SMI, and vendor source-grounded four-card PE deinitialization/recovery completed | All PE ownership, scheduler, timeout and reset transitions |
+| T18: VM integration | Auxiliary Linux KVM suite passed 1,529/1,529 cases across 89 executed harnesses | One physical-NPU VM final run containing all preceding functions and models |
+| T19: independent lowering | `marker::<Accelerator, arch::Npu, _>` preserved in PolyASM; latest 7,810 machine record produced exact checkpoint tile | General sound target placement and full decoder generation in gateway Work lane |
+| T20: architecture extension | `src/arch/furiosa/rngd` and extensible NPU crate exist at version 0.1.0 | Maintain the documented architecture boundary while adding full RNGD coverage; other NPU/TPU families remain planned |
+| HTTP guest and own kernel driver | Guest exports POST route; own-driver one-card VM passed 11/11 commands including SMI, DMA, firmware ioctl, 38,000,000 µW hwmon and an exact 32-byte GPT-OSS tile through `wasm-direct run`; four-card VM bound all cards and the installed `furiosa-smi info` showed four rows | NPU-backed full HTTP tokens and own-driver execution of the entire official model |
+
+The HTTP artifact's Work lifecycle reaches the current gateway's Polytime
+lane, while the direct NPU machine runner accepts a non-Work image. The
+current CLI returns `unexpected argument '--machine'` for
+`wasm-direct gateway --machine rngd`; the [guest integration contract](../../../../../examples/ai-inference/gpt-oss-120b/INTEGRATION.md)
+records the exact source path and command. A request reaching `engine::infer`
+receives `CheckpointAbsent` until a full checkpoint binder is installed.
+
+The 7,810-record [direct VFIO VM serial log](../../../tests/reference/physical-vm/marker-record7810-2026-09-24.log)
+has SHA-256
+`79cc655ccc76335ca315187ff0864ea36ba0cedf43eb16fb5a0cd1b300c2d691`
+and ends with `MARKER_DIRECT_VM_PASS` and exit 0. The
+[own-driver VM transcript](../../../tests/reference/physical-vm/custom-driver-marker-record7810-2026-09-24.log)
+has SHA-256
+`6c07a4b32fbe6a796b7f2e0f37239111d79c87a083849385f8ea7e8a2519b98f`;
+it records 11 guest command exits at 0, `CUSTOM_DRIVER_MARKER_EXACT=1`,
+balanced admin queues, zero hardware error and `HOST_DRIVER_RESTORED`.
+The direct VFIO serial file records guest execution; the host restoration
+was checked separately after that VM.
+The own-driver four-card SMI gate ran in a 16 GiB Linux VFIO VM. Its guest
+log at `/mnt/build/polytime-npu-work/driver-agent-4card-driver-admin-gate-guest.log`
+has SHA-256
+`705431f0af79c7ca7a1b0eaafe27c222018a8df7fc6e381532a7dd4e1213d142`;
+it records `CUSTOM_DRIVER_FOUR_CARDS_BOUND`, four `furiosa-smi info` rows,
+`OFFICIAL_VM_DRIVER_READY` and a normal powerdown. The wrapper log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-driver-admin-gate.log`
+has SHA-256
+`af74672f3253bb01635219212a960578c3a86b675d27b5657b3f067f4f9ce6d8`
+and records all four host-driver restorations. The full-model serving gate
+remains separate.
+The final own-driver auxiliary local suite after the DMAR and PE-mask changes
+passed 133/133 checks, including 23/23 node checks. Its log at
+`/mnt/build/polytime-npu-work/driver-agent-full-local-final-tests.log`
+has SHA-256
+`530f6dc07f7cee6bd49544603439c0a28fce961dd5d8c0d1a0c42bae24965434`.
+The combined kernel module build log has SHA-256
+`99a903c55bec0b4df3334ef38f8d5d98fbd99d7bfe00947a8db921559ba30649`.
+These checks validate local ABI logic and buildability; the four-card VM
+remains the hardware acceptance witness.
+The first 104 GiB own-driver four-card serving VM reached the official
+GPT-OSS-120B `furiosa-llm==2026.3.0` FXB loader and its TP32 mesh across
+32 PEs. Engine initialization returned `Npu npu0pe0-3: EINVAL` before HTTP
+readiness. The guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-guest.log`
+has SHA-256
+`50343f2c757791a359966fd68f9f50ef126d10c4bd4f4db25c8dac2a1b56603f`;
+the wrapper log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve.log`
+has SHA-256
+`cd3e0092fe2646f6f16d2757fa3f3aabfd5a8933e26512da917fce73862024fe`
+and records all four host-driver restorations. This is a failed full-model
+receipt. The subsequent syscall trace identified the first rejection as
+`NPU_DMAR_SET_GROUP` with a 200-byte SDK request: the initial node handler
+accepted only the eight-byte fixed header. The corrected handler accepted
+that request and established peer groups on all four cards. Its diagnostic
+guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-diagnostic-guest.log`
+has SHA-256
+`ef8d356d7167c4c9e57b3e0c09a9fd72e0393d3ce5256fe79279c5eee0f9fa6a`;
+the trace manifest has SHA-256
+`510db85311e3560c7241f5b54860ec0ef4900e2343323aa4647b9700ce39a280`.
+
+The next 104 GiB VM applied that DMAR size correction and reached the first
+successful group on every card. The official SDK then called
+`NPU_DMAR_SET_GROUP` again for an existing mapping, and the driver returned
+`EBUSY` at its PE quiescence check. The guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-200-guest.log`
+has SHA-256
+`04e627f2e6f628f7f35b0a9b14c0f4ba73a02c672cbfb9eb102e9274732657f5`;
+the preserved syscall trace manifest at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-200-trace/SHA256SUMS`
+has SHA-256
+`010bcbfd4d7e8e592f1e5c1b554b86cf273dba625ccefa8a5fd182715b7ee953`.
+The official kernel driver reuses the existing mapping for that call. The
+own-driver exact-match reuse path now returns the established BAR4 address
+and size before the PE quiescence check; its compiled module has SHA-256
+`b5425fe8b0b811be660f94552437af14d3bf3dbe411692915638cfa8fb913d34`.
+The resulting four-card VM passed the repeated DMAR request on all cards.
+It then returned `EBUSY` on management ioctl `N/3` for PE4–7 ATU placement:
+the own driver required all PEs to be closed while PE0–3 were already open.
+Its guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-reuse-guest.log`
+has SHA-256
+`7694b75563c215766d89109b76903ccb42df6be27d3192c7e64a08f99cfcedd9`;
+the syscall trace manifest at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-reuse-trace/SHA256SUMS`
+has SHA-256
+`2182d1604df901e0ae2b52b9b72f3baaa7546b262f916b05640042e30528bc00`.
+All four host bindings were restored. The PE-mask-specific ATU gate now
+matches the vendor command's selected-PE semantics; the compiled module has
+SHA-256
+`3154fc7d06212efe22c03c38485c3cbc1f0cac1ec32d619f15f9314918bb5405`.
+The next four-card VM determines its full-model result.
+That VM passed first and repeated DMAR group setup, ATU setup for both
+disjoint PE groups, all `pe0-3` and `pe4-7` opens, GET_CAPS, eight PE
+96-byte shared mappings and eight `io_uring` setups/entries. The official
+engine then exited while loading
+`edfs/first_tokenwise_tw4.edf`, before HTTP readiness. The guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-atu-mask-guest.log`
+has SHA-256
+`01c91c2bc6ff8ad994d4c26e1047b5b41d1e51946b7f320fb37835d6c5335f1b`;
+the syscall trace manifest at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-atu-mask-trace/SHA256SUMS`
+has SHA-256
+`36d35b322f41f23424af355989ba2c23a1d90c3d40b03c08adad31096924db96`.
+All four host bindings were restored. PE IPC completion and EDF DMA
+effects are the next diagnostic boundary.
+The fifth 104 GiB VM instrumented that boundary. All eight PE groups
+submitted their first 222-byte `io_uring` IPC request and received a
+32-byte CQ response with first word zero. The native engine advanced to
+the DP group, then exited while loading
+`edfs/last_tokenwise_moe_with_lm_head_tw4.edf`, before HTTP readiness.
+The guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-ipc-diagnostic-guest.log`
+has SHA-256
+`6391eda7434f6e22d8985856926568be702dfa28604a880cdccf0d35c2ba1244`;
+the syscall trace manifest at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-ipc-diagnostic-trace/SHA256SUMS`
+has SHA-256
+`544de604dcae0fd97a06b68f20448f4f8786bb2bdf46bc5f320a547c7c33c241`.
+All four host bindings were restored. The observed first IPC responses
+validate submission/completion for that request; the complete EDF load and
+token generation remain open hardware results.
+
+The sixth 104 GiB own-driver VM recorded the complete first PE IPC reply:
+`[0, chip-specific word, 0x4c45485f54524550, 0x5f5f5f5f5f5f4f4c]`
+(`PERT_HELLO______` in little-endian bytes). It recorded no PE opcode
+`0x80` PDMA request before the official loader exited at
+`edfs/mid_tokenwise_moe_tw4.edf`. Its guest log SHA-256 is
+`037ed3ee53a99a70c8155eb0e9bc7f3c9aa3f9ac58fdc953310434415ffa6ddf`;
+the syscall trace manifest SHA-256 is
+`699df11179cc277056965979482e93d508911af2de6996cbfac7809daa40230d`.
+Module SHA-256 was
+`4fd8324cf358a4d8685fb520983be9a9935ce0a5b17896a10cccb78dd34a43b1`.
+The wrapper restored all four host bindings. The differing EDF name in the
+fifth and sixth parallel loader runs does not establish which earlier EDFs
+completed.
+
+The independent module then gained local PDMA channel `io_uring` scatter
+read/write and local HBM copy plus remote channel scatter copy. The installed
+2026.3.1 vendor source declares local opcodes 0–4 in `npu_pdma_uapi.h:83-87`
+and local command dispatch at `npu_pdma_uring_cmd.c:629-679`. The current
+module implements 0–2 and remote opcode 0; DMA-BUF local opcodes 3–4 remain
+an explicit `EOPNOTSUPP` gate. This is a source and local-build contract
+until the seventh VM result is recorded. Module SHA-256 is
+`2b6b16ceafef49e1d722cd140c6520056224907df1fffe4a9f14cd2e3769d249`;
+its 133/133 local tests have log SHA-256
+`8dfaf25d5a9b6e6991e78e003c29f197938df20def1cd1cb74a03cba76f7d33c`.
+
+The official-driver four-card comparator before FLR failed at the signed
+bootloader `NPU_PDMA_COPY_PE_FW` stage on all four cards, before EDF. Its
+guest log SHA-256 is
+`0311dc59ae772ab84a1b7b0ccd807867f1519e02e4c74a71a94a4d8124555d8a`.
+Each card's singleton IOMMU group and `reset_method=flr bus` were checked;
+the four-card sequential FLR transcript SHA-256 is
+`e521c623795ff410be414171336868cca4f307f6ce417fcdbbe4b42d55485d86`.
+This scoped reset restored official-driver bind and `furiosa-smi info` four
+rows; an earlier e4-only FLR had failed to clear a different firmware state.
+After FLR, the official 2026.3.0 TP32 FXB VM loaded 60.8 GiB of parameters,
+claimed 32 PEs and reached Uvicorn HTTP readiness. A guest BPFtrace capture
+attached ten vendor probes and observed at least the first 32 local PDMA
+`io_uring` commands as opcode 1 scatter writes. The guest and BPFtrace logs
+have SHA-256 values
+`487632f3d352822e22f32b012f5657d0f0f12746d8d95a468604ff50c373cc7f`
+and `abe32810987fb612080f953912530e820e46d6575c03635b0f8cedffb38c5ae2`.
+The first HTTP POST returned status 200 in 0.779267 s but its 427-byte SSE
+held `choices=[]` and zero tokens; npu1 PDMA channel 4 then returned EIO and
+the official scheduler terminated. The cURL receipt SHA-256 is
+`8a86f599bc7a36460802be6e84caa0935f50ea7ef229c4d7946a4ef76493c4e8`
+and the response SHA-256 is
+`8bbf6a45b834a34bf7fb576d7f6c09c9b9a3fea69f99489e723234d6d4da2d01`.
+The wrapper restored all four host `furiosa_rngd` bindings. HTTP readiness
+and vendor opcode-1 use passed; a generated model answer in this comparator
+run did not pass.
+
+The seventh own-driver four-card VM used the source snapshot with module
+SHA-256 `2b6b16ceafef49e1d722cd140c6520056224907df1fffe4a9f14cd2e3769d249`.
+Its first 64 logged local opcode-1 transfers completed across channels 0–3
+of all four cards, then the card-wide two-second bridge admission returned
+about 390 `EBUSY` results before HTTP readiness. A read-only BAR0 snapshot
+showed START=0 on all 32 PLDA channels and STATUS=1 on 31. The remaining
+npu1/ch4 STATUS=`0x40` is vendor `stop_by_usr`, a STOP trace rather than a
+hardware fault. The guest log SHA-256 is
+`0fa479893d837f814ab4af6f3b0bb4971bf8e1623cf8f72e678802f16a465a5a`;
+trace manifest SHA-256 is
+`5607fb29ad117d163af413b4c035eb1c38dae82f8508f7dd02f24bd07836de6d`.
+The wrapper restored all four host drivers.
+
+The eighth own-driver module uses a separate lease per physical PLDA channel,
+tracks active transfers through PCI removal and quiesces ambiguous DMA START
+failures before releasing coherent allocations. It also implements vendor
+local channel `read_iter`, `write_iter` and `llseek`. Module SHA-256 is
+`fe60750d52f78c73a5c646874ac11ca085c8162d881de9e90238f2886b852a08`,
+initramfs SHA-256 is
+`2d6f02bf03bf896875f33cedbf69ffa0feb6284a6e8ebe7678fd6b1d466069c3`,
+and 133/133 local checks passed. Its four-card VM bound all devices,
+populated four installed `furiosa-smi info` rows, and completed the first
+64 logged local opcode-1 transfers across channels 0–3 of all four cards.
+The print cap then limited DMA success visibility. The trace contained
+91 files and no traced `EBUSY`, `EIO` or `EINVAL`. A later successful
+`mmap` at guest local time 20:58:59 in `custom-serve.trace.360` shows that
+the loader continued after the first-64 serial print cap. At 11:59:53 and
+12:00:18 UTC, host QEMU logical read counters were 44,739,500,842 and
+44,788,104,948 bytes: 48,604,106 bytes over 25 seconds (1.94 MB/s).
+This host file-read metric does not measure PLDA throughput or remaining
+model bytes. The guest was stopped under the bounded VM wrapper before
+EDF/HTTP readiness; `HTTP_POST_OK` count is zero and model answer count is
+zero. Guest log SHA-256 is
+`3bd891f2c5e5d18cbbd735a3c585da9bd6bc74d776ef5bbb16feb8804518a89d`;
+trace manifest SHA-256 is
+`75c2b4bccb562c14b759c7d6d5f738a085432a12a114caa7bc93cae966894c8f`.
+All four host functions returned to `furiosa_rngd` with null overrides,
+QEMU absent and four populated official SMI rows. The first-block model
+loading throughput and phase remain unmeasured; aggregate PDMA counters
+and a source-aligned scatter/gather comparison are the next driver gate.
+
+The 10:58 UTC final local preflight originally had SHA-256
+`b3221f6cdfb891bfa6c2f0b0f28becc6f46e43fd60f6eabb4d8392b44b151cf6`.
+It scores 0 of 4 required complete gates and final acceptance 0%. Its
+read-only result is a diagnostic; the full physical-NPU final test retains
+the same all-requirements contract.
+
+The 11:13 UTC model-readiness correction separates classification names and
+the direct host-side decoder from PolyASM VM whole-model execution. The
+[model coverage](../../../tests/reference/rngd-model-coverage.json) SHA-256 is
+`d85bcad52cf974bf115fbac2ff95050bd2871fc49ab3e8f7ab105467956c3942`:
+240 names classified, 0 verified PolyASM decoders, 240 awaiting. Four model coverage
+tests pass. The updated
+[local preflight](../../../tests/reference/rngd-final-preflight-2026-09-24.json)
+SHA-256 is
+`88456c3250e553f464884c35313f733fefd419bb773ba7f8f74e931b2fadfd8f`;
+it retains 0/4 complete gates and 0% final acceptance. A forged
+`native_decoder_ready` row fails against the Rust architecture and per-model
+PolyASM execution registries.
+
+The 11:26 UTC [strict hardware coverage](../../../tests/reference/rngd-hardware-coverage-2026-09-24.json)
+SHA-256 is
+`fd69cce025ef49770e91f6c1bcb68c9ad6eb80825faeaa9fe202b6961ef84c7d`.
+The 128 opcode effects and 240 PolyASM model rows are checked against their
+underlying entries and implementation registries. T1 and T14 are false;
+14/105 individual fields and 0/15 complete hardware requirements are verified.
+
+The [model cache capacity measurement](../../../tests/reference/rngd-model-cache-capacity-2026-09-24.json)
+has SHA-256
+`a773ad439803f669dcb0e5c9b6d47bbe33fffa483417162a53c52321b132eeed`.
+The 220 available Ollama registry manifests name 599 unique blobs totalling
+4,739,993,383,690 bytes; `/mnt/build/models` had 1,923,422,646,272 free
+bytes when measured. The 20 absent latest-tag manifests and separate BF16
+checkpoint weights sit outside this lower bound. A single simultaneous preload needs
+at least 2,816,570,737,418 additional bytes at this mount. The cached official
+GPT-OSS and Qwen checkpoints remain available for the next full-model VM runs.
+
 **목차**
 
 - [1. Scope](#section-1)
@@ -104,14 +429,16 @@ beside a `false` verification flag.
 
 <a id="section-4"></a>
 
-## 4. The shared QEMU gate
+## 4. The shared QEMU gate in the archived batch
 
 Thirteen of the fifteen rows read `vm_verified` through `vm_suite_verified`,
 which holds four clauses over `rngd-linux-vm.json`: the file exists, `passed`
 is `true`, `numerical_tasks_passed` is `true`, and the suite list names the
-crate integration test the row owns.
+crate integration test the row owns. The following table describes the
+archived probe batch's QEMU snapshot; the current file and result are stated
+at the top of this document.
 
-| Clause | Value on disk |
+| Clause | Value in the archived batch |
 | --- | --- |
 | File present | Yes |
 | `numerical_tasks_passed` | `true` |
@@ -119,7 +446,7 @@ crate integration test the row owns.
 | Crate carries `tests/<name>.rs` | Yes, for all thirteen tests |
 | `passed` | `false` |
 
-`passed` reads `false` because the run recorded `failed_cases: 2` over 89
+`passed` read `false` in that snapshot because the run recorded `failed_cases: 2` over 89
 executed harnesses and 879 passing cases, with
 `sources_without_a_passing_harness: ["model_coverage", "virt_pci"]`.
 

@@ -145,7 +145,7 @@ impl fmt::Display for ContainerRefusal {
     }
 }
 
-/// Decodes both supported v6 payload layouts without scanning for byte magic.
+/// Decodes both supported v6 payload layouts at their exact record boundary.
 ///
 /// Source-language artifacts encode domain records before their section table.
 /// Transitional Rust-target artifacts may have no domain records and start
@@ -174,7 +174,12 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
             .from_origin(::core::panic::Location::caller()));
     }
 
-    let source_domain = ::polyasm::decode(bytes).map(|module| module.sections);
+    // Source and function record lengths determine one exact section-table
+    // boundary. The structural decoder consumes all declared records and the
+    // canonical section table through EOF. Runtime linking independently
+    // validates the executable section before any request can be used.
+    let source_domain = ::polyasm::decode_structural(bytes)
+        .map(|module| module.sections);
     let section_table = match header.source_count {
         0 => decode_sections(view.payload())
             .map_err(|error| SectionTableCandidate::Refused { error }),

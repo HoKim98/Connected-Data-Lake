@@ -1,7 +1,7 @@
 [
  {
   "name": "glm-5.3",
-  "architecture": "partial-rotary-interleaved-projection-bias",
+  "architecture": "partial-rotary",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/glm-5.3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/glm-5.3/checkpoint-manifest.json",
@@ -32,7 +32,7 @@
  },
  {
   "name": "glm-5.3-flash",
-  "architecture": "partial-rotary-interleaved-projection-bias",
+  "architecture": "partial-rotary",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/glm-5.3-flash",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/glm-5.3-flash/checkpoint-manifest.json",
@@ -63,7 +63,7 @@
  },
  {
   "name": "deepseek-v4-flash",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v4-flash",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v4-flash/checkpoint-manifest.json",
@@ -131,7 +131,7 @@
  },
  {
   "name": "deepseek-v4.1-flash",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v4.1-flash",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v4.1-flash/checkpoint-manifest.json",
@@ -259,7 +259,7 @@
  },
  {
   "name": "glm-5.1",
-  "architecture": "partial-rotary-interleaved-projection-bias",
+  "architecture": "partial-rotary",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/glm-5.1",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/glm-5.1/checkpoint-manifest.json",
@@ -350,7 +350,7 @@
  },
  {
   "name": "nemotron-3.5-lightning",
-  "architecture": null,
+  "architecture": "nemotron-h-selective-scan",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron-3.5-lightning",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron-3.5-lightning/checkpoint-manifest.json",
@@ -378,7 +378,7 @@
  },
  {
   "name": "minimax-m3",
-  "architecture": null,
+  "architecture": "qwen3-next-gated-recurrent",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/minimax-m3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/minimax-m3/checkpoint-manifest.json",
@@ -415,7 +415,7 @@
  },
  {
   "name": "nemotron3",
-  "architecture": null,
+  "architecture": "nemotron-h-selective-scan",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron3/checkpoint-manifest.json",
@@ -443,7 +443,7 @@
  },
  {
   "name": "glm-5.2",
-  "architecture": "partial-rotary-interleaved-projection-bias",
+  "architecture": "partial-rotary",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/glm-5.2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/glm-5.2/checkpoint-manifest.json",
@@ -564,7 +564,7 @@
  },
  {
   "name": "deepseek-v4-pro",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v4-pro",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v4-pro/checkpoint-manifest.json",
@@ -599,7 +599,7 @@
  },
  {
   "name": "kimi-k2.6",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/kimi-k2.6",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/kimi-k2.6/checkpoint-manifest.json",
@@ -634,7 +634,7 @@
  },
  {
   "name": "kimi-k2.7-code",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/kimi-k2.7-code",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/kimi-k2.7-code/checkpoint-manifest.json",
@@ -729,7 +729,7 @@
  },
  {
   "name": "kimi-k3",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/kimi-k3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/kimi-k3/checkpoint-manifest.json",
@@ -794,7 +794,7 @@
  },
  {
   "name": "lfm2.5",
-  "architecture": null,
+  "architecture": "lfm2-moe-short-conv",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/lfm2.5",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/lfm2.5/checkpoint-manifest.json",
@@ -859,7 +859,7 @@
  },
  {
   "name": "nemotron-3-ultra",
-  "architecture": null,
+  "architecture": "qwen3-next-gated-recurrent",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron-3-ultra",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron-3-ultra/checkpoint-manifest.json",
@@ -887,7 +887,7 @@
  },
  {
   "name": "north-mini-code-1.0",
-  "architecture": "cohere2-sliding-pattern",
+  "architecture": "cohere2-sliding-interleave",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/north-mini-code-1.0",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/north-mini-code-1.0/checkpoint-manifest.json",
@@ -1136,7 +1136,7 @@
  },
  {
   "name": "nemotron-3-super",
-  "architecture": null,
+  "architecture": "nemotron-h-selective-scan",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron-3-super",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron-3-super/checkpoint-manifest.json",
@@ -1164,7 +1164,7 @@
  },
  {
   "name": "minimax-m2.7",
-  "architecture": null,
+  "architecture": "qwen3-next-gated-recurrent",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/minimax-m2.7",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/minimax-m2.7/checkpoint-manifest.json",
@@ -1335,7 +1335,7 @@
  },
  {
   "name": "lfm2",
-  "architecture": null,
+  "architecture": "lfm2-moe-short-conv",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/lfm2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/lfm2/checkpoint-manifest.json",
@@ -1370,7 +1370,7 @@
  },
  {
   "name": "lfm2.5-thinking",
-  "architecture": null,
+  "architecture": "lfm2-short-conv",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/lfm2.5-thinking",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/lfm2.5-thinking/checkpoint-manifest.json",
@@ -1495,7 +1495,7 @@
  },
  {
   "name": "nomic-embed-text-v2-moe",
-  "architecture": null,
+  "architecture": "nomic-bert-mixture",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nomic-embed-text-v2-moe",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nomic-embed-text-v2-moe/checkpoint-manifest.json",
@@ -1524,7 +1524,7 @@
  },
  {
   "name": "nemotron-3-nano",
-  "architecture": null,
+  "architecture": "nemotron-h-selective-scan",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron-3-nano",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron-3-nano/checkpoint-manifest.json",
@@ -1582,7 +1582,7 @@
  },
  {
   "name": "deepseek-ocr",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-ocr",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-ocr/checkpoint-manifest.json",
@@ -1617,7 +1617,7 @@
  },
  {
   "name": "olmo-3",
-  "architecture": "olmo3-sliding-pattern",
+  "architecture": "olmo2-post-norm",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/olmo-3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/olmo-3/checkpoint-manifest.json",
@@ -1677,7 +1677,7 @@
  },
  {
   "name": "olmo-3.1",
-  "architecture": "olmo3-sliding-pattern",
+  "architecture": "olmo2-post-norm",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/olmo-3.1",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/olmo-3.1/checkpoint-manifest.json",
@@ -1707,7 +1707,7 @@
  },
  {
   "name": "nemotron-cascade-2",
-  "architecture": null,
+  "architecture": "nemotron-h-selective-scan",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron-cascade-2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron-cascade-2/checkpoint-manifest.json",
@@ -1735,7 +1735,7 @@
  },
  {
   "name": "cogito-2.1",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/cogito-2.1",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/cogito-2.1/checkpoint-manifest.json",
@@ -1800,7 +1800,7 @@
  },
  {
   "name": "gpt-oss-safeguard",
-  "architecture": null,
+  "architecture": "gpt-oss-attention-sink",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/gpt-oss-safeguard",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/gpt-oss-safeguard/checkpoint-manifest.json",
@@ -2011,7 +2011,7 @@
  },
  {
   "name": "nomic-embed-text",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nomic-embed-text",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nomic-embed-text/checkpoint-manifest.json",
@@ -2070,7 +2070,7 @@
  },
  {
   "name": "gpt-oss",
-  "architecture": null,
+  "architecture": "gpt-oss-attention-sink",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/gpt-oss",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/gpt-oss/checkpoint-manifest.json",
@@ -2101,7 +2101,7 @@
  },
  {
   "name": "gemma2",
-  "architecture": "gemma2-sliding-pattern",
+  "architecture": "gemma2-soft-capped-logits",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/gemma2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/gemma2/checkpoint-manifest.json",
@@ -2285,7 +2285,7 @@
  },
  {
   "name": "mxbai-embed-large",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/mxbai-embed-large",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/mxbai-embed-large/checkpoint-manifest.json",
@@ -2413,7 +2413,7 @@
  },
  {
   "name": "bge-m3",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/bge-m3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/bge-m3/checkpoint-manifest.json",
@@ -2442,7 +2442,7 @@
  },
  {
   "name": "llama3.2-vision",
-  "architecture": null,
+  "architecture": "mllama-cross-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/llama3.2-vision",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/llama3.2-vision/checkpoint-manifest.json",
@@ -2717,7 +2717,7 @@
  },
  {
   "name": "deepseek-v3",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v3",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v3/checkpoint-manifest.json",
@@ -2910,7 +2910,7 @@
  },
  {
   "name": "granite3.1-moe",
-  "architecture": "granitemoe-routing",
+  "architecture": "granitemoe-shared-expert",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/granite3.1-moe",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/granite3.1-moe/checkpoint-manifest.json",
@@ -3094,7 +3094,7 @@
  },
  {
   "name": "llama4",
-  "architecture": null,
+  "architecture": "llama4-chunked-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/llama4",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/llama4/checkpoint-manifest.json",
@@ -3193,7 +3193,7 @@
  },
  {
   "name": "qwen3-coder-next",
-  "architecture": null,
+  "architecture": "qwen3-next-gated-delta",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/qwen3-coder-next",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/qwen3-coder-next/checkpoint-manifest.json",
@@ -3290,7 +3290,7 @@
  },
  {
   "name": "deepseek-coder-v2",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-coder-v2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-coder-v2/checkpoint-manifest.json",
@@ -3325,7 +3325,7 @@
  },
  {
   "name": "all-minilm",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/all-minilm",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/all-minilm/checkpoint-manifest.json",
@@ -3384,7 +3384,7 @@
  },
  {
   "name": "snowflake-arctic-embed",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/snowflake-arctic-embed",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/snowflake-arctic-embed/checkpoint-manifest.json",
@@ -3413,7 +3413,7 @@
  },
  {
   "name": "starcoder2",
-  "architecture": "starcoder2-sliding-window",
+  "architecture": "starcoder2-layernorm-rope",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/starcoder2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/starcoder2/checkpoint-manifest.json",
@@ -3653,7 +3653,7 @@
  },
  {
   "name": "deepseek-v3.1",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v3.1",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v3.1/checkpoint-manifest.json",
@@ -3838,7 +3838,7 @@
  },
  {
   "name": "moondream",
-  "architecture": "phi2-qk-layernorm-gelu-tanh",
+  "architecture": "phi2-parallel-layernorm",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/moondream",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/moondream/checkpoint-manifest.json",
@@ -3867,7 +3867,7 @@
  },
  {
   "name": "qwen3-next",
-  "architecture": null,
+  "architecture": "qwen3-next-gated-delta",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/qwen3-next",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/qwen3-next/checkpoint-manifest.json",
@@ -4114,7 +4114,7 @@
  },
  {
   "name": "exaone-deep",
-  "architecture": "exaone4-sliding-nope",
+  "architecture": "llama-grouped-query",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/exaone-deep",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/exaone-deep/checkpoint-manifest.json",
@@ -4354,7 +4354,7 @@
  },
  {
   "name": "glm4",
-  "architecture": "partial-rotary-interleaved-projection-bias",
+  "architecture": "partial-rotary",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/glm4",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/glm4/checkpoint-manifest.json",
@@ -4445,7 +4445,7 @@
  },
  {
   "name": "dolphin-phi",
-  "architecture": "phi2-qk-layernorm-gelu-tanh",
+  "architecture": "phi2-parallel-layernorm",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/dolphin-phi",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/dolphin-phi/checkpoint-manifest.json",
@@ -4474,7 +4474,7 @@
  },
  {
   "name": "granite3-moe",
-  "architecture": "granitemoe-routing",
+  "architecture": "granitemoe-shared-expert",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/granite3-moe",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/granite3-moe/checkpoint-manifest.json",
@@ -4508,7 +4508,7 @@
  },
  {
   "name": "phi",
-  "architecture": "phi2-qk-layernorm-gelu-tanh",
+  "architecture": "phi2-parallel-layernorm",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/phi",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/phi/checkpoint-manifest.json",
@@ -4537,7 +4537,7 @@
  },
  {
   "name": "shieldgemma",
-  "architecture": "gemma2-sliding-pattern",
+  "architecture": "gemma2-soft-capped-logits",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/shieldgemma",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/shieldgemma/checkpoint-manifest.json",
@@ -4567,7 +4567,7 @@
  },
  {
   "name": "deepseek-v2",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v2/checkpoint-manifest.json",
@@ -4693,7 +4693,7 @@
  },
  {
   "name": "internlm2",
-  "architecture": "dynamic-ntk-grouped-query",
+  "architecture": "dynamic-ntk-rope",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/internlm2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/internlm2/checkpoint-manifest.json",
@@ -4705,18 +4705,18 @@
   "config_class": "LlamaConfig",
   "transformers_model_type": "llama",
   "cloud_only": false,
-  "parameters": 22688,
+  "parameters": 24736,
   "seed": 20261073,
   "files": {
-   "config.json": "7953e0d9334bf7bb3d15295155acbbeb96ab275abd1bacf226a2a5a07ce3b2a9",
+   "config.json": "21d7029d56fded7d03377e0359e1d86d6b4351b55a0ff4167aedb55911805e98",
    "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
-   "model-00001-of-00006.safetensors": "64a1773906aa21ef6b2279797e5ac77b7d32084dde1dbe54ceb848e4b55fabf4",
-   "model-00002-of-00006.safetensors": "19d33df74a0264dbcf618c9d1977b141c1c0864ca95c76742d5102fc652fef9f",
-   "model-00003-of-00006.safetensors": "83023295eb6360fbdb40f4741259435d19bfe204ba6fb9cf4d4a836adcbba788",
-   "model-00004-of-00006.safetensors": "25a593df765762d231a7b5ac79fa1a22dd56a4d80f1259b5e938fc031195c0db",
-   "model-00005-of-00006.safetensors": "99730d264b58faf95efad671085885d8dd1296f327f61b0f9387a09f0c8b503d",
-   "model-00006-of-00006.safetensors": "ab3c25c3506ddb957137de6218c8fbbf9e2ff08cfc2424e7ea0d373d70836b84",
-   "model.safetensors.index.json": "e232b2e8ff867784a6e7cf57aac8a371e790a0427240925eb41f8677196a444d",
+   "model-00001-of-00006.safetensors": "6eb5bc21d8956cdb4afaa3b8e34f429f8e4784e824570e25f051f2f94a81ce77",
+   "model-00002-of-00006.safetensors": "7a3d557f6c01a36ad93699385dc747d6dce0f11f221f9b4b23e41c210488adc4",
+   "model-00003-of-00006.safetensors": "b6df549cf723fc17ac8add581539a6b6dadbad8ad826699fd6205f3377ddfdfd",
+   "model-00004-of-00006.safetensors": "a14fa5742e974d33fe74ae5ebb72d8f7268557f7f5bf0a62c13ebd8cfc440267",
+   "model-00005-of-00006.safetensors": "92d8eaf2d46fb2d376466c61aab826eb5c04868ae6f2bf6c1e8308372ea57349",
+   "model-00006-of-00006.safetensors": "c863a46e5525291c7838cc5efb4bdd63e87ea76e5285aaa7cb0a01e08b9a9190",
+   "model.safetensors.index.json": "741a4407c6aa3231d00b864f9ecc39d70cf51eb5d19f3b3784fb76ff97c158ea",
    "tokenizer.json": "c64fffb0122acb3f7ec834e87e60e0572b6ad8f048bc06c91796562bb1096d87",
    "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
   }
@@ -4813,7 +4813,7 @@
  },
  {
   "name": "paraphrase-multilingual",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/paraphrase-multilingual",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/paraphrase-multilingual/checkpoint-manifest.json",
@@ -5022,7 +5022,7 @@
  },
  {
   "name": "starcoder",
-  "architecture": "gpt-bigcode-gelu-tanh",
+  "architecture": "learned-absolute-positions",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/starcoder",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/starcoder/checkpoint-manifest.json",
@@ -5112,7 +5112,7 @@
  },
  {
   "name": "dolphincoder",
-  "architecture": "starcoder2-sliding-window",
+  "architecture": "starcoder2-layernorm-rope",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/dolphincoder",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/dolphincoder/checkpoint-manifest.json",
@@ -5231,7 +5231,7 @@
  },
  {
   "name": "nemotron-mini",
-  "architecture": "nemotron-unit-offset-partial-rotary",
+  "architecture": "nemotron-unit-offset-norm",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/nemotron-mini",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/nemotron-mini/checkpoint-manifest.json",
@@ -5469,7 +5469,7 @@
  },
  {
   "name": "exaone3.5",
-  "architecture": "exaone4-sliding-nope",
+  "architecture": "llama-grouped-query",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/exaone3.5",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/exaone3.5/checkpoint-manifest.json",
@@ -5709,7 +5709,7 @@
  },
  {
   "name": "codegeex4",
-  "architecture": "partial-rotary-interleaved-projection-bias",
+  "architecture": "partial-rotary",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/codegeex4",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/codegeex4/checkpoint-manifest.json",
@@ -6160,7 +6160,7 @@
  },
  {
   "name": "bespoke-minicheck",
-  "architecture": "dynamic-ntk-grouped-query",
+  "architecture": "dynamic-ntk-rope",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/bespoke-minicheck",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/bespoke-minicheck/checkpoint-manifest.json",
@@ -6172,25 +6172,25 @@
   "config_class": "LlamaConfig",
   "transformers_model_type": "llama",
   "cloud_only": false,
-  "parameters": 22688,
+  "parameters": 24736,
   "seed": 20261122,
   "files": {
-   "config.json": "7953e0d9334bf7bb3d15295155acbbeb96ab275abd1bacf226a2a5a07ce3b2a9",
+   "config.json": "21d7029d56fded7d03377e0359e1d86d6b4351b55a0ff4167aedb55911805e98",
    "generation_config.json": "ec36960ffaccb09d682bc355b89a64a969a16417de96d64350fcb66aebaec7eb",
-   "model-00001-of-00006.safetensors": "f0abdb961d62e76558f74e40a624ff5cdcecdceeb437b873d9a0a1205952a0df",
-   "model-00002-of-00006.safetensors": "89e162bb16f8b3a14e0ef863b050c09cd08a85f1c6674a2f91ab8947af733c2a",
-   "model-00003-of-00006.safetensors": "937ed539869e1f89edce377198239fe0be3736cac473fdde13ca63f3786d15e9",
-   "model-00004-of-00006.safetensors": "7c528a7198ab0dbb9b060f26ea0ae4989ddcb6f7e2c01eb8dc55fdc67cb18d56",
-   "model-00005-of-00006.safetensors": "05831900e57cb351cbc7160618ce971ba294348d64c7fcc268e3337ecc9717b3",
-   "model-00006-of-00006.safetensors": "d6f1c2bb046ea47db7dbc7eb4403ad41be59f6f7d8b0dc7246cbbfec85dba384",
-   "model.safetensors.index.json": "e232b2e8ff867784a6e7cf57aac8a371e790a0427240925eb41f8677196a444d",
+   "model-00001-of-00006.safetensors": "0165917081f192f58f1077702a4e264f35b8010e771d1c8250dda13e00413b79",
+   "model-00002-of-00006.safetensors": "09056ac8d768d46f6816b8d139a8d0a2932f43c80cb0b357dbc81eb3c1d3a846",
+   "model-00003-of-00006.safetensors": "223d6976f0ee5c4de3ef60cde350bc0db8f19265d059f0ace24a0867d84578a4",
+   "model-00004-of-00006.safetensors": "e5c44328b5210e8828efbbf243691867a94926eeda4d32283379a894fd3a1f35",
+   "model-00005-of-00006.safetensors": "64ed589eec9bddcf03bb7ce0bb9d809a6d4132d7eef3079526207497e782aded",
+   "model-00006-of-00006.safetensors": "3fbcf3c0c3686f58d769045c027af43904a6c96532fd02d08928c3b78fc43576",
+   "model.safetensors.index.json": "741a4407c6aa3231d00b864f9ecc39d70cf51eb5d19f3b3784fb76ff97c158ea",
    "tokenizer.json": "c64fffb0122acb3f7ec834e87e60e0572b6ad8f048bc06c91796562bb1096d87",
    "tokenizer_config.json": "0faecb102b2782924ac9312986d64ef59bb57d3ee9b4a8c3bbf03f2e56b438b4"
   }
  },
  {
   "name": "snowflake-arctic-embed2",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/snowflake-arctic-embed2",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/snowflake-arctic-embed2/checkpoint-manifest.json",
@@ -6520,7 +6520,7 @@
  },
  {
   "name": "granite-embedding",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/granite-embedding",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/granite-embedding/checkpoint-manifest.json",
@@ -6609,7 +6609,7 @@
  },
  {
   "name": "command-r7b",
-  "architecture": "cohere2-sliding-pattern",
+  "architecture": "cohere2-sliding-interleave",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/command-r7b",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/command-r7b/checkpoint-manifest.json",
@@ -6969,7 +6969,7 @@
  },
  {
   "name": "command-a",
-  "architecture": "cohere2-sliding-pattern",
+  "architecture": "cohere2-sliding-interleave",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/command-a",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/command-a/checkpoint-manifest.json",
@@ -7179,7 +7179,7 @@
  },
  {
   "name": "dbrx",
-  "architecture": null,
+  "architecture": "dbrx-layernorm-routing",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/dbrx",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/dbrx/checkpoint-manifest.json",
@@ -7212,7 +7212,7 @@
  },
  {
   "name": "deepseek-v2.5",
-  "architecture": "deepseek-latent-attention-interleaved",
+  "architecture": "deepseek-latent-attention",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/deepseek-v2.5",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/deepseek-v2.5/checkpoint-manifest.json",
@@ -7247,7 +7247,7 @@
  },
  {
   "name": "command-r7b-arabic",
-  "architecture": "cohere2-sliding-pattern",
+  "architecture": "cohere2-sliding-interleave",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/command-r7b-arabic",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/command-r7b-arabic/checkpoint-manifest.json",
@@ -7277,7 +7277,7 @@
  },
  {
   "name": "bge-large",
-  "architecture": null,
+  "architecture": "bert-bidirectional-encoder",
   "checkpoint_format": "BF16 safetensors",
   "remote_directory": "/tmp/polytime-all-fixtures/bge-large",
   "remote_checkpoint_manifest": "/tmp/polytime-all-fixtures/bge-large/checkpoint-manifest.json",

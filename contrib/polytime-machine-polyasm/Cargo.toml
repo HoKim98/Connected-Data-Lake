@@ -34,6 +34,7 @@ polytime-backend-jit = { workspace = true }
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
+polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, features = ["attributes"], optional = true }

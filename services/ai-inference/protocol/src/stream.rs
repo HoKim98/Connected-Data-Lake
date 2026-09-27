@@ -9,8 +9,11 @@ use core::fmt::{self, Write};
 /// One ordered stream update. A finish update carries an empty delta.
 pub enum Delta<'a> {
     Role,
+    RoleWithEmptyContent,
     Content(&'a str),
+    Reasoning(&'a str),
     Finish(Finish),
+    FinishWithEmptyContent(Finish),
 }
 
 pub struct Chunk<'a> {
@@ -25,6 +28,16 @@ impl Chunk<'_> {
     /// cannot terminate the event. Finish with `consts::SSE_DONE` after the
     /// final chunk. Writer failure may leave a prefix in caller storage.
     pub fn write_event(&self, output: &mut impl Write) -> fmt::Result {
+        self.write_event_with_ids(output, None, None)
+    }
+
+    /// Writes optional raw model IDs into the same choice as the delta.
+    pub fn write_event_with_ids(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+    ) -> fmt::Result {
         output.write_str(SSE_DATA)?;
         output.write_str("{\"id\":")?;
         text(output, self.id)?;
@@ -38,18 +51,56 @@ impl Chunk<'_> {
                 output.write_str("\"role\":")?;
                 text(output, ROLE_ASSISTANT)?;
             }
+            Delta::RoleWithEmptyContent => {
+                output.write_str("\"role\":")?;
+                text(output, ROLE_ASSISTANT)?;
+                output.write_str(",\"content\":\"\"")?;
+            }
             Delta::Content(value) => {
                 output.write_str("\"content\":")?;
                 text(output, value)?;
             }
+            Delta::Reasoning(value) => {
+                output.write_str("\"reasoning\":")?;
+                text(output, value)?;
+            }
             Delta::Finish(_) => {}
+            Delta::FinishWithEmptyContent(_) => output.write_str("\"content\":\"\"")?,
         }
-        output.write_str("},\"finish_reason\":")?;
+        output.write_char('}')?;
+        if token_ids.is_some() || prompt_token_ids.is_some() {
+            output.write_str(",\"logprobs\":null")?;
+        }
+        output.write_str(",\"finish_reason\":")?;
         match self.delta {
             Delta::Finish(reason) => text(output, reason.name())?,
+            Delta::FinishWithEmptyContent(reason) => text(output, reason.name())?,
             _ => output.write_str(VALUE_NULL)?,
         }
-        output.write_str("}]}")?;
+        if let Some(ids) = token_ids {
+            output.write_str(",\"token_ids\":[")?;
+            for (index, id) in ids.iter().enumerate() {
+                if index > 0 {
+                    output.write_char(',')?;
+                }
+                write!(output, "{id}")?;
+            }
+            output.write_char(']')?;
+        } else if prompt_token_ids.is_some() {
+            output.write_str(",\"token_ids\":null")?;
+        }
+        output.write_str("}]")?;
+        if let Some(ids) = prompt_token_ids {
+            output.write_str(",\"prompt_token_ids\":[")?;
+            for (index, id) in ids.iter().enumerate() {
+                if index > 0 {
+                    output.write_char(',')?;
+                }
+                write!(output, "{id}")?;
+            }
+            output.write_char(']')?;
+        }
+        output.write_char('}')?;
         output.write_str(SSE_END)
     }
 }

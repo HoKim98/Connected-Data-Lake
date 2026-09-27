@@ -3,20 +3,23 @@
 
 One endpoint is the PolyASM guest that `wasm-direct gateway` serves; the other
 is the published FuriosaAI path, `furiosa-llm serve furiosa-ai/gpt-oss-120b`.
-Both receive the same request body, the same header set and the same number of
-sequential cURL invocations, so the two series differ only in what answers
-them. The report carries every request of both series, the medians of each,
-and the published 5.8 ms time-per-output-token target the comparison is read
-against.
+Both receive the same request body apart from the API model name, the same
+header set and the same number of sequential cURL invocations. The report
+records each endpoint's card count separately: the 5.8 ms demonstration used
+two cards, while the current Hugging Face Furiosa bundle lists four cards.
+The report carries every request, both medians and the published target.
 
 cURL writes the response body to this process over a pipe, one line at a
 time, so the arrival of each server-sent event is timestamped as it lands.
-Time per output token is then the span from the first generated token to the
-last, divided by the number of intervals between them. That span contains no
+Time per streamed content delta is the span from the first generated delta to
+the last, divided by the number of intervals between them. The final
+acceptance gate requires the server's independent usage token count to equal
+either the explicit streamed token-ID count or the content-delta count before
+it treats this measurement as token latency. The span contains no
 prefill and no connection setup, which is what the published figure measures.
 cURL's own `time_starttransfer` marks the response head, which a streaming
 server flushes before it generates anything, so it locates the head rather
-than the first token; the report carries it as `ttft_ms` and carries the
+than the first token; the report carries it as `response_head_ms` and carries the
 arithmetic built on it as `starttransfer_per_output_token_ms`, beside the
 measured figure the comparison reads.
 
@@ -51,6 +54,8 @@ PUBLISHED_TPOT_MS = 5.8
 PUBLISHED_CARDS = 2
 PUBLISHED_MODEL = 'gpt-oss-120b'
 PUBLISHED_BATCH = 'small, as the publication states'
+BASELINE_MODEL_CARD_URL = 'https://huggingface.co/furiosa-ai/gpt-oss-120b'
+BASELINE_MODEL_CARD_CARDS = 4
 PUBLISHED_SOURCE_URL = (
     'https://furiosa.ai/blog/'
     'serving-gpt-oss-120b-at-5-8-ms-tpot-with-two-rngd-cards-'
@@ -76,7 +81,7 @@ BASIS_WHOLE = 'whole-request-inverse-rate'
 WRITEOUT_MARK = 'CURL-WRITE-OUT '
 
 
-def default_body(model, stream, max_tokens, prompt):
+def default_body(model, stream, max_tokens, prompt, return_token_ids=False):
     """The request body both endpoints receive when none is supplied."""
     body = {
         'model': model,
@@ -87,13 +92,16 @@ def default_body(model, stream, max_tokens, prompt):
     }
     if stream:
         body['stream_options'] = {'include_usage': True}
+    if return_token_ids:
+        body['return_token_ids'] = True
     return body
 
 
-def load_body(path, model, stream, max_tokens, prompt):
+def load_body(path, model, stream, max_tokens, prompt, return_token_ids=False):
     """Read the request body template, or build the default one."""
     if path is None:
-        return default_body(model, stream, max_tokens, prompt)
+        return default_body(model, stream, max_tokens, prompt,
+                            return_token_ids)
     try:
         text = Path(path).read_text(encoding='utf-8')
     except OSError as error:
@@ -111,6 +119,8 @@ def load_body(path, model, stream, max_tokens, prompt):
     body['stream'] = stream
     if stream:
         body.setdefault('stream_options', {'include_usage': True})
+    if return_token_ids:
+        body['return_token_ids'] = True
     return body
 
 
@@ -174,7 +184,7 @@ def write_scratch(path, text, what):
 
 
 def starttransfer_per_token(total_ms, head_ms, tokens):
-    """`(request_ms - ttft_ms) / (output_tokens - 1)`, or nothing.
+    """`(request_ms - response_head_ms) / (output_tokens - 1)`, or nothing.
 
     The row stands under both metric bases. It states an interval only
     when the server reported at least two output tokens and the response
@@ -212,9 +222,16 @@ def stream_event(line):
 
 
 def event_deltas(event):
-    """The generated-text deltas one event carried, and the usage it states."""
+    """The text deltas, explicit delta token IDs and usage in one event."""
     deltas = 0
+    token_ids = 0
     for choice in event.get('choices') or []:
+        if not isinstance(choice, dict):
+            continue
+        ids = choice.get('token_ids')
+        if isinstance(ids, list):
+            token_ids += sum(isinstance(value, int) and not isinstance(value, bool)
+                             for value in ids)
         delta = choice.get('delta')
         if not isinstance(delta, dict):
             continue
@@ -226,7 +243,7 @@ def event_deltas(event):
         completion = usage.get('completion_tokens')
         if isinstance(completion, int):
             usage_tokens = completion
-    return deltas, usage_tokens
+    return deltas, token_ids, usage_tokens
 
 
 def whole_tokens(text):
@@ -255,9 +272,12 @@ def drain(argv, stream, error_path, wait_s):
     """
     timeline = {
         'deltas': 0,
+        'token_ids': 0,
         'usage_tokens': None,
         'first_delta_at': None,
         'last_delta_at': None,
+        'first_token_id_at': None,
+        'last_token_id_at': None,
         'writeout_at': None,
     }
     body = []
@@ -291,9 +311,14 @@ def drain(argv, stream, error_path, wait_s):
             event = stream_event(line)
             if event is None:
                 continue
-            deltas, usage_tokens = event_deltas(event)
+            deltas, token_ids, usage_tokens = event_deltas(event)
             if usage_tokens is not None:
                 timeline['usage_tokens'] = usage_tokens
+            if token_ids:
+                timeline['token_ids'] += token_ids
+                if timeline['first_token_id_at'] is None:
+                    timeline['first_token_id_at'] = now
+                timeline['last_token_id_at'] = now
             if deltas:
                 timeline['deltas'] += deltas
                 if timeline['first_delta_at'] is None:
@@ -321,12 +346,16 @@ def blank_record(index):
         'error': None,
         'request_ms': None,
         'ttft_ms': None,
+        'response_head_ms': None,
         'connect_ms': None,
         'first_token_ms': None,
         'generation_span_ms': None,
         'content_deltas': None,
+        'stream_token_ids': None,
         'output_tokens': None,
         'token_count_source': None,
+        'token_interval_verified': False,
+        'interval_count_source': None,
         'per_output_token_ms': None,
         'starttransfer_per_output_token_ms': None,
         'response_bytes': None,
@@ -365,7 +394,7 @@ def measure_once(index, url, body_path, timeout, headers, stream, work,
     record['reachable'] = True
     record['error'] = None
     record['request_ms'] = total_ms
-    record['ttft_ms'] = head_ms
+    record['response_head_ms'] = head_ms
     record['connect_ms'] = milliseconds(stats, 'time_connect')
     record['response_bytes'] = int(size) if isinstance(size, (int, float)) \
         else len(text.encode('utf-8'))
@@ -379,6 +408,7 @@ def measure_once(index, url, body_path, timeout, headers, stream, work,
     else:
         deltas = timeline['deltas']
         record['content_deltas'] = deltas
+        record['stream_token_ids'] = timeline['token_ids']
         if timeline['usage_tokens'] is not None:
             record['output_tokens'] = timeline['usage_tokens']
             record['token_count_source'] = 'server-usage'
@@ -388,19 +418,35 @@ def measure_once(index, url, body_path, timeout, headers, stream, work,
         else:
             record['token_count_source'] = 'absent'
 
-        first_at = timeline['first_delta_at']
-        last_at = timeline['last_delta_at']
+        usage_tokens = timeline['usage_tokens']
+        if timeline['token_ids'] >= 2 and usage_tokens == timeline['token_ids']:
+            interval_count = timeline['token_ids']
+            record['interval_count_source'] = 'stream-token-ids'
+            first_at = timeline['first_token_id_at']
+            last_at = timeline['last_token_id_at']
+        elif deltas >= 2 and usage_tokens == deltas:
+            interval_count = deltas
+            record['interval_count_source'] = 'content-deltas'
+            first_at = timeline['first_delta_at']
+            last_at = timeline['last_delta_at']
+        else:
+            interval_count = None
+            first_at = timeline['first_token_id_at'] or timeline['first_delta_at']
+            last_at = timeline['last_token_id_at'] or timeline['last_delta_at']
         end_at = timeline['writeout_at']
         if first_at is not None and end_at is not None and end_at >= first_at:
             # Anchor the first token on cURL's own timeline: the write-out
             # block lands at the end of the transfer, so the span back from
             # it to the first token subtracts off the whole request.
             record['first_token_ms'] = total_ms - (end_at - first_at) * 1000.0
+            record['ttft_ms'] = record['first_token_ms']
         if first_at is not None and last_at is not None and last_at >= first_at:
             span_ms = (last_at - first_at) * 1000.0
             record['generation_span_ms'] = span_ms
-            if deltas >= 2:
-                record['per_output_token_ms'] = span_ms / (deltas - 1)
+            verified = interval_count is not None
+            record['token_interval_verified'] = verified
+            if verified:
+                record['per_output_token_ms'] = span_ms / (interval_count - 1)
 
     # The row §7 defines carries no mode qualifier, so both bases state it.
     record['starttransfer_per_output_token_ms'] = starttransfer_per_token(
@@ -423,12 +469,16 @@ def summarize(records):
         'unreachable_requests': len(records) - len(answered),
         'median_request_ms': median(r['request_ms'] for r in answered),
         'median_ttft_ms': median(r['ttft_ms'] for r in answered),
+        'median_response_head_ms': median(
+            r['response_head_ms'] for r in answered),
         'median_first_token_ms': median(
             r['first_token_ms'] for r in answered),
         'median_generation_span_ms': median(
             r['generation_span_ms'] for r in answered),
         'median_content_deltas': median(
             r['content_deltas'] for r in answered),
+        'median_stream_token_ids': median(
+            r['stream_token_ids'] for r in answered),
         'median_output_tokens': median(r['output_tokens'] for r in answered),
         'median_per_output_token_ms': median(
             r['per_output_token_ms'] for r in answered),
@@ -463,9 +513,13 @@ def measure_endpoint(label, role, url, command, body, args, work):
     summary = summarize(series)
     basis = BASIS_STREAM if args.stream else BASIS_WHOLE
     target = summary['median_per_output_token_ms']
+    cards = args.cards if label == 'polytime' else args.baseline_cards
+    published_conditions_match = (label == 'polytime' and args.stream
+                                  and cards == PUBLISHED_CARDS)
     return {
         'label': label,
         'role': role,
+        'cards': cards,
         'url': url,
         'serve_command': command,
         'curl_command': shlex.join(str(value) for value in argv),
@@ -475,10 +529,12 @@ def measure_endpoint(label, role, url, command, body, args, work):
         'summary': summary,
         'published_target_comparison': {
             'published_tpot_ms': PUBLISHED_TPOT_MS,
+            'conditions_match': published_conditions_match,
             'measured_per_output_token_ms': target,
             'ratio_measured_over_published': ratio(target, PUBLISHED_TPOT_MS),
             'meets_published_target': (
-                bool(target is not None and target <= PUBLISHED_TPOT_MS)),
+                bool(published_conditions_match and target is not None
+                     and target <= PUBLISHED_TPOT_MS)),
         },
     }
 
@@ -490,7 +546,7 @@ def compare(polytime, baseline):
     measured = left is not None and right is not None
     return {
         'rule': (
-            'Both endpoints answer the same request body under the same cURL '
+            'Both endpoints answer the same request body apart from model ID under the same cURL '
             'loop. The comparison reads the median per-output-token latency '
             'of each series. A verdict exists only when both series carry at '
             'least one answered request.'),
@@ -507,11 +563,11 @@ def compare(polytime, baseline):
 
 
 def run_context(args, body):
-    """The run's own batch size, sequence lengths and card count.
+    """The run's own batch size, sequence lengths and both card counts.
 
-    The publication states no batch size, no tensor-parallel size and no
-    sequence lengths, so a run that reads itself against the published
-    figure records its own beside the measurement.
+    The two-card publication describes a small batch without a precise size
+    or sequence lengths. The current official model bundle declares four
+    cards. The report records the run's own conditions beside each result.
     """
     messages = body.get('messages') if isinstance(body, dict) else None
     prompt_chars = 0
@@ -530,6 +586,8 @@ def run_context(args, body):
         'prompt_characters': prompt_chars,
         'cards': args.cards,
         'card_note': args.card_note,
+        'baseline_cards': args.baseline_cards,
+        'baseline_card_note': args.baseline_card_note,
     }
 
 
@@ -559,6 +617,9 @@ def main():
     parser.add_argument('--stream', action='store_true',
                         help='Stream the response, which separates the first '
                              'token from the rest and yields true TPOT')
+    parser.add_argument('--return-token-ids', action='store_true',
+                        help='Request server delta token IDs on both endpoints '
+                             'and verify their count against completion_tokens')
     parser.add_argument('--header', action='append',
                         help='Header both endpoints receive, repeatable; the '
                              'JSON content type is added when none is named')
@@ -566,6 +627,10 @@ def main():
                         help='RNGD cards the measured run occupied')
     parser.add_argument('--card-note', default=None,
                         help='What the card count covers, recorded verbatim')
+    parser.add_argument('--baseline-cards', type=int,
+                        help='RNGD cards used by the official Furiosa-LLM model bundle')
+    parser.add_argument('--baseline-card-note', default=None,
+                        help='Source of the official-server card count')
     parser.add_argument('--work-dir', type=Path,
                         help='Directory the request bodies, the responses and '
                              'the cURL error text are written to')
@@ -587,6 +652,10 @@ def main():
         raise SystemExit('--warmup counts no negative request')
     if args.work_dir is None:
         raise SystemExit('--work-dir names the directory scratch files enter')
+    if args.baseline_cards is None:
+        args.baseline_cards = args.cards
+    if (args.cards is not None and args.cards < 1) or (args.baseline_cards is not None and args.baseline_cards < 1):
+        raise SystemExit('each stated accelerator card count must be positive')
 
     work = args.work_dir
     try:
@@ -595,9 +664,11 @@ def main():
         raise SystemExit(f'--work-dir is unusable: {error}')
 
     polytime_body = load_body(args.body, args.polytime_model, args.stream,
-                              args.max_tokens, args.prompt)
+                              args.max_tokens, args.prompt,
+                              args.return_token_ids)
     baseline_body = load_body(args.body, args.baseline_model, args.stream,
-                              args.max_tokens, args.prompt)
+                              args.max_tokens, args.prompt,
+                              args.return_token_ids)
 
     endpoints = [
         measure_endpoint('polytime', 'wasm-direct gateway',
@@ -623,6 +694,12 @@ def main():
             'source_date': PUBLISHED_SOURCE_DATE,
             'source_excerpt': PUBLISHED_EXCERPT,
         },
+        'baseline_reference': {
+            'model_card_url': BASELINE_MODEL_CARD_URL,
+            'model': 'furiosa-ai/gpt-oss-120b',
+            'tensor_parallel_pes': 32,
+            'cards': BASELINE_MODEL_CARD_CARDS,
+        },
         'run_context': run_context(args, polytime_body),
         'loop': {
             'requests': args.requests,
@@ -630,15 +707,18 @@ def main():
             'sequential': True,
             'timeout_s': args.timeout,
             'stream': args.stream,
+            'return_token_ids': args.return_token_ids,
             'headers': header_set(args.header),
             'work_dir': str(work),
             'metric_basis': BASIS_STREAM if args.stream else BASIS_WHOLE,
         },
         'metric_definitions': {
             'request_ms': "cURL's time_total for one request, in milliseconds",
-            'ttft_ms': "cURL's time_starttransfer, the first response byte, "
-                       "which is the response head a streaming server flushes "
-                       "before it generates anything",
+            'ttft_ms': 'first streamed content or reasoning delta measured '
+                       'from the start of the request; absent for a whole '
+                       'response or one with no generated delta',
+            'response_head_ms': "cURL's time_starttransfer, the first "
+                                'response byte in milliseconds',
             'connect_ms': "cURL's time_connect, in milliseconds",
             'first_token_ms': 'the first generated token on cURL\'s own '
                               'timeline: request_ms minus the span from that '
@@ -647,12 +727,22 @@ def main():
                                   'the last, timestamped as each server-sent '
                                   'event lands',
             'content_deltas': 'streamed deltas carrying content or reasoning',
+            'stream_token_ids': 'number of explicit token IDs across all '
+                                'streaming choice chunks, when requested',
             'output_tokens': 'completion_tokens the server reports, or the '
                              'count of streamed content deltas',
-            BASIS_STREAM: 'generation_span_ms / (content_deltas - 1)',
+            'token_interval_verified': 'the server-reported completion_tokens '
+                                       'equals the observed delta token-ID '
+                                       'count or content-delta count, with '
+                                       'at least two tokens',
+            'interval_count_source': 'stream-token-ids if explicit delta IDs '
+                                     'match server usage, otherwise content-deltas '
+                                     'if those match server usage',
+            BASIS_STREAM: 'generation_span_ms / (verified token count - 1), '
+                          'only when token_interval_verified is true',
             BASIS_WHOLE: 'request_ms / output_tokens',
             'starttransfer_per_output_token_ms':
-                '(request_ms - ttft_ms) / (output_tokens - 1); every basis '
+                '(request_ms - response_head_ms) / (output_tokens - 1); every basis '
                 'states it, it folds the prefill into the divisor whenever '
                 'the server flushes its response head before the first '
                 'token, and the comparison does not read it',
@@ -678,6 +768,13 @@ def main():
             args.output.write_text(text)
         except OSError as error:
             raise SystemExit(f'--output is unwritable: {error}')
+    if any(endpoint['summary']['reachable_requests'] != args.requests
+           for endpoint in endpoints):
+        raise SystemExit('The serving comparison requires every cURL request to answer')
+    if args.stream and any(
+            endpoint['summary']['median_per_output_token_ms'] is None
+            for endpoint in endpoints):
+        raise SystemExit('The streaming comparison requires verified token intervals from both endpoints')
 
 
 if __name__ == '__main__':

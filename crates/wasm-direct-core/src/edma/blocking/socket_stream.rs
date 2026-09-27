@@ -31,6 +31,7 @@ pub(crate) fn accept_multishot_raw(
         ::libc::accept(fd, address, address_len)
     };
     let future = super::asyncify::AsyncifyBuilder::default()
+        .readiness(fd, ::libc::POLLIN)
         .repeat(handle)
         .return_fd()
         .into_work(ret);

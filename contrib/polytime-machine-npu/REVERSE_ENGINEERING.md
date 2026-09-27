@@ -2,13 +2,15 @@
 
 ## Implemented scope and evidence boundaries
 
-The complete acceptance verdict is **failed**, with **6/250 functional cases
-passing (2.4%)** in `rngd-complete-acceptance-run-1.json`. The six passing
-cases are the VM/native spectral training model, pretrained Qwen3-0.6B,
-and synthetic Qwen3, Qwen2, Llama and Granite decoders. Mistral native
-generation completes; its reference comparison is incomplete. The cumulative
-whole-test counts from the declared baseline are compute **1**, control/PCIe
-**0**. Static extraction and compilation have separate evidence scopes.
+The user-specified final verdict is **0%**: a single Linux VM run through
+`wasm-direct run` or `wasm-direct gateway` has yet to complete the whole ISA,
+model catalog and matched serving benchmarks. The latest archived direct
+runner, `rngd-complete-acceptance-run-7.json`, reported 217/254 cases, with
+37 failures; its physical-host execution path does not count toward the
+specified VM/`wasm-direct` acceptance. The earlier
+`rngd-complete-acceptance-run-1.json` reported 6/250 cases. Static extraction,
+compilation, direct device execution and VM execution each have separate
+evidence scopes.
 
 The executable backend covers BF16 dense contraction, integer vector logic,
 FP32 scalar graphs, analytic reverse-mode differentiation and SGD, radix-2
@@ -18,12 +20,21 @@ DPE/vector/commit engines. Host code constructs commands, copies tensor bits,
 computes constant coefficients, and chooses the next token. It does not run a
 CPU model as an execution fallback. The independent CPU model is a checker.
 
-This is not a complete RNGD implementation. FP8/INT8/INT4 contraction,
-full-chip/multi-PE scheduling, hardware sparse and indirect modes, arbitrary
-reduction geometries, and the full special-value/rounding domain remain
-unestablished. Published peak throughput and four-card LLM performance have
-not been reproduced. Architectural extension points for other NPUs/TPUs do
-not constitute implemented device support.
+The implemented VM hardware contract currently covers a driverless BF16
+8×16 contraction and one key-projection tile read from the downloaded
+GPT-OSS-120B checkpoint. The direct PCI route uses a VFIO IOMMU mapping,
+PLDA scatter-gather DMA, management SQ/CQ, PE address translation, PE IPC,
+and a task body emitted from PolyASM. The exact-output receipts are
+`/mnt/build/polytime-npu-work/vfio-vm-dma-attempt/bf16-audited-9e.log` and
+`/mnt/build/polytime-npu-work/vfio-vm-dma-attempt/gptoss-tile-9e.log`. Both
+receipts include a successful `wasm-direct run --machine rngd
+--machine-npu-pci` inside KVM, exact 32-byte FP32 output comparison, and host
+driver restoration. FP8/INT8/INT4 contraction, full-chip/multi-PE scheduling,
+hardware sparse and indirect modes, arbitrary reduction geometries, and the
+full special-value/rounding domain require their final VM checks. Published
+peak throughput and four-card LLM performance require matched measurements.
+Architectural extension points for other NPUs/TPUs provide target structure;
+their device-specific backends require implementation.
 
 Static extraction sections below describe what each individual inspection
 proves. A static field decoder alone does not establish native execution;
@@ -40,6 +51,259 @@ coverage for all hardware modes. The decoder receipts establish one pretrained
 checkpoint and four synthetic configurations. Full hardware semantics,
 independent PCIe execution, multi-PE/card execution, full catalog coverage and
 matched published performance retain their separate completion obligations.
+
+## PCI bootstrap 복원 절차와 VM 실장 근거
+
+### 입력 고정과 획득
+
+분석 입력은 실장 RNGD 4개가 장착된 `furiosa-npu-sandbox` 호스트의
+`furiosa-driver-rngd` Debian package 2026.3.1 설치 소스다. 소스의 위치는
+`/usr/src/furiosa-driver-rngd-2026.3.1/`이며 `dpkg -S`가 소유 package를
+확인한다. 분석 대상 파일을 해시로 고정하고 코드를 재배포하는 대신 필요한
+인터페이스 사실만 독립 Rust 타입과 검증 함수로 표현한다.
+
+| 소스 파일 | SHA-256 | 추적 대상 |
+| --- | --- | --- |
+| `src/npu_pdma_ioctl.c` | `8392cac7b151a793f5f41651e230e5aff91da95d764c789c7f6c97ae1fe23fa1` | PE image의 HBM DMA 배치, lines 72–145 |
+| `src/npu_pe_ncdev.c` | `aa648ba54d18d121b675fd0d14049416c22a98c9d8da25fdd09565be78dcaece` | `NPU_INIT` payload, lines 109–129 |
+| `src/npu_mgmt_ncdev.c` | `dd95fe9c69b0593dcfc5d6f1831042fa200129094fd5e935f139d86fa7037cd8` | HBM ATU 검증 및 `PE_ATU` payload, lines 213–282 |
+| `src/doorbell_device.c` | `372ce4e5f9de44164ca8c7dce981fb3deb28f43977ac6f72344d0090bb22a03d` | SQ/CQ head·tail과 doorbell entry, lines 22–155 |
+| `src/doorbell_address_map.h` | `4f437a769b322cac9964a6b31a4a8df2f14e2fb105d77e50213a31c2b5b82dc6` | SQ/CQ ring의 register·memory 상대 주소 |
+| `src/npu_fn_config.h` | `127f1e85a7687e07d85eafddbd77232cadb1773f3356a23331a8e631b2c3feba` | BAR0 doorbell memory `0x100000`, control `0x100400` |
+| `src/npu_mgmt.c` | `0fd39c25e07c2aca9f147e41f75c6f9ebc6f4e3fbf9af2be198a2801321c7d48` | `GET_SHMEM_INFO` 호출·3-word CQ 응답, lines 455–493 |
+| `src/npu_address_map.h` | `6737b9ac72f92eebfe08beac92807ff03513bb94411d0f9257d26fa5125ef975` | inward HBM base `0xc000000000`, 48 GiB total, 512 MiB firmware reserve, PF의 256 MiB PE 주소 displacement, lines 43–60 |
+| `include/npu_mgmt_adm_uapi.h` | `cc21496cb452c9d4ca7134496aed257b90738e22c6c737dd015f0e2aad9bd83c` | command ID와 entry 구조, lines 24–123 |
+
+분석은 ioctl 진입점에서 firmware image의 실제 이동을 거슬러 추적했다.
+`npu_pdma_copy_pe_fw`는 관리 명령 `GET_SHMEM_INFO`(ID 128)에 shared-memory
+종류 7을 보내고 offset·size를 받는다. 관리 응답이 유효한 경우 그 영역을
+8개 PE slot으로 나눠 PE 번호를 더한다. 소스에는 fallback offset
+`0x0e700000`과 길이 16 MiB도 있다. PDMA 목적지는 inward HBM base에
+offset과 slot displacement를 더한 주소다. 따라서 BAR0에 image 주소를
+쓰기 위한 미확인 register를 상정할 근거가 없다. 독립 구현의
+`BootloaderRegion::placement`는 IOVA, PE 번호, slot 길이, DMA 목적지를
+함께 검증한다.
+
+PDMA 완료 뒤 `NPU_INIT`(ID 102)의 5개 payload word가 PE mask, virtual
+device ID, image 크기, PE-visible 주소 하위 32비트와 상위 32비트를 담는다.
+`PE_ATU`(ID 0)는 type, PE mask, 40-bit HBM base, 40-bit size를 packed
+형식으로 담는다. `doorbell_device.c`는 command word, payload 수, payload
+순으로 SQ를 채우고 tail을 올리며, CQ의 command ID·반환 코드·payload 수를
+검사한다. 이 순서와 크기 계약은
+`src/arch/furiosa/rngd/virt.rs`의 `AdminCommand`, `BootloaderRegion` 및
+`pe_firmware_region_response`에 들어간다. `Session::open_virt`는
+PCI 소유권·BAR extent·bridge identity·link·PF assignment·idle channel을
+확인하고 관리 doorbell의 `GET_SHMEM_INFO` 응답으로 PE image 영역을
+검증한다. 이어 signed image DMA 왕복, PE_ATU, completion queue pinning,
+NPU_INIT 및 PE IPC를 실행한다. 관리 doorbell의
+SQ tail/head는 BAR0 `0x100400`/`0x100408`, CQ tail/head는
+`0x100164`/`0x100168`, SQE/CQE 시작점은 `0x10016c`/`0x1001ec`다.
+독립 구현은 32-word ring과 최대 29 payload word를 검사하고 완료 ID와
+firmware return code를 확인한다. VM 실측은 아래 §virt-pci에 기록한다.
+
+### VM의 물리 장치 검증 절차
+
+호스트 `0000:e4:00.0`은 `1ed2:0001`이고 IOMMU group 99에 단독으로
+속한다. 실행 전 `/dev/rngd/npu3*`의 사용자를 확인하고 실행물의 SHA-256을
+고정한다. `flock`을 잡은 wrapper는 해당 PCI function의
+`driver_override`를 `vfio-pci`로 지정하고, `furiosa_rngd`를 unbind한 뒤
+VFIO에 bind한다. QEMU `q35,accel=kvm`은 `vfio-pci,host=0000:e4:00.0`으로
+그 function 하나를 Linux guest에 전달한다. guest는 자체
+`examples/furiosa-npu-driver-rngd` module을 load해 PCI identity,
+BAR bridge product `0x511`, 8 DMA channel, negotiated PCIe x16 speed index 5를
+읽는다. wrapper의 exit trap은 VFIO unbind, override clear, 원본 driver
+rebind를 수행하고 `HOST_DRIVER_RESTORED`를 확인한다.
+
+2026-09-24 03:36 UTC의 첫 pass-through 수집은 guest PCI function 1개와
+`RNGD_BOUND=1`을 확인했다. 기존 `furiosa-smi ps`는 종료 코드 0으로 빈
+process 표를 냈다. `furiosa-smi info`는 `device_sn` 관리 속성을 읽는
+지점에서 오류를 기록하고 장치 행을 출력하지 않았다. 이 결과는 bind와
+관리 ABI의 첫 경계를 확정하며 `info` 동등성, firmware 실행, inference의
+완료 판정으로 사용하지 않는다. 실행 로그는
+`/mnt/build/polytime-npu-work/vfio-vm-first/`에 보관한다. `boot.log` SHA-256은
+`5bae4b8edd34f4dcad1ac96ba41466e086dddce555f0f927735730aa5fcd9700`,
+`command-2.log`는
+`393ef263912f19371c01db20dc279235f4c88eb3b7440478c73d90795a9c07a6`,
+`command-3.log`는
+`45e055263ced8ace1173fd6712aba65ebd47ff3463ecdb45b60ecebec18b68d9`이다.
+
+### 자체 Linux driver의 관리 ABI와 VM 확인
+
+2026.3.1 driver source `npu_mgmt.c:262–288`은 관리 cdev와 sysfs
+속성 그룹을 한 `rngd_mgmt` class device에 붙이고 실제 `devt`로
+`cdev_device_add`를 호출한다. `npu_mgmt_ncdev.c:462–471`은 `busname`에
+PCI BDF를 출력한다. 분리된 class에 문자 장치를 게시한 첫 자체 모듈
+SHA-256 `7513340a371be8b7e0b6c559a18cbc6dc1739390bd32a6a90a4deef7cafebe9c`는
+9e 단독 VFIO/KVM guest에서 관리 ioctl, dmar 설정, 4 KiB DMA 왕복 및
+64-byte PE firmware upload를 통과했다. 설치된 `furiosa-smi info`의
+장치 행은 `couldn't read device bdf`로 거절됐다. guest syscall trace는
+`busname=0000:01:00.0` 13-byte 읽기 성공과 같은 관리 장치의 `dev`
+접근 시도를 기록한다.
+
+공유 class와 관리 `devt`를 구현한 모듈 SHA-256
+`d5305ff6586cc76ec6d99190485cc1ab63eaae1874bdfe7a787582494e630a45`는
+9e 단독 Linux VM의 8개 명령 전부 종료 코드 0을 기록했다. 관리 장치의
+`dev`는 `240:16`이었고, 기존 `furiosa-smi info` 및 full 형식은
+`rngd npu0`, BDF `0000:01:00.0`, serial `RNG26300100389Q`, firmware
+`2026.2.2, c96cc0d` 행을 출력했다. `furiosa-smi ps`와 독립 관리·DMA
+probe도 통과했다. 종료 후 wrapper의 `HOST_DRIVER_RESTORED`와 별도
+호스트 검사는 원래 `furiosa_rngd`, override `(null)`, QEMU 공백과
+공식 SMI 네 행을 확인했다. 근거는
+`/mnt/build/polytime-npu-work/driver-agent-vm-9e-smi-layout.log`이며,
+실패 trace는 `driver-agent-vm-9e-smi-trace.log`에 있다.
+
+VM 행의 전력 `0.04 W`는 호스트 공식 표의 약 `39 W`와 차이가 있었다.
+해시 `e7c576ec4f4173216ae7c8950aad8f81040241ba147d391cffb81199b383fa05`의
+`npu_mgmt_hwmon.c:186–193`은 power RMS와 max 원시 단위에 1000을
+곱해 hwmon microwatt로 게시한다. 최신 자체 모듈 SHA-256
+`eb94ac0f71ced626f40ff3aac51a534e17f780dc819e4639a4eba96eb0856284`는
+그 변환, 130개 로컬 테스트, TCG VM의 관리 `dev`·문자 장치 검사를
+통과했다. 이 모듈은 PE ATU 제출 때 열린 PE가 없는지 확인하고 ID 0의
+`-16`에 한해 ID 103과 ID 0을 각 한 번 더 제출한다. 9e 단독 VFIO/KVM
+재시험의 guest 명령 9개는 모두 종료 코드 0을 기록했다. 설치된
+`furiosa-smi info`와 full 형식은 `38.00 W`, hwmon은
+`HWMON_POWER_UW=38000000`을 출력했다. 종료 뒤 별도 host 확인은
+원래 `furiosa_rngd`, override `(null)`, QEMU 공백, 공식 SMI 네 행을
+확인했다. 근거는
+`/mnt/build/polytime-npu-work/driver-agent-vm-9e-power-atu.log`다.
+동일 모듈 SHA, runner SHA
+`6a0afc880b3efe78bcee3566b7d173ffadce603c7f43e97bd17b55b9973adbc5`,
+8GiB KVM의 marker 통합 시험에서는 guest 명령 11개가 모두 rc0이었다.
+`wasm-direct run --machine rngd --machine-record 7810 --machine-npu-chip 0`이
+자체 커널 드라이버의 PE open·firmware staging·IPC를 거쳐 PolyASM을 실행했고,
+32바이트 FP32 출력의 exact compare가 `CUSTOM_DRIVER_MARKER_EXACT=1`을
+기록했다. 종료 뒤 호스트 드라이버·override·공식 SMI 네 행도 복원됐다.
+로그 `/mnt/build/polytime-npu-work/driver-agent-vm-9e-marker-7810-8g.log`의
+SHA-256은
+`6c07a4b32fbe6a796b7f2e0f37239111d79c87a083849385f8ea7e8a2519b98f`다.
+첫 통합 VM은 208MiB initramfs에 자동 산정 RAM 1618MiB를 배정해
+부팅 시 가용 182MiB를 기록했고 SMI loader 오류와 `wasm-direct` rc139가
+발생했다. 아카이브 속 `libfuriosa_smi.so`는 regular file이며 공식
+라이브러리 SHA와 일치한다. 동일 아카이브의 PCI 없는 2GiB TCG에서는
+SMI loader와 `wasm-direct` session 탐색이 실행됐다. 명시적 8GiB
+runner 옵션의 TCG에서는 SMI ps와 `wasm-direct --help`가 rc0, 위
+8GiB KVM에서는 실제 PE 추론까지 rc0을 기록했다. 이 시험 경로의
+RAM 증량이 동적 로딩과 추론 실패를 해결했다.
+여러 카드의 peer DMA는 별도 VM 검증 대상이다.
+세부 source hash·방법·VM 판정은
+[driver example의 역공학 문서](../../examples/furiosa-npu-driver-rngd/REVERSE_ENGINEERING.md)에
+기록한다. 이 자체 드라이버 검사는 전체 모델·성능 최종 판정과 별개다.
+
+이 순서는 각 전송·명령의 출처를 source line과 output log로 연결한다.
+opcode 0..127 전체의 입력 전제, payload, memory effect, fault, 수치
+출력은 `PRIMARY_SOURCE_CONTRACT.md`의 통합 판정에 따라 묶어서 검증한다.
+현재 128개 opcode의 `whole_task_execution` 표기는 모두 비어 있고,
+111개 opcode의 `data_effect_established`가 false다. 따라서 128개 전체
+행의 완료 boolean을 전체 실리콘 명령어 의미로 승격하지 않는다.
+
+### `.poly` 코드 생성과 VM 실행 경계
+
+`examples/rngd-polyasm-fixture.rs`는 8개의 i32 lane에 대해
+load → multiply by 2 → add 2 → store → return을 가진 616-byte PolyASM
+컨테이너를 생성한다. `wasm-direct build --machine rngd`는 실제 loader와
+RNGD selection을 통과해 2,816-byte 명령 이미지를 출력했다. 별도
+`examples/rngd-polyasm.rs 1` emitter가 생성한 이미지와 `cmp`로 모든
+byte가 일치했다. 입력 `.poly` SHA-256은
+`eca1ae9e86fb709e71002d6e81a158fe79f5fdbe8c5c2ad1f3e77a5bd30dda6a`,
+출력 `.rngd` SHA-256은
+`d47405237a8a32fd7614e63ecb8919d862d2d04b0be7bdd30df9be57e460f5ca`다.
+`NpuMachine::emit_label`은 진입 지점의 이름을 장치 동작 없이 받으며,
+`selected`는 실제 branch/call opcode를 거절한다. 이 검증은 직접 생성된
+명령 byte의 동등성을 확정한다.
+
+동일한 `.poly`와 pinned signed images를 Linux 7.0.0-30 KVM guest로
+전달하고 실제 `1ed2:0001` function을 VFIO로 할당한 뒤
+`wasm-direct run --machine rngd`를 실행했다. 첫 실행은 자체 driver의
+`device_state=1`에서 정지했다. 로그 SHA-256은
+`boot.log=03a84c00aeee2c888dedfb4b798fa55551861a5ccf7db85e5a7683d6e360d9ed`,
+`command-1.log=cddf34ff42aac4c8444784f1d60a7e204a92b1dca79ebb23184c5ef1cf51c49a`다.
+이 수집은 `/mnt/build/polytime-npu-work/vfio-vm-wasm-direct/`에 있다.
+
+PCI probe가 mapped doorbell의 오류 word와 heartbeat 두 샘플을 읽도록
+한 다음, 모듈 SHA-256
+`36b3a3ed8a5c099080a32cd095f7c3f44a269a143518bc8cec35375d6d1ecb0f`로
+같은 VM 실행을 수행했다. 샘플은 `hardware=0x0`, heartbeat
+`175676 -> 175678`을 보였고 management readiness와 occupancy check가
+진행됐다. 다음 경계는 `/dev/rngd/npu0ch0`의 firmware upload ioctl에서
+발생한 `ENOSYS`다. 로그는
+`/mnt/build/polytime-npu-work/vfio-vm-wasm-direct-health/`에 있고 SHA-256은
+`boot.log=5a2205074abcf37ffc85a4f395fde352f0c1901d47d2f3861e7a50580a6dacbc`,
+`command-1.log=68b72675192a9bdecd89efb81d2defc66e2ecc68cba30c873c00a1d1bf3f7012`다.
+각 실행의 wrapper는 호스트 function을 `furiosa_rngd`에 재바인딩하고
+`driver_override=(null)`을 확인했다. 후속 직접 PCI VM 결과는 아래
+§virt-pci의 signed-image upload, ATU, IPC와 exact output readback으로
+기록한다.
+
+### virt-pci의 Linux VM 실측
+
+동일한 물리 function을 `q35` guest의 독립 PCIe root port에 연결했다.
+`intel-iommu,intremap=on,caching-mode=on`과 KVM split IRQ chip이
+게스트 IOMMU group을 구성했다. Linux 7.0.0-30 guest에서 VFIO 관련 모듈
+6개가 모두 적재됐고, RNGD는 `0000:01:00.0`, IOMMU group 4로 나타났다.
+동기 sysfs 쓰기로 게스트 function을 `vfio-pci`에 선결합한 후
+`wasm-direct run --machine rngd --machine-npu-pci 0000:01:00.0`을 실행했다.
+시스템 호출 기록은 VFIO API version·Type-1 지원 확인, group container
+attach, IOMMU 설정, device fd 획득, 2 GiB BAR0 mmap을 보인다. PLDA bridge
+identity, link와 8개 채널 상태 확인을 통과한 뒤 결과는
+`StageBootloader`의 명시적 계약 오류였다. 이 단계에서 이미지 DMA와
+추론 출력은 실행 근거를 기다린다.
+
+원본 기록은 `/mnt/build/polytime-npu-work/vfio-vm-virt-pci/`에 있으며
+`boot.log` SHA-256은
+`96d31d5bed0cbd36af2dcb2073ea7a27c557e40a39d18847bb5eacb55bfe6620`,
+`command-7.log`는
+`0da6a3bb2b0011ba20f4108cab745f51febd8d718b2363b3d450534d00cb8324`다.
+호스트 wrapper는 종료 시 `furiosa_rngd` 재바인딩을 확인했다.
+첫 unbound guest 실행의 core 비동기 driver binding에서 발생한
+`permission denied`를 기준으로, `virt::bind_vfio`는 일반 sysfs 쓰기로
+unbound function을 선결합하고 override를 해제한다. 이후
+`PciDevice::open`이 VFIO BAR와 config를 소유한다.
+
+이 동기 결합을 포함한 생산 빌드 SHA-256
+`51d3b209c90a640a9153e38b4a947aead5e726a3e86aa5d7653caecce43fc857`을
+다시 동일한 VM에 전달했다. 게스트 준비 명령은 VFIO 모듈 적재만 수행했고,
+RNGD function의 결합·매핑·PLDA 검사 모두 `wasm-direct run` 프로세스에서
+진행됐다. `vfio-pci` reset 완료 뒤 `StageBootloader` 경계까지 도달했다.
+원본 기록은 `/mnt/build/polytime-npu-work/vfio-vm-virt-pci-autobind/`이고
+`boot.log` SHA-256은
+`eb034a6179b7b8c12ebee25352b219b7acecf18dbd814e5b83c76aeb0d48987d`,
+`command-7.log`는
+`031865711d45fdeb37de63eb94bf5c255556ac4004f6909a445deed66be77655`다.
+
+관리 SQ/CQ 전송을 추가한 생산 빌드 SHA-256은
+`76cd4b84b4e7d986c0ef20aeaf370e498e320ca6bab68d05b9a9be965407d374`다.
+동일한 `wasm-direct run` VM 실행은 `GET_SHMEM_INFO` ID 128을 게시하고
+matching completion, 성공 반환 코드, 세 word payload 및 8개 PE slot 범위를
+검증한 다음 `StageBootloader` 계약 오류에 도달했다. 이 도달 지점은 실제
+관리 doorbell 왕복의 근거다. 수집물은
+`/mnt/build/polytime-npu-work/vfio-vm-admin-query/`에 있으며 `boot.log`
+SHA-256은
+`e714c198c7eeed04dcf329d6be6a63b6ac517850f5628827a20b874cc9444d80`,
+`command-7.log`는
+`af8549e07b3693988ceed66733650a07e9378831cebfa6e3bb4db5ba980416b6`다.
+
+현재 직접 경로의 독립 검증은 BAR0 function assignment 5개 word를
+live readback해 PF index 0, PE0 bitmap, DMA channel 0..7 bitmap,
+doorbell index 0, function ID 0을 먼저 확정한다. 이어
+`GET_SHMEM_INFO`가 제시한 PE별 slot에 signed bootloader 12,797 bytes를
+PLDA scatter-gather DMA로 배치하고 같은 범위를 D2H로 읽어 원본 bytes와
+대조한다. PE_ATU를 NPU_INIT 앞에 제출하고, VFIO PCI reset이 남긴 PE0
+점유 상태(-16)는 management ID103 NPU_DEINIT 한 차례와 PE_ATU 재시도로
+복구한다. 완료 page는 47-bit IOVA에 pin하고 PE0 ring을 BAR2 VFIO
+window로 map한다. 마지막으로 직접 생성한 task를 PE IPC로 제출하고
+FP32 output 32 bytes를 exact compare한다. 일반 8×16 BF16 contraction은
+`bf16-audited-9e.log`, 실제 GPT-OSS-120B key-projection checkpoint
+타일은 `gptoss-tile-9e.log`가 각각 이 단계를 기록한다. 두 로그에는
+KVM guest 명령 7/8의 종료 코드 0과 host vendor-driver restoration이
+들어 있다. 이 결과가 코드 생성, 장치 실행, 수치 출력의 현재 VM
+검증 범위를 규정한다.
+
+부트로더 DMA의 소유권 계약은 NPU 전용 47-bit IOVA 할당기다.
+`wasm-direct-core`의 범용 VFIO IOVA 선택과 별개로 NPU crate의
+`vfio_dma::DmaBuffer`가 page-aligned 47-bit VFIO mapping과 unmapping을
+한 수명 객체로 관리한다. 이 mapping을 통한 signed-image PDMA 업로드와
+정확한 D2H readback은 `bf16-audited-9e.log`와
+`gptoss-tile-9e.log`의 VM 실행에 포함된다.
 
 ## Integer logic, saturation, clipping and stable softmax
 
@@ -777,6 +1041,34 @@ firmware initialization response. This is an experimentally established
 translation for this PF/driver configuration, not a universal VF address rule.
 The driver source distinguishes the PF's 256 MiB DRAM offset from the VF's
 zero offset; future discovery must select the appropriate mapping.
+
+The compiler-marked GPT-OSS tile exposed a concrete address-category fault
+in the direct VFIO runtime. In its first VM run, the signed bootloader replied
+`[2, 0, 0]` after a byte-exact 53,248-byte firmware DMA upload/readback and
+successful `NPU_INIT`. The pinned
+[bootloader ABI](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/furiosa-opt-rt/abi/src/bootloader.rs#L9-L42)
+maps word 2 to `NoImage`, meaning the requested PE address did not contain
+`IMAGE_MAGIC ^ token`. Inspection of `Session::write` showed it adds
+`0x10000000` to every PE-visible address; the caller had supplied
+`virt::FIRMWARE_STAGING=0xc020100000`, already a PDMA address. The transfer
+therefore reached `0xc030100000`, and its readback observed the same wrong
+location. The earlier successful 9e VM source supplied `0xc010100000` to the
+same method. This comparison isolates the double translation independently
+of the firmware image hash, kernel version and staged PCI function.
+
+The corrected runtime names `FIRMWARE_PE_STAGING=0xc010100000` and derives
+`FIRMWARE_STAGING=FIRMWARE_PE_STAGING+PE_WINDOW_DISPLACEMENT`. It passes the
+PE address to `Session::write`, `Session::read` and the boot IPC. The next
+9e VFIO Linux VM ran the compiler-emitted PolyASM record 1331 through
+`wasm-direct run --machine rngd` and matched all 32 FP32 bytes of the
+independent official GPT-OSS layer0 `k_proj` tile oracle. The VM transcript
+SHA-256 is
+`fc553c1efeb8ee6d7ccb954163ff4897fa829a4c8bbbad3cc463feb60e19715d`;
+the output SHA-256 is
+`8210c71fc4b849c56a87696955bc9c3c18c5948c39d06448448ad8fce9a9c5cb`.
+The wrapper also confirmed the host `furiosa_rngd` driver and a cleared
+`driver_override` after QEMU exit. The exact VM procedure and byte layout
+are in [VIRT_PCI.md](docs/furiosa/rngd/VIRT_PCI.md).
 
 The boot request is `[PE address, image length, token=0]`. The actual response
 is `[0, 0, 0]`. To verify execution beyond the bootloader acknowledgment, the
@@ -4656,9 +4948,10 @@ This decoder source awaits whole-task execution.
 in the seven-bit TUC opcode field. Its 22 encoder entries include operand
 contracts, call forms and concrete encoded examples. Public runtime constants
 also identify DMA (19) and WAIT_INTERRUPT (21). Every value carries the four
-hardware-probed command words of the complete opcode-space sweep, its observed
-retirement result and a universal call through `opcode::command_word`, so each
-row states a call form, a usage, an expected result and worked examples.
+hardware-probed command words of the complete opcode-field sweep, its observed
+bounded queue result and a universal call through `opcode::command_word`, so
+each row states a byte-level call form, the archived stimulus and its observed
+queue result. Instruction data effects require independent witnesses.
 Packed operand layouts carry formatter addresses and source-bit mappings for
 all 28 recovered records.
 
@@ -4682,7 +4975,8 @@ The embedded `tuc.h` union `tuc_command_t` closes the encodable command
 universe. `option` occupies bit 0, four six-bit operand indices occupy bits 1,
 7, 13 and 19, and `opcode` occupies bits 25 through 31. Seven opcode bits fix
 the universe at 128 values, so one sweep across all 128 values covers the
-whole space.
+opcode field. Operand combinations, firmware state and device effects remain
+separate dimensions of the instruction contract.
 
 `opcode::universe_probe` emits one AArch64 control task per probed word. The
 task clears TUC general registers 0 through 3 so every operand index reads a
@@ -4816,39 +5110,42 @@ the map records their cloud availability. All 240 entries carry a row.
 | `mistral3` | 6 |
 | `deepseek2` | 6 |
 
-The native decoder executes 29 families, which together answer 212 of the 240
-entries. Twelve families name the decoder work that opens the rest, covering
-gated delta linear attention, Mamba-2 state-space mixing, short convolution
-mixing, cross attention towers, chunked attention, clamped expert gating,
-clamped projections and bidirectional encoders. The section below names every
-architecture the decoder executes and the numerical contract it applies.
+The 73 entries in `model.rs::ARCHITECTURES` classify model configuration
+shapes. `decoder.rs` and `examples/rngd-qwen.rs` implement a direct host-side
+decoder for selected shapes; the archived Qwen3-0.6B receipt claims one earlier
+direct physical run and remains separate from this run's evidence. The requested
+PolyASM `wasm-direct run --machine rngd`
+whole-model route has 0 verified catalog models of 240. The separate
+`POLYASM_WHOLE_MODEL_ARCHITECTURES` registry is empty, and all 51 catalog
+families await that execution route. The separate
+`POLYASM_VERIFIED_CATALOG_MODELS` registry also names zero models, so an
+architecture alone cannot promote every checkpoint in its family. The table
+below records numerical
+behavior encoded by the direct decoder for selected architecture descriptions.
 
-`create-rngd-catalog-fixtures.py` builds one reduced BF16 safetensors
-checkpoint per model whose decoder stands. Each fixture keeps its
-architecture's attention, normalization, rotary and MLP paths and reduces
-hidden size to 32, layer count to 2 and vocabulary to 64, so the acceptance run
-drives the same decoder path the full checkpoint drives. Every fixture ships
-six safetensors shards, a tokenizer, and a `checkpoint-manifest.json` that pins
-a SHA-256 for each file and marks the fixture synthetic, which keeps it outside
-the published-performance gate. The whole set occupies 11 MB.
+`create-rngd-catalog-fixtures.py` builds one reduced synthetic BF16 safetensors
+checkpoint per catalog name. The fixture records architecture structure and
+reduces hidden size to 32, layer count to 2 and vocabulary to 64. Each fixture
+includes safetensors shards, a tokenizer, and a `checkpoint-manifest.json`
+with SHA-256 values. These shape fixtures are separate from the published
+complete checkpoints and the PolyASM VM result the final gate requires.
 
-`tests/model_coverage.rs` holds the three artifacts to one universe: every
-catalog entry keeps an architecture row, every ready row names an architecture
-the decoder executes, every fixture satisfies the acceptance model gate, and
-the fixture set equals the ready set exactly.
+`tests/model_coverage.rs` checks 240 classification rows and 240 synthetic
+fixture names against the catalog, while checking PolyASM readiness against
+the separate Rust implementation registry. Current PolyASM readiness is
+0 of 240.
 
-### Decoder architectures and numerical contracts
+### Direct decoder architecture descriptions and numerical behavior
 
 `examples/rngd-qwen.rs` reads one published `config.json`, selects the entry of
 `model::ARCHITECTURES` whose twelve axes match it, and answers with the exact
 step a configuration waits on whenever the table carries an entry for every
 other axis and leaves that one open. An offline `--check` over the 240 staged
 catalog fixtures resolves 212 against the naming table and names an open step
-for the other 28. Every resolved row names the architecture below that carries
-its arithmetic, so the family label, the configuration and the executed
-contract agree on one answer.
+for the other 28. The 212 resolved rows match naming descriptions; these rows
+do not supply PolyASM VM execution receipts.
 
-| Architecture | Catalog families | Numerical contract |
+| Architecture description | Catalog families | Direct decoder behavior |
 | --- | --- | --- |
 | `llama-grouped-query` | `llama`, `exaone`, `solar`, `laguna`, `muse-glimmer` | Root mean square normalization with a learned weight ahead of each branch, one residual sum per branch, a sigmoid-linear gate times an up projection, half-split rotation over the whole head, a causal mask, and the inverse square root of the head width on every score. |
 | `dynamic-ntk-grouped-query` | `llama` releases naming a dynamic scaling, `internlm2` | The llama contract with the rotary base raised by the ratio of the run length to the trained length, taken to the head-width exponent. |
@@ -4887,12 +5184,11 @@ rotary and head-layout answers a llama-shaped configuration names, and
 `partial-rotary` and `nemotron-squared-relu` hold the same block layout under
 the parity window, the causal mask or the plain centering operator.
 
-The plan carries one answer per layer for the window, the rotation, the
-routing, the branch width and the layer whose keys a layer reads, so one stack
-mixes windowed and full layers, dense and routed branches, and layers that
-share another layer's cache.
+The direct decoder plan records the window, rotation, routing, branch width,
+and key-sharing axes. A PolyASM whole-model path must carry the same numerical
+behavior into the VM execution route.
 
-Twelve families name the step that opens the rest of the catalog.
+The following components are among the work remaining across all 51 families.
 
 | Family | Open step |
 | --- | --- |
@@ -4907,12 +5203,11 @@ Twelve families name the step that opens the rest of the catalog.
 | `dbrx` | The clamp `clip_qkv` applies to the query, key and value projections. |
 | `bert`, `nomic-bert`, `nomic-bert-moe` | The segment embedding every token reads, the normalization of the embedding sum ahead of the first block, and the dense transform the final state passes before the vocabulary projection. |
 
-`tests/reference/rngd-model-coverage.json` records the architecture each of the
-212 resolved catalog entries executes and marks the 28 entries whose families
-appear above, and `tests/reference/rngd-catalog-fixtures.json` keeps one pinned
-BF16 fixture for each resolved entry. `tests/model_coverage.rs` holds the three
-artifacts to one universe, so the map, the fixture manifest and the
-architecture table answer together.
+`tests/reference/rngd-model-coverage.json` records a classification for each
+of the 240 catalog names and marks all 240 as awaiting a PolyASM whole-model
+route. `tests/reference/rngd-catalog-fixtures.json` keeps one synthetic BF16
+fixture for each name. The final acceptance runner rejects synthetic fixtures
+for published-model execution.
 
 ### PCIe controller source inventory and direct register plans
 
@@ -5468,3 +5763,391 @@ whole-stream coverage. Changing only a tensor's reshape declaration cannot
 repair a physical axis permutation. These constraints inform independent
 operand layout and scheduling decisions, while direct device configuration
 continues to use the recovered bit layouts and their execution evidence.
+
+### Recovery of all PE groups after an interrupted four-card server
+
+The pinned 2026.3.1 vendor source establishes the shutdown request before
+hardware experimentation. `include/npu_mgmt_adm_uapi.h:36-37` assigns
+`CMD_ID_NPU_INIT=102` and `CMD_ID_NPU_DEINIT=103` (file SHA-256
+`cc21496cb452c9d4ca7134496aed257b90738e22c6c737dd015f0e2aad9bd83c`).
+`src/npu_pe_ncdev.c:275-309` sends ID103 on PE-node close with one payload
+word, `ncdev->pe_ids << pe_id_start`, then retires the node's host resources
+(file SHA-256
+`aa648ba54d18d121b675fd0d14049416c22a98c9d8da25fdd09565be78dcaece`).
+The same file's `:109-124` sends ID102 with PE bitmap, virtual device ID,
+image size and address. `src/npu_pdma_ioctl.c:99-141` obtains the PE firmware
+region, copies the signed PE image into its per-PE HBM slot and records its
+address before PE-node open (file SHA-256
+`8392cac7b151a793f5f41651e230e5aff91da95d764c789c7f6c97ae1fe23fa1`).
+
+An interrupted four-card serving run provided the recovery condition: the
+next official 2026.3.0 server VM enumerated all four cards, then its guest
+driver reported PE_ATU firmware code `-16` on NPUs 0, 2 and 3, a PE-firmware
+DMA stop on NPU 1, and an `EBUSY` model-loader result. The preserved VM log is
+`/mnt/build/polytime-npu-work/official-gpt-oss-baseline-2026-09-24/serve-tokenid-first-failure.log`
+(SHA-256 `7c79c85cfc9fc98a553e397bd1c08ea17eda80a19428034cdc17e7dc8d11d34f`,
+lines 590–635). The prior driverless 9e VM had established ID103 PE0 recovery
+after PE_ATU code `-16`; the eight-PE official deployment required both
+four-PE groups on each card.
+
+`src/arch/furiosa/rngd/virt.rs` implements `AdminCommand::deinit_pes(mask)`
+as the source-derived ID103 one-word request. `retire_pe_groups` takes the
+function through `wasm-direct-core` PCI opening and VFIO, verifies the RNGD
+bridge and live PCIe link, requires the PF configuration to assign all eight
+PEs and all eight DMA channels, and claims idle DMA channels. It submits
+mask `0x0f`, then `0xf0`, using the existing management SQ/CQ completion
+checks. The example `examples/rngd-retire-pe-groups.rs` exposes this one
+operation per PCI BDF. The `recover` mode of
+`hack/polytime/furiosa-npu/run-official-gpt-oss-vm.sh` checks host card
+identity, exclusive IOMMU groups, ownership locks and idle host nodes;
+passes all four cards to a 2-GiB KVM Linux VM with guest Intel IOMMU; runs
+the example on guest BDFs `01:00.0` through `04:00.0`; and restores all four
+host `furiosa_rngd` bindings on exit. The PE shutdown uses no vendor
+compiler or firmware image.
+
+The reproducible invocation in this workspace is:
+
+```sh
+cargo build --offline -q -p polytime-machine-npu --all-features --example rngd-retire-pe-groups
+scp /mnt/build/connected-data-lake/target/debug/examples/rngd-retire-pe-groups \
+  hack/polytime/furiosa-npu/run-official-gpt-oss-vm.sh furiosa-npu-sandbox:/mnt/build/
+ssh furiosa-npu-sandbox 'sudo -n /bin/bash /mnt/build/run-official-gpt-oss-vm.sh prepare'
+ssh furiosa-npu-sandbox 'sudo -n /bin/bash /mnt/build/run-official-gpt-oss-vm.sh recover'
+```
+
+`prepare` regenerates the initramfs after a guest-init change. `recover`
+requires all four host cards to be bound to `furiosa_rngd`, their IOMMU
+groups to be separate and their host device nodes to be idle; its cleanup
+trap rebinds every card to the original driver.
+
+The recovery VM returned successful management completions for both masks on
+all four cards and printed `OFFICIAL_VM_PE_RECOVERY_COMPLETE`. Its guest
+powered off, the wrapper exited zero, and all four host drivers were
+restored. The log is
+`/mnt/build/polytime-npu-work/official-gpt-oss-baseline-2026-09-24/recover.log`
+(SHA-256 `c7042990dd629e25c22c9a09d52b74ebd0645a042395ddbf6ffa5fec4c8d65f9`,
+lines 557–568). A subsequent four-card official 2026.3.0 VM loaded the
+60.8-GiB GPT-OSS-120B checkpoint and answered 20 independent streaming
+HTTP POST requests with status 200. Its final server log has SHA-256
+`3db87d13ab6517bff6c301f19ad0f83cc413e8180ba8e76ede827101ef9af7c7`;
+the raw cURL report has SHA-256
+`566b1434d190ac0d68bcc3220486ede2d7a9cfbf02711b9505bde814cad0e9f8`.
+These receipts establish recovery of this retained four-card PE state and
+reproducible model loading. The cURL report retains its strict full-token
+TPOT value as null: each stream carried 249 explicit token IDs while server
+usage reported 256 completion tokens. Other firmware states require their
+own recovery proof.
+
+### PolyASM placement boundary for the 128-value TUC sweep
+
+The seven-bit `tuc_command_t` opcode field admits values `0..127`.
+This census covers the TUC command field. The control PE's AArch64 task
+instructions, tensor/vector configuration registers, DMA descriptor formats
+and firmware/admin/PCI control interfaces form additional hardware-facing
+instruction and control namespaces.
+`src/arch/furiosa/rngd/opcode.rs:118-205` emits one 256-byte ARM PE control
+task for one command word and records its opcode, queue outcome, remaining
+poll budget and observed queue head in 32 bytes. The archived
+`tests/reference/rngd-opcode-universe.json` contains four operand/option
+stimuli for each value, 512 rows in all. It reports 23 decoded values under
+those stimuli: 74 `Retired`, 434 `Pending` and four `LaunchFailed` probe
+outcomes. A retired queue entry establishes command consumption. Full
+data effects, legal operand domains, fault behavior and ordering require
+independent witnesses.
+
+The pinned `rngd-instruction-semantics.json` has 128 inventory rows and 17
+rows flagged `data_effect_established`, while zero rows carry
+`whole_task_execution`, `legal_operands_verified`, `fault_behavior_verified`
+or `reserved_verified`. The strict final acceptance gate therefore counts
+zero complete opcode effect contracts. Its 128 `semantic_completion=true`
+fields track ledger assembly; the execution and operand fields set the
+hardware-effect verdict.
+
+The archived sweep producer
+`examples/rngd-opcode-universe.rs:114-158` submits each task through
+`Session::execute_task` and reopens the PE after a pending or failed command.
+That direct example is outside the requested `wasm-direct run`/`gateway`
+instantiation path. The current PolyASM RNGD machine admits five scalar
+instruction forms plus one proved 8×16 contraction
+(`src/arch/furiosa/rngd/machine.rs:258-289,1792-1860`). Its record entry
+executes an exact verified dot task or a bounded integer tensor record
+(`machine.rs:2655-2790`); the scalar lowerer has a 16-layer limit. The
+placement prover and region reject a TUC command sweep record before device
+submission (`machine.rs:1855-1860,2933-2950`).
+
+A `wasm-direct run` sweep therefore requires a separate PolyASM intrinsic
+and proof for the TUC task bytes, a result format covering all 512 cases,
+and session recovery between occupied-queue cases. The archived
+direct-example trace remains separate from VM-instantiated PolyASM evidence.
+The remaining effect contracts require independent device witnesses for
+valid operands and expected outputs, beyond the four archived queue stimuli.
+
+### Public ISA and PCI source boundary
+
+The [Furiosa RNGD product specification](https://developer.furiosa.ai/latest/en/overview/rngd.html)
+publishes PCIe Gen5 x16, 48 GB HBM3, 256 MB SRAM, BF16/FP8/INT8/INT4
+throughput classes and eight SR-IOV virtual functions. The Furiosa-authored
+[ISCA 2024 TCP paper](https://furiosa.ai/download/FuriosaAI-tensor-contraction-processor-isca24),
+§V-A, describes a 64-entry tensor-unit command queue and the abstract
+`dma`, `load`, `exec` and `wait` sequence. These are architecture and
+programming-model contracts. The full 128-value TUC word table, operand bit
+layouts, BAR reset states and per-command result vectors remain separate
+contracts.
+The same paper's architecture discussion explicitly focuses on dense models
+and places fine-grained sparse operations outside native hardware support;
+software gather/scatter or dense lowering has a separate correctness and
+performance contract from a native sparse contraction claim. The inspected
+paper PDF has SHA-256
+`a8c4ca98d8f5d192dd579438d26ff413a11769061992126391ad196e71dceef0`.
+
+The pinned public [`furiosa-opt` v0.8.1 changelog](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/CHANGES.md)
+publishes seven contraction operand types (`i4`, `i5`, `i8`, `i9`,
+`f8e4m3`, `f8e5m2`, `bf16`), four baked table conversions, eight Time
+Reducer accumulator slots and a 1 KiB VE cache. It states that RNGD lacks
+`f32` and `bf16` subnormals and canonicalizes NaN. It also states that the
+public runtime embeds vendor-built firmware whose source is outside that
+distribution. These statements constrain numerical answer keys and legal
+high-level programs. Direct TUC encodings and proof of the associated
+hardware paths require separate evidence in this project. The finite BF16
+8-by-16 VM tile checks its own 32-byte result; a subnormal/NaN oracle remains
+separate.
+
+The public source tree at revision
+`9b9cf0fdc78df00cdc430eae725a5ad9084a735e` was inspected as a read-only
+[GitHub tarball](https://api.github.com/repos/furiosa-ai/furiosa-opt/tarball/9b9cf0fdc78df00cdc430eae725a5ad9084a735e)
+(`SHA-256 d02185fd4bba2467d55c010d52d219d22e746d940acc8d3f0ad7be6cbb9d01e5`,
+383 `.rs/.md/.h/.c/.toml/.py` files). Exact source searches found zero
+`tuc_command_t` and `TUC_COMMAND_` occurrences. The tree contains references
+to vISA/LIR/EDF and `npu-visa-translate`, while the actual
+[`furiosa-opt-lower` entrypoint](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/furiosa-opt-lower/src/lib.rs)
+identifies a prebuilt, hidden `furiosa-opt-lower-impl` library; its
+[`build.rs`](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/furiosa-opt-lower/build.rs)
+downloads the static archive. The local `tuc.h` used for the seven-bit
+encoder came instead from the pinned released compiler binary by the
+extraction procedure above. The public runtime's
+[image ABI](https://github.com/furiosa-ai/furiosa-opt/blob/9b9cf0fdc78df00cdc430eae725a5ad9084a735e/furiosa-opt-rt/abi/README.md)
+defines task packaging and host/device agreement. TUC effects require
+independent witnesses.
+
+| Evidence layer | Established here | Open contract for full ISA/PCI guarantee |
+| --- | --- | --- |
+| Public Furiosa architecture, changelog and runtime source | Hardware capacities, supported high-level operation types, numeric caveats, 64-entry queue model, signed-image and host ABI | All 128 command meanings, valid operand domains, exact output/fault semantics and full driverless PCI register contract |
+| Pinned released binary extraction and local serializer | Seven-bit opcode location, 128 encodable values, selected named records and packing | Whether each value is supported, reserved, generation-specific or depends on hidden setup |
+| Archived 512-row queue sweep | Four zero-initialized command words per value; bounded `Retired`, `Pending` or IPC failure observations | Independent command effects, postconditions, complete legal operands, timeouts and reset behavior |
+| Current VM-instantiated PolyASM receipt | Exact direct VFIO affine/BF16/key-projection output for selected native task sequences | Universal TUC execution semantics, full PCI error/interrupt coverage, all hardware features |
+
+One VM process can carry a single comprehensive ISA suite after a contract
+is defined for each supported value: exact task bytes and legal setup;
+guarded memory, SFR and register before/after states; independent expected
+values, including special numerics; completion and fault outcomes; and
+deterministic queue/session recovery. Reserved and generation-specific
+values need independently sourced expected rejection behavior. A single
+`wasm-direct run --machine rngd` invocation must retain device identity,
+bootloader/firmware hashes and raw case receipts. The current 512-row probe
+is an opcode-field experiment, and the current selector refuses that sweep
+before placement. The strict per-opcode effect gate therefore remains
+**0/128**; a concrete all-ISA pass/fail vector awaits per-opcode effects and
+legal operands beyond the reviewed public files and archived zero-operand
+schedules.
+
+### Hardware-error bit classification in the vendor driver
+
+The pinned `furiosa-driver-rngd-2026.3.1` source
+`src/npu_pdma_pci.c:615-637` (SHA-256
+`7888590fb56e7c5d94224e02c49486301f9791172eaee25197d651fccf983ad3`)
+checks `HW_ERROR` during probe. PLL-lock failure bit 0 and HBM-training
+failure bit 1 return `-EIO`; invalid power-sense bit 2 emits `Pwrsense
+invalid` and probe continues. `src/doorbell_hw_error.h:22-24` defines
+those masks. A raw `HW_ERROR != 0` gate in the independent driver has a
+stricter meaning than this vendor probe contract and can reject a usable
+card on power-sense bit 2. Vendor `src/npu_mgmt.c:96-105` (SHA-256
+`0fd39c25e07c2aca9f147e41f75c6f9ebc6f4e3fbf9af2be198a2801321c7d48`)
+gates an admin command on the software `npu_hw_is_err` state. The independent
+implementation instead read the raw BAR value. `src/npu_trace.h:71-87` (SHA-256
+`722a2de0cd784e733a61f018fa05949fe876131270c5232442435f32fdcd00be`)
+increments that state through `npu_hw_err`; the power-sense branch calls
+plain `dev_err`.
+
+In the independent four-card Linux VFIO VM, the preserved guest log
+`/mnt/build/polytime-npu-work/driver-agent-4card-driver-vendor-error-guest.log`
+(SHA-256 `34d0a382ce4aba28d2e3564a07505694064f66b4ab8bd617fc92a9c86934b4d1`)
+records card 0 with `HW_ERROR=0x4` at line 744, four bound card nodes at
+747-772, then a device-serial-number `IoError` and only cards 1-3 in
+`furiosa-smi info` at 773-781. The archived log establishes that failure;
+the source comparison identifies the divergent gate. The corrected driver
+removes the raw BAR gate while preserving its faulted-queue guard. A fresh
+16 GiB Linux VFIO VM bound all four cards, and the installed `furiosa-smi
+info` listed npu0 through npu3 with 36–39 W. It printed
+`OFFICIAL_VM_DRIVER_READY`, powered down, and restored all four host
+drivers. Its guest log is
+`/mnt/build/polytime-npu-work/driver-agent-4card-driver-admin-gate-guest.log`
+(SHA-256 `705431f0af79c7ca7a1b0eaafe27c222018a8df7fc6e381532a7dd4e1213d142`);
+the wrapper log is
+`/mnt/build/polytime-npu-work/driver-agent-4card-driver-admin-gate.log`
+(SHA-256 `af74672f3253bb01635219212a960578c3a86b675d27b5657b3f067f4f9ce6d8`).
+Full-model serving remains a separate VM result.
+
+### Official 2026.3.0 serving entry and peer-memory boundary
+
+The installed `furiosa-llm==2026.3.0` server code at
+`/mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages`
+passes the resolved `npu:...` device string into
+`furiosa.llm_native.llm.NativeLLMEngine`
+(`furiosa_llm/api.py:426-433,505-510`, SHA-256
+`56223e07459ea6a4987e6412ce5aff2474a75cfec9d1f572b3210d54642a03f9`).
+Automatic device selection calls `furiosa_smi_py.list_devices` and reads each
+PE's `core_status` (`furiosa_llm/utils.py:513-540`, SHA-256
+`58224088dcd5042c3102d507b3a5b173e97caceb94683e2c6ffad43c9ab01014`).
+These are the Python entry contracts for the four-card server.
+
+A read-only byte search of the three installed native extensions counted
+zero exact ASCII `p2pmem` and `P2PMEM` substrings. The inspected files and
+SHA-256 values are `furiosa/llm_native.cpython-312-x86_64-linux-gnu.so`
+`3cd726474870d6b38b2fd7c636f2884d9b6efd51c0b2899e978035affbe716f8`,
+`furiosa/native_llm_common.cpython-312-x86_64-linux-gnu.so`
+`540d44fde247f32074cbd603f248c07f1eadb1f71cb7af96d4a35dacc5a1548a`,
+and `furiosa/native_torch.cpython-312-x86_64-linux-gnu.so`
+`faf48a92d1b4fe8d35576164c50f45adc230732784ff82d89ebbb2029c712219`.
+The `furiosa_llm` Python source scan likewise found zero explicit p2pmem ioctl or mmap
+calls. This static search defines the visible symbol/path evidence; runtime
+syscalls remain the decisive witness for actual peer-node use.
+
+The vendor driver defines two distinct peer interfaces. Its
+`src/npu_dmar_ncdev.c:222-338` (SHA-256
+`3361e8474ac7cdce9804db5c9110627d600e08526b08b40511b907b0b40fbae6`)
+handles `NPU_DMAR_SET_GROUP` (`'N'/0x05`,
+`include/npu_mgmt_uapi.h:45-60,72-78`, SHA-256
+`20222ecc7709849e419e578c068a7fc659a4aaee4d40cdd7c26566713fe9fb12`).
+It sorts the local/remote NPU descriptors, maps each remote BAR2 4-GiB
+window and BAR4 47.5-GiB DRAM window for PCI DMA, programs the SoC ATU,
+and returns remote DMA addresses and sizes. The separate
+`/dev/rngd/npu{N}p2pmem` interface returns BAR4 peer-pool metadata and PCI
+distance and maps allocated `pci_p2pdma` pages into a shared VMA
+(`src/npu_p2pmem_ncdev.c:66-178,221-268`, SHA-256
+`654210baf0e4138274209d361024e33c8e225b85442d667c872a687fd52c80ee`).
+The installed UAPI `include/npu_p2pmem_uapi.h:23-36` has SHA-256
+`1ade8a12f560488d68fbdfe15b9320a3899cb0c70754166d9c608ddac9946870`.
+
+The official four-card VM boot log
+`/mnt/build/polytime-npu-work/official-gpt-oss-baseline-2026-09-24/serve-tokenid-final.log:541,550,559,568`
+records all four 47.5-GiB P2PDMA pools at driver probe, followed by a
+working HTTP server. Pool registration establishes the driver's provider
+state. A future syscall trace can establish whether that particular
+`NativeLLMEngine` session opens the peer-memory node, calls its ioctls or
+maps a VMA; the current source and VM receipts establish the separate
+`dmar` and `p2pmem` ABI contracts.
+
+The independent driver's first 104 GiB four-card serving VM reached the
+official TP32 32-PE mesh, then the SDK reported `npu0pe0-3: EINVAL` before
+HTTP readiness. A second VM kept the same official checkpoint and recorded
+90 userspace syscall traces. The first device error in those traces is
+`ioctl(.../dev/rngd/npu{0..3}dmar, _IOC(READ|WRITE, 'N', 5, 0xc8), ...) = -1
+EINVAL` on each card. `0xc8` is 200 bytes. The installed C flexible-tail
+`npu_dmar_group_desc` encodes an eight-byte header; the 2026.3 SDK allocates
+eight 24-byte descriptor slots and encodes the 200-byte capacity. The
+independent `node::control` originally admitted only size eight, so it
+rejected the official SDK before `peer::set_group` or PE open. The bound
+descriptor parser still limits `remote_num` to seven. The preserved guest
+log is `/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-diagnostic-guest.log`
+(SHA-256 `ef8d356d7167c4c9e57b3e0c09a9fd72e0393d3ce5256fe79279c5eee0f9fa6a`);
+the 90 trace files are pinned by
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-diagnostic-trace/SHA256SUMS`
+(SHA-256 `510db85311e3560c7241f5b54860ec0ef4900e2343323aa4647b9700ce39a280`).
+The observed SDK request size is now admitted by the independent parser.
+The next 104 GiB VFIO VM established the first peer group on each of four
+cards. The SDK opened a second DMAR session and submitted the same group;
+the independent driver's PE quiescence guard returned `-EBUSY`. The SDK
+surfaced `npu0pe0-3: EBUSY` before HTTP readiness. The guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-200-guest.log`
+has SHA-256
+`04e627f2e6f628f7f35b0a9b14c0f4ba73a02c672cbfb9eb102e9274732657f5`;
+the syscall trace manifest at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-200-trace/SHA256SUMS`
+has SHA-256
+`010bcbfd4d7e8e592f1e5c1b554b86cf273dba625ccefa8a5fd182715b7ee953`.
+The guest's `furiosa-smi ps` returned an empty table after engine failure.
+All four host driver bindings were restored after this VM.
+
+This second ABI difference was resolved against the vendor's
+`src/npu_dmar_ncdev.c:260-270`: when `p2p_map2[vid].addr` exists, the
+vendor copies the established BAR4 address and size into the new request
+and continues without another remap or firmware command. That source
+reuses the mapping by local virtual ID alone. The independent driver now
+recognizes a repeated group only when ATS, local virtual ID and the sorted
+remote chip/virtual IDs match its active group. It returns the existing
+addresses before PE quiescence; a changed group still requires quiescence.
+This exact-match rule supports the observed SDK replay and prevents a
+different peer set from inheriting stale DMA addresses. The compiled
+combined module has SHA-256
+`b5425fe8b0b811be660f94552437af14d3bf3dbe411692915638cfa8fb913d34`;
+the corresponding source stamp is
+`924f82462909c5536435f36b0b3608d88429c9b837e29179d6beda35c74a285f`.
+The next 104 GiB VM records whether the official engine advances beyond
+this replay contract.
+
+That VM returned success for the repeated `NPU_DMAR_SET_GROUP` on all four
+cards. The next official SDK operation was management ioctl `N/3`, the
+`PE_ATU` command for PEs 4–7. The independent driver returned `-EBUSY`
+because `peer::program_atu` required *every* PE on the card to be closed,
+while PEs 0–3 were already open. The guest reported `npu0pe4-7: EBUSY`
+before HTTP readiness. The preserved guest log
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-reuse-guest.log`
+has SHA-256
+`7694b75563c215766d89109b76903ccb42df6be27d3192c7e64a08f99cfcedd9`;
+its syscall trace manifest
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-dmar-reuse-trace/SHA256SUMS`
+has SHA-256
+`2182d1604df901e0ae2b52b9b72f3baaa7546b262f916b05640042e30528bc00`.
+The VM powered down, and all four host driver bindings were restored.
+
+The pinned vendor `src/npu_mgmt_ncdev.c:214-297` (SHA-256
+`dd95fe9c69b0593dcfc5d6f1831042fa200129094fd5e935f139d86fa7037cd8`)
+encodes the requested `pe_ids` mask into `PE_ATU` and updates the selected
+PE data entries. The independent driver's placement gate now tests that
+mask against open PE ownership, allowing the disjoint second group while
+retaining the overlap guard. The combined module has SHA-256
+`3154fc7d06212efe22c03c38485c3cbc1f0cac1ec32d619f15f9314918bb5405`
+and source stamp
+`a02b699a488b5ab011e79117f1271162aab1d2927829b1985e660735a2649296`.
+Its VM result is the next hardware witness.
+
+The 104 GiB VM with this PE-mask gate passed both DMAR sessions and both
+disjoint PE-group ATU calls on all cards. Each `pe0-3` and `pe4-7` node
+opened; each capability ioctl returned 2. Eight 96-byte shared PE mappings,
+eight `io_uring_setup` calls and eight `io_uring_enter` calls completed.
+The native engine then surfaced `loading EDF
+edfs/first_tokenwise_tw4.edf` and closed before HTTP readiness. The guest
+log `/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-atu-mask-guest.log`
+has SHA-256
+`01c91c2bc6ff8ad994d4c26e1047b5b41d1e51946b7f320fb37835d6c5335f1b`;
+its syscall trace manifest
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-atu-mask-trace/SHA256SUMS`
+has SHA-256
+`36d35b322f41f23424af355989ba2c23a1d90c3d40b03c08adad31096924db96`.
+The trace captured successful submission but not the PE IPC CQ payload or
+EDF file/PDMA transfer results. The next diagnostic records SQE buffer
+lengths, PE opcode-1 CQ header/result and channel read/write failures in
+one VM. The four host card bindings were restored after this run.
+
+The fifth 104 GiB VM added kernel logs at the `node_uring_cmd` descriptor
+and PE SQ/CQ exchange, preserving the syscall trace. Eight PE groups each
+sent an `io_uring` IPC request with `in_len=buf_len=222`; all eight
+completed with four CQ words, 32 response bytes and first response word
+zero. The native engine entered DP-group loading, then reported
+`loading EDF edfs/last_tokenwise_moe_with_lm_head_tw4.edf` before HTTP
+readiness. The guest log at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-ipc-diagnostic-guest.log`
+has SHA-256
+`6391eda7434f6e22d8985856926568be702dfa28604a880cdccf0d35c2ba1244`;
+its syscall trace manifest at
+`/mnt/build/polytime-npu-work/driver-agent-4card-stable-serve-ipc-diagnostic-trace/SHA256SUMS`
+has SHA-256
+`544de604dcae0fd97a06b68f20448f4f8786bb2bdf46bc5f320a547c7c33c241`.
+All four host driver bindings were restored, with no QEMU process left.
+The kernel's `io_uring/uring_cmd.c:277-287` completes a synchronous
+callback return of zero as CQ result zero; vendor `npu_pe_ncdev.c:713-742`
+uses an asynchronous completion instead, and `pe_ipc.c:234-249,324-345`
+also reports result zero. The observed callback contract therefore matches
+that core completion value. The later EDF failure remains an unresolved
+payload, DMA or loader contract, rather than a proven `io_uring` submission
+failure.

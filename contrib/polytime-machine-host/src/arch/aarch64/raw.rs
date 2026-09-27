@@ -1,0 +1,156 @@
+//! Freestanding position-independent entry and body linking.
+
+use alloc::vec::Vec;
+use polytime_core::{Result, capability::{Arch, Capabilities, Instructions}};
+use wasm_direct_core::error::{bail, error};
+
+use super::{Condition, GuestStore, Immediate, Register, Width};
+use crate::{
+    executable::{self, Lowering, Plan, Storage, STARTUP_BYTES},
+    native::Entered,
+    raw::{Aarch64Image, Aarch64Replacement},
+    record::Resolved,
+};
+
+impl super::Machine<'_> {
+    pub(crate) fn raw_image(plan: &Plan, replacements: &[Aarch64Replacement<'_>]) -> Result<Aarch64Image> {
+        let mut storage = Storage::create(plan)?;
+        let appended = replacements.iter().map(|replacement|
+            replacement.text.len() + replacement.alignment).sum::<usize>();
+        storage.code.resize(storage.code.len() + appended, 0);
+        let functions: Vec<_> = plan.function_entries.iter().map(|function| (function.record, function.address)).collect();
+        let mut machine = super::Machine::create(storage.input(Capabilities {
+            arch: Arch::Aarch64,
+            instructions: Instructions::FOLD_IMMEDIATE,
+            ..Default::default()
+        }))?;
+        machine.bind_data(crate::NativeDataBindings { placements: &plan.data_placements });
+        machine.bind_functions(&functions);
+        machine.freestanding = true;
+        machine.assembler.written = STARTUP_BYTES;
+        let mut records = Vec::new();
+        for &record in &plan.records {
+            if let Some(replacement) = replacements.iter()
+                .find(|replacement| replacement.record == record)
+            {
+                while machine.assembler.written % replacement.alignment != 0 {
+                    machine.assembler.nop()?;
+                }
+                let start = machine.assembler.written;
+                let end = start + replacement.text.len();
+                machine.assembler.into[start..end].copy_from_slice(replacement.text);
+                machine.assembler.written = end;
+                records.push((record, start));
+                continue;
+            }
+            executable::lower(Lowering { machine: &mut machine, plan, record })?;
+            let offset = machine.output().record_offset
+                .ok_or_else(|| error!(InvalidData, "device callable requires an emitted entry"))?;
+            records.push((record, offset));
+        }
+        let pending: Vec<_> = machine.output().pending_relocations.iter().flatten().copied().collect();
+        for relocation in pending {
+            let record = match relocation.entered {
+                Entered::Record(record) => record,
+                other => bail!(Unsupported, "device source requires target service {other:?}"),
+            };
+            let landing = records.iter().find(|(id, _)| *id == record).map(|(_, offset)| *offset)
+                .ok_or_else(|| error!(InvalidData, "device callee {record} requires emission"))?;
+            machine.assembler.resolve(Resolved { transfer: relocation.transfer, landing })?;
+        }
+        let dispatcher = machine.assembler.written;
+        let index_address = machine.assembler.written;
+        machine.assembler.immediate(Immediate { destination: Register::X9, value: 0 })?;
+        machine.assembler.word(0x8b09_02c9)?; // add x9, x22, x9
+        machine.assembler.immediate(Immediate { destination: Register::X10, value: records.len() as u64 })?;
+        machine.assembler.immediate(Immediate { destination: Register::X11, value: 0 })?;
+        let search = machine.assembler.written;
+        machine.assembler.word(0xeb0a_017f)?; // cmp x11, x10
+        let missing = machine.assembler.pending_conditional(Condition::CarrySet)?;
+        machine.assembler.word(0xcb0b_014c)?; // sub x12, x10, x11
+        machine.assembler.word(0xd341_fd8c)?; // lsr x12, x12, #1
+        machine.assembler.word(0x8b0b_018c)?; // add x12, x12, x11
+        machine.assembler.word(0xd37c_ed8d)?; // lsl x13, x12, #4
+        machine.assembler.word(0x8b0d_012d)?; // add x13, x9, x13
+        machine.assembler.word(0xf940_01ae)?; // ldr x14, [x13]
+        machine.assembler.word(0xeb00_01df)?; // cmp x14, x0
+        let found = machine.assembler.pending_conditional(Condition::Equal)?;
+        let lower = machine.assembler.pending_conditional(Condition::CarryClear)?;
+        machine.assembler.word(0xaa0c_03ea)?; // mov x10, x12
+        let repeat_lower = machine.assembler.pending_jump()?;
+        let lower_entry = machine.assembler.written;
+        machine.assembler.resolve(Resolved { transfer: lower, landing: lower_entry })?;
+        machine.assembler.word(0x9100_058b)?; // add x11, x12, #1
+        let repeat_upper = machine.assembler.pending_jump()?;
+        let found_entry = machine.assembler.written;
+        machine.assembler.resolve(Resolved { transfer: found, landing: found_entry })?;
+        machine.assembler.word(0xf940_05b0)?; // ldr x16, [x13, #8]
+        machine.assembler.word(0x8b10_02d0)?; // add x16, x22, x16
+        machine.assembler.word(0xd61f_0200)?; // br x16
+        let missing_entry = machine.assembler.written;
+        machine.assembler.resolve(Resolved { transfer: missing, landing: missing_entry })?;
+        machine.assembler.word(0xf900_027f)?; // str xzr, [x19]
+        machine.assembler.immediate(Immediate { destination: Register::X0, value: u64::from(machine.options.status_trapped) })?;
+        machine.assembler.returns()?;
+        machine.assembler.resolve(Resolved { transfer: repeat_lower, landing: search })?;
+        machine.assembler.resolve(Resolved { transfer: repeat_upper, landing: search })?;
+        let index = machine.assembler.written.next_multiple_of(16);
+        let end = index.checked_add(records.len() * 16)
+            .filter(|end| *end <= machine.assembler.into.len())
+            .ok_or_else(|| error!(OutOfMemory, "device indirect table storage exhausted"))?;
+        machine.assembler.written = index_address;
+        machine.assembler.immediate(Immediate { destination: Register::X9, value: index as u64 })?;
+        let mut indirect_entries = records.iter().map(|(record, offset)| {
+            let function = plan.function_entries.iter().find(|function| function.record == *record)
+                .ok_or_else(|| error!(InvalidData, "device callable {record} requires a linked PC"))?;
+            Ok((u64::from(function.address), *offset))
+        }).collect::<Result<Vec<_>>>()?;
+        indirect_entries.sort_unstable_by_key(|(pc, _)| *pc);
+        for (ordinal, &(pc, offset)) in indirect_entries.iter().enumerate() {
+            let row = index + ordinal * 16;
+            machine.assembler.into[row..row + 8].copy_from_slice(&pc.to_le_bytes());
+            machine.assembler.into[row + 8..row + 16].copy_from_slice(&(offset as u64).to_le_bytes());
+        }
+        let entry = records.iter().find(|(record, _)| *record == plan.entry).map(|(_, offset)| *offset)
+            .ok_or_else(|| error!(InvalidData, "device entry requires emission"))?;
+        machine.assembler.written = 0;
+        machine.assembler.word(0xa9bf_53f3)?; // stp x19, x20, [sp, #-16]!
+        machine.assembler.word(0xa9bf_5bf5)?; // stp x21, x22, [sp, #-16]!
+        machine.assembler.word(0xf81f_0ffe)?; // str x30, [sp, #-16]!
+        machine.assembler.word(0xaa00_03f3)?; // mov x19, x0
+        machine.assembler.word(0xaa01_03f4)?; // mov x20, x1
+        let pc = machine.assembler.written as u32;
+        let displacement = 0_u32.wrapping_sub(pc);
+        machine.assembler.word(0x1000_0016 | ((displacement & 3) << 29)
+            | (((displacement >> 2) & 0x7ffff) << 5))?; // adr x22, image base
+        machine.assembler.immediate(Immediate { destination: Register::X9, value: dispatcher as u64 })?;
+        machine.assembler.word(0x8b09_02c9)?; // add x9, x22, x9
+        machine.assembler.immediate(Immediate {
+            destination: Register::X10,
+            value: u64::from(machine.options.indirect_dispatch_slot) * 8,
+        })?;
+        machine.assembler.word(0x8b0a_026a)?; // add x10, x19, x10
+        machine.assembler.word(0xf900_0149)?; // str x9, [x10]
+        machine.assembler.immediate(Immediate { destination: Register::X9, value: plan.stack_top })?;
+        machine.assembler.store_guest(GuestStore {
+            destination: polyasm_format::register::Register::R30,
+            source: Register::X9, width: Width::Doubleword,
+        })?;
+        let call = machine.assembler.pending_call()?;
+        machine.assembler.resolve(Resolved { transfer: call, landing: entry })?;
+        machine.assembler.word(0xf841_07fe)?; // ldr x30, [sp], #16
+        machine.assembler.word(0xa8c1_5bf5)?; // ldp x21, x22, [sp], #16
+        machine.assembler.word(0xa8c1_53f3)?;
+        machine.assembler.returns()?;
+        machine.assembler.written = end;
+        Ok(Aarch64Image {
+            text: machine.output().code.to_vec(), data: plan.data.clone(),
+            entry_offset: 0, records, relocations: Vec::new(),
+            indirect_index_offset: index, indirect_entries,
+            register_file_bytes: machine.output().stub_abi.register_file_bytes,
+            linear_memory_bytes: plan.stack_top,
+            guest_stack_top: plan.stack_top,
+        })
+    }
+
+}

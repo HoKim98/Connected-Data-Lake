@@ -38,6 +38,16 @@ impl Decoder<'_> {
         err(Display),
     ))]
     pub fn decode(self) -> Result<Module> {
+        let module = self.decode_structural()?;
+        verify(&module)?;
+        Ok(module)
+    }
+
+    /// Decodes every source record, function record, and canonical section
+    /// table through the declared payload end. Semantic verification is a
+    /// separate pass so an executable consumer can validate its own image
+    /// even when its source-domain verifier uses another executable revision.
+    pub fn decode_structural(self) -> Result<Module> {
         let container = decode_container(self.bytes)?;
         let header = container.header();
         let memory_bytes = header.memory_bytes;
@@ -91,7 +101,6 @@ impl Decoder<'_> {
                 .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
         }
 
-        verify(&module)?;
         Ok(module)
     }
 }
@@ -100,6 +109,12 @@ impl Decoder<'_> {
 #[inline]
 pub fn decode(bytes: &[u8]) -> Result<Module> {
     Decoder { bytes }.decode()
+}
+
+/// Decodes the complete source-domain layout and exact section boundary.
+#[inline]
+pub fn decode_structural(bytes: &[u8]) -> Result<Module> {
+    Decoder { bytes }.decode_structural()
 }
 
 /// Reads one function's header and body out of the container.

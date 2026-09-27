@@ -35,6 +35,7 @@
 | [METHODS.md](METHODS.md) | 입력 식별, 역공학 방법, 증거 해석 규칙 |
 | [EVIDENCE.md](EVIDENCE.md) | 기술 자료, 구현 및 분석 도구 색인 |
 | [TODO.md](TODO.md) | 미정 계약, 구현 과제, 의존성 및 인수 조건 |
+| [BF16_VM_CONTRACTION.md](BF16_VM_CONTRACTION.md) | 직접 생성 8×16 BF16 task의 VFIO VM 실행 계약과 검증 record |
 
 <a id="section-3"></a>
 

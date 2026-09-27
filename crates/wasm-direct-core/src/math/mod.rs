@@ -1,5 +1,7 @@
 //! Allocation-free, shape-checked tensor operations for portable kernels.
 
+#[cfg(test)]
+mod approx;
 pub mod attention;
 pub mod block;
 pub mod consts;

@@ -86,6 +86,18 @@ use crate::{
     /// right in both cases.
     #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
     pub struct Attributes: u32 {
+        /// The record is claimed to be worth moving off the general-purpose
+        /// lane onto an attached accelerator.
+        ///
+        /// The bit the offload request is written in. A guest names one body
+        /// and one target in its source, the target is a type the compiler
+        /// checks and never a number in the image, and what survives into the
+        /// record is this: the body would rather run somewhere else. A policy
+        /// reads it to decide which machines are worth weighing, and a
+        /// machine never accepts a record on it, because a producer writes it
+        /// and a holder of the file may rewrite it.
+        const ACCELERATOR = 1 << 0;
+
         /// Every loop in the record is claimed to have a bound a walk can
         /// find.
         ///
@@ -94,31 +106,42 @@ use crate::{
         /// about the shape of the whole control flow, which is why no opcode
         /// implies it and why only something that has seen the whole record
         /// can answer it.
-        const BOUNDED_LOOPS = 1 << 0;
+        const BOUNDED_LOOPS = 1 << 1;
 
         /// The record is claimed to be spellable in the eBPF instruction set.
-        const EBPF = 1 << 1;
+        const EBPF = 1 << 2;
 
         /// The record is claimed to be safe to run in Linux kernel space.
-        const LINUX_SAFE = 1 << 2;
+        const LINUX_SAFE = 1 << 3;
 
         /// The record's timing is claimed to be fixed at compile time.
-        const STATIC_CLOCK = 1 << 3;
+        const STATIC_CLOCK = 1 << 4;
 
         /// The record is claimed to address only memory fixed before it runs.
-        const STATIC_MEMORY = 1 << 4;
+        const STATIC_MEMORY = 1 << 5;
 
         /// The record is claimed to address only memory below a fixed bound.
-        const STATIC_MEMORY_UPPER = 1 << 5;
+        const STATIC_MEMORY_UPPER = 1 << 6;
 
         /// Every branch in the record is claimed to be taken alike by every
         /// lane.
         ///
         /// What a wide machine reads before it puts a body on lanes that step
         /// together, since a branch the lanes disagree on costs both sides.
-        const UNIFORM_BRANCH = 1 << 6;
+        const UNIFORM_BRANCH = 1 << 7;
     }
 }
+
+/// Every declared claim fits the one byte a function record carries it in.
+///
+/// The executable function record spends a single reserved byte on this set
+/// (`crate::executable::encode_function` writes it and
+/// `crate::executable::decode_function` reads it back), so a ninth claim has
+/// nowhere to go. Written as an item the compiler has to accept, because the
+/// alternative failure is silent: a ninth flag would encode as a truncated
+/// byte and decode as a record that requested less than it asked for, and
+/// every reader downstream would agree with the truncation.
+const _: () = assert!(Attributes::DECLARED.bits() >> u8::BITS == 0);
 
 impl Attributes {
     /// Every bit this build gives a meaning.
@@ -141,6 +164,59 @@ impl Attributes {
     /// that proved nothing answer" reads a name and not a constructor.
     pub const NONE: Self = Self::empty();
 
+    /// Resolves a compiler property diagnostic item to the claim byte its
+    /// `polyasm::property::Property::REQUEST` implementation publishes.
+    /// Properties without a portable claim still return `Some(NONE)`, since
+    /// their target architecture remains part of an offload request.
+    pub fn from_property_diagnostic_item(name: &str) -> Option<Self> {
+        match name {
+            "polyasm_property_accelerator"
+            | "polyasm_property_approximate_dot" => Some(Self::ACCELERATOR),
+            "polyasm_property_ebpf" => Some(Self::EBPF),
+            "polyasm_property_linux_safe" => Some(Self::LINUX_SAFE),
+            "polyasm_property_static_clock" => Some(Self::STATIC_CLOCK),
+            "polyasm_property_static_memory" => Some(Self::STATIC_MEMORY),
+            "polyasm_property_static_memory_upper" => {
+                Some(Self::STATIC_MEMORY_UPPER)
+            }
+            "polyasm_property_cuda"
+            | "polyasm_property_dpa"
+            | "polyasm_property_llvm_bridge"
+            | "polyasm_property_native"
+            | "polyasm_property_p4"
+            | "polyasm_property_ptx"
+            | "polyasm_property_rust"
+            | "polyasm_property_verilog"
+            | "polyasm_property_wasm"
+            | "polyasm_property_xdp" => Some(Self::NONE),
+            _ => None,
+        }
+    }
+
+    /// Reads one function record's requested byte back into a claim set.
+    ///
+    /// `None` for a byte carrying a bit this build gives no meaning, which is
+    /// the refusal [`Attributes::DECLARED`] documents: an unknown claim kept
+    /// is a value nothing can act on, and an unknown claim read is authority
+    /// granted to something nothing checks.
+    #[inline]
+    pub const fn from_requested_byte(byte: u8) -> Option<Self> {
+        Self::from_bits(u32::from_le_bytes([byte, 0, 0, 0]))
+    }
+
+    /// Answers this claim set as the single byte a function record spends on
+    /// it.
+    ///
+    /// Total, and no refusal for a set too wide, because the const item below
+    /// [`Attributes`] holds every declared claim inside one byte: a ninth
+    /// claim stops the build rather than reaching a caller that would have to
+    /// invent an answer for it.
+    #[inline]
+    pub const fn to_requested_byte(self) -> u8 {
+        let [byte, _, _, _] = self.bits().to_le_bytes();
+        byte
+    }
+
     /// The set holding what this one holds and `other` does not.
     ///
     /// `bitflags` names this `difference`. The name here is the one the
@@ -148,6 +224,279 @@ impl Attributes {
     #[inline]
     pub const fn without(self, other: Self) -> Self {
         self.difference(other)
+    }
+}
+
+crate::stable_enum! {
+    /// The target one record's offload request names.
+    ///
+    /// The other half of [`Attributes`]. A guest writes
+    /// `offload::<Accelerator, arch::Npu, _>(body)`, which states a property
+    /// **and** a place to run it; the property is a set of claims about the
+    /// body and this is the machine the guest would rather the body ran on.
+    /// Carried as its own field rather than as more bits of the claim set,
+    /// because the two answer different questions and are combined
+    /// differently: claims intersect, and a union of two targets is not a
+    /// target.
+    ///
+    /// One row per architecture `polyasm::property::arch` declares, spelled
+    /// in the same alphabetical order and followed by the registered FPGA
+    /// boards in [`crate::board::FPGA_BOARDS`] order. The numbering starts at
+    /// one: zero is [`crate::record::NO_ARCHITECTURE`], the byte a record
+    /// that requests nothing carries, and a numbering that began at zero
+    /// would make "the host" and "no request" one value.
+    ///
+    /// **Nothing here is trusted.** A producer writes this row and whoever
+    /// holds the file may rewrite it, so a policy reads it to decide which
+    /// machines are worth weighing and never to decide that a machine accepts
+    /// the record.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Architecture: u8 {
+        Aarch64 = 1,
+        Cxl = 2,
+        Dpu = 3,
+        Ebpf = 4,
+        Fpga = 5,
+        Gpu = 6,
+        Host = 7,
+        Npu = 8,
+        Polyasm = 9,
+        Riscv64 = 10,
+        Wasm32 = 11,
+        X86_64 = 12,
+        Xdp = 13,
+        XilinxZynq7000At100Mhz = 14,
+        XilinxAlveoU250At250Mhz = 15,
+        IntelAgilexAt300Mhz = 16
+    }
+    from_requested_byte(u8), "Decodes one record's requested architecture \
+        byte, and nothing for a row this build does not name.",
+    to_requested_byte() -> u8, "Encodes one architecture as the byte a \
+        function record spends on it."
+}
+
+/// Every registered FPGA board has a row of its own above.
+///
+/// A board is an architecture a guest may name, so a board added to the
+/// registry without a row here would encode as the generic `Fpga` row and
+/// arrive at a host as a request for some other board. Written as an item the
+/// compiler has to accept, because the alternative failure is silent.
+const _: () = assert!(crate::board::FPGA_BOARDS.len() == 3);
+
+impl Architecture {
+    /// Every architecture a request may name, in the order they encode.
+    ///
+    /// The list a reader walks to answer "which rows are there", and the one
+    /// the tests below count. It is written once here rather than restated at
+    /// each caller, because a row added to the enum and missed in a list is a
+    /// row nothing tests.
+    pub const DECLARED: &'static [Self] = &[
+        Self::Aarch64,
+        Self::Cxl,
+        Self::Dpu,
+        Self::Ebpf,
+        Self::Fpga,
+        Self::Gpu,
+        Self::Host,
+        Self::Npu,
+        Self::Polyasm,
+        Self::Riscv64,
+        Self::Wasm32,
+        Self::X86_64,
+        Self::Xdp,
+        Self::XilinxZynq7000At100Mhz,
+        Self::XilinxAlveoU250At250Mhz,
+        Self::IntelAgilexAt300Mhz,
+    ];
+
+    /// Answers the rustc diagnostic item naming this architecture's guest
+    /// type.
+    ///
+    /// The bridge between the compiler's vocabulary and the image's. A
+    /// compiler proving `Always<P, Arch>` knows `Arch` by the diagnostic item
+    /// its declaration carries, and a producer writing the record needs the
+    /// byte; this is the one table that turns one into the other, so the name
+    /// the compiler refuses a guest by and the number the host reads are the
+    /// same row.
+    #[inline]
+    pub const fn diagnostic_item(self) -> &'static str {
+        match self {
+            Self::Aarch64 => "polyasm_arch_aarch64",
+            Self::Cxl => "polyasm_arch_cxl",
+            Self::Dpu => "polyasm_arch_dpu",
+            Self::Ebpf => "polyasm_arch_ebpf",
+            Self::Fpga => "polyasm_arch_fpga",
+            Self::Gpu => "polyasm_arch_gpu",
+            Self::Host => "polyasm_arch_host",
+            Self::Npu => "polyasm_arch_npu",
+            Self::Polyasm => "polyasm_arch_polyasm",
+            Self::Riscv64 => "polyasm_arch_riscv64",
+            Self::Wasm32 => "polyasm_arch_wasm32",
+            Self::X86_64 => "polyasm_arch_x86_64",
+            Self::Xdp => "polyasm_arch_xdp",
+            Self::XilinxZynq7000At100Mhz => {
+                "polyasm_arch_xilinx_zynq_7000_100mhz"
+            }
+            Self::XilinxAlveoU250At250Mhz => {
+                "polyasm_arch_xilinx_alveo_u250_250mhz"
+            }
+            Self::IntelAgilexAt300Mhz => "polyasm_arch_intel_agilex_300mhz",
+        }
+    }
+
+    /// Resolves one rustc diagnostic item to the architecture it names.
+    ///
+    /// `None` for a name this build gives no row, which is a target a
+    /// producer knows and this reader does not: the refusal is the same one
+    /// [`Attributes::DECLARED`] documents, and for the same reason.
+    #[inline]
+    pub fn from_diagnostic_item(name: &str) -> Option<Self> {
+        Self::DECLARED
+            .iter()
+            .copied()
+            .find(|architecture| architecture.diagnostic_item() == name)
+    }
+}
+
+/// One record's whole offload request: what was asked for, and where.
+///
+/// The value a guest's marker leaves in the image. `offload::<P, Arch, _>`
+/// names both halves in one call, the compiler proves `Always<P, Arch>` while
+/// the guest is built and lowers the call to nothing, and this is what is
+/// written onto the record in its place. Held as one type rather than as two
+/// loose fields because the halves travel together: a reader that has a
+/// request has both of them or neither.
+///
+/// The two halves are independently absent. A record may claim properties and
+/// name no target, which is a producer stating what it proved and asking for
+/// nothing; and it may name a target and claim nothing, which is a guest
+/// asking for a machine on the strength of a property this format states no
+/// bit for. [`Request::NONE`] is both absent at once, and it is what every
+/// record carries until something asks.
+///
+/// **Nothing here is trusted**, on either half. Whoever produced the image
+/// wrote it and whoever holds the file may rewrite it, so a stage deciding
+/// where a record runs may read it to narrow which machines are worth
+/// weighing and may never read it as evidence that the record satisfies
+/// anything.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Request {
+    architecture: Option<Architecture>,
+    property: Attributes,
+}
+
+impl Request {
+    /// The record asks for nothing.
+    ///
+    /// What a producer that was told nothing writes, and what a reader gets
+    /// from every record of an image no guest marked. Named beside
+    /// `Request::default` because a reader asking "what does a record nobody
+    /// marked carry" reads a name and not a constructor.
+    pub const NONE: Self = Self {
+        architecture: None,
+        property: Attributes::NONE,
+    };
+
+    /// The request claiming `property` and naming no target.
+    ///
+    /// The shape a producer writes when it carries a claim forward without a
+    /// guest having asked for a machine, which is every claim written into an
+    /// image before the marker existed.
+    #[inline]
+    pub const fn claiming(property: Attributes) -> Self {
+        Self {
+            architecture: None,
+            property,
+        }
+    }
+
+    /// The request claiming `property` and asking for `architecture`.
+    ///
+    /// Exactly what `offload::<P, Arch, _>` states, with `property` the one
+    /// `P` spells as claims and `architecture` the one `Arch` is.
+    #[inline]
+    pub const fn onto(
+        property: Attributes,
+        architecture: Architecture,
+    ) -> Self {
+        Self {
+            architecture: Some(architecture),
+            property,
+        }
+    }
+
+    /// Answers the target this request names, absent where it names none.
+    #[inline]
+    pub const fn architecture(self) -> Option<Architecture> {
+        self.architecture
+    }
+
+    /// Answers the claims this request carries.
+    #[inline]
+    pub const fn property(self) -> Attributes {
+        self.property
+    }
+
+    /// Whether this request asks for nothing at all.
+    ///
+    /// Both halves absent. A reader weighing machines skips such a record
+    /// rather than reading the empty claim set as a refusal.
+    #[inline]
+    pub const fn is_none(self) -> bool {
+        self.architecture.is_none() && self.property.is_empty()
+    }
+
+    /// Reads the two bytes a function record spends on a request.
+    ///
+    /// `[claims, architecture]`, in that order, which is the order they are
+    /// written in. `None` where either byte carries something this build
+    /// gives no meaning: an unknown claim or an unknown target kept is a
+    /// value nothing can act on, and either one read is authority granted to
+    /// something nothing checks.
+    #[inline]
+    pub const fn from_requested_bytes(bytes: [u8; 2]) -> Option<Self> {
+        let [property, architecture] = bytes;
+        let Some(property) = Attributes::from_requested_byte(property) else {
+            return None;
+        };
+        if architecture == crate::consts::NO_ARCHITECTURE {
+            return Some(Self::claiming(property));
+        }
+        let Some(architecture) =
+            Architecture::from_requested_byte(architecture)
+        else {
+            return None;
+        };
+        Some(Self::onto(property, architecture))
+    }
+
+    /// Answers this request as the two bytes a function record spends on it.
+    ///
+    /// Total, and no refusal for a request too wide, because every declared
+    /// claim fits the first byte and every declared row fits the second.
+    #[inline]
+    pub const fn to_requested_bytes(self) -> [u8; 2] {
+        [
+            self.property.to_requested_byte(),
+            match self.architecture {
+                None => crate::consts::NO_ARCHITECTURE,
+                Some(architecture) => architecture.to_requested_byte(),
+            },
+        ]
+    }
+}
+
+impl From<Attributes> for Request {
+    /// Reads a bare claim set as the request that claims it and asks for no
+    /// machine.
+    ///
+    /// Present so a producer that has only claims states them without
+    /// inventing a target it was never given. A target invented here would be
+    /// a request no guest wrote, arriving at a host that cannot tell the
+    /// difference.
+    #[inline]
+    fn from(property: Attributes) -> Self {
+        Self::claiming(property)
     }
 }
 
@@ -257,6 +606,27 @@ pub trait Program {
     #[inline]
     fn attributes(&self, _record: u32) -> Attributes {
         Attributes::NONE
+    }
+
+    /// Answers the whole offload request one record carries.
+    ///
+    /// Both halves of what a guest's marker asked for: the claims
+    /// [`Program::attributes`] answers, and the target it names. A stage
+    /// choosing **which** machines to ask reads this; a stage deciding
+    /// whether a machine accepts the record reads its own walk, because the
+    /// bits here are a producer's and whoever holds the file may rewrite
+    /// them.
+    ///
+    /// The default answers the claims this program already states and no
+    /// target, so an implementor that carried claims and never heard of a
+    /// target answers a request that is true about it rather than one that
+    /// throws its claims away. An implementor that reads a container
+    /// overrides it, because the target is a byte of the record and answering
+    /// `None` for it would say every image asks for nowhere, which is the one
+    /// thing an image that carries a request cannot be made to say.
+    #[inline]
+    fn request(&self, record: u32) -> Request {
+        Request::claiming(self.attributes(record))
     }
 
     /// Answers how many steps one record carries.
@@ -481,8 +851,11 @@ mod tests {
 
     use alloc::vec::Vec;
 
+    use super::{Architecture, Attributes, Request};
+    use crate::board::FPGA_BOARDS;
     use crate::executable::Opcode;
     use crate::executable::OperandLayout;
+    use crate::record::NO_ARCHITECTURE;
 
     /// Answers every opcode the registry holds, in wire order.
     fn registry() -> Vec<Opcode> {
@@ -553,5 +926,195 @@ mod tests {
             (607, 602),
             "the registry is not the size this file's prose counts from",
         );
+    }
+
+    /// Every architecture row has its own number, and zero names none.
+    ///
+    /// The numbering is what an image carries, so a row that shared a number
+    /// with another would be two targets a host cannot tell apart, and a row
+    /// numbered zero would be a request nobody made. Counted as well as
+    /// compared, because a row added without a place in `DECLARED` is a row
+    /// nothing else in this file tests.
+    #[test]
+    fn every_architecture_row_has_its_own_number_and_none_is_zero() {
+        assert_eq!(
+            Architecture::DECLARED.len(),
+            16,
+            "the request table is not the size this file's prose counts",
+        );
+        assert_eq!(
+            Architecture::from_requested_byte(NO_ARCHITECTURE),
+            None,
+            "the byte a record with no request carries names a target",
+        );
+        for (index, architecture) in
+            Architecture::DECLARED.iter().copied().enumerate()
+        {
+            let byte = architecture.to_requested_byte();
+
+            assert_ne!(byte, NO_ARCHITECTURE, "{architecture:?} numbers zero");
+            assert_eq!(
+                Architecture::from_requested_byte(byte),
+                Some(architecture),
+                "{architecture:?} does not read back as itself",
+            );
+            assert!(
+                Architecture::DECLARED[..index].iter().all(|other| {
+                    other.to_requested_byte() != byte
+                        && other.diagnostic_item()
+                            != architecture.diagnostic_item()
+                }),
+                "{architecture:?} repeats an earlier row",
+            );
+            assert_eq!(
+                Architecture::from_diagnostic_item(
+                    architecture.diagnostic_item()
+                ),
+                Some(architecture),
+                "{architecture:?} is not found under its own name",
+            );
+        }
+    }
+
+    /// Every registered FPGA board is a target a request can name.
+    ///
+    /// A board is an architecture a guest writes in its source, so a board
+    /// the request table has no row for would encode as some other target.
+    /// The board registry is the source of truth and this walks it rather
+    /// than restating it.
+    #[test]
+    fn every_registered_board_is_a_row_of_the_request_table() {
+        for board in FPGA_BOARDS {
+            assert!(
+                Architecture::from_diagnostic_item(board.diagnostic_item())
+                    .is_some(),
+                "the board {} has no row in the request table",
+                board.target(),
+            );
+        }
+        assert_eq!(
+            Architecture::from_diagnostic_item("polyasm_arch_tpu"),
+            None,
+            "a name this build gives no row was resolved anyway",
+        );
+    }
+
+    /// A request is the claims byte and then the architecture byte, in that
+    /// order.
+    ///
+    /// The order is the whole of what a reader of a record has to know, and
+    /// two bytes are indistinguishable by round trip when both halves are
+    /// wrong the same way. So the bytes are written out: `0x01` is
+    /// `ACCELERATOR`, the first claim, and `0x08` is `Npu`, the eighth row.
+    #[test]
+    fn a_request_spells_its_claims_before_its_target() {
+        let requested =
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu);
+
+        assert_eq!(requested.to_requested_bytes(), [0x01, 0x08]);
+        assert_eq!(
+            Request::from_requested_bytes([0x01, 0x08]),
+            Some(requested),
+        );
+        assert_eq!(requested.property(), Attributes::ACCELERATOR);
+        assert_eq!(requested.architecture(), Some(Architecture::Npu));
+        assert!(!requested.is_none());
+    }
+
+    /// The two halves are independently absent, and both absent is no
+    /// request.
+    ///
+    /// A record may claim and ask for nowhere, and it may ask for a machine
+    /// and claim nothing; the bytes say which, and `Request::NONE` is the one
+    /// value that says neither.
+    #[test]
+    fn each_half_of_a_request_is_absent_on_its_own() {
+        assert_eq!(Request::NONE.to_requested_bytes(), [0x00, 0x00]);
+        assert!(Request::NONE.is_none());
+        assert_eq!(
+            Request::claiming(Attributes::STATIC_MEMORY).to_requested_bytes(),
+            [0x20, 0x00],
+        );
+        assert_eq!(
+            Request::onto(Attributes::NONE, Architecture::Npu)
+                .to_requested_bytes(),
+            [0x00, 0x08],
+        );
+        assert!(!Request::onto(Attributes::NONE, Architecture::Npu).is_none());
+        assert_eq!(
+            Request::from(Attributes::ACCELERATOR),
+            Request::claiming(Attributes::ACCELERATOR),
+            "a bare claim set invented a target",
+        );
+    }
+
+    /// A target this build does not name stops at the decoder.
+    ///
+    /// An unknown target read is authority granted to something nothing
+    /// checks, so it is refused rather than truncated, which is what would
+    /// let a record be taken as requesting somewhere else than it says.
+    ///
+    /// The claims byte has no such refusal **today**, and the assertion below
+    /// states why rather than leaving it unsaid: all eight claim bits are
+    /// declared, so every one of the two hundred and fifty-six claims bytes
+    /// names a set this build knows. The refusal
+    /// [`Attributes::from_requested_byte`] documents is the one that begins
+    /// to bite the moment a claim is removed, and the architecture table is
+    /// already sparse, which is where the refusal is measured here.
+    #[test]
+    fn a_target_this_build_does_not_name_is_refused() {
+        assert_eq!(
+            Attributes::DECLARED.bits(),
+            0xff,
+            "a claims byte naming no set exists and nothing tests it",
+        );
+        assert_eq!(
+            Request::from_requested_bytes([0x80, 0x00]),
+            Some(Request::claiming(Attributes::UNIFORM_BRANCH)),
+        );
+        assert_eq!(Request::from_requested_bytes([0x00, 0x11]), None);
+        assert_eq!(Request::from_requested_bytes([0x01, 0xff]), None);
+        assert_eq!(
+            Request::from_requested_bytes([0x01, 0x10]),
+            Some(Request::onto(
+                Attributes::ACCELERATOR,
+                Architecture::IntelAgilexAt300Mhz,
+            )),
+            "the last declared row was refused",
+        );
+    }
+
+    /// Every pair of bytes the two tables declare reads back as itself.
+    ///
+    /// The sweep behind the four spellings above: a codec that swapped the
+    /// bytes, or that widened one of them over the other, is caught by the
+    /// pair it gets wrong.
+    #[test]
+    fn every_declared_pair_of_request_bytes_round_trips() {
+        let mut targets = Vec::from([None]);
+        targets.extend(Architecture::DECLARED.iter().copied().map(Some));
+        for bits in 0..=Attributes::DECLARED.bits() {
+            let property = Attributes::from_bits_truncate(bits);
+            for target in &targets {
+                let requested = match *target {
+                    None => Request::claiming(property),
+                    Some(architecture) => Request::onto(property, architecture),
+                };
+                let bytes = requested.to_requested_bytes();
+
+                assert_eq!(bytes[0], property.to_requested_byte());
+                assert_eq!(
+                    bytes[1],
+                    target.map_or(NO_ARCHITECTURE, |architecture| {
+                        architecture.to_requested_byte()
+                    }),
+                );
+                assert_eq!(
+                    Request::from_requested_bytes(bytes),
+                    Some(requested),
+                    "{requested:?} did not read back as itself",
+                );
+            }
+        }
     }
 }

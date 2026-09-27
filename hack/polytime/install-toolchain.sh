@@ -2,9 +2,8 @@ set -ux
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 RUST_ROOT="$REPO_ROOT/3rd/contrib/rust"
-# Bootstrap writes its artefacts under the repository root, not under the
-# vendored compiler tree; the toolchain has to be linked to where they land.
-BUILD_ROOT="$REPO_ROOT/build/x86_64-unknown-linux-gnu"
+# Bootstrap writes its artifacts under the compiler source tree.
+BUILD_ROOT="$RUST_ROOT/build/x86_64-unknown-linux-gnu"
 STAGE_ROOT="$BUILD_ROOT/stage1"
 HOST='x86_64-unknown-linux-gnu'
 TOOLCHAIN="${POLYASM_TOOLCHAIN:-polyasm-stage1}"

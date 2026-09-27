@@ -1,0 +1,29 @@
+//! PolyASM input, native RNGD instructions, and FXB archive output.
+
+pub mod bundle;
+pub mod checkpoint;
+pub mod checkpoint_export;
+pub mod compile;
+pub mod descriptor;
+pub mod device;
+pub mod edf;
+pub mod isa;
+pub mod manifest;
+pub mod matrix_idiom;
+pub mod native_codegen;
+pub mod native_matrix;
+pub mod native_task;
+pub mod serve_abi;
+pub mod source;
+pub mod task;
+
+use polytime::RuntimeImage;
+
+/// Link and decode one PolyASM image using Polytime's own portable loader.
+pub fn decode_image(bytes: &[u8]) -> Result<RuntimeImage, String> {
+    let container = polytime_core::portable::container::decode(bytes)
+        .map_err(|error| format!("PolyASM container: {error:?}"))?;
+    polytime::Runtime::<(), (), (), ()>::default()
+        .image(bytes, Some(container.header.memory_bytes))
+        .map_err(|error| format!("PolyASM linked image: {error:?}"))
+}

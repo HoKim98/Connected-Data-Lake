@@ -27,6 +27,8 @@ link_builtins! {
         pub fs_stream: FilesystemStreamModule,
         #[cfg(feature = "builtins-pipe")]
         pub pipe: PipeModule,
+        #[cfg(feature = "builtins-process")]
+        pub process: ProcessModule,
         #[cfg(feature = "builtins-socket")]
         pub socket: SocketModule,
         #[cfg(all(feature = "alloc", feature = "builtins-socket"))]

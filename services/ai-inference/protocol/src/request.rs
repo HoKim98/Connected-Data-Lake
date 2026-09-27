@@ -68,6 +68,8 @@ pub struct Chat<'a, const MESSAGES: usize> {
     pub messages: [Option<Message<'a>>; MESSAGES],
     pub max_tokens: Option<usize>,
     pub stream: Option<bool>,
+    pub reasoning_effort: Option<Text<'a>>,
+    pub return_token_ids: bool,
 }
 
 impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
@@ -75,12 +77,25 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
     /// malformed strings, missing required fields and capacity overflow fail.
     /// No request defaults or model policy are applied during parsing.
     pub fn parse(document: &'a str) -> Option<Self> {
+        Self::parse_with_options(document, false)
+    }
+
+    /// Parses the published GPT-OSS request fields while requiring a
+    /// deterministic temperature for this decoder's argmax generation.
+    pub fn parse_gpt_oss(document: &'a str) -> Option<Self> {
+        Self::parse_with_options(document, true)
+    }
+
+    fn parse_with_options(document: &'a str, gpt_oss: bool) -> Option<Self> {
         let mut cursor = Cursor::new(document);
         cursor.require('{')?;
         let mut model = None;
         let mut messages = None;
         let mut max_tokens = None;
         let mut stream = None;
+        let mut reasoning_effort = None;
+        let mut temperature_seen = false;
+        let mut return_token_ids_seen = false;
         loop {
             let key = cursor.text()?;
             cursor.require(':')?;
@@ -118,6 +133,28 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
                 } else {
                     return None;
                 });
+            } else if gpt_oss
+                && key.is(REASONING_EFFORT)
+                && reasoning_effort.is_none()
+            {
+                let value = cursor.text()?;
+                if !value.is("low") && !value.is("medium") && !value.is("high") {
+                    return None;
+                }
+                reasoning_effort = Some(value);
+            } else if gpt_oss && key.is(TEMPERATURE) && !temperature_seen {
+                if !cursor.literal("0") && !cursor.literal("0.0") {
+                    return None;
+                }
+                temperature_seen = true;
+            } else if gpt_oss
+                && key.is("return_token_ids")
+                && !return_token_ids_seen
+            {
+                if !cursor.literal(VALUE_TRUE) {
+                    return None;
+                }
+                return_token_ids_seen = true;
             } else {
                 return None;
             }
@@ -131,6 +168,8 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
             messages: messages?,
             max_tokens: max_tokens.flatten(),
             stream: stream.flatten(),
+            reasoning_effort,
+            return_token_ids: return_token_ids_seen,
         })
     }
 }

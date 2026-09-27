@@ -23,6 +23,7 @@ use crate::{
         RELOCATION_HEADER_BYTES,
     },
     error::{Error, ErrorKind},
+    ir::{Architecture, Attributes, Request},
     result::Result,
 };
 
@@ -125,6 +126,39 @@ stable_enum! {
     }
     from_byte(u8), "Decodes a PolyASM executable atomic spelling.",
     to_byte() -> u8, "Encodes a PolyASM executable atomic spelling."
+}
+
+/// A declared absolute dot-product error budget of
+/// `2^-gamma_exponent * sum(abs(input_i * weight_i))` for finite inputs.
+/// This request travels with the function body. Device admission derives an
+/// independent bound from the decoded body and the selected arithmetic path.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ApproximateDot {
+    gamma_exponent: u8,
+}
+
+impl ApproximateDot {
+    /// Build the FP32-accumulator contract expressed by a negative power of 2.
+    #[inline]
+    pub const fn fp32(gamma_exponent: u8) -> Option<Self> {
+        if gamma_exponent == 0 || gamma_exponent > 127 {
+            None
+        } else {
+            Some(Self { gamma_exponent })
+        }
+    }
+
+    /// Exponent in the requested error multiplier `2^-gamma_exponent`.
+    #[inline]
+    pub const fn gamma_exponent(self) -> u8 {
+        self.gamma_exponent
+    }
+
+    /// Dot-product accumulation type declared by this contract.
+    #[inline]
+    pub const fn accumulator(self) -> ScalarType {
+        ScalarType::F32
+    }
 }
 
 /// What the wire writes where a data object asks no alignment of a placement.
@@ -332,6 +366,7 @@ pub struct Instruction<'a> {
     opcode: Opcode,
     operand_offset: u16,
     operands: &'a [u8],
+    requested: Request,
 }
 
 /// One owned instruction supplied by the compiler-private translation inlet.
@@ -457,6 +492,13 @@ impl<'a> Instruction<'a> {
     pub const fn operands(self) -> &'a [u8] {
         self.operands
     }
+
+    /// Untrusted placement request attached to this exact call instruction.
+    /// Every other opcode carries [`Request::NONE`].
+    #[inline]
+    pub const fn requested(self) -> Request {
+        self.requested
+    }
 }
 
 /// Iterator over verified instruction frames.
@@ -488,8 +530,8 @@ impl<'a> Iterator for Instructions<'a> {
             advance_high,
             offset_low,
             offset_high,
-            _reserved_low,
-            _reserved_high,
+            request_property,
+            request_architecture,
         ] = header;
         let opcode = Opcode::from_tag(u16::from_le_bytes([tag_low, tag_high]))?;
         let operands_len =
@@ -498,12 +540,17 @@ impl<'a> Iterator for Instructions<'a> {
         let operand_offset = u16::from_le_bytes([offset_low, offset_high]);
         let end = operands_start.checked_add(operands_len)?;
         let operands = self.bytes.get(operands_start..end)?;
+        let requested = Request::from_requested_bytes([
+            request_property,
+            request_architecture,
+        ])?;
         self.position = end;
         Some(Instruction {
             advance,
             opcode,
             operand_offset,
             operands,
+            requested,
         })
     }
 }
@@ -512,6 +559,7 @@ impl<'a> Iterator for Instructions<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     alignment: u32,
+    approximate_dot: Option<ApproximateDot>,
     call_conv: CallingConvention,
     code: Vec<u8>,
     code_size: u32,
@@ -519,6 +567,8 @@ pub struct Function {
     name: String,
     params: Vec<AbiParam>,
     relocations: Vec<Relocation>,
+    /// The offload request this record carries, as the producer wrote it.
+    requested: Request,
     returns: Vec<AbiParam>,
     syscall_id: Option<u8>,
 }
@@ -582,6 +632,54 @@ pub struct SyscallFunction {
 }
 
 impl Function {
+    /// Attach an untrusted target wish to a direct call at a record-local PC.
+    /// The source compiler or post-link optimizer supplies the call location;
+    /// the runtime still proves the callee before honoring this request.
+    pub fn request_call_site(
+        &mut self,
+        pc: u32,
+        requested: impl Into<Request>,
+    ) -> bool {
+        let mut frame = 0_usize;
+        let mut current_pc = 0_u32;
+        while frame < self.code.len() {
+            let Some(header) = self.code.get(frame..frame + FRAME_HEADER_BYTES) else {
+                return false;
+            };
+            let opcode = Opcode::from_tag(u16::from_le_bytes([header[0], header[1]]));
+            let size = usize::from(u16::from_le_bytes([header[2], header[3]]));
+            let advance = u32::from(u16::from_le_bytes([header[4], header[5]]));
+            if current_pc == pc {
+                if !opcode.is_some_and(direct_call_opcode) {
+                    return false;
+                }
+                let requested = requested.into();
+                let existing = Request::from_requested_bytes([
+                    self.code[frame + 8],
+                    self.code[frame + 9],
+                ]);
+                if existing.is_none_or(|existing| {
+                    !existing.is_none() && existing != requested
+                }) {
+                    return false;
+                }
+                let [property, architecture] = requested.to_requested_bytes();
+                self.code[frame + 8] = property;
+                self.code[frame + 9] = architecture;
+                return true;
+            }
+            let Some(next_frame) = frame.checked_add(FRAME_HEADER_BYTES + size) else {
+                return false;
+            };
+            let Some(next_pc) = current_pc.checked_add(advance) else {
+                return false;
+            };
+            frame = next_frame;
+            current_pc = next_pc;
+        }
+        false
+    }
+
     /// Creates a defined function over independently framed instructions.
     #[must_use]
     pub fn defined(function: DefinedFunction) -> Self {
@@ -597,6 +695,7 @@ impl Function {
         } = function;
         Self {
             alignment,
+            approximate_dot: None,
             call_conv,
             code: stream.bytes,
             code_size: stream.code_size,
@@ -604,6 +703,7 @@ impl Function {
             name,
             params,
             relocations,
+            requested: Request::NONE,
             returns,
             syscall_id: None,
         }
@@ -621,6 +721,7 @@ impl Function {
         } = function;
         Self {
             alignment: 1,
+            approximate_dot: None,
             call_conv,
             code: Vec::new(),
             code_size: 0,
@@ -628,6 +729,7 @@ impl Function {
             name,
             params,
             relocations: Vec::new(),
+            requested: Request::NONE,
             returns,
             syscall_id: Some(syscall_id),
         }
@@ -636,6 +738,63 @@ impl Function {
     #[inline]
     pub const fn alignment(&self) -> u32 {
         self.alignment
+    }
+
+    /// Answers what this record claims of itself.
+    ///
+    /// The offload request the producer wrote, and nothing more. A record is
+    /// built claiming nothing and the claims are set afterwards through
+    /// [`Function::request`], which is what keeps a definition to the facts a
+    /// producer always has: a body has a name, a signature and a stream
+    /// whatever made it, and it has a request only where something asked for
+    /// one.
+    ///
+    /// **Nothing here is trusted.** Whoever produced the image wrote these
+    /// bits and whoever holds the file may rewrite them, so a reader may
+    /// weigh them when deciding which machines are worth trying and may never
+    /// read them as evidence that the record satisfies anything.
+    #[inline]
+    pub const fn attributes(&self) -> Attributes {
+        self.requested.property()
+    }
+
+    /// Returns the untrusted numerical request attached to this body.
+    /// The host proves the decoded instructions and the target bound again.
+    #[inline]
+    pub const fn approximate_dot(&self) -> Option<ApproximateDot> {
+        self.approximate_dot
+    }
+
+    /// Attach a compiler-derived numerical request to this function value.
+    /// This binds the contract when the function is built, before its linker
+    /// name or ordinal is assigned.
+    #[inline]
+    pub fn with_approximate_dot(mut self, contract: ApproximateDot) -> Self {
+        self.approximate_dot = Some(contract);
+        self
+    }
+
+    /// Answers the target this record's request names, absent where it names
+    /// none.
+    ///
+    /// The other half of [`Function::attributes`], and the half that says
+    /// *where* rather than *what*. A record built by a producer that was
+    /// asked nothing answers `None`, which is the same answer a record whose
+    /// guest named no target gives: a reader may only narrow what it is
+    /// willing to try, so the two collapsing costs it a machine it would have
+    /// weighed and never a machine it would have refused.
+    #[inline]
+    pub const fn architecture(&self) -> Option<Architecture> {
+        self.requested.architecture()
+    }
+
+    /// Answers this record's whole offload request.
+    ///
+    /// Both halves at once, which is how they were written and how a reader
+    /// that is about to weigh machines wants them.
+    #[inline]
+    pub const fn requested(&self) -> Request {
+        self.requested
     }
 
     #[inline]
@@ -691,6 +850,28 @@ impl Function {
         &self.returns
     }
 
+    /// Writes one offload request onto this record.
+    ///
+    /// The whole of what the guest's compile-time marker leaves behind: the
+    /// marker proves `Always<P, Arch>` while the guest is compiled and then
+    /// disappears, and this is the one place what it proved and what it was
+    /// asked for are written into the image so a host that never saw that
+    /// source can read them.
+    ///
+    /// Takes anything a request can be made from, so a producer holding only
+    /// claims states them and a producer holding a guest's whole marker
+    /// states both halves, through one method rather than two that could
+    /// disagree about where the bytes go.
+    ///
+    /// It replaces rather than accumulates, because a request is the complete
+    /// thing a producer says about one body, and a second call stating less
+    /// of it is the producer correcting itself and not a producer withdrawing
+    /// one bit while another stage holds the rest.
+    #[inline]
+    pub fn request(&mut self, requested: impl Into<Request>) {
+        self.requested = requested.into();
+    }
+
     #[inline]
     pub const fn syscall_id(&self) -> Option<u8> {
         self.syscall_id
@@ -742,6 +923,39 @@ pub struct Image {
 }
 
 impl Image {
+    /// Carries a source numerical request onto one compiler-resolved body.
+    /// The request remains untrusted until target admission proves the body.
+    pub fn annotate_approximate_dot(
+        &mut self,
+        name: &str,
+        contract: ApproximateDot,
+    ) -> bool {
+        let Some(function) = self.functions.iter_mut().find(|function| function.name == name)
+        else {
+            return false;
+        };
+        if function.approximate_dot.is_some_and(|existing| existing != contract) {
+            return false;
+        }
+        function.approximate_dot = Some(contract);
+        true
+    }
+
+    /// Attach a call-site request using the caller's linked record name and
+    /// its record-local instruction PC. This preserves one target wish per
+    /// call, including callers that invoke the same callee for different work.
+    pub fn request_call_site(
+        &mut self,
+        caller: &str,
+        pc: u32,
+        requested: impl Into<Request>,
+    ) -> bool {
+        self.functions
+            .iter_mut()
+            .find(|function| function.name() == caller)
+            .is_some_and(|function| function.request_call_site(pc, requested))
+    }
+
     /// An executable image holding no function and no data, with one entry
     /// record index.
     #[inline]
@@ -778,6 +992,38 @@ impl Image {
     #[inline]
     pub fn functions(&self) -> &[Function] {
         &self.functions
+    }
+
+    /// Writes one offload request onto the record linked under `name`, and
+    /// answers whether a record carried that name.
+    ///
+    /// This is how a request reaches a finished image. The guest states which
+    /// body it wants moved and where, in its own source, as a call the
+    /// compiler either proves or refuses; the proof settles while the guest
+    /// is compiled and the call itself lowers to nothing. So the request is
+    /// written here, onto the record the linker gave that body's name, and it
+    /// travels from then on as two bytes of the record: the claims at offset
+    /// 5 and the architecture at offset 6. An [`Attributes`] handed here is
+    /// the request that claims it and names no target, which is what a
+    /// producer with claims and no target writes.
+    ///
+    /// A `bool` rather than a refusal because naming a body an image does not
+    /// define is an ordinary answer to give: an image is asked about a name
+    /// precisely when the asker does not know whether it is there.
+    pub fn request_offload(
+        &mut self,
+        name: &str,
+        requested: impl Into<Request>,
+    ) -> bool {
+        let Some(function) = self
+            .functions
+            .iter_mut()
+            .find(|function| function.name() == name)
+        else {
+            return false;
+        };
+        function.request(requested.into());
+        true
     }
 
     #[inline]
@@ -838,6 +1084,17 @@ pub fn encode(image: &Image) -> Result<Section> {
     err(Display),
 ))]
 pub fn decode(section: &Section) -> Result<Image> {
+    decode_with_contract_header(section, true)
+}
+
+/// Read an image emitted by the installed PolyASM compiler and give its
+/// function records to an image producer for re-encoding in this format.
+#[doc(hidden)]
+pub fn decode_compiler_image(section: &Section) -> Result<Image> {
+    decode_with_contract_header(section, false)
+}
+
+fn decode_with_contract_header(section: &Section, contract_header: bool) -> Result<Image> {
     if section.standardized_kind() != SectionKind::PolytimeExecutable {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
@@ -849,13 +1106,17 @@ pub fn decode(section: &Section) -> Result<Image> {
     if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC {
         return Err(cursor.error(ErrorKind::InvalidMagic));
     }
-    let function_count = cursor.count(FUNCTION_HEADER_BYTES)?;
+    let function_count = cursor.count(if contract_header {
+        FUNCTION_HEADER_BYTES
+    } else {
+        FUNCTION_HEADER_BYTES - 3
+    })?;
     let data_count = cursor.count(DATA_HEADER_BYTES)?;
     let entry = cursor.u32()?;
     let entry = (entry != NO_ENTRY).then_some(entry);
     let mut functions = Vec::with_capacity(function_count);
     for record in 0..function_count {
-        functions.push(decode_function(&mut cursor, record)?);
+        functions.push(decode_function(&mut cursor, record, contract_header)?);
     }
     let mut data = Vec::with_capacity(data_count);
     for _ in 0..data_count {
@@ -894,7 +1155,21 @@ fn encode_function(
     writer.byte(function.linkage().to_byte());
     writer.byte(u8::from(function.is_defined()));
     writer.byte(function.call_conv().to_byte());
-    writer.byte(0);
+    let [claims, architecture] = function.requested().to_requested_bytes();
+    writer.byte(claims);
+    writer.byte(architecture);
+    match function.approximate_dot() {
+        Some(contract) => {
+            writer.byte(1);
+            writer.byte(contract.gamma_exponent());
+            writer.byte(contract.accumulator().to_byte());
+        }
+        None => {
+            writer.byte(0);
+            writer.byte(0);
+            writer.byte(0);
+        }
+    }
     writer.u16(param_count);
     writer.u16(return_count);
     writer.u32(function.alignment());
@@ -919,6 +1194,7 @@ fn encode_function(
 fn decode_function(
     cursor: &mut Cursor<'_>,
     _record: usize,
+    contract_header: bool,
 ) -> Result<Function> {
     let name_len = usize::from(cursor.u16()?);
     let linkage = Linkage::from_byte(cursor.byte()?)
@@ -930,9 +1206,22 @@ fn decode_function(
     };
     let call_conv = CallingConvention::from_byte(cursor.byte()?)
         .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
-    if cursor.byte()? != 0 {
-        return Err(cursor.error(ErrorKind::InvalidSection));
-    }
+    let claims = cursor.byte()?;
+    let architecture = cursor.byte()?;
+    let requested = Request::from_requested_bytes([claims, architecture])
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+    let (contract_kind, gamma_exponent, accumulator) = if contract_header {
+        (cursor.byte()?, cursor.byte()?, cursor.byte()?)
+    } else {
+        (0, 0, 0)
+    };
+    let approximate_dot = match (contract_kind, gamma_exponent, accumulator) {
+        (0, 0, 0) => None,
+        (1, gamma, 0x17) => ApproximateDot::fp32(gamma)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))
+            .map(Some)?,
+        _ => return Err(cursor.error(ErrorKind::InvalidSection)),
+    };
     let param_count = usize::from(cursor.u16()?);
     let return_count = usize::from(cursor.u16()?);
     let alignment = cursor.u32()?;
@@ -963,11 +1252,14 @@ fn decode_function(
                 || !code.is_empty()
                 || code_size != 0
                 || !relocations.is_empty()
+                || !requested.is_none()
+                || approximate_dot.is_some()
             {
                 return Err(cursor.error(ErrorKind::InvalidSection));
             }
             Function {
                 alignment: 1,
+                approximate_dot,
                 call_conv,
                 code,
                 code_size,
@@ -975,12 +1267,14 @@ fn decode_function(
                 name,
                 params,
                 relocations,
+                requested,
                 returns,
                 syscall_id: Some(syscall_id),
             }
         }
         None => Function {
             alignment,
+            approximate_dot,
             call_conv,
             code,
             code_size,
@@ -988,6 +1282,7 @@ fn decode_function(
             name,
             params,
             relocations,
+            requested,
             returns,
             syscall_id: None,
         },
@@ -1240,6 +1535,8 @@ fn verify(image: &Image) -> Result<()> {
             }
             Some(id) => {
                 if function.linkage != Linkage::Import
+                    || !function.requested.is_none()
+                    || function.approximate_dot.is_some()
                     || !function.code.is_empty()
                     || function.code_size != 0
                     || !function.relocations.is_empty()
@@ -1275,6 +1572,14 @@ fn verify(image: &Image) -> Result<()> {
     Ok(())
 }
 
+#[inline]
+fn direct_call_opcode(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Call | Opcode::Call1 | Opcode::Call2 | Opcode::Call3 | Opcode::Call4
+    )
+}
+
 fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
     let mut position = 0;
     let mut virtual_size = 0_u32;
@@ -1297,8 +1602,8 @@ fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
             advance_high,
             offset_low,
             offset_high,
-            reserved_low,
-            reserved_high,
+            request_property,
+            request_architecture,
         ] = header;
         let opcode = Opcode::from_tag(u16::from_le_bytes([tag_low, tag_high]))
             .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
@@ -1306,7 +1611,11 @@ fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
             usize::from(u16::from_le_bytes([length_low, length_high]));
         let advance = u16::from_le_bytes([advance_low, advance_high]);
         let operand_offset = u16::from_le_bytes([offset_low, offset_high]);
-        if [reserved_low, reserved_high] != [0, 0] {
+        let requested = Request::from_requested_bytes([
+            request_property,
+            request_architecture,
+        ]).ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+        if !requested.is_none() && !direct_call_opcode(opcode) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let end = operands_start
@@ -1634,6 +1943,314 @@ mod tests {
                 ty.narrowed(u64::MAX),
                 None,
                 "{ty:?} cut a value it names no register for",
+            );
+        }
+    }
+
+    /// One body of the shape a guest marks, under whatever name is asked
+    /// for.
+    ///
+    /// Two records are built from this so the second one's header has to be
+    /// found by walking the first, which is the walk a reader of a real
+    /// container performs and the one a fixed stride would hide.
+    fn body(name: &str) -> Function {
+        let stream = InstructionStream::try_encoded(&[InstructionRecord {
+            advance: 1,
+            opcode: Opcode::Ret,
+            operand_offset: 1,
+            operands: vec![],
+        }])
+        .unwrap();
+        Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: String::from(name),
+            params: Vec::new(),
+            relocations: Vec::new(),
+            returns: Vec::new(),
+            stream,
+        })
+    }
+
+    /// Answers where one record's header begins, by walking the records
+    /// before it exactly as the format says they are laid out.
+    ///
+    /// Written here rather than taken from the encoder, because a test that
+    /// asked the encoder where it put the bytes would agree with the encoder
+    /// whatever the encoder did. Every stride in it is one the constants
+    /// above name.
+    fn record_offset(section: &Section, ordinal: usize) -> usize {
+        let bytes = section.contents();
+        let mut at = HEADER_BYTES;
+        for _ in 0..ordinal {
+            let name_len =
+                usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            let params =
+                usize::from(u16::from_le_bytes([bytes[at + 10], bytes[at + 11]]));
+            let returns = usize::from(u16::from_le_bytes([
+                bytes[at + 12],
+                bytes[at + 13],
+            ]));
+            let code_len = u32::from_le_bytes([
+                bytes[at + 18],
+                bytes[at + 19],
+                bytes[at + 20],
+                bytes[at + 21],
+            ]) as usize;
+            let relocations = u32::from_le_bytes([
+                bytes[at + 26],
+                bytes[at + 27],
+                bytes[at + 28],
+                bytes[at + 29],
+            ]) as usize;
+            assert_eq!(relocations, 0, "this fixture relocates nothing");
+            at += FUNCTION_HEADER_BYTES
+                + name_len
+                + (params + returns) * ABI_PARAM_BYTES
+                + code_len;
+        }
+        at
+    }
+
+    /// The request is the bytes at offsets 5 and 6 of a function record, the
+    /// claims then the architecture, and it carries what the guest named.
+    ///
+    /// The whole of the encoding this crate states, checked as bytes at
+    /// offsets this test computes from the format's own constants rather than
+    /// from the encoder. `0x01` is `ACCELERATOR`, the one bit
+    /// `offload::<Accelerator, ..>` sets, and `0x08` is the `Npu` row, the
+    /// eighth architecture the request table names.
+    #[test]
+    fn a_requested_record_spells_its_property_then_its_architecture() {
+        let mut image = Image::empty(Some(0));
+        image.push_function(body("marked"));
+        assert!(image.request_offload(
+            "marked",
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+        ));
+        let section = encode(&image).unwrap();
+        let at = record_offset(&section, 0);
+
+        assert_eq!(at, HEADER_BYTES, "the first record follows the header");
+        assert_eq!(
+            section.contents()[at + 5],
+            0x01,
+            "the claims byte does not spell ACCELERATOR",
+        );
+        assert_eq!(
+            section.contents()[at + 6],
+            0x08,
+            "the architecture byte does not spell the Npu row",
+        );
+    }
+
+    /// A record nobody marked spells no request, in both bytes.
+    ///
+    /// The control the test above needs: two zero bytes at the same two
+    /// offsets, so a reader cannot mistake "asked for nothing" for "asked for
+    /// the first row of each table".
+    #[test]
+    fn an_unmarked_record_spells_no_request_in_either_byte() {
+        let mut image = Image::empty(Some(0));
+        image.push_function(body("plain"));
+        let section = encode(&image).unwrap();
+        let at = record_offset(&section, 0);
+
+        assert_eq!(section.contents()[at + 5], 0x00, "a claim was invented");
+        assert_eq!(
+            section.contents()[at + 6],
+            0x00,
+            "a target was invented for a record that named none",
+        );
+        assert_eq!(decode(&section).unwrap().functions()[0].requested(), {
+            Request::NONE
+        });
+    }
+
+    /// Two marked records carry two different requests, each on its own
+    /// record.
+    ///
+    /// The ordinal is what is under test as much as the bytes: a writer that
+    /// put both requests on the first record, or one that put the second
+    /// record's request at a stride from the first, fails here. The second
+    /// record's header is found by walking the first, at a name length
+    /// deliberately different from it.
+    #[test]
+    fn two_marked_records_carry_two_requests_on_the_right_records() {
+        let mut image = Image::empty(Some(0));
+        image.push_function(body("first"));
+        image.push_function(body("second_body"));
+        assert!(image.request_offload(
+            "first",
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+        ));
+        assert!(image.request_offload(
+            "second_body",
+            Request::onto(Attributes::STATIC_MEMORY, Architecture::Gpu),
+        ));
+        let section = encode(&image).unwrap();
+        let first = record_offset(&section, 0);
+        let second = record_offset(&section, 1);
+
+        assert_eq!(
+            (section.contents()[first + 5], section.contents()[first + 6]),
+            (0x01, 0x08),
+            "the first record does not carry ACCELERATOR onto Npu",
+        );
+        assert_eq!(
+            (
+                section.contents()[second + 5],
+                section.contents()[second + 6]
+            ),
+            (0x20, 0x06),
+            "the second record does not carry STATIC_MEMORY onto Gpu",
+        );
+
+        let decoded = decode(&section).unwrap();
+        assert_eq!(
+            decoded.functions()[0].requested(),
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+        );
+        assert_eq!(
+            decoded.functions()[1].requested(),
+            Request::onto(Attributes::STATIC_MEMORY, Architecture::Gpu),
+        );
+    }
+
+    /// Every request the format declares survives one encode and one decode.
+    ///
+    /// Every claim set against every architecture row and against no row at
+    /// all, so a codec that dropped one half, swapped the two bytes or
+    /// widened one of them is caught by the pair it lost.
+    #[test]
+    fn every_declared_request_arrives_whole() {
+        let mut targets = vec![None];
+        targets.extend(Architecture::DECLARED.iter().copied().map(Some));
+        for bits in 0..=Attributes::DECLARED.bits() {
+            let property = Attributes::from_bits_truncate(bits);
+            for target in &targets {
+                let requested = match target {
+                    None => Request::claiming(property),
+                    Some(architecture) => {
+                        Request::onto(property, *architecture)
+                    }
+                };
+                let mut image = Image::empty(Some(0));
+                image.push_function(body("marked"));
+                assert!(image.request_offload("marked", requested));
+                let section = encode(&image).unwrap();
+                let at = record_offset(&section, 0);
+                let carried =
+                    [section.contents()[at + 5], section.contents()[at + 6]];
+
+                assert_eq!(
+                    carried,
+                    requested.to_requested_bytes(),
+                    "{requested:?} was not written as the bytes it spells",
+                );
+                assert_eq!(
+                    decode(&section).unwrap().functions()[0].requested(),
+                    requested,
+                    "{requested:?} did not survive a decode",
+                );
+            }
+        }
+    }
+
+    /// A host import carrying a request is refused at both ends.
+    ///
+    /// An import names a host operation and has no body, so a request on it
+    /// asks for something that is already the host's to be moved onto a
+    /// device. `encode` refused it before this and the decoder did not, which
+    /// made the two ends of one codec disagree about what a valid record is:
+    /// a file nothing in this tree can write was a file this tree would read.
+    ///
+    /// The damage is written at the offsets the format states the two bytes
+    /// are at, so a decoder that stopped reading either of them passes
+    /// nothing here.
+    #[test]
+    fn a_host_import_carrying_a_request_is_refused_at_both_ends() {
+        let width = crate::syscall::PointerWidth::Bits32;
+        let descriptor =
+            crate::syscall::by_id(crate::syscall::Id::PipeClose.to_byte())
+                .expect("a registered host operation");
+        let mut image = Image::empty(Some(0));
+        image.push_function(body("caller"));
+        image.push_function(Function::syscall(SyscallFunction {
+            call_conv: CallingConvention::Fast,
+            name: String::from(descriptor.name()),
+            params: descriptor
+                .params()
+                .iter()
+                .map(|slot| slot.at(width))
+                .collect(),
+            returns: descriptor
+                .returns()
+                .iter()
+                .map(|slot| slot.at(width))
+                .collect(),
+            syscall_id: descriptor.id().to_byte(),
+        }));
+        let clean = encode(&image).expect("an unrequested import encodes");
+        let name = String::from(descriptor.name());
+        let at = record_offset(&clean, 1);
+
+        assert!(image.request_offload(
+            &name,
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+        ));
+        assert!(
+            encode(&image).is_err(),
+            "an import carrying a request was written into an image",
+        );
+
+        for (offset, byte) in [(at + 5, 0x01_u8), (at + 6, 0x08)] {
+            let mut contents = clean.contents().to_vec();
+            contents[offset] = byte;
+            let forged = Section::standardized(
+                SectionKind::PolytimeExecutable,
+                contents,
+            );
+            assert!(
+                decode(&forged).is_err(),
+                "an import requesting {byte:#04x} at {offset} decoded anyway",
+            );
+        }
+        assert!(
+            decode(&clean).is_ok(),
+            "the unrequested import stopped decoding",
+        );
+    }
+
+    /// A byte naming no architecture stops at the decoder.
+    ///
+    /// The refusal the request table documents: a target this build does not
+    /// name, kept, is a value nothing can act on, and read, is authority
+    /// granted to something nothing checks. The damage is written at the
+    /// offset the format states the byte is at, so a decoder that read some
+    /// other byte passes nothing here.
+    #[test]
+    fn an_architecture_this_build_does_not_name_is_refused() {
+        let mut image = Image::empty(Some(0));
+        image.push_function(body("marked"));
+        assert!(image.request_offload(
+            "marked",
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+        ));
+        let section = encode(&image).unwrap();
+        let at = record_offset(&section, 0);
+
+        for row in [0x11_u8, 0x80, 0xff] {
+            let mut contents = section.contents().to_vec();
+            contents[at + 6] = row;
+            let damaged = Section::standardized(
+                SectionKind::PolytimeExecutable,
+                contents,
+            );
+            assert!(
+                decode(&damaged).is_err(),
+                "row {row:#04x} names no architecture and decoded anyway",
             );
         }
     }

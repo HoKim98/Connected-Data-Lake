@@ -18,7 +18,9 @@ use crate::{
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]
-struct AsyncifyOptions {}
+struct AsyncifyOptions {
+    readiness: Option<(fd::RawFd, i16)>,
+}
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]
@@ -27,6 +29,14 @@ pub(super) struct AsyncifyBuilder {
 }
 
 impl AsyncifyBuilder {
+    /// Wait briefly for descriptor readiness after EAGAIN, while retaining
+    /// cooperative scheduling for the other works on this local thread.
+    #[inline]
+    pub(super) const fn readiness(mut self, fd: fd::RawFd, events: i16) -> Self {
+        self.options.readiness = Some((fd, events));
+        self
+    }
+
     #[inline]
     pub(super) fn repeat<F, FR>(
         self,
@@ -59,7 +69,7 @@ where
 {
     #[inline]
     pub(super) fn block_once(mut self) -> Result<FR> {
-        let AsyncifyOptions {} = self.options;
+        let AsyncifyOptions { .. } = self.options;
 
         // Call
         let poll = (self.handle)();
@@ -145,7 +155,7 @@ where
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Self::Item>> {
-        let AsyncifyOptions {} = self.options;
+        let AsyncifyOptions { readiness } = self.options;
 
         // Call
         let poll = (self.handle)();
@@ -176,7 +186,37 @@ where
                         assert!(115 == ::libc::EINPROGRESS);
                     }
 
-                    // busy-poll
+                    // Nonblocking listeners and worker pipes otherwise retry
+                    // read/accept immediately and consume a core while idle.
+                    // ppoll resumes as soon as the descriptor is ready. The
+                    // short timeout lets another local work run promptly even
+                    // when this descriptor stays idle; operations without a
+                    // descriptor use the same bounded pause.
+                    let timeout = ::libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: 20_000,
+                    };
+                    if let Some((fd, events)) = readiness {
+                        let mut pollfd = ::libc::pollfd {
+                            fd,
+                            events,
+                            revents: 0,
+                        };
+                        // SAFETY: pollfd and timeout remain valid for this
+                        // synchronous call. The next read handles errors.
+                        unsafe {
+                            ::libc::ppoll(
+                                &raw mut pollfd,
+                                1,
+                                &raw const timeout,
+                                ::core::ptr::null(),
+                            );
+                        }
+                    } else {
+                        ::std::thread::sleep(
+                            ::std::time::Duration::from_micros(20),
+                        );
+                    }
                     cx.waker().wake_by_ref();
                     Poll::Pending
                 }

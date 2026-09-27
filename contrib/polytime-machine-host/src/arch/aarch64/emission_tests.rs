@@ -1038,7 +1038,7 @@ fn lifecycle_stub_relocations_name_every_abi_dependency() {
             heap_record: 7,
             pointer_width: PointerWidth::Bits64,
             record: 11,
-            role: Role::Alloc,
+            role: Role::Alloc.into(),
             stack_pointer: 0x1234_5678,
         })
     });
@@ -1079,7 +1079,7 @@ fn lifecycle_stub_enters_a_linked_record_with_its_native_abi() {
             heap_record: 7,
             pointer_width: PointerWidth::Bits64,
             record: 11,
-            role: Role::Start,
+            role: Role::Start.into(),
             stack_pointer: 48,
         })
     });

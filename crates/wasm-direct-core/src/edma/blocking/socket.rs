@@ -312,6 +312,7 @@ impl crate::builtins::socket::Socket for super::Blocking {
             ::libc::accept(fd, address, address_len)
         };
         super::asyncify::AsyncifyBuilder::default()
+            .readiness(fd, ::libc::POLLIN)
             .repeat(handle)
             .return_fd()
             .await
@@ -430,6 +431,7 @@ impl crate::builtins::socket::Socket for super::Blocking {
             ::libc::connect(socket, (&raw const address).cast(), addrlen)
         };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
+            .readiness(socket, ::libc::POLLOUT)
             .repeat(handle)
             .return_ok()
             .await
@@ -491,6 +493,7 @@ impl crate::builtins::socket::Socket for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
+            .readiness(fd, ::libc::POLLIN)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -527,6 +530,7 @@ impl crate::builtins::socket::Socket for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
+            .readiness(fd, ::libc::POLLOUT)
             .total_bytes(count)
             .repeat(handle)
             .await

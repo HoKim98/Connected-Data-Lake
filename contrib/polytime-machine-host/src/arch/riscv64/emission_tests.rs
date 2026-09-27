@@ -1101,7 +1101,7 @@ fn lifecycle_stub_relocations_name_every_rv64_abi_dependency() {
             heap_record: 7,
             pointer_width: PointerWidth::Bits64,
             record: 11,
-            role: Role::Alloc,
+            role: Role::Alloc.into(),
             stack_pointer: 0x1234_5678,
         })
     });
@@ -1139,7 +1139,7 @@ fn lifecycle_stub_executes_with_tls_calls_and_a_large_dispatch_slot() {
             heap_record: 7,
             pointer_width: PointerWidth::Bits64,
             record: 11,
-            role: Role::Start,
+            role: Role::Start.into(),
             stack_pointer: 48,
         })
     });
@@ -1245,7 +1245,7 @@ fn allocation_stub_copies_the_descriptor_and_returns_the_state() {
             heap_record: 7,
             pointer_width: PointerWidth::Bits32,
             record: 11,
-            role: Role::Alloc,
+            role: Role::Alloc.into(),
             stack_pointer: 0x1234,
         })
     });

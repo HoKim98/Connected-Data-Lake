@@ -291,6 +291,11 @@ pub struct Pending {
 
     /// What that instruction enters.
     pub entered: Entered,
+
+    /// Original PolyASM PC of the call that emitted this transfer. The AOT
+    /// binder uses it to apply a requested placement to that call alone.
+    /// Other pending entries carry `None`.
+    pub source_pc: Option<u32>,
 }
 
 /// Where one record ended up, in both of the things this machine writes.

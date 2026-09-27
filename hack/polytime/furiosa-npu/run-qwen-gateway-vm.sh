@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Serve the marked Qwen2.5-0.5B PolyASM container through one passed-through RNGD.
+remote=${RNGD_GATEWAY_REMOTE:-furiosa-npu-sandbox}
+work=/mnt/build/polytime-qwen-gateway-vm
+stage=$work/stage
+local_stage=/mnt/build/polytime-npu-work/qwen-gateway-stage
+local_binary=/mnt/build/polytime-npu-work/target/debug/wasm-direct
+local_image=${QWEN_POLYASM_IMAGE:-/mnt/build/polytime-npu-work/qwen2.5-0.5b-http-polyasm64.poly}
+local_firmware=/mnt/build/polytime-npu-work/gptoss-guest-marker-direct-stage
+model_disk=/mnt/build/polytime-qwen-gateway-vm/model.ext4
+model_source=/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct
+card=0000:9e:00.0
+host_driver=/sys/bus/pci/drivers/furiosa_rngd
+vfio_driver=/sys/bus/pci/drivers/vfio-pci
+kernel=/boot/vmlinuz-$(uname -r)
+initramfs=$work/initramfs.cpio.gz
+
+stage_remote() {
+  test -r "$local_binary"
+  test -r "$local_image"
+  mkdir -p "$local_stage"
+  cp "$local_binary" "$local_stage/wasm-direct"
+  strip --strip-debug "$local_stage/wasm-direct"
+  cp "$local_image" "$local_stage/qwen2.5-0.5b.poly"
+  cp "$local_firmware/furiosa-opt-bootloader.signed" "$local_stage/bootloader.signed"
+  cp "$local_firmware/furiosa-opt-firmware.bin" "$local_stage/firmware.bin"
+  cp "$0" "$local_stage/run-qwen-gateway-vm.sh"
+  chmod 755 "$local_stage/run-qwen-gateway-vm.sh"
+  (cd "$local_stage" && sha256sum wasm-direct qwen2.5-0.5b.poly \
+    bootloader.signed firmware.bin >SHA256SUMS)
+  ssh -o BatchMode=yes "$remote" "mkdir -p '$stage'"
+  scp -q "$local_stage"/{wasm-direct,qwen2.5-0.5b.poly,bootloader.signed,firmware.bin,SHA256SUMS,run-qwen-gateway-vm.sh} "$remote:$stage/"
+  ssh -o BatchMode=yes "$remote" \
+    "cd '$stage' && sha256sum --check SHA256SUMS && sudo -n '$stage/run-qwen-gateway-vm.sh' prepare"
+  printf 'QWEN_GATEWAY_STAGED remote=%s stage=%s\n' "$remote" "$stage"
+}
+
+copy_dynamic_libraries() {
+  local binary=$1 root=$2 path
+  while read -r path; do
+    test -r "$path"
+    cp -L --parents "$path" "$root"
+  done < <(ldd "$binary" | awk '$3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' | sort -u)
+}
+
+prepare_remote() {
+  (cd "$stage" && sha256sum --check SHA256SUMS)
+  mkdir -p "$work"
+  test -d "$model_source"
+  printf '%s  %s\n' \
+    '3fd169731d2cbde95e10bf356d66d5997fd885dd8dbb6fb4684da3f23b2585d8' \
+    "$model_source/tokenizer.json" \
+    '196d341828b6b3fa0921dcda4ca71a4f7808d4d8ab6b628ae498efe8404dadc2' \
+    "$model_source/tokenizer-polytime-bpe.bin" | sha256sum --check
+  local model_bytes disk_bytes
+  model_bytes=$(du -sb "$model_source" | awk '{print $1}')
+  disk_bytes=$(( ((model_bytes + 536870912 + 4194303) / 4194304) * 4194304 ))
+  truncate -s "$disk_bytes" "$model_disk"
+  mkfs.ext4 -F -q -d "$model_source" "$model_disk"
+  local root=$work/root module source target kind
+  rm -rf "$root"
+  mkdir -p "$root/bin" "$root/usr/bin" "$root/opt/qwen" \
+    "$root/modules" "$root/proc" "$root/sys" "$root/dev" "$root/tmp" \
+    "$root/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct"
+  cp /usr/bin/busybox "$root/bin/busybox"
+  for applet in sh mount insmod cat basename poweroff ip mkdir sleep; do
+    ln -s busybox "$root/bin/$applet"
+  done
+  cp "$stage/wasm-direct" "$root/usr/bin/wasm-direct"
+  chmod 755 "$root/usr/bin/wasm-direct"
+  copy_dynamic_libraries "$stage/wasm-direct" "$root"
+  cp "$stage/qwen2.5-0.5b.poly" "$root/opt/qwen/qwen2.5-0.5b.poly"
+  cp "$stage/bootloader.signed" "$root/opt/qwen/bootloader.signed"
+  cp "$stage/firmware.bin" "$root/opt/qwen/firmware.bin"
+  : >"$root/modules.list"
+  declare -A seen=()
+  for module in iommufd irqbypass vfio vfio_iommu_type1 vfio-pci-core vfio-pci; do
+    while read -r kind source _; do
+      [[ $kind == insmod ]] || continue
+      [[ -z ${seen[$source]+yes} ]] || continue
+      seen[$source]=1
+      target=$(basename "${source%.zst}")
+      if [[ $source == *.zst ]]; then
+        zstd -q -d -c "$source" >"$root/modules/$target"
+      else
+        cp "$source" "$root/modules/$target"
+      fi
+      printf '/modules/%s\n' "$target" >>"$root/modules.list"
+    done < <(modprobe -D "$module")
+  done
+  cat >"$root/init" <<'GUEST_INIT'
+#!/bin/sh
+set -eu
+export PATH=/bin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o size=1G tmpfs /tmp
+while read -r module; do insmod "$module"; done </modules.list
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  test -b /dev/vda && break
+  sleep 1
+done
+test -b /dev/vda
+mount -t ext4 -o ro /dev/vda /mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct
+echo QWEN_GATEWAY_MODEL_MOUNTED
+NPU_PCI=
+for device in /sys/bus/pci/devices/*; do
+  if [ "$(cat "$device/vendor")" = 0x1ed2 ] && \
+     [ "$(cat "$device/device")" = 0x0001 ]; then
+    NPU_PCI=$(basename "$device")
+    break
+  fi
+done
+test -n "$NPU_PCI"
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+export POLYTIME_NPU_PCI="$NPU_PCI"
+export POLYTIME_NPU_BOOTLOADER=/opt/qwen/bootloader.signed
+export POLYTIME_NPU_FIRMWARE=/opt/qwen/firmware.bin
+export POLYTIME_NPU_PE_LOOP=1
+echo "QWEN_GATEWAY_PCI $NPU_PCI"
+set +e
+/usr/bin/wasm-direct gateway --edma-kind blocking --polytime-mode jit \
+  --watcher-dir /opt/qwen --addr 0.0.0.0:8000
+status=$?
+echo "QWEN_GATEWAY_EXIT rc=$status"
+poweroff -f
+GUEST_INIT
+  chmod 755 "$root/init"
+  (cd "$root" && find . -print0 | cpio --null -o -H newc --quiet | gzip -1 >"$initramfs")
+  sha256sum "$stage"/{wasm-direct,qwen2.5-0.5b.poly,bootloader.signed,firmware.bin} \
+    "$initramfs" >"$work/inputs.sha256"
+  printf 'QWEN_GATEWAY_PREPARED initramfs=%s kernel=%s\n' "$initramfs" "$kernel"
+}
+
+owned=0
+vm_pid=
+restore_card() {
+  local status=$? device=/sys/bus/pci/devices/$card group
+  trap - EXIT INT TERM
+  set +e
+  if [[ -n $vm_pid ]] && kill -0 "$vm_pid" 2>/dev/null; then
+    kill -TERM "$vm_pid"
+    wait "$vm_pid"
+  fi
+  if [[ $owned == 1 ]]; then
+    group=$(basename "$(readlink -f "$device/iommu_group")")
+    for _ in {1..50}; do
+      [[ ! -e /dev/vfio/$group ]] || ! fuser "/dev/vfio/$group" >/dev/null 2>&1 && break
+      sleep 0.1
+    done
+    if [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]; then
+      printf '%s' "$card" >"$vfio_driver/unbind"
+    fi
+    printf '\n' >"$device/driver_override"
+    if [[ ! -L $device/driver ]]; then
+      printf '%s' "$card" >"$host_driver/bind"
+    fi
+    if [[ $(readlink -f "$device/driver") == "$host_driver" ]]; then
+      printf 'QWEN_GATEWAY_HOST_DRIVER_RESTORED %s\n' "$card"
+    else
+      printf 'QWEN_GATEWAY_HOST_DRIVER_RESTORE_FAILED %s\n' "$card" >&2
+      status=1
+    fi
+  fi
+  exit "$status"
+}
+
+serve_remote() {
+  test "$(id -u)" = 0
+  (cd "$stage" && sha256sum --check SHA256SUMS)
+  test -r "$initramfs"
+  test -r "$model_disk"
+  local device=/sys/bus/pci/devices/$card group
+  test "$(<"$device/vendor")" = 0x1ed2
+  test "$(<"$device/device")" = 0x0001
+  test "$(readlink -f "$device/driver")" = "$host_driver"
+  group=$(basename "$(readlink -f "$device/iommu_group")")
+  test "$(find "/sys/kernel/iommu_groups/$group/devices" -mindepth 1 -maxdepth 1 -type l | wc -l)" = 1
+  exec 9>/run/lock/polytime-rngd-9e-vm.lock
+  flock -n 9
+  modprobe vfio-pci
+  trap restore_card EXIT INT TERM
+  printf 'vfio-pci' >"$device/driver_override"
+  owned=1
+  printf '%s' "$card" >"$host_driver/unbind"
+  printf '%s' "$card" >"$vfio_driver/bind"
+  test "$(readlink -f "$device/driver")" = "$vfio_driver"
+  qemu-system-x86_64 \
+    -machine q35,accel=kvm,kernel-irqchip=split -cpu host \
+    -m 32G -smp 8 -nographic -no-reboot \
+    -kernel "$kernel" -initrd "$initramfs" \
+    -drive "if=none,id=modeldisk,file=$model_disk,format=raw,readonly=on,cache=none" \
+    -device virtio-blk-pci,drive=modeldisk \
+    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:18011-:8000 \
+    -device virtio-net-pci,netdev=net0 \
+    -device intel-iommu,intremap=on,caching-mode=on \
+    -device pcie-root-port,id=rngd-port-0,chassis=1,slot=1,port=1,pref64-reserve=128G \
+    -device "vfio-pci,host=$card,bus=rngd-port-0" \
+    -append 'console=ttyS0 panic=-1 rdinit=/init intel_iommu=on' \
+    >"$work/gateway.log" 2>&1 &
+  vm_pid=$!
+  printf 'QWEN_GATEWAY_VM_PID=%s LOG=%s\n' "$vm_pid" "$work/gateway.log"
+  wait "$vm_pid"
+  vm_pid=
+  if grep -q '^QWEN_GATEWAY_EXIT rc=' "$work/gateway.log" && \
+     ! grep -q '^QWEN_GATEWAY_EXIT rc=0' "$work/gateway.log"; then
+    return 1
+  fi
+}
+
+case ${1:-} in
+  stage) stage_remote ;;
+  prepare) prepare_remote ;;
+  serve) serve_remote ;;
+  *) printf 'Usage: %s {stage|prepare|serve}\n' "$0" >&2; exit 2 ;;
+esac

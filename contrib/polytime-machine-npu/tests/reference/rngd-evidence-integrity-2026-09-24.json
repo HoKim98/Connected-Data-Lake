@@ -1,0 +1,289 @@
+{
+  "acceptance_gates": {
+    "all_128_isa_verified": false,
+    "direct_marker_host_restore_proven": false,
+    "full_model_inference": false,
+    "polytime_gateway_measured": false
+  },
+  "custom_driver": {
+    "command_endings": [
+      [
+        1,
+        0
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        3,
+        0
+      ],
+      [
+        4,
+        0
+      ],
+      [
+        5,
+        0
+      ],
+      [
+        6,
+        0
+      ],
+      [
+        7,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        9,
+        0
+      ],
+      [
+        10,
+        0
+      ],
+      [
+        11,
+        0
+      ]
+    ],
+    "command_indices": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "eleven_of_eleven": true,
+    "exact_32_byte_compare": true,
+    "host_restore_in_transcript": true,
+    "kvm_8gib": true,
+    "log_pin": {
+      "actual_sha256": "6c07a4b32fbe6a796b7f2e0f37239111d79c87a083849385f8ea7e8a2519b98f",
+      "expected_sha256": "6c07a4b32fbe6a796b7f2e0f37239111d79c87a083849385f8ea7e8a2519b98f",
+      "matches": true,
+      "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/physical-vm/custom-driver-marker-record7810-2026-09-24.log"
+    },
+    "record_7810_command": true,
+    "scope": "Locally pinned runner transcript; its success markers and restore line are reported by the runner, not independently attested."
+  },
+  "direct_marker": {
+    "exact_32_bytes": true,
+    "expected_output_pin": {
+      "actual_sha256": "8210c71fc4b849c56a87696955bc9c3c18c5948c39d06448448ad8fce9a9c5cb",
+      "expected_sha256": "8210c71fc4b849c56a87696955bc9c3c18c5948c39d06448448ad8fce9a9c5cb",
+      "matches": true,
+      "path": "/mnt/build/polytime-npu-work/marker-direct-stage/expected-fp32.bin"
+    },
+    "guest_pass": true,
+    "host_restore": "unverified_provenance",
+    "log_output_sha256": "8210c71fc4b849c56a87696955bc9c3c18c5948c39d06448448ad8fce9a9c5cb",
+    "log_pin": {
+      "actual_sha256": "79cc655ccc76335ca315187ff0864ea36ba0cedf43eb16fb5a0cd1b300c2d691",
+      "expected_sha256": "79cc655ccc76335ca315187ff0864ea36ba0cedf43eb16fb5a0cd1b300c2d691",
+      "matches": true,
+      "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/physical-vm/marker-record7810-2026-09-24.log"
+    },
+    "manifest_names_expected_output": true,
+    "observed_bytes": 32,
+    "output_sha256": "8210c71fc4b849c56a87696955bc9c3c18c5948c39d06448448ad8fce9a9c5cb",
+    "provenance_limit": "Guest serial has no echoed record command or host restore line; the staged script is separate from the captured guest transcript.",
+    "record_7810_execution_binding": "unverified_provenance",
+    "staged_script_selects_record_7810": true
+  },
+  "final_acceptance": false,
+  "hardware_coverage": {
+    "fields_per_requirement": 7,
+    "full_requirements_verified": 0,
+    "hardware_sweep_evidence_pin": {
+      "actual_sha256": "07b39eaae7b57342f2c8801f0157bd9cd561d25031722a9412a7451f410afcb4",
+      "expected_sha256": "07b39eaae7b57342f2c8801f0157bd9cd561d25031722a9412a7451f410afcb4",
+      "matches": true,
+      "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/rngd-opcode-universe.json"
+    },
+    "isa_128_accepted": false,
+    "possible_fields": 105,
+    "reference": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/rngd-hardware-coverage-2026-09-24.json",
+    "requirements": 15,
+    "run_pins": [
+      {
+        "actual_sha256": "d8c466165842973b8741312fa74a103b1c71e5590fa50190b4ac2cb3f3f60d51",
+        "expected_sha256": "d8c466165842973b8741312fa74a103b1c71e5590fa50190b4ac2cb3f3f60d51",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl",
+        "stream": "accumulators"
+      },
+      {
+        "actual_sha256": "024f4137c050834cfcac6b195555e6c46d901e5451fb71495653778a3b8e2b11",
+        "expected_sha256": "e677ec5023032c1929dde43c6620b75e7548309af149a2a650691e853b046e17",
+        "matches": false,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl",
+        "stream": "architectures"
+      },
+      {
+        "actual_sha256": "65a3272dd3d42d3c726f2f655f3d54131746f140278736747e0fd0637fec6268",
+        "expected_sha256": "65a3272dd3d42d3c726f2f655f3d54131746f140278736747e0fd0637fec6268",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl",
+        "stream": "contraction"
+      },
+      {
+        "actual_sha256": "73b1547844a90ff6f68ed9aa943d0a58a94614620f23fa14895240e8e39b6e6f",
+        "expected_sha256": "73b1547844a90ff6f68ed9aa943d0a58a94614620f23fa14895240e8e39b6e6f",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl",
+        "stream": "fetch-modes"
+      },
+      {
+        "actual_sha256": "4145cbd4029fb9e4181399bb5af49876a1b4d52eea8eccc86664653a8b74bc36",
+        "expected_sha256": "4145cbd4029fb9e4181399bb5af49876a1b4d52eea8eccc86664653a8b74bc36",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl",
+        "stream": "fft"
+      },
+      {
+        "actual_sha256": null,
+        "expected_sha256": "a90100d71374e3ab39a19bc76eff99f6453f6cdf137e92ffe0c92330066d7450",
+        "matches": false,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl",
+        "stream": "indirect-dma"
+      },
+      {
+        "actual_sha256": "ea6d74c34f3d6625845f63ab34ac8aee9c1ad2ef8b228ddc7584908839d68adc",
+        "expected_sha256": "ea6d74c34f3d6625845f63ab34ac8aee9c1ad2ef8b228ddc7584908839d68adc",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl",
+        "stream": "multi-pe"
+      },
+      {
+        "actual_sha256": "0dff57d75e794543be92eda8ff182c776d23208de81349a15af6eebaeb99f9e5",
+        "expected_sha256": "0dff57d75e794543be92eda8ff182c776d23208de81349a15af6eebaeb99f9e5",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl",
+        "stream": "nonlinear"
+      },
+      {
+        "actual_sha256": "98e29509b4297e69e391f5d0686dab647d5a9c1589c97604004b055ed27b1e81",
+        "expected_sha256": "98e29509b4297e69e391f5d0686dab647d5a9c1589c97604004b055ed27b1e81",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl",
+        "stream": "pcie-transport"
+      },
+      {
+        "actual_sha256": "a676d5b071aeb00161d581010fb8efe7bea7f048e41eb89732097f2975dd75e0",
+        "expected_sha256": "a676d5b071aeb00161d581010fb8efe7bea7f048e41eb89732097f2975dd75e0",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl",
+        "stream": "performance"
+      },
+      {
+        "actual_sha256": "c004cfdbacdbae6977a9ffdfd3b5c7108984d5bc17cf7cb007f8e51f26d21e46",
+        "expected_sha256": "c004cfdbacdbae6977a9ffdfd3b5c7108984d5bc17cf7cb007f8e51f26d21e46",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl",
+        "stream": "register-file"
+      },
+      {
+        "actual_sha256": "9067cbdf53254e889b0b64c1c3d14d8f30965e5b84925eadfa69aed628733268",
+        "expected_sha256": "9067cbdf53254e889b0b64c1c3d14d8f30965e5b84925eadfa69aed628733268",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl",
+        "stream": "sparse"
+      },
+      {
+        "actual_sha256": "818ad333988151a4bc8f65766aa5e950d770a44eeab91e747c3c2bd440fb0120",
+        "expected_sha256": "818ad333988151a4bc8f65766aa5e950d770a44eeab91e747c3c2bd440fb0120",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/training.jsonl",
+        "stream": "training"
+      },
+      {
+        "actual_sha256": "2e43f7a09858d9449b1fc8aece3a9f0a386a226480da9cd61419c9205443d6ba",
+        "expected_sha256": "2e43f7a09858d9449b1fc8aece3a9f0a386a226480da9cd61419c9205443d6ba",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl",
+        "stream": "vector-units"
+      }
+    ],
+    "run_pins_matching": 12,
+    "strict_14_of_105_and_0_of_15": true,
+    "true_fields": 14
+  },
+  "linux_kvm": {
+    "console": {
+      "all_exit_zero": true,
+      "begin_markers": 91,
+      "cases": 1529,
+      "empty_harnesses": 2,
+      "end_markers": 91,
+      "failed_cases": 0,
+      "numerical_count_rule": "cases_passed + len(rejections) + len(failure_cases), as in the pinned VM runner",
+      "passed_cases": 1529,
+      "rows_match_pinned_report": true,
+      "rows_parsed": 91
+    },
+    "pins": [
+      {
+        "actual_sha256": "5cd6898e71f247e0dd820bcbae669a5b5d35bd736cbe3c2e6834ff2381525e5d",
+        "expected_sha256": "5cd6898e71f247e0dd820bcbae669a5b5d35bd736cbe3c2e6834ff2381525e5d",
+        "matches": true,
+        "path": "/mnt/build/polytime-npu-work/vmlinuz-7.0.0-30-generic"
+      },
+      {
+        "actual_sha256": "05c3becef053b8b0dfd6e99e9583773aa138a03a54160526c6225188a4789217",
+        "expected_sha256": "05c3becef053b8b0dfd6e99e9583773aa138a03a54160526c6225188a4789217",
+        "matches": true,
+        "path": "/home/h/Library/Connected-Data-Lake/hack/polytime/furiosa-npu/validate-npu-vm.py"
+      },
+      {
+        "actual_sha256": "3373d226ee83047277c583af8ba5312cf6a5540ae7863738547911bcde9a0e5c",
+        "expected_sha256": "3373d226ee83047277c583af8ba5312cf6a5540ae7863738547911bcde9a0e5c",
+        "matches": true,
+        "path": "/mnt/build/polytime-npu-work/rngd-linux-vm-kvm-final-2026-09-24.log"
+      }
+    ],
+    "reference": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/rngd-linux-vm.json",
+    "report_bytes_match": true,
+    "reported": {
+      "cases": 1529,
+      "executed": 89,
+      "failed_cases": 0,
+      "harnesses": 91,
+      "passed_cases": 1529,
+      "skipped": 2
+    },
+    "reported_passed": true,
+    "scope": "QEMU KVM software and bounded device-model harnesses; no NPU device was present in the guest",
+    "source_report": "/mnt/build/polytime-npu-work/rngd-linux-vm-kvm-final-2026-09-24.json",
+    "verified_from_local_bytes": true
+  },
+  "method": "Read-only inspection of pinned files and local build logs; only this report is written.",
+  "official_gpt_oss": {
+    "comparison_unmeasured": true,
+    "http_status_source": "pinned comparison report; raw SSE response files contain no HTTP status headers",
+    "official_http_200": 20,
+    "official_requests": 20,
+    "polytime_connection_refused_logs": 20,
+    "polytime_http_200": 0,
+    "polytime_requests": 20,
+    "raw_token_id_streams": 20,
+    "reference": "/home/h/Library/Connected-Data-Lake/contrib/polytime-machine-npu/tests/reference/hf-baseline/gpt-oss-120b-2026-09-24-token-ids-vm.json",
+    "report_bytes_match": true,
+    "scope": "20 reported HTTP 200 baseline requests with raw SSE bodies; strict per-token intervals were not captured. The Polytime endpoint failed every request.",
+    "source_report": "/mnt/build/polytime-npu-work/official-gpt-oss-baseline-2026-09-24/official-baseline-tokenid-loop/report.json",
+    "strict_tpot_null": true
+  },
+  "schema": "polytime.furiosa.rngd.evidence-integrity/1",
+  "trust_limit": "SHA-256 pins check local byte consistency only. Guest serial and runner logs are self-reported; they do not establish independent artifact origin or full-model NPU correctness."
+}

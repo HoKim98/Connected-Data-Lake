@@ -41,10 +41,12 @@ struct Opened {
 #[derive(Debug)]
 pub struct Emission<'lent> {
     pub(super) private: crate::private::Layout,
+    pub(super) freestanding: bool,
     pub(crate) assembler: Assembler<'lent>,
     pub(crate) options: NativeMachineOptions,
     pub(crate) data_placements:
         &'lent [::polytime_core::portable::link::DataPlacement],
+    function_placements: &'lent [(u32, u32)],
     capabilities: Capabilities,
     linear: &'lent mut [u8],
     file: &'lent mut [u64],
@@ -62,6 +64,12 @@ impl<'lent> Emission<'lent> {
     #[inline]
     pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
         self.data_placements = binding.placements;
+    }
+
+    /// Keeps function values in the PolyASM PC address space for a
+    /// freestanding dispatcher whose table stores target text offsets.
+    pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
+        self.function_placements = placements;
     }
 
     /// Creates one AArch64 native machine from named borrowed storage.
@@ -89,7 +97,9 @@ impl<'lent> Emission<'lent> {
             })?;
         Ok(Self {
             data_placements: &[],
+            function_placements: &[],
             private: crate::private::Layout::default(),
+            freestanding: false,
             assembler: Assembler {
                 into: code,
                 written: 0,
@@ -272,6 +282,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -313,6 +324,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -368,6 +380,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -434,6 +447,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -511,6 +525,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -7990,6 +8005,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Host(syscall),
         });
@@ -22442,6 +22458,19 @@ impl Emitter for Emission<'_> {
             target_index,
             target_offset,
         } = *operands;
+        if let Some((_, address)) = self.function_placements.iter()
+            .find(|(record, _)| *record == target_index)
+        {
+            self.assembler.immediate(Immediate {
+                destination: scratch(),
+                value: u64::from(*address) + u64::from(target_offset),
+            })?;
+            return self.assembler.store_guest(GuestStore {
+                destination: into.register,
+                source: scratch(),
+                width: Width::Doubleword,
+            });
+        }
         let transfer = self.assembler.pending_address(scratch())?;
         let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
@@ -22451,6 +22480,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Function {
                 target_index,
@@ -22501,6 +22531,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::EpipeRunHost,
         });
@@ -22525,6 +22556,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkRead,
         });
@@ -22554,6 +22586,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkAbort,
         });
@@ -22578,6 +22611,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkWake,
         });
@@ -22597,6 +22631,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkWakeCurrent,
         });

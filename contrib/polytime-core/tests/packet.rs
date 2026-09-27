@@ -3,6 +3,7 @@
 use polyasm_format::{
     decode::decoded,
     executable::{InstructionRecord, InstructionStream, Opcode, OperandLayout},
+    ir::Attributes,
     operands::OpCode,
     register::Register,
 };
@@ -26,6 +27,9 @@ fn portable_decode_preserves_every_packet_operand() {
         }])
         .expect("a complete executable packet frame");
         let program = decode(&[RawFunction {
+            approximate_dot: None,
+            architecture: None,
+            attributes: Attributes::NONE,
             code: stream.bytes().to_vec(),
             code_size: stream.code_size(),
             name: "packet".into(),
@@ -291,6 +295,9 @@ fn portable_packet_range_keeps_the_full_unsigned_length() {
         }])
         .unwrap();
         let program = decode(&[RawFunction {
+            approximate_dot: None,
+            architecture: None,
+            attributes: Attributes::NONE,
             code: stream.bytes().to_vec(),
             code_size: stream.code_size(),
             name: "packet_range".into(),

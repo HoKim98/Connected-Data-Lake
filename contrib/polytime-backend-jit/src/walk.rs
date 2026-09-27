@@ -13442,3 +13442,277 @@ mod packet_tests;
 #[cfg(test)]
 #[path = "walk/bswap.rs"]
 mod bswap_tests;
+
+#[cfg(test)]
+mod demand_tests {
+    use ::polyasm_format::{
+        bank::IntegerFile,
+        ir::{Record, Site as Place},
+        operands::{OpCode, carried},
+        plugin::Role,
+        register::{Banked, Register},
+    };
+
+    use ::polytime_core::placement::{
+        Decision, Inspected, Journal, Requested,
+    };
+
+    use super::*;
+    use crate::analysis::Bodies;
+
+    /// A program of one record whose steps are fixed and whose claim is
+    /// whatever a test wrote.
+    ///
+    /// The steps are an add and a return, which ask nothing of any machine,
+    /// so every difference an answer below shows is the claim's or the
+    /// guard's and never the body's.
+    struct Claiming(Attributes);
+
+    impl Program for Claiming {
+        fn entry(&self) -> Option<u32> {
+            Some(0)
+        }
+
+        fn records(&self) -> u32 {
+            1
+        }
+
+        fn record(&self, ordinal: u32) -> Option<Record> {
+            (ordinal == 0).then_some(Record {
+                ordinal,
+                steps: 2,
+                pc: 0,
+                code_size: 8,
+                answers: Some(0),
+            })
+        }
+
+        fn record_name(&self, ordinal: u32) -> &str {
+            if ordinal == 0 { "claiming" } else { "" }
+        }
+
+        fn attributes(&self, record: u32) -> Attributes {
+            if record == 0 { self.0 } else { Attributes::NONE }
+        }
+
+        fn length(&self, record: u32) -> u32 {
+            if record == 0 { 2 } else { 0 }
+        }
+
+        fn at(&self, site: Place) -> Option<OpCode<'_>> {
+            if site.record != 0 {
+                return None;
+            }
+            let integer = |register| Banked {
+                register,
+                file: IntegerFile,
+            };
+            match site.index {
+                0 => Some(OpCode::Xadd32(carried::Xadd32 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R1),
+                    rhs: integer(Register::R2),
+                })),
+                1 => Some(OpCode::Ret(carried::Ret {})),
+                _ => None,
+            }
+        }
+
+        fn callee(&self, _site: Place) -> Option<u32> {
+            None
+        }
+
+        fn counter(&self, site: Place) -> Option<u32> {
+            (site.record == 0 && site.index < 2).then_some(site.index)
+        }
+
+        fn replace(
+            &mut self,
+            _site: Place,
+            _opcode: &OpCode<'_>,
+        ) -> ::polyasm_format::result::Result<()> {
+            Err(::polyasm_format::error::Error::module(
+                ::polyasm_format::error::ErrorKind::InvalidSection,
+            ))
+        }
+
+        fn stage(
+            &mut self,
+            _site: Place,
+            _opcode: &OpCode<'_>,
+        ) -> ::polyasm_format::result::Result<()> {
+            Err(::polyasm_format::error::Error::module(
+                ::polyasm_format::error::ErrorKind::InvalidSection,
+            ))
+        }
+
+        fn commit(&mut self) -> ::polyasm_format::result::Result<()> {
+            Ok(())
+        }
+
+        fn constants(&self) -> &[u8] {
+            &[]
+        }
+    }
+
+    /// A guard that states one thing about the first record and nothing about
+    /// any other.
+    ///
+    /// It reads no step, which is what makes it a fixture and not a prover:
+    /// what these tests are about is where a verdict enters the demands, and
+    /// a real walk would put the verdict and the body's own fields in the
+    /// same answer.
+    struct Stating(Attributes);
+
+    impl Guard for Stating {
+        fn name(&self) -> Role {
+            Role::Bounds
+        }
+
+        fn proven(&self, record: u32) -> Attributes {
+            if record == 0 { self.0 } else { Attributes::NONE }
+        }
+    }
+
+    /// A machine that takes a body only where a walk proved its memory is
+    /// fixed before it runs.
+    fn lane() -> Capabilities {
+        Capabilities {
+            demands: Attributes::STATIC_MEMORY,
+            ..Capabilities::NATIVE
+        }
+    }
+
+    /// Answers the demands of the one record, as a backend assembles them.
+    fn demanded<G: Guard + ?Sized>(program: &Claiming, plugin: &G) -> Demands {
+        let bodies =
+            Bodies::from_ir(program).expect("this fixture opens as one body");
+        let body = &bodies.bodies()[0];
+        demands(&Demanding {
+            bodies: &bodies,
+            body,
+            plugin,
+            requested: program.attributes(0),
+        })
+    }
+
+    /// The image's claim arrives whole and reaches nothing but its own field.
+    ///
+    /// Every claim the format declares is written into the image in turn and
+    /// the record is walked again for each. The claim comes back exactly as
+    /// it was written, which is what carrying it means, and the verdict stays
+    /// empty every time, which is what zero trust means: the guard here is
+    /// `()`, the guard a build with no plugins has, and it read no step and
+    /// states nothing.
+    ///
+    /// The machine is asked as well as the field, because a claim that
+    /// reached `proven` would show up as a placement and not only as a value.
+    #[test]
+    fn the_image_s_claim_arrives_whole_and_proves_nothing() {
+        for bits in 0..=Attributes::DECLARED.bits() {
+            let claimed = Attributes::from_bits_truncate(bits);
+            let answer = demanded(&Claiming(claimed), &());
+
+            assert_eq!(answer.record, Some(0));
+            assert_eq!(answer.steps, 2, "the fixture walked another body");
+            assert_eq!(
+                answer.requested, claimed,
+                "the walk lost or invented a bit of the image's claim",
+            );
+            assert_eq!(
+                answer.proven,
+                Attributes::NONE,
+                "claiming {bits:#010b} proved something to a build whose \
+                 guard read no step",
+            );
+            assert!(
+                !answer.met_by(&lane()),
+                "claiming {bits:#010b} met a machine that demands a proof",
+            );
+        }
+    }
+
+    /// The guard's verdict is the only road into `proven`.
+    ///
+    /// The same body twice. The first claims everything and is walked with
+    /// the guard a build with no plugins has; the second claims nothing and
+    /// is walked with a guard that states what the machine demands. The
+    /// machine takes the second and refuses the first, so what carried the
+    /// record is the verdict and the claim moved nothing in either
+    /// direction.
+    #[test]
+    fn the_guard_s_verdict_is_the_only_road_into_proven() {
+        let loud = demanded(&Claiming(Attributes::DECLARED), &());
+        let silent = demanded(
+            &Claiming(Attributes::NONE),
+            &Stating(Attributes::STATIC_MEMORY),
+        );
+
+        assert_eq!(loud.requested, Attributes::DECLARED);
+        assert_eq!(loud.proven, Attributes::NONE);
+        assert_eq!(silent.requested, Attributes::NONE);
+        assert_eq!(silent.proven, Attributes::STATIC_MEMORY);
+        assert!(
+            !loud.met_by(&lane()),
+            "a record that asked for everything and proved nothing met the \
+             machine",
+        );
+        assert!(
+            silent.met_by(&lane()),
+            "a record that proved what the machine demands was refused, so \
+             the refusal above is not the verdict",
+        );
+    }
+    /// A settlement writes one decision per record, and a reader reads it.
+    ///
+    /// The real `settle`, not a policy asked by hand: the journal is wrapped
+    /// around the policy a build would use and handed over as the placement,
+    /// which `settle` takes as `&L` and asks once per record. What comes back
+    /// is the record, what the image asked for, what the walk established and
+    /// where the record went, on one line.
+    ///
+    /// The set of machines is empty, so the answer is the interpreter, and
+    /// the verdict is empty because `demands_of` hands the walk `&()` for a
+    /// guard. Both of those are today's operational path stated as a value: a
+    /// build that offers machines and assembles no prover places nothing, and
+    /// this is where a reader sees that rather than inferring it.
+    #[test]
+    fn a_settlement_writes_one_decision_per_record_a_reader_can_read() {
+        let program = Claiming(Attributes::ACCELERATOR);
+        let journal = Journal::new();
+        let inspected = Inspected::over(Requested, &journal);
+        let mut into = [Placed::Machine(0)];
+
+        crate::settle(crate::Settled {
+            shape: &crate::analysis::ShapeOptions::default(),
+            program: &program,
+            machines: &(),
+            placement: &inspected,
+            into: &mut into,
+        })
+        .expect("one record settles against a set of no machines");
+
+        assert_eq!(into, [Placed::Interpreted]);
+        assert_eq!(journal.missed(), 0);
+        assert_eq!(
+            journal.read(),
+            Some(::alloc::vec![Decision {
+                record: Some(0),
+                requested: Attributes::ACCELERATOR,
+                proven: Attributes::NONE,
+                placed: Placed::Interpreted,
+            }]),
+            "the settlement did not write the decision it took",
+        );
+
+        let decision = journal
+            .about(0)
+            .expect("the journal was written for the settled record");
+
+        assert!(!decision.honoured());
+        assert_eq!(
+            ::alloc::format!("{decision}"),
+            "record 0 requested ACCELERATOR proven none placed none",
+        );
+    }
+}

@@ -52,10 +52,36 @@ pub fn text(output: &mut impl Write, value: &str) -> fmt::Result {
 impl Completion<'_> {
     /// Overflowing usage counts fail before writing any response bytes.
     pub fn write_json(&self, output: &mut impl Write) -> fmt::Result {
+        self.write_json_with_ids(output, None, None)
+    }
+
+    /// Include the exact tokenizer IDs when the caller requested them.
+    pub fn write_json_with_ids(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+    ) -> fmt::Result {
+        self.write_json_with_ids_and_cache(
+            output, token_ids, prompt_token_ids, None,
+        )
+    }
+
+    /// Report an observed reusable prompt prefix together with exact IDs.
+    pub fn write_json_with_ids_and_cache(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+        cached_prompt_tokens: Option<usize>,
+    ) -> fmt::Result {
         let total = self
             .prompt_tokens
             .checked_add(self.completion_tokens)
             .ok_or(fmt::Error)?;
+        if cached_prompt_tokens.is_some_and(|cached| cached > self.prompt_tokens) {
+            return Err(fmt::Error);
+        }
         output.write_str("{\"id\":")?;
         text(output, self.id)?;
         output.write_str(",\"object\":")?;
@@ -69,12 +95,34 @@ impl Completion<'_> {
         text(output, self.content)?;
         output.write_str("},\"finish_reason\":")?;
         text(output, self.finish.name())?;
+        if let Some(ids) = token_ids {
+            output.write_str(",\"token_ids\":")?;
+            write_ids(output, ids)?;
+        }
+        output.write_str("}]")?;
+        if let Some(ids) = prompt_token_ids {
+            output.write_str(",\"prompt_token_ids\":")?;
+            write_ids(output, ids)?;
+        }
         write!(
             output,
-            "}}],\"usage\":{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{total}}}}}",
+            ",\"usage\":{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{total}",
             self.prompt_tokens, self.completion_tokens
-        )
+        )?;
+        if let Some(cached) = cached_prompt_tokens {
+            write!(output, ",\"prompt_tokens_details\":{{\"cached_tokens\":{cached}}}")?;
+        }
+        output.write_str("}}")
     }
+}
+
+fn write_ids(output: &mut impl Write, ids: &[usize]) -> fmt::Result {
+    output.write_char('[')?;
+    for (index, id) in ids.iter().enumerate() {
+        if index != 0 { output.write_char(',')?; }
+        write!(output, "{id}")?;
+    }
+    output.write_char(']')
 }
 
 #[cfg(test)]

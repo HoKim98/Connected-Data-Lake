@@ -43,6 +43,7 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제 안의 shell·Python 등 자동
 | `just example connectable-connected-experiment` | 생성한 로그로 로컬 connected 실행 실험 | [소스](connectable-connected-experiment/runner/) |
 | `just example cxl` | 실제 장치 없이 mmap 수명과 해제 동작 확인 | [소스](cxl/runner/) |
 | `just example cxl-experiments` | 소켓 쌍의 왕복 지연 측정 및 CXL 실험 도구 | [소스](cxl-experiments/runner/) |
+| `just example furiosa-npu-driver-rngd` | wasm-direct-core 기반 RNGD 커널 드라이버를 빌드하고 QEMU guest 에서 적재 | [소스](furiosa-npu-driver-rngd/runner/) |
 | `just example hello-world` | Wasm guest를 빌드하고 기본 작업 실행 | [소스](hello-world/runner/) |
 | `just example lakehouse-q6` | 생성한 Parquet 입력으로 Q6 guest 실행 | [소스](lakehouse-q6/runner/) |
 | `just example placement-cost` | 변경되는 관계의 조인 배치와 TCP 정확성 확인 | [소스](placement-cost/runner/) |

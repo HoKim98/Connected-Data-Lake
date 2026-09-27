@@ -1,6 +1,6 @@
 [package]
 name = "gpt-oss-120b-guest"
-description = "GPT-OSS-120B decoding as one PolyASM guest, offloaded onto RNGD"
+description = "GPT-OSS-120B PolyASM HTTP guest and checked checkpoint source"
 
 authors = { workspace = true }
 documentation = { workspace = true }
@@ -21,16 +21,52 @@ workspace = true
 crate-type = ["cdylib", "rlib", "staticlib"]
 
 [features]
-default = ["unwind"]
+default = ["export", "unwind", "request-npu"]
+# Publishes the HTTP record and its route manifest. A reader that links this
+# crate to drive the decoder alone leaves it off, because the record imports
+# the host interface a gateway supplies and nothing else can resolve.
+export = []
+# Exports a bounded checkpoint-backed projection probe as the sole HTTP
+# route in a dedicated fixture image. The production chat route is selected
+# when this feature is absent.
+projection-fixture = ["export"]
+# Enables the compiler checked NPU function marker on four-column scalar
+# contraction tiles. Host placement independently proves every marked body.
+offload-proof = []
+# Records a guest NPU request for the direct 8x16 PolyASM tile callable.
+# The host proves whether the recorded body fits its available device.
+request-npu = []
+# Publishes a record-ABI entry without an HTTP Work manifest. `wasm-direct
+# run --machine rngd --machine-record` selects the same marked tile as the
+# serving guest through this image in an isolated Linux VM.
+machine-fixture = []
 std = ["wasm-direct-core/std"]
+tracing = [
+    "dep:tracing",
+    "polyasm/tracing",
+    "wasm-direct-core/tracing",
+    "wasm-direct-http/tracing",
+    "wasm-direct-service-ai-inference-protocol/tracing",
+]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-# One dependency, and the record's two hops name the features it is taken
-# with: `macros` publishes the record, and `builtins-socket` is the door the
-# record reads the request body through and writes its answer back over.
+# `polyasm` carries the contraction's untrusted placement request:
+# `property::request_offload` at the call site and `property::arch::Npu` as
+# the requested target.
+polyasm = { workspace = true }
+regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+tracing = { workspace = true, optional = true }
+# `macros` publishes the record and the route manifest, `alloc` carries the
+# borrowed checkpoint's scratch, and `builtins-clock` answers the wall clock
+# and the identifier entropy one completion reports.
 wasm-direct-core = { workspace = true, features = [
     "alloc",
-    "builtins-socket",
+    "builtins-clock",
+    "builtins-fs",
     "macros",
 ] }
+wasm-direct-http = { workspace = true, features = ["macros"] }
+wasm-direct-service-ai-inference-protocol = { path = "../../../../services/ai-inference/protocol" }

@@ -1,506 +1,227 @@
-//! GPT-OSS-120B decoding as one PolyASM guest.
+//! GPT-OSS-120B decoding as one PolyASM guest, served over HTTP.
 //!
-//! The guest holds the whole decoder: grouped-query attention with learned
-//! per-head sinks and alternating sliding windows, YaRN-scaled rotary
-//! position encoding, RMS normalization, and a 128-expert mixture whose four
-//! active experts run a clamped gated activation over MXFP4 weights. Every
-//! kernel comes from `wasm_direct_core::math`, so the same source runs as a
-//! host binary and as a PolyASM record that `wasm-direct run --machine rngd`
-//! instantiates on the accelerator.
+//! The guest publishes one route. `#[offload]` writes the manifest
+//! `wasm-direct gateway` selects on — `POST` on
+//! `^/v1/chat/completions/?$` over `L7/http` — and [`handle`] answers every
+//! request that manifest selects: it reads the body, parses it through
+//! `wasm_direct_service_ai_inference_protocol::request::Chat`, drives the
+//! decoder this container holds, and answers either one whole
+//! `chat.completion` through `response::Completion` or the server-sent event
+//! stream through `stream::{Chunk, Delta}`, one event per generated token.
+//! Every failure answers as a value through `error::Error`.
 //!
-//! The checkpoint stays borrowed. A caller maps the published safetensors
-//! payload and hands this module byte ranges; nothing here copies a tensor.
+//! The decoder is [`decoder`]: grouped-query attention with learned per-head
+//! sinks and alternating sliding windows, YaRN-scaled rotary position
+//! encoding, RMS normalization, and a 128-expert mixture whose four active
+//! experts run a clamped gated activation over MXFP4 weights. Every
+//! elementary kernel comes from `wasm_direct_core::math`.
 //!
-//! [`serving`] carries the HTTP surface: the route manifest
-//! `wasm-direct gateway` reads out of this container and the OpenAI-shaped
-//! chat completions exchange the decoder above answers. [`connection`] states
-//! and reads the exchange the gateway hands that record, [`checkpoint`] holds
-//! the borrowed payload the decoder reads, and [`json`] carries the reader and
-//! writer the exchange is encoded over, so the whole surface holds to
-//! `wasm-direct-core` as its one dependency.
+//! Every stored matrix that decoder multiplies by — every projection, the
+//! head, and every query head against every cached key — enters
+//! [`contraction::contracted`]. With `request-npu`, the actual matrix kernel
+//! is a value-level callable marked by `polyasm::property::marker`.
+//! The compiler retains its identity and request in the function record.
+//! Host placement proves the record independently. The optional
+//! `offload-proof` build marks a four-column scalar tile using a compiler
+//! `Always` check.
+//!
+//! The full decoder checkpoint stays borrowed. [`checkpoint::hold`] installs
+//! fully bound tensors and vocabulary once. The optional projection fixture
+//! reads a bounded published tensor directly from the safetensors shards.
 
-#![feature(type_alias_impl_trait)]
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 extern crate alloc;
 
 pub mod checkpoint;
 pub mod config;
-pub mod connection;
-pub mod json;
-pub mod serving;
+pub mod consts;
+pub mod contraction;
+pub mod decoder;
+pub mod engine;
+pub mod model;
+pub mod placement;
+#[cfg(feature = "projection-fixture")]
+pub mod projection;
+pub mod tokenizer;
 
-use alloc::{vec, vec::Vec};
-use wasm_direct_core::math::{
-    attention::{KeyValue, KvCache},
-    decoder::Math,
-    linear::project_dynamic,
-    mixture::{accumulate, clamped_swiglu, select, Gate, Route},
-    quantized::Mxfp4,
-    transformer::rms_norm,
-    weights::{BFloat16, Weights},
+/// Record-ABI entry for VM execution of the same marked tile callable.
+///
+/// The machine runner enters `bf16_tile_8x16` by its record number with R0,
+/// R1 and R2 bound to input, output and weight windows. This root retains the
+/// callable and its request in an image without an HTTP Work manifest.
+///
+/// # Safety
+///
+/// The three pointers cover disjoint 16-element input, eight-element output
+/// and 128-element weight ranges for the duration of the call.
+#[cfg(feature = "machine-fixture")]
+#[unsafe(no_mangle)]
+pub unsafe fn polyasm_entry(
+    input: *const f32,
+    output: *mut f32,
+    weights: *const u32,
+) {
+    use polyasm::property::{Accelerator, arch, bf16_tile_8x16, marker};
+    let tile = marker::<Accelerator, arch::Npu, _>(bf16_tile_8x16);
+    unsafe { tile(input, output, weights) };
+}
+
+use alloc::{string::String, vec::Vec};
+use consts::*;
+use core::fmt::Write;
+#[cfg(all(feature = "export", not(feature = "projection-fixture")))]
+use wasm_direct_core::export;
+use wasm_direct_core::{
+    builtins::clock, error::ErrorKind, math::consts::*, result::Result,
+};
+use wasm_direct_http::{HttpHandle, HttpResponse};
+#[cfg(all(feature = "export", not(feature = "projection-fixture")))]
+use wasm_direct_http::{LazyHttpHandle, offload};
+use wasm_direct_service_ai_inference_protocol::{
+    error::Error,
+    request::Chat,
+    response::Completion,
+    stream::{Chunk, Delta},
 };
 
-use config::{
-    ACTIVE_EXPERTS, EXPERTS, EXPERT_HIDDEN, HEAD, KEY_HEADS, LAYERS,
-    QUERY_HEADS, RMS_EPSILON, ROPE_BETA_FAST, ROPE_BETA_SLOW, ROPE_FACTOR,
-    ROPE_ORIGINAL_CONTEXT, ROPE_THETA, SCORE_SCALE, SLIDING_WINDOW,
-    SWIGLU_ALPHA, SWIGLU_LIMIT, VOCAB, WIDTH,
-};
-
-/// Decoded scalars one projection holds at a time. One MXFP4 block carries
-/// thirty-two values, so a multiple of thirty-two decodes whole blocks.
-const BLOCK: usize = 256;
-
-/// Width of the query projection output.
-const QUERY_WIDTH: usize = QUERY_HEADS * HEAD;
-/// Width of the key and value projection outputs.
-const KEY_WIDTH: usize = KEY_HEADS * HEAD;
-/// Query heads that share one key head.
-const GROUP: usize = QUERY_HEADS / KEY_HEADS;
-
-/// One expert's three MXFP4 matrices.
-pub struct Expert<'a> {
-    /// `EXPERT_HIDDEN * WIDTH` gate weights.
-    pub gate: Weights<'a, Mxfp4>,
-    /// `EXPERT_HIDDEN * WIDTH` value weights.
-    pub up: Weights<'a, Mxfp4>,
-    /// `WIDTH * EXPERT_HIDDEN` output weights.
-    pub down: Weights<'a, Mxfp4>,
-    /// One bias per hidden unit on the gate branch.
-    pub gate_bias: &'a [f32],
-    /// One bias per hidden unit on the value branch.
-    pub up_bias: &'a [f32],
-    /// One bias per residual component on the output branch.
-    pub down_bias: &'a [f32],
+/// Answers one refusal as the status code and the JSON error body the client
+/// receives.
+async fn failure(
+    handle: HttpHandle,
+    status: u16,
+    message: &str,
+    kind: &str,
+) -> Result<HttpResponse> {
+    let mut body = String::new();
+    Error {
+        message,
+        kind,
+        parameter: None,
+        code: None,
+    }
+    .write_json(&mut body)
+    .map_err(|_| ErrorKind::OutOfMemory)?;
+    let mut response = handle.response(status).await?;
+    response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);
+    response.body(body.as_bytes()).await
 }
 
-/// One decoder layer of the published checkpoint.
-pub struct Layer<'a> {
-    /// Attention-input normalization weights.
-    pub input_norm: &'a [f32],
-    /// Mixture-input normalization weights.
-    pub post_attention_norm: &'a [f32],
-    /// `QUERY_WIDTH * WIDTH` query projection.
-    pub query: Weights<'a, BFloat16>,
-    /// `KEY_WIDTH * WIDTH` key projection.
-    pub key: Weights<'a, BFloat16>,
-    /// `KEY_WIDTH * WIDTH` value projection.
-    pub value: Weights<'a, BFloat16>,
-    /// `WIDTH * QUERY_WIDTH` output projection.
-    pub output: Weights<'a, BFloat16>,
-    /// One bias per query component.
-    pub query_bias: &'a [f32],
-    /// One bias per key component.
-    pub key_bias: &'a [f32],
-    /// One bias per value component.
-    pub value_bias: &'a [f32],
-    /// One bias per residual component.
-    pub output_bias: &'a [f32],
-    /// One learned sink logit per query head.
-    pub sinks: &'a [f32],
-    /// `EXPERTS * WIDTH` router projection.
-    pub router: Weights<'a, BFloat16>,
-    /// One bias per expert.
-    pub router_bias: &'a [f32],
-    /// Every expert this layer holds.
-    pub experts: Vec<Expert<'a>>,
-}
-
-/// The whole published decoder, borrowed from a mapped checkpoint.
-pub struct Model<'a> {
-    /// `VOCAB * WIDTH` token embedding table.
-    pub embedding: Weights<'a, BFloat16>,
-    /// `VOCAB * WIDTH` output projection.
-    pub head: Weights<'a, BFloat16>,
-    /// Final normalization weights.
-    pub final_norm: &'a [f32],
-    /// Every decoder layer, in order.
-    pub layers: Vec<Layer<'a>>,
-}
-
-impl Model<'_> {
-    /// Reject a checkpoint whose shapes disagree with the published config
-    /// before a single token decodes.
-    pub fn validate(&self) -> Option<()> {
-        if self.layers.len() != LAYERS
-            || self.embedding.len() != VOCAB * WIDTH
-            || self.head.len() != VOCAB * WIDTH
-            || self.final_norm.len() != WIDTH
-        {
-            return None;
+/// The one record `wasm-direct gateway` enters for every request this
+/// container's manifest selects.
+#[cfg_attr(
+    all(feature = "export", not(feature = "projection-fixture")),
+    offload(
+        route = r"^/v1/chat/completions/?$",
+        method = "POST",
+        protocol = "L7/http"
+    )
+)]
+pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
+    let bytes = handle.body().await?;
+    if bytes.len() > REQUEST_BYTES {
+        return failure(handle, TOO_LARGE, SIZE_ERROR, INVALID_REQUEST).await;
+    }
+    let Some(request) = core::str::from_utf8(&bytes)
+        .ok()
+        .and_then(Chat::<MESSAGES>::parse)
+    else {
+        return failure(handle, BAD_REQUEST, REQUEST_ERROR, INVALID_REQUEST)
+            .await;
+    };
+    if !request.model.is(MODEL) {
+        return failure(handle, NOT_FOUND, MODEL_ERROR, MODEL_NOT_FOUND).await;
+    }
+    if request
+        .max_tokens
+        .is_some_and(|limit| limit > GENERATION_CAPACITY)
+    {
+        return failure(handle, BAD_REQUEST, LIMIT_ERROR, INVALID_REQUEST)
+            .await;
+    }
+    if let Err(refusal) = placement::require_rngd() {
+        return failure(
+            handle,
+            refusal.status(),
+            refusal.message(),
+            refusal.kind(),
+        )
+        .await;
+    }
+    if let Err(refusal) = checkpoint::ensure_loaded().await {
+        return failure(
+            handle,
+            refusal.status(),
+            refusal.message(),
+            refusal.kind(),
+        )
+        .await;
+    }
+    let created = u64::try_from(clock::wall_clock_now().await?.as_second())
+        .map_err(|_| ErrorKind::InvalidData)?;
+    let output = match engine::infer_streamed(&request, created).await {
+        Ok(output) => output,
+        Err(refusal) => {
+            return failure(
+                handle,
+                refusal.status(),
+                refusal.message(),
+                refusal.kind(),
+            )
+            .await;
         }
-        for layer in &self.layers {
-            if layer.input_norm.len() != WIDTH
-                || layer.post_attention_norm.len() != WIDTH
-                || layer.query.len() != QUERY_WIDTH * WIDTH
-                || layer.key.len() != KEY_WIDTH * WIDTH
-                || layer.value.len() != KEY_WIDTH * WIDTH
-                || layer.output.len() != WIDTH * QUERY_WIDTH
-                || layer.query_bias.len() != QUERY_WIDTH
-                || layer.key_bias.len() != KEY_WIDTH
-                || layer.value_bias.len() != KEY_WIDTH
-                || layer.output_bias.len() != WIDTH
-                || layer.sinks.len() != QUERY_HEADS
-                || layer.router.len() != EXPERTS * WIDTH
-                || layer.router_bias.len() != EXPERTS
-                || layer.experts.len() != EXPERTS
-            {
-                return None;
+    };
+    let mut random = [U32_ZERO as u8; ID_BYTES];
+    clock::fill_random(&mut random).await?;
+    let mut id = String::from(ID_PREFIX);
+    for byte in random {
+        write!(&mut id, "{byte:02x}").map_err(|_| ErrorKind::OutOfMemory)?;
+    }
+    if request.stream == Some(true) {
+        let mut events = Vec::new();
+        let mut deltas = Vec::new();
+        deltas.push(Delta::Role);
+        for delta in &output.deltas {
+            deltas.push(Delta::Content(delta));
+        }
+        deltas.push(Delta::Finish(output.finish));
+        for delta in deltas {
+            let mut event = String::new();
+            Chunk {
+                id: &id,
+                created,
+                model: MODEL,
+                delta,
             }
-            for expert in &layer.experts {
-                if expert.gate.len() != EXPERT_HIDDEN * WIDTH
-                    || expert.up.len() != EXPERT_HIDDEN * WIDTH
-                    || expert.down.len() != WIDTH * EXPERT_HIDDEN
-                    || expert.gate_bias.len() != EXPERT_HIDDEN
-                    || expert.up_bias.len() != EXPERT_HIDDEN
-                    || expert.down_bias.len() != WIDTH
-                {
-                    return None;
-                }
-            }
+            .write_event(&mut event)
+            .map_err(|_| ErrorKind::OutOfMemory)?;
+            events.push(Ok(event.into_bytes()));
         }
-        Some(())
+        events.push(Ok(
+            wasm_direct_service_ai_inference_protocol::consts::SSE_DONE
+                .as_bytes()
+                .to_vec(),
+        ));
+        let mut response = handle.ok().await?;
+        response.append_header(HEADER_CONTENT_TYPE, CONTENT_STREAM);
+        return response
+            .send_stream(wasm_direct_core::futures::stream::iter(events))
+            .await;
     }
-}
-
-/// One decode in progress: the key/value prefix every layer accumulated and
-/// the scratch each step reuses.
-pub struct Decode {
-    caches: Vec<KvCache<KEY_HEADS, HEAD, f32, Vec<KeyValue<KEY_HEADS, HEAD>>>>,
-    position: usize,
-    frequencies: Vec<f32>,
-}
-
-impl Decode {
-    /// A decode that reaches `context` tokens.
-    pub fn new(context: usize) -> Self {
-        let empty = KeyValue {
-            key: [[0.0; HEAD]; KEY_HEADS],
-            value: [[0.0; HEAD]; KEY_HEADS],
-        };
-        Self {
-            caches: (0..LAYERS)
-                .map(|_| KvCache::new(vec![empty; context]))
-                .collect(),
-            position: 0,
-            frequencies: Vec::new(),
-        }
+    let mut body = String::new();
+    Completion {
+        id: &id,
+        created,
+        model: MODEL,
+        content: &output.content,
+        finish: output.finish,
+        prompt_tokens: output.prompt_tokens,
+        completion_tokens: output.completion_tokens,
     }
-
-    /// The count of tokens this decode consumed.
-    pub const fn position(&self) -> usize {
-        self.position
-    }
-
-    /// The YaRN-scaled inverse rotary frequencies, built once per decode.
-    fn rotary_frequencies<M: Math>(&mut self, math: &mut M) -> &[f32] {
-        if self.frequencies.is_empty() {
-            let pairs = HEAD / 2;
-            let width = HEAD as f32;
-            let low = floor(correction(ROPE_BETA_FAST, width, math)).max(0.0);
-            let high = ceiling(correction(ROPE_BETA_SLOW, width, math))
-                .min((pairs - 1) as f32)
-                .max(low + 1.0);
-            let mut frequencies = Vec::with_capacity(pairs);
-            for pair in 0..pairs {
-                let exponent = 2.0 * pair as f32 / width;
-                let base = 1.0 / math.pow(ROPE_THETA, exponent);
-                let ramp = ((pair as f32 - low) / (high - low)).clamp(0.0, 1.0);
-                let extrapolation = 1.0 - ramp;
-                frequencies.push(
-                    base / ROPE_FACTOR * (1.0 - extrapolation)
-                        + base * extrapolation,
-                );
-            }
-            self.frequencies = frequencies;
-        }
-        &self.frequencies
-    }
-
-    /// Consume one token and return the logits it produces.
-    pub fn step<M: Math>(
-        &mut self,
-        math: &mut M,
-        model: &Model<'_>,
-        token: usize,
-    ) -> Option<Vec<f32>> {
-        if token >= VOCAB || self.caches.len() != LAYERS {
-            return None;
-        }
-        let position = self.position;
-        let mut state = [0.0_f32; WIDTH];
-        model.embedding.decode_range(token * WIDTH, &mut state)?;
-        let attention_scale = ROPE_ATTENTION;
-        for index in 0..LAYERS {
-            let layer = &model.layers[index];
-            let mut normalized = [0.0_f32; WIDTH];
-            let weight: &[f32; WIDTH] = layer.input_norm.try_into().ok()?;
-            rms_norm(&state, Some(weight), &mut normalized, RMS_EPSILON, |v| {
-                math.sqrt(v)
-            })?;
-            let mixed = self.attend(
-                math,
-                layer,
-                index,
-                position,
-                &normalized,
-                attention_scale,
-            )?;
-            for (slot, value) in state.iter_mut().zip(&mixed) {
-                *slot += value;
-            }
-            let weight: &[f32; WIDTH] =
-                layer.post_attention_norm.try_into().ok()?;
-            rms_norm(&state, Some(weight), &mut normalized, RMS_EPSILON, |v| {
-                math.sqrt(v)
-            })?;
-            let produced = self.mix_experts(math, layer, &normalized)?;
-            for (slot, value) in state.iter_mut().zip(&produced) {
-                *slot += value;
-            }
-        }
-        let mut normalized = [0.0_f32; WIDTH];
-        let weight: &[f32; WIDTH] = model.final_norm.try_into().ok()?;
-        rms_norm(&state, Some(weight), &mut normalized, RMS_EPSILON, |v| {
-            math.sqrt(v)
-        })?;
-        let mut logits = vec![0.0_f32; VOCAB];
-        project_dynamic::<BLOCK, _>(
-            &model.head,
-            &normalized,
-            None,
-            &mut logits,
-        )?;
-        self.position += 1;
-        Some(logits)
-    }
-
-    /// Grouped-query attention with learned sinks over the cached prefix.
-    fn attend<M: Math>(
-        &mut self,
-        math: &mut M,
-        layer: &Layer<'_>,
-        index: usize,
-        position: usize,
-        input: &[f32; WIDTH],
-        attention_scale: f32,
-    ) -> Option<Vec<f32>> {
-        let mut query = vec![0.0_f32; QUERY_WIDTH];
-        let mut key = vec![0.0_f32; KEY_WIDTH];
-        let mut value = vec![0.0_f32; KEY_WIDTH];
-        project_dynamic::<BLOCK, _>(
-            &layer.query,
-            input,
-            Some(layer.query_bias),
-            &mut query,
-        )?;
-        project_dynamic::<BLOCK, _>(
-            &layer.key,
-            input,
-            Some(layer.key_bias),
-            &mut key,
-        )?;
-        project_dynamic::<BLOCK, _>(
-            &layer.value,
-            input,
-            Some(layer.value_bias),
-            &mut value,
-        )?;
-        let frequencies: Vec<f32> = self.rotary_frequencies(math).to_vec();
-        rotate(math, &mut query, QUERY_HEADS, position, &frequencies, attention_scale)?;
-        rotate(math, &mut key, KEY_HEADS, position, &frequencies, attention_scale)?;
-        let mut token = KeyValue {
-            key: [[0.0; HEAD]; KEY_HEADS],
-            value: [[0.0; HEAD]; KEY_HEADS],
-        };
-        for head in 0..KEY_HEADS {
-            token.key[head]
-                .copy_from_slice(&key[head * HEAD..head * HEAD + HEAD]);
-            token.value[head]
-                .copy_from_slice(&value[head * HEAD..head * HEAD + HEAD]);
-        }
-        self.caches[index].push(token)?;
-        let cached = self.caches[index].len();
-        let start = if config::windowed(index) {
-            cached.saturating_sub(SLIDING_WINDOW)
-        } else {
-            0
-        };
-        let tokens = &self.caches[index].tokens()[start..];
-        let mut context = vec![0.0_f32; QUERY_WIDTH];
-        let mut scores = vec![0.0_f32; tokens.len() + 1];
-        for head in 0..QUERY_HEADS {
-            let source = head / GROUP;
-            let slice = &query[head * HEAD..head * HEAD + HEAD];
-            for (score, token) in scores.iter_mut().zip(tokens) {
-                let mut sum = 0.0;
-                for (left, right) in slice.iter().zip(&token.key[source]) {
-                    sum += left * right;
-                }
-                *score = sum * SCORE_SCALE;
-            }
-            scores[tokens.len()] = layer.sinks[head];
-            let peak = scores
-                .iter()
-                .fold(f32::NEG_INFINITY, |best, value| best.max(*value));
-            let mut total = 0.0;
-            for score in scores.iter_mut() {
-                *score = math.exp(*score - peak);
-                total += *score;
-            }
-            if total == 0.0 {
-                return None;
-            }
-            let slot = &mut context[head * HEAD..head * HEAD + HEAD];
-            for (index, token) in tokens.iter().enumerate() {
-                let weight = scores[index] / total;
-                for (out, value) in slot.iter_mut().zip(&token.value[source]) {
-                    *out += weight * value;
-                }
-            }
-        }
-        let mut projected = vec![0.0_f32; WIDTH];
-        project_dynamic::<BLOCK, _>(
-            &layer.output,
-            &context,
-            Some(layer.output_bias),
-            &mut projected,
-        )?;
-        Some(projected)
-    }
-
-    /// The four active experts, combined under their router weights.
-    fn mix_experts<M: Math>(
-        &mut self,
-        math: &mut M,
-        layer: &Layer<'_>,
-        input: &[f32; WIDTH],
-    ) -> Option<Vec<f32>> {
-        let mut scores = vec![0.0_f32; EXPERTS];
-        project_dynamic::<BLOCK, _>(
-            &layer.router,
-            input,
-            Some(layer.router_bias),
-            &mut scores,
-        )?;
-        let mut routes = [Route {
-            expert: 0,
-            weight: 0.0,
-        }; ACTIVE_EXPERTS];
-        select(
-            math,
-            &scores,
-            ACTIVE_EXPERTS,
-            Gate::SoftmaxAfterSelection,
-            &mut routes,
-        )?;
-        let mut total = vec![0.0_f32; WIDTH];
-        let mut gate = vec![0.0_f32; EXPERT_HIDDEN];
-        let mut up = vec![0.0_f32; EXPERT_HIDDEN];
-        let mut hidden = vec![0.0_f32; EXPERT_HIDDEN];
-        let mut output = vec![0.0_f32; WIDTH];
-        for route in &routes {
-            let expert = layer.experts.get(route.expert)?;
-            project_dynamic::<BLOCK, _>(
-                &expert.gate,
-                input,
-                Some(expert.gate_bias),
-                &mut gate,
-            )?;
-            project_dynamic::<BLOCK, _>(
-                &expert.up,
-                input,
-                Some(expert.up_bias),
-                &mut up,
-            )?;
-            for ((slot, gate), up) in
-                hidden.iter_mut().zip(&gate).zip(&up)
-            {
-                *slot = clamped_swiglu(
-                    math,
-                    *gate,
-                    *up,
-                    SWIGLU_ALPHA,
-                    SWIGLU_LIMIT,
-                );
-            }
-            project_dynamic::<BLOCK, _>(
-                &expert.down,
-                &hidden,
-                Some(expert.down_bias),
-                &mut output,
-            )?;
-            accumulate(&mut total, &output, route.weight)?;
-        }
-        Some(total)
-    }
-}
-
-/// The largest whole number at or below `value`, without a math library.
-fn floor(value: f32) -> f32 {
-    let truncated = value as i64 as f32;
-    if truncated > value { truncated - 1.0 } else { truncated }
-}
-
-/// The smallest whole number at or above `value`, without a math library.
-fn ceiling(value: f32) -> f32 {
-    let truncated = value as i64 as f32;
-    if truncated < value { truncated + 1.0 } else { truncated }
-}
-
-/// The YaRN attention factor the released rotary scaling applies.
-const ROPE_ATTENTION: f32 = 1.0;
-
-/// The rotary correction bound one rotation count produces.
-fn correction<M: Math>(rotations: f32, width: f32, math: &mut M) -> f32 {
-    let wavelength = ROPE_ORIGINAL_CONTEXT
-        / (rotations * 2.0 * core::f32::consts::PI);
-    width * logarithm(math, wavelength) / (2.0 * logarithm(math, ROPE_THETA))
-}
-
-/// Natural logarithm from the exponential the platform supplies, by Newton
-/// iteration, so the guest carries no external math library.
-fn logarithm<M: Math>(math: &mut M, value: f32) -> f32 {
-    if value <= 0.0 {
-        return f32::NEG_INFINITY;
-    }
-    let mut estimate = (value.to_bits() >> 23) as f32 - 127.0;
-    estimate *= core::f32::consts::LN_2;
-    for _ in 0..24 {
-        let exponential = math.exp(estimate);
-        if exponential == 0.0 {
-            break;
-        }
-        estimate += value / exponential - 1.0;
-    }
-    estimate
-}
-
-/// Rotate every head of one projection in place, under the split-half
-/// convention and the scaled frequencies the decode holds.
-fn rotate<M: Math>(
-    math: &mut M,
-    values: &mut [f32],
-    heads: usize,
-    position: usize,
-    frequencies: &[f32],
-    attention: f32,
-) -> Option<()> {
-    let pairs = HEAD / 2;
-    if values.len() != heads * HEAD || frequencies.len() != pairs {
-        return None;
-    }
-    for head in 0..heads {
-        let base = head * HEAD;
-        for pair in 0..pairs {
-            let (sin, cos) = math.sin_cos(position as f32 * frequencies[pair]);
-            let (sin, cos) = (sin * attention, cos * attention);
-            let low = values[base + pair];
-            let high = values[base + pairs + pair];
-            values[base + pair] = low * cos - high * sin;
-            values[base + pairs + pair] = high * cos + low * sin;
-        }
-    }
-    Some(())
+    .write_json(&mut body)
+    .map_err(|_| ErrorKind::OutOfMemory)?;
+    let mut response = handle.ok().await?;
+    response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);
+    response.body(body.as_bytes()).await
 }

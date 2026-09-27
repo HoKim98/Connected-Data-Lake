@@ -75,6 +75,20 @@ impl Encoding for Float32 {
 impl Encoding for BFloat16 {
     const BYTES: Option<usize> = Some(WEIGHT_F16_BYTES);
 
+    fn decode_into(&self, bytes: &[u8], output: &mut [f32]) -> Option<()> {
+        if bytes.len() != output.len().checked_mul(WEIGHT_F16_BYTES)? {
+            return None;
+        }
+        let mut index = ZERO;
+        while index < output.len() {
+            let offset = index * WEIGHT_F16_BYTES;
+            let bits = u16::from_le_bytes([bytes[offset], bytes[offset + ONE]]);
+            output[index] = f32::from_bits(u32::from(bits) << BF16_SHIFT);
+            index += ONE;
+        }
+        Some(())
+    }
+
     fn bytes(&self) -> usize {
         WEIGHT_F16_BYTES
     }
@@ -279,5 +293,83 @@ impl<'a, E: Encoding> Weights<'a, E> {
             self.bytes.get(start..start.checked_add(width)?)?,
             index % self.elements,
         )
+    }
+}
+
+impl<'a> Weights<'a, Dtype> {
+    /// Borrows the original little-endian BF16 tensor bytes after dtype
+    /// selection. Matrix windows can pass these bytes directly to a device.
+    pub fn bf16_bytes(&self) -> Option<&'a [u8]> {
+        match self.encoding {
+            Dtype::BF16 => Some(self.bytes),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_checkpoint_encodings_answer_an_independent_conversion() {
+        // Source: torch 2.14.0, viewing the same sixteen bits as bfloat16
+        // and as float16 and converting to float32. Run at
+        // `/mnt/build/polytime-npu-work/math-stream/reference.py`,
+        // section 9.
+        const BRAIN: [(u16, u32); 5] = [
+            (0x3f80, 0x3f80_0000),
+            (0x4049, 0x4049_0000),
+            (0xbf00, 0xbf00_0000),
+            (0x0001, 0x0001_0000),
+            (0x7f80, 0x7f80_0000),
+        ];
+        const HALF: [(u16, u32); 5] = [
+            (0x3c00, 0x3f80_0000),
+            (0x0001, 0x3380_0000),
+            (0x7bff, 0x477f_e000),
+            (0xc500, 0xc0a0_0000),
+            (0x03ff, 0x387f_c000),
+        ];
+        for (bits, expected) in BRAIN {
+            let answer = BFloat16
+                .decode(&bits.to_le_bytes())
+                .expect("two bytes decode");
+            assert_eq!(answer.to_bits(), expected, "bfloat16 {bits:#06x}");
+        }
+        for (bits, expected) in HALF {
+            let answer = Float16
+                .decode(&bits.to_le_bytes())
+                .expect("two bytes decode");
+            assert_eq!(answer.to_bits(), expected, "float16 {bits:#06x}");
+        }
+    }
+
+    #[test]
+    fn a_binary32_tensor_answers_the_bytes_it_was_given() {
+        let values = [1.0_f32, -2.5, 6.103_515_6e-5, 0.0];
+        let mut bytes = [0_u8; 16];
+        for (index, value) in values.iter().enumerate() {
+            bytes[index * WEIGHT_F32_BYTES..(index + ONE) * WEIGHT_F32_BYTES]
+                .copy_from_slice(&value.to_le_bytes());
+        }
+        let weights =
+            Weights::new(&bytes, Float32).expect("the encoding divides");
+        assert_eq!(weights.len(), 4);
+        let mut output = [0.0_f32; 4];
+        weights
+            .decode_into(&mut output)
+            .expect("the tensor decodes");
+        for (answer, value) in output.iter().zip(&values) {
+            assert_eq!(answer.to_bits(), value.to_bits());
+        }
+        let mut window = [0.0_f32; 2];
+        weights
+            .decode_range(1, &mut window)
+            .expect("a range decodes");
+        assert_eq!(window[ZERO].to_bits(), values[1].to_bits());
+        assert_eq!(window[ONE].to_bits(), values[2].to_bits());
+        assert_eq!(weights.decode_range(3, &mut window), None);
+        assert_eq!(weights.get(4), None);
     }
 }

@@ -300,6 +300,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
+            .readiness(fd, ::libc::POLLIN)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -337,6 +338,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
+            .readiness(fd, ::libc::POLLOUT)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -373,6 +375,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
+            .readiness(fd, ::libc::POLLIN)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -465,6 +468,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
+            .readiness(fd, ::libc::POLLOUT)
             .total_bytes(count)
             .repeat(handle)
             .await

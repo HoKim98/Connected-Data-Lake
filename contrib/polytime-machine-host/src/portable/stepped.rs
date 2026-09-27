@@ -15,16 +15,18 @@
 //! register file is what [`Environment`] answers and what
 //! [`super::memory::Memory`] does not carry.
 
+use ::core::num::NonZeroUsize;
 use ::polyasm_format::syscall::Id;
 use ::polytime_core::{
     Result,
     capability::Capabilities,
-    environment::{Calling, Environment, Ranged},
-    geometry::{stack_base, stack_bytes},
+    environment::{Calling, Environment, Ranged, VectorFile, Vectors},
+    geometry::{stack_base_for, stack_bytes},
     portable::{
         abi::{
             Arguments, Entered, FLOATING_REGISTERS, REGISTER_SET_WIDTH,
             RegisterFile, ResultRegister, initialize_arguments,
+            initialize_capture_arguments,
         },
         decode::Function,
         error::Result as PortableResult,
@@ -65,9 +67,20 @@ pub struct Stepped<'a, M, H> {
     /// by one step be read as an integer by the next.
     floating: [u64; FLOATING_REGISTERS],
 
+    /// Sixteen bytes per register for the portable vector instructions.
+    vector: [u8; 16 * REGISTER_SET_WIDTH],
+
     /// The register file, which [`Memory`] does not carry and
     /// [`Environment`] must answer.
     registers: [u64; REGISTER_SET_WIDTH],
+
+    /// Host placement for a complete, independently proved callee.
+    offloader: Option<&'a mut dyn FnMut(
+        u32,
+        u32,
+        &mut Memory<M>,
+        &mut [u64; REGISTER_SET_WIDTH],
+    ) -> Result<bool>>,
 }
 
 impl<'a, M, H> Stepped<'a, M, H>
@@ -92,7 +105,7 @@ where
         capabilities: Capabilities,
     ) -> Self {
         let mut capabilities = capabilities;
-        if let Some(base) = stack_base()
+        if let Some(base) = stack_base_for(memory.layout().pointer_width())
             && let Some(bytes) = stack_bytes()
         {
             capabilities.windows.stack_base = base;
@@ -101,10 +114,27 @@ where
         Self {
             capabilities,
             floating: [0; FLOATING_REGISTERS],
+            vector: [0; 16 * REGISTER_SET_WIDTH],
             host,
             memory,
             registers: [0; REGISTER_SET_WIDTH],
+            offloader: None,
         }
+    }
+
+    /// Arms record entry with the host's placement decision.
+    #[inline]
+    pub fn with_offloader(
+        mut self,
+        offloader: &'a mut dyn FnMut(
+            u32,
+            u32,
+            &mut Memory<M>,
+            &mut [u64; REGISTER_SET_WIDTH],
+        ) -> Result<bool>,
+    ) -> Self {
+        self.offloader = Some(offloader);
+        self
     }
 
     /// Lands one call's arguments in the registers the ABI names for them,
@@ -136,6 +166,22 @@ where
                 entry: function.start,
             },
             args,
+            registers: &mut self.registers,
+            floating: &mut self.floating,
+        })?;
+        Ok(result)
+    }
+
+    /// Land a captured constructor call carrying a hidden first sret pointer.
+    pub fn initialize_capture(
+        &mut self,
+        function: &Function,
+        args: &[u64],
+    ) -> PortableResult<ResultRegister> {
+        let entered = Entered { function, entry: function.start };
+        let result = ResultRegister::of(entered)?;
+        initialize_capture_arguments(Arguments {
+            entered, args,
             registers: &mut self.registers,
             floating: &mut self.floating,
         })?;
@@ -206,6 +252,14 @@ where
             "the stepping loop enters record {record} itself, and an \
              environment that entered it too would run it twice"
         )
+    }
+
+    #[inline]
+    fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
+        match self.offloader.as_mut() {
+            Some(offloader) => offloader(record, source_pc, self.memory, &mut self.registers),
+            None => Ok(false),
+        }
     }
 
     /// Answers the linear window the guest addresses from zero.
@@ -283,11 +337,22 @@ where
     fn floats(&mut self) -> Option<&mut [u64]> {
         Some(&mut self.floating)
     }
+
+    #[inline]
+    fn vectors(&mut self) -> Option<Vectors<'_>> {
+        Vectors::try_whole_registers(VectorFile {
+            file: &mut self.vector,
+            width: NonZeroUsize::new(16).expect("vector register width"),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use ::polyasm_format::executable::{AbiParam, ScalarType};
+    use ::polyasm_format::{
+        executable::{AbiParam, ScalarType},
+        ir::Attributes,
+    };
     use ::polytime_core::portable::{decode::Function, error::ErrorKind};
     use ::wasm_direct_core::page::PAGE_SIZE;
 
@@ -297,6 +362,8 @@ mod tests {
     /// One body declaring exactly the parameters and results named.
     fn function(params: &[AbiParam], returns: &[AbiParam]) -> Function {
         Function {
+            architecture: None,
+            attributes: Attributes::NONE,
             first: 0,
             count: 1,
             name: ::alloc::string::String::new(),

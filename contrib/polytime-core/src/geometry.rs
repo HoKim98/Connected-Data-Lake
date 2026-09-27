@@ -27,6 +27,7 @@
 //! its own refusal, because "this host places no guest" is a thing a caller
 //! reports and never a thing this module decides by picking a number.
 
+use ::polyasm_format::syscall::PointerWidth;
 use ::wasm_direct_core::{
     page::{PAGE_SIZE, page_size},
     primitive::{BigPrimitive, Primitive},
@@ -61,7 +62,21 @@ pub fn guest_page_bytes() -> usize {
 /// that agreed with nothing.
 #[inline]
 pub fn guest_address_bytes() -> u64 {
-    1_u64 << u32::BITS
+    guest_address_bytes_for(PointerWidth::Bits32)
+}
+
+/// The mapped guest-address budget for one pointer ABI.
+///
+/// PolyASM64 keeps its full 64-bit arithmetic and reserves a one-terabyte
+/// virtual window. The window holds large model checkpoints and a separate
+/// guest stack; addresses outside it still receive an ordinary bounds fault.
+/// Linux maps this window without allocating its physical pages up front.
+#[inline]
+pub const fn guest_address_bytes_for(width: PointerWidth) -> u64 {
+    match width {
+        PointerWidth::Bits32 => 1_u64 << u32::BITS,
+        PointerWidth::Bits64 => 1_u64 << 40,
+    }
 }
 
 /// How many bytes of private stack this run places a guest on.
@@ -99,8 +114,14 @@ pub fn stack_bytes() -> Option<usize> {
 /// this host lends is wider than the space a guest addresses.
 #[inline]
 pub fn max_memory_pages() -> Option<u32> {
+    max_memory_pages_for(PointerWidth::Bits32)
+}
+
+/// Guest linear pages below the private stack for this pointer ABI.
+#[inline]
+pub fn max_memory_pages_for(width: PointerWidth) -> Option<u32> {
     let page = u64::from_usize(guest_page_bytes());
-    let below = guest_address_bytes()
+    let below = guest_address_bytes_for(width)
         .checked_sub(page)?
         .checked_sub(u64::from_usize(stack_bytes()?))?;
     below.checked_div(page)?.try_to_u32()
@@ -113,7 +134,13 @@ pub fn max_memory_pages() -> Option<u32> {
 /// that carries a boundary record carries this run's boundary and no other.
 #[inline]
 pub fn stack_base() -> Option<u64> {
-    u64::from(max_memory_pages()?)
+    stack_base_for(PointerWidth::Bits32)
+}
+
+/// First guest stack address for this pointer ABI.
+#[inline]
+pub fn stack_base_for(width: PointerWidth) -> Option<u64> {
+    u64::from(max_memory_pages_for(width)?)
         .checked_mul(u64::from_usize(guest_page_bytes()))
 }
 
@@ -124,7 +151,13 @@ pub fn stack_base() -> Option<u64> {
 /// guest forms and the page above it is mapped by nothing.
 #[inline]
 pub fn stack_top() -> Option<u64> {
-    stack_base()?.checked_add(u64::from_usize(stack_bytes()?))
+    stack_top_for(PointerWidth::Bits32)
+}
+
+/// Initial descending stack pointer for this pointer ABI.
+#[inline]
+pub fn stack_top_for(width: PointerWidth) -> Option<u64> {
+    stack_base_for(width)?.checked_add(u64::from_usize(stack_bytes()?))
 }
 
 #[cfg(test)]
@@ -167,5 +200,26 @@ mod tests {
         assert_eq!(stack_bytes(), stack_bytes());
         assert_eq!(stack_base(), stack_base());
         assert_eq!(stack_top(), stack_top());
+    }
+
+    #[test]
+    fn polyasm64_places_a_large_linear_extent_below_its_private_stack() {
+        let Some(base) = stack_base_for(PointerWidth::Bits64) else {
+            return;
+        };
+        let Some(top) = stack_top_for(PointerWidth::Bits64) else {
+            return;
+        };
+        assert!(base > 65_u64 * (1 << 30));
+        assert_eq!(
+            top,
+            guest_address_bytes_for(PointerWidth::Bits64)
+                - u64::from_usize(guest_page_bytes())
+        );
+        assert_eq!(
+            u64::from(max_memory_pages_for(PointerWidth::Bits64).unwrap())
+                * u64::from_usize(guest_page_bytes()),
+            base
+        );
     }
 }

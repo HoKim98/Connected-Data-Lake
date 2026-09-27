@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Execute the compiler-marked GPT-OSS checkpoint tile through wasm-direct run
+# in a single-card VFIO Linux VM. `stage` transfers immutable inputs;
+# `prepare` builds the guest image; `run` is the only card-owning operation.
+
+remote=${MARKER_VM_REMOTE:-furiosa-npu-sandbox}
+remote_root=/mnt/build/polytime-marker-direct-vm
+stage=$remote_root/stage
+work=$remote_root/work
+local_stage=/mnt/build/polytime-npu-work/marker-direct-stage
+local_binary=/mnt/build/polytime-npu-work/target/debug/wasm-direct
+local_image=/mnt/build/polytime-npu-work/gpt-oss-120b-machine-direct-tile.poly
+local_memory=/mnt/build/polytime-npu-work/gpt-oss-k-proj-tile-0/guest-memory.bin
+local_expected=/mnt/build/polytime-npu-work/gpt-oss-k-proj-tile-0/expected-fp32.bin
+card=0000:9e:00.0
+host_driver=/sys/bus/pci/drivers/furiosa_rngd
+vfio_driver=/sys/bus/pci/drivers/vfio-pci
+kernel=/boot/vmlinuz-$(uname -r)
+initramfs=$work/initramfs.cpio.gz
+
+verify_stage() {
+  (cd "$stage" && sha256sum --check SHA256SUMS)
+}
+
+stage_remote() {
+  for input in "$local_binary" "$local_image" "$local_memory" "$local_expected" \
+      "$local_stage/furiosa-opt-bootloader.signed" \
+      "$local_stage/furiosa-opt-firmware.bin"; do
+    test -r "$input"
+  done
+  mkdir -p "$local_stage"
+  cp "$local_binary" "$local_stage/wasm-direct"
+  strip --strip-debug "$local_stage/wasm-direct"
+  cp "$local_image" "$local_stage/marker.poly"
+  cp "$local_memory" "$local_stage/guest-memory.bin"
+  cp "$local_expected" "$local_stage/expected-fp32.bin"
+  cp "$0" "$local_stage/run-marker-direct-vm.sh"
+  chmod 755 "$local_stage/run-marker-direct-vm.sh"
+  (
+    cd "$local_stage"
+    printf '%s  %s\n' \
+      b415bdedd9e886f1a411e37af61471129efed2fb370bb1b2cf43cded83df8543 \
+      furiosa-opt-bootloader.signed \
+      f3220fc409407cc197cda14d0f77f30e38cfc8ef6c42e1f93d3df4b771dc4486 \
+      furiosa-opt-firmware.bin \
+      121a4282932ccb33730b8c98331ff643f2dd546be3e4878eab9cff44a7227629 \
+      marker.poly \
+      9feb591be85d322f73b68fff47ea0021e143b1c20deb663bb61966acf0aedab6 \
+      guest-memory.bin \
+      8210c71fc4b849c56a87696955bc9c3c18c5948c39d06448448ad8fce9a9c5cb \
+      expected-fp32.bin | sha256sum --check
+    sha256sum wasm-direct marker.poly guest-memory.bin expected-fp32.bin \
+      furiosa-opt-bootloader.signed furiosa-opt-firmware.bin >SHA256SUMS
+    sha256sum --check SHA256SUMS
+  )
+  ssh -o BatchMode=yes "$remote" "mkdir -p '$stage'"
+  scp -q "$local_stage"/{wasm-direct,marker.poly,guest-memory.bin,expected-fp32.bin,furiosa-opt-bootloader.signed,furiosa-opt-firmware.bin,SHA256SUMS,run-marker-direct-vm.sh} "$remote:$stage/"
+  ssh -o BatchMode=yes "$remote" \
+    "cd '$stage' && sha256sum --check SHA256SUMS && chmod 755 run-marker-direct-vm.sh && sudo -n '$stage/run-marker-direct-vm.sh' prepare"
+  printf 'MARKER_DIRECT_STAGED remote=%s stage=%s\n' "$remote" "$stage"
+}
+
+copy_dynamic_libraries() {
+  local binary=$1 root=$2 path
+  while read -r path; do
+    test -r "$path"
+    cp -L --parents "$path" "$root"
+  done < <(ldd "$binary" | awk '$3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' | sort -u)
+}
+
+prepare_remote() {
+  verify_stage
+  mkdir -p "$work"
+  local root=$work/root module source target kind
+  rm -rf "$root"
+  mkdir -p "$root/bin" "$root/usr/bin" "$root/opt/marker" \
+    "$root/modules" "$root/proc" "$root/sys" "$root/dev" "$root/tmp"
+  cp /usr/bin/busybox "$root/bin/busybox"
+  for applet in sh mount insmod cat basename dd cmp poweroff sha256sum; do
+    ln -s busybox "$root/bin/$applet"
+  done
+  cp "$stage/wasm-direct" "$root/usr/bin/wasm-direct"
+  chmod 755 "$root/usr/bin/wasm-direct"
+  copy_dynamic_libraries "$stage/wasm-direct" "$root"
+  cp "$stage/marker.poly" "$root/opt/marker/marker.poly"
+  cp "$stage/guest-memory.bin" "$root/opt/marker/guest-memory.bin"
+  cp "$stage/expected-fp32.bin" "$root/opt/marker/expected-fp32.bin"
+  cp "$stage/furiosa-opt-bootloader.signed" "$root/opt/marker/bootloader.signed"
+  cp "$stage/furiosa-opt-firmware.bin" "$root/opt/marker/firmware.bin"
+  : >"$root/modules.list"
+  declare -A seen=()
+  for module in iommufd irqbypass vfio vfio_iommu_type1 vfio-pci-core vfio-pci; do
+    while read -r kind source _; do
+      [[ $kind == insmod ]] || continue
+      [[ -z ${seen[$source]+yes} ]] || continue
+      seen[$source]=1
+      target=$(basename "${source%.zst}")
+      if [[ $source == *.zst ]]; then
+        zstd -q -d -c "$source" >"$root/modules/$target"
+      else
+        cp "$source" "$root/modules/$target"
+      fi
+      printf '/modules/%s\n' "$target" >>"$root/modules.list"
+    done < <(modprobe -D "$module")
+  done
+  cat >"$root/init" <<'GUEST_INIT'
+#!/bin/sh
+set -u
+(
+  set -e
+  export PATH=/bin:/usr/bin
+  mount -t proc proc /proc
+  mount -t sysfs sysfs /sys
+  mount -t devtmpfs devtmpfs /dev
+  mount -t tmpfs -o size=32M tmpfs /tmp
+  while read -r module; do insmod "$module"; done </modules.list
+  NPU_PCI=
+  for device in /sys/bus/pci/devices/*; do
+    if [ "$(cat "$device/vendor")" = 0x1ed2 ] && \
+        [ "$(cat "$device/device")" = 0x0001 ]; then
+      NPU_PCI=$(basename "$device")
+      break
+    fi
+  done
+  test -n "$NPU_PCI"
+  echo "MARKER_DIRECT_GUEST_PCI $NPU_PCI"
+  /usr/bin/wasm-direct run \
+    --machine rngd --machine-record 7810 \
+    --machine-npu-pci "$NPU_PCI" \
+    --machine-register r0=0 --machine-register r1=64 \
+    --machine-register r2=256 --machine-npu-guest-weights 256 \
+    --machine-memory /opt/marker/guest-memory.bin \
+    --machine-memory-output /tmp/marker-output.bin \
+    --machine-npu-bootloader /opt/marker/bootloader.signed \
+    --machine-npu-firmware /opt/marker/firmware.bin \
+    /opt/marker/marker.poly
+  dd if=/tmp/marker-output.bin bs=1 skip=64 count=32 2>/dev/null | \
+    cmp - /opt/marker/expected-fp32.bin
+  echo MARKER_DIRECT_OUTPUT_FP32_BYTES
+  dd if=/tmp/marker-output.bin bs=1 skip=64 count=32 2>/dev/null | \
+    /bin/busybox od -An -tx1
+  echo MARKER_DIRECT_OUTPUT_SHA256
+  dd if=/tmp/marker-output.bin bs=1 skip=64 count=32 2>/dev/null | \
+    sha256sum
+  echo MARKER_DIRECT_VM_PASS
+)
+status=$?
+echo "MARKER_DIRECT_VM_EXIT rc=$status"
+poweroff -f
+GUEST_INIT
+  chmod 755 "$root/init"
+  (cd "$root" && find . -print0 | cpio --null -o -H newc --quiet | gzip -1 >"$initramfs")
+  sha256sum "$stage"/{wasm-direct,marker.poly,guest-memory.bin,expected-fp32.bin,furiosa-opt-bootloader.signed,furiosa-opt-firmware.bin} "$initramfs" >"$work/inputs.sha256"
+  printf 'MARKER_DIRECT_PREPARED initramfs=%s kernel=%s\n' "$initramfs" "$kernel"
+}
+
+owned=0
+vm_pid=
+restore_card() {
+  local status=$? device=/sys/bus/pci/devices/$card
+  trap - EXIT INT TERM
+  set +e
+  if [[ -n $vm_pid ]] && kill -0 "$vm_pid" 2>/dev/null; then
+    kill -TERM "$vm_pid"
+    wait "$vm_pid"
+  fi
+  if [[ $owned == 1 ]]; then
+    if [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]; then
+      printf '%s' "$card" >"$vfio_driver/unbind"
+    fi
+    printf '\n' >"$device/driver_override"
+    if [[ ! -L $device/driver ]]; then
+      printf '%s' "$card" >"$host_driver/bind"
+    fi
+    if [[ $(readlink -f "$device/driver") == "$host_driver" ]]; then
+      printf 'HOST_DRIVER_RESTORED %s\n' "$card"
+    else
+      printf 'HOST_DRIVER_RESTORE_FAILED %s\n' "$card" >&2
+      status=1
+    fi
+  fi
+  exit "$status"
+}
+
+run_remote() {
+  verify_stage
+  test -r "$initramfs"
+  test -r "$kernel"
+  test "$(id -u)" = 0
+  local device=/sys/bus/pci/devices/$card group
+  test "$(<"$device/vendor")" = 0x1ed2
+  test "$(<"$device/device")" = 0x0001
+  test "$(readlink -f "$device/driver")" = "$host_driver"
+  test "$(<"$device/driver_override")" = '(null)'
+  group=$(basename "$(readlink -f "$device/iommu_group")")
+  test "$(find "/sys/kernel/iommu_groups/$group/devices" -mindepth 1 -maxdepth 1 -type l | wc -l)" = 1
+  exec 9>/run/lock/polytime-rngd-9e-vm.lock
+  flock -n 9
+  if fuser /dev/rngd/* >/dev/null 2>&1; then
+    printf 'RNGD host node is in use.\n' >&2
+    exit 1
+  fi
+  modprobe vfio-pci
+  trap restore_card EXIT INT TERM
+  printf 'vfio-pci' >"$device/driver_override"
+  owned=1
+  printf '%s' "$card" >"$host_driver/unbind"
+  printf '%s' "$card" >"$vfio_driver/bind"
+  test "$(readlink -f "$device/driver")" = "$vfio_driver"
+  test -e "/dev/vfio/$group"
+  printf 'HOST_PCI=%s GROUP=%s KERNEL=%s\n' "$card" "$group" "$(uname -r)" >"$work/provenance.txt"
+  qemu-system-x86_64 \
+    -machine q35,accel=kvm,kernel-irqchip=split -cpu host \
+    -m 2048 -smp 2 -nographic -no-reboot -nic none \
+    -kernel "$kernel" -initrd "$initramfs" \
+    -device intel-iommu,intremap=on,caching-mode=on \
+    -device pcie-root-port,id=rngd-port-0 \
+    -device "vfio-pci,host=$card,bus=rngd-port-0" \
+    -append 'console=ttyS0 panic=-1 rdinit=/init intel_iommu=on' \
+    >"$work/marker.log" 2>&1 &
+  vm_pid=$!
+  wait "$vm_pid"
+  vm_pid=
+  grep -q '^MARKER_DIRECT_VM_PASS' "$work/marker.log"
+  grep -q '^MARKER_DIRECT_VM_EXIT rc=0' "$work/marker.log"
+  printf 'MARKER_DIRECT_VERIFIED log=%s\n' "$work/marker.log"
+}
+
+case ${1:-} in
+  stage) stage_remote ;;
+  prepare) prepare_remote ;;
+  run) run_remote ;;
+  *) printf 'Usage: %s {stage|prepare|run}\n' "$0" >&2; exit 2 ;;
+esac

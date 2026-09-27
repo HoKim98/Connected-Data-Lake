@@ -26,7 +26,268 @@
  "table_lookup_cases": 91,
  "implementation": "src/arch/furiosa/rngd/fetch.rs",
  "driver_example": "examples/rngd-fetch-modes-probe.rs",
- "run_sha256": "dc71eb72d5b9d10506a46955b117aaf377b3bac9ad07040b2d51081c0042cf46",
+ "run_sha256": "73b1547844a90ff6f68ed9aa943d0a58a94614620f23fa14895240e8e39b6e6f",
+ "rows_sha256": "e11e733066ab719f813d3c058ce7c79e91c97a36140c4f606793df7267551b15",
+ "receipt": {
+  "bdf": "0000:9d:00.0",
+  "chip": 0,
+  "close": {
+   "echo": "326faa1fc851ad2d33aae270fa891bba2e5719683442cede86a2f9fe3def2ef2",
+   "error": null,
+   "frequency": "0x17d7840",
+   "iterations": 1,
+   "queue_head_close": "0x3",
+   "queue_head_open": "0x1",
+   "span_close": "0x236af5b5fa9",
+   "span_open": "0x236af5b5f6e",
+   "status": 0
+  },
+  "commitment": "326faa1fc851ad2d33aae270fa891bba2e5719683442cede86a2f9fe3def2ef2",
+  "device": {
+   "bar_base": [
+    "0x220100000000",
+    "0x0",
+    "0x220000000000",
+    "0x0",
+    "0x21f000000000",
+    "0x0"
+   ],
+   "bar_bytes": [
+    "0x80000000",
+    "0x0",
+    "0x100000000",
+    "0x0",
+    "0x1000000000",
+    "0x0"
+   ],
+   "bridge_version": null,
+   "config": {
+    "class": "0x120000",
+    "device": "0x1",
+    "revision": "0x1",
+    "subsystem_device": "0x1",
+    "subsystem_vendor": "0x1ed2",
+    "vendor": "0x1ed2"
+   },
+   "device_state": "0",
+   "iommu_group": "135",
+   "link_speed": "32.0 GT/s PCIe",
+   "link_status": null,
+   "link_width": "16",
+   "npu_id": 0,
+   "numa_node": 1,
+   "path": "vendor-driver",
+   "platform_type": "FuriosaAI"
+  },
+  "images": {
+   "bootloader_sha256": "b415bdedd9e886f1a411e37af61471129efed2fb370bb1b2cf43cded83df8543",
+   "firmware_sha256": "f3220fc409407cc197cda14d0f77f30e38cfc8ef6c42e1f93d3df4b771dc4486"
+  },
+  "nonce": "441ac91349e538061d928b81f5e933f0",
+  "open": {
+   "echo": "70b81d74d770c3cae065044e3c122d41afd4412c7e9987254c95dca0be474547",
+   "error": null,
+   "frequency": "0x17d7840",
+   "iterations": 1,
+   "queue_head_close": "0x2",
+   "queue_head_open": "0x0",
+   "span_close": "0x236a1896b1b",
+   "span_open": "0x236a1896add",
+   "status": 0
+  },
+  "probe_sha256": "7d07c74f9ba224ff207c48efe95a211c16bea1e68871a6db7513c4527ef3b217",
+  "receipt": "rngd-run-receipt/1",
+  "rows": 184,
+  "rows_sha256": "e11e733066ab719f813d3c058ce7c79e91c97a36140c4f606793df7267551b15",
+  "sensors": {
+   "close": {
+    "power1_average": 37000000,
+    "temp10_input": 27000,
+    "temp11_input": 26000,
+    "temp12_input": 22000,
+    "temp1_input": 31574,
+    "temp2_input": 27032,
+    "temp3_input": 25991,
+    "temp4_input": 25954,
+    "temp5_input": 25069,
+    "temp6_input": 26596,
+    "temp7_input": 25976,
+    "temp8_input": 25363,
+    "temp9_input": 25826
+   },
+   "open": {
+    "power1_average": 36000000,
+    "temp10_input": 28000,
+    "temp11_input": 26000,
+    "temp12_input": 22000,
+    "temp1_input": 31574,
+    "temp2_input": 26474,
+    "temp3_input": 25619,
+    "temp4_input": 25954,
+    "temp5_input": 25255,
+    "temp6_input": 26596,
+    "temp7_input": 25976,
+    "temp8_input": 25549,
+    "temp9_input": 25826
+   },
+   "power1_max": 225000000
+  },
+  "session": {
+   "boot_id": "b2876cfe-4b96-4814-8e40-68f3bafd7ec5",
+   "comm": "rngd-fetch-mode",
+   "monotonic_close_nanos": null,
+   "monotonic_open_nanos": null,
+   "monotonic_span_nanos": 9356495848,
+   "occupancy_held": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "occupancy_open": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "pid": 626408,
+   "unix_close_seconds": 1790151042.1089134,
+   "unix_open_seconds": 1790151032.7521956
+  },
+  "stream": "fetch-modes"
+ },
+ "receipt_opening": {
+  "bdf": "0000:9d:00.0",
+  "chip": 0,
+  "device": {
+   "bar_base": [
+    "0x220100000000",
+    "0x0",
+    "0x220000000000",
+    "0x0",
+    "0x21f000000000",
+    "0x0"
+   ],
+   "bar_bytes": [
+    "0x80000000",
+    "0x0",
+    "0x100000000",
+    "0x0",
+    "0x1000000000",
+    "0x0"
+   ],
+   "bridge_version": null,
+   "config": {
+    "class": "0x120000",
+    "device": "0x1",
+    "revision": "0x1",
+    "subsystem_device": "0x1",
+    "subsystem_vendor": "0x1ed2",
+    "vendor": "0x1ed2"
+   },
+   "device_state": "0",
+   "iommu_group": "135",
+   "link_speed": "32.0 GT/s PCIe",
+   "link_status": null,
+   "link_width": "16",
+   "npu_id": 0,
+   "numa_node": 1,
+   "path": "vendor-driver",
+   "platform_type": "FuriosaAI"
+  },
+  "images": {
+   "bootloader_sha256": "b415bdedd9e886f1a411e37af61471129efed2fb370bb1b2cf43cded83df8543",
+   "firmware_sha256": "f3220fc409407cc197cda14d0f77f30e38cfc8ef6c42e1f93d3df4b771dc4486"
+  },
+  "nonce": "441ac91349e538061d928b81f5e933f0",
+  "open": {
+   "echo": "70b81d74d770c3cae065044e3c122d41afd4412c7e9987254c95dca0be474547",
+   "error": null,
+   "frequency": "0x17d7840",
+   "iterations": 1,
+   "queue_head_close": "0x2",
+   "queue_head_open": "0x0",
+   "span_close": "0x236a1896b1b",
+   "span_open": "0x236a1896add",
+   "status": 0
+  },
+  "opening_commitment": "70b81d74d770c3cae065044e3c122d41afd4412c7e9987254c95dca0be474547",
+  "probe_sha256": "7d07c74f9ba224ff207c48efe95a211c16bea1e68871a6db7513c4527ef3b217",
+  "receipt": "rngd-run-receipt/1/open",
+  "sensors": {
+   "open": {
+    "power1_average": 36000000,
+    "temp10_input": 28000,
+    "temp11_input": 26000,
+    "temp12_input": 22000,
+    "temp1_input": 31574,
+    "temp2_input": 26474,
+    "temp3_input": 25619,
+    "temp4_input": 25954,
+    "temp5_input": 25255,
+    "temp6_input": 26596,
+    "temp7_input": 25976,
+    "temp8_input": 25549,
+    "temp9_input": 25826
+   },
+   "power1_max": 225000000
+  },
+  "session": {
+   "boot_id": "b2876cfe-4b96-4814-8e40-68f3bafd7ec5",
+   "comm": "rngd-fetch-mode",
+   "occupancy_open": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "pid": 626408,
+   "unix_open_seconds": 1790151032.7521956
+  },
+  "stream": "fetch-modes"
+ },
+ "receipt_checked": {
+  "occupancy_open": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "occupancy_held": [
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "commitment": "326faa1fc851ad2d33aae270fa891bba2e5719683442cede86a2f9fe3def2ef2",
+  "opening_commitment": "70b81d74d770c3cae065044e3c122d41afd4412c7e9987254c95dca0be474547",
+  "device_span_seconds": 9.27454,
+  "host_span_seconds": 9.356717824935913,
+  "binary_sha256": "7d07c74f9ba224ff207c48efe95a211c16bea1e68871a6db7513c4527ef3b217",
+  "witness_sha256": "2e96dafc451ff7a64b6b0a3a0aa6a8d489386ce3b7e18b4e67ad4f7bd9aced83",
+  "witness_nonce": "441ac91349e538061d928b81f5e933f0",
+  "witness_holder": 626408
+ },
  "cases": [
   {
    "case": "conversion-code-00",
@@ -399,7 +660,7 @@
    "mode_code": 1,
    "mode_word": "0x0000000000000001",
    "num_zero_points": 0,
-   "observed": "000000c0000080bf000000bf000000000000003f0000803f982e73833898003b",
+   "observed": "000000c0000080bf000000bf000000000000003f0000803f393ccdbc87bbb83c",
    "rule": "indirect-loop-leaves-the-linear-window",
    "table_base": 0,
    "tables": 0,
@@ -3535,5 +3796,7 @@
    "spent_poll_iterations": 2,
    "value": 255
   }
- ]
+ ],
+ "binary_sha256": "7d07c74f9ba224ff207c48efe95a211c16bea1e68871a6db7513c4527ef3b217",
+ "witness_sha256": "2e96dafc451ff7a64b6b0a3a0aa6a8d489386ce3b7e18b4e67ad4f7bd9aced83"
 }

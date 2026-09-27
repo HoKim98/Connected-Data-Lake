@@ -50,6 +50,16 @@ impl AsyncPipeBuilder {
     }
 
     #[inline]
+    pub(super) const fn readiness(
+        mut self,
+        fd: crate::fd::RawFd,
+        events: i16,
+    ) -> Self {
+        self.asyncify = self.asyncify.readiness(fd, events);
+        self
+    }
+
+    #[inline]
     pub(super) const fn total_bytes<T>(mut self, total: T) -> Self
     where
         T: [const] ShortPrimitive,

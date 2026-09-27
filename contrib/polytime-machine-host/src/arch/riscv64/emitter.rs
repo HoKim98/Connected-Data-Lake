@@ -288,6 +288,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -350,6 +351,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -426,6 +428,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -513,6 +516,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -611,6 +615,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Record(record),
         });
@@ -10050,6 +10055,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Host(syscall),
         });
@@ -42971,6 +42977,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::Function {
                 target_index,
@@ -43046,6 +43053,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::EpipeRunHost,
         });
@@ -43088,6 +43096,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkRead,
         });
@@ -43135,6 +43144,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkAbort,
         });
@@ -43177,6 +43187,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkWake,
         });
@@ -43214,6 +43225,7 @@ impl Emitter for Emission<'_> {
             bail!(OutOfMemory, "no relocation slot remains for a host entry")
         };
         *cell = Some(Pending {
+            source_pc: None,
             transfer,
             entered: Entered::RuntimeWorkWakeCurrent,
         });

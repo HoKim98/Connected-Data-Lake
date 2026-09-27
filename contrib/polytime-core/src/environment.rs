@@ -291,6 +291,14 @@ pub trait Environment {
     /// Enters one record and answers the status it returned.
     fn enter(&mut self, record: u32) -> Result<u32>;
 
+    /// Runs a proved record on a placed accelerator at an ordinary call site.
+    /// The host answers `true` only after completing the record and publishing
+    /// its writes; the interpreter then resumes after the call.
+    #[inline]
+    fn offload(&mut self, _record: u32, _source_pc: u32) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Answers the host call one guest syscall names.
     ///
     /// The answer is written into `answers` and its length returned, so an

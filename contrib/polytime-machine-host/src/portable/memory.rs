@@ -4,6 +4,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::{mem, ops::Range};
 
 use polyasm_format::executable::AtomicOperation;
+use polyasm_format::syscall::PointerWidth;
 use wasm_direct_core::{
     atomic,
     primitive::{BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive},
@@ -11,7 +12,9 @@ use wasm_direct_core::{
 
 use crate::consts::STACK_RESET_WINDOW;
 pub use ::polytime_core::geometry::{
-    guest_address_bytes, max_memory_pages, stack_base, stack_bytes, stack_top,
+    guest_address_bytes, guest_address_bytes_for, max_memory_pages,
+    max_memory_pages_for, stack_base, stack_base_for, stack_bytes, stack_top,
+    stack_top_for,
 };
 use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
@@ -183,9 +186,9 @@ impl StackStore {
         if !layout.is_reserved() || stack_bytes() != Some(bytes) {
             return None;
         }
-        let address = layout
-            .address()
-            .checked_add(stack_base()?.try_to_usize()?)?;
+        let address = layout.address().checked_add(
+            stack_base_for(layout.pointer_width())?.try_to_usize()?,
+        )?;
         let ptr = ::core::ptr::without_provenance_mut::<u8>(address);
         // SAFETY: a reserved layout heads the guest address-space
         // reservation, and this window of it is the one the private stack's
@@ -249,7 +252,12 @@ impl Drop for StackStore {
 /// pages are left below it. A host that lends none states no boundary, and
 /// then no extent leaves the namespace disjoint.
 pub fn private_stack_pages(pages: u32) -> bool {
-    pages != 0 && max_memory_pages().is_some_and(|most| pages <= most)
+    private_stack_pages_for(pages, PointerWidth::Bits32)
+}
+
+/// Whether an extent leaves the private stack disjoint at this pointer width.
+pub fn private_stack_pages_for(pages: u32, width: PointerWidth) -> bool {
+    pages != 0 && max_memory_pages_for(width).is_some_and(|most| pages <= most)
 }
 
 /// A permission-checked view of fixed PolyASM guest memory.
@@ -288,13 +296,17 @@ pub trait PortableGuestMemory {
 
 pub struct Memory<M> {
     layout: MemoryLayout,
+    // The stack releases its placed window before `linear` releases the
+    // reservation that contains it: fields drop in declaration order.
+    stack: StackStore,
     linear: Box<M>,
     read_only: Vec<Range<usize>>,
     /// Whether the host refuses every write the guest's image forbids.
     read_only_enforced: bool,
-    stack: StackStore,
     stack_address: usize,
     stack_bytes: usize,
+    guest_stack_base: u64,
+    guest_stack_top: u64,
     /// Lowest private-stack offset any guest write has reached.
     ///
     /// The stack is entered at its top and grows down, so every byte a guest
@@ -571,6 +583,23 @@ where
         initialized: &[u8],
         read_only: &[Range<usize>],
     ) -> Result<Self> {
+        Self::clearing_with_width(
+            linear,
+            pages,
+            initialized,
+            read_only,
+            PointerWidth::Bits32,
+        )
+    }
+
+    /// Captures and clears a guest extent using its declared pointer ABI.
+    pub fn clearing_with_width(
+        linear: M,
+        pages: u32,
+        initialized: &[u8],
+        read_only: &[Range<usize>],
+        width: PointerWidth,
+    ) -> Result<Self> {
         Self::build(
             linear,
             pages,
@@ -578,6 +607,7 @@ where
             read_only,
             Residue::Zeroed,
             PrivateStack::Present,
+            width,
         )
     }
 
@@ -589,7 +619,34 @@ where
         read_only: &[Range<usize>],
         stack: PrivateStack,
     ) -> Result<Self> {
-        Self::build(linear, pages, initialized, read_only, Residue::Kept, stack)
+        Self::preserving_with_width(
+            linear,
+            pages,
+            initialized,
+            read_only,
+            stack,
+            PointerWidth::Bits32,
+        )
+    }
+
+    /// Captures an existing guest extent using its declared pointer ABI.
+    pub fn preserving_with_width(
+        linear: M,
+        pages: u32,
+        initialized: &[u8],
+        read_only: &[Range<usize>],
+        stack: PrivateStack,
+        width: PointerWidth,
+    ) -> Result<Self> {
+        Self::build(
+            linear,
+            pages,
+            initialized,
+            read_only,
+            Residue::Kept,
+            stack,
+            width,
+        )
     }
 
     /// Captures one fixed allocation as this instance's guest memory.
@@ -621,13 +678,29 @@ where
         read_only: &[Range<usize>],
         residue: Residue,
         stack: PrivateStack,
+        width: PointerWidth,
     ) -> Result<Self> {
-        if stack.wanted() && !private_stack_pages(pages) {
+        if stack.wanted() && !private_stack_pages_for(pages, width) {
             return Err(Error::in_module(ErrorKind::InvalidModule));
         }
+        let (guest_stack_base, guest_stack_top) = if stack.wanted() {
+            (
+                stack_base_for(width).ok_or_else(|| {
+                    Error::in_module(ErrorKind::MemoryUnavailable)
+                })?,
+                stack_top_for(width).ok_or_else(|| {
+                    Error::in_module(ErrorKind::MemoryUnavailable)
+                })?,
+            )
+        } else {
+            (0, 0)
+        };
         let mut linear = Box::new(linear);
-        let layout = MemoryLayout::capture(&mut *linear, pages)
-            .ok_or_else(|| Error::in_module(ErrorKind::MemoryUnavailable))?;
+        let layout =
+            MemoryLayout::capture_for_width(&mut *linear, pages, width)
+                .ok_or_else(|| {
+                    Error::in_module(ErrorKind::MemoryUnavailable)
+                })?;
         if initialized.len() > layout.bytes()
             || !valid_read_only(read_only, initialized.len())
         {
@@ -687,6 +760,8 @@ where
             stack,
             stack_address,
             stack_bytes,
+            guest_stack_base,
+            guest_stack_top,
         })
     }
 
@@ -804,7 +879,7 @@ where
     /// the same absence every other figure of the window answers with.
     #[inline]
     pub fn stack_pointer(&self) -> Option<u64> {
-        stack_top()
+        (self.stack_bytes > 0).then_some(self.guest_stack_top)
     }
 
     /// Returns the host address of byte zero of the private stack.
@@ -1028,8 +1103,7 @@ where
         {
             return Ok(Region::Linear(range));
         }
-        if let Some(base) = stack_base()
-            && let Some(offset) = address.checked_sub(base)
+        if let Some(offset) = address.checked_sub(self.guest_stack_base)
             && let Some(range) = offset_range(offset, len, self.stack.len())
         {
             return Ok(Region::Stack(range));
@@ -1124,8 +1198,10 @@ where
         len: usize,
         site: Option<Site>,
     ) -> Result<&mut [u8]> {
-        if let Some(base) = stack_base()
-            && let Some(offset) = address.checked_sub(base)
+        if !self.observe() {
+            return Err(failure(ErrorKind::MemoryUnavailable, site));
+        }
+        if let Some(offset) = address.checked_sub(self.guest_stack_base)
             && let Some(range) = offset_range(offset, len, self.stack.len())
         {
             self.mark_stack_dirty(range.start);
@@ -1351,6 +1427,33 @@ mod tests {
                 ErrorKind::MemoryOutOfBounds,
             );
         }
+    }
+
+    #[test]
+    fn polyasm64_stack_uses_addresses_above_large_checkpoint_memory() {
+        let Some(base) = stack_base_for(PointerWidth::Bits64) else {
+            return;
+        };
+        let mut memory = Memory::clearing_with_width(
+            [0_u8; PAGE_SIZE],
+            1,
+            &[],
+            &[],
+            PointerWidth::Bits64,
+        )
+        .unwrap();
+        assert_eq!(memory.layout().pointer_width(), PointerWidth::Bits64);
+        assert!(base > 65_u64 * (1 << 30));
+        assert_eq!(memory.stack_pointer(), stack_top_for(PointerWidth::Bits64));
+        memory.write(base, 1, None).unwrap()[0] = 0xa5;
+        assert_eq!(memory.read(base, 1, None).unwrap(), &[0xa5]);
+        assert_eq!(
+            memory
+                .read(stack_base().unwrap(), 1, None)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::MemoryOutOfBounds
+        );
     }
 
     /// An atomic load must leave the location exactly as it found it, and a

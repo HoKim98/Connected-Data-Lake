@@ -29,6 +29,7 @@ pub mod graphql;
 mod h1;
 mod server;
 mod url;
+pub mod wire;
 
 use alloc::vec::Vec;
 use core::{

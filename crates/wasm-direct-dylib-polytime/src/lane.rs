@@ -51,7 +51,7 @@ use wasm_direct_core::{
         Symbol,
         abi::{GuestFutureLayout, GuestPoll},
         handle::GuestWorkHandle,
-        native::{NativeWork, NativeWorkModule, NativeWorkTemplate, Reserved},
+        native::{NativeWork, NativeWorkModule, NativeWorkTemplate},
     },
     result::Result,
 };
@@ -235,12 +235,9 @@ impl PolytimeLane {
 
     /// Opens one container on the declared lane.
     ///
-    /// The container is decoded either way, because what a work is named is
-    /// carried by the container's manifest and by nothing else: PolyASM
-    /// deleted `export` and `import`, so the table is addressed by number and
-    /// a name lives beside it. The emitted lane publishes a symbol per named
-    /// work of the same table, so one reading names the works of both lanes
-    /// and a name selects one work wherever it is asked for.
+    /// The AOT lane reads work declarations from the container's sections.
+    /// These declarations need no interpreted module or host placement; the
+    /// emitter links and validates the executable before any work is entered.
     ///
     /// The emitted lane compiles here and loads what it just compiled, so the
     /// image a work is cut from is this process's own output and the question
@@ -254,34 +251,52 @@ impl PolytimeLane {
         err(Display),
     ))]
     pub fn open(&self, poly: &Path) -> Result<PolytimeModule> {
-        let decoded = self.engine.load(poly)?;
-        let mut works = Vec::new();
-        for id in decoded.ids() {
-            let template = decoded.get(id)?;
-            let Some((namespace, name)) = template.named() else {
-                continue;
-            };
-            works.push((Symbol { namespace, name }, id));
-        }
-        works.sort_by(|left, right| left.0.cmp(&right.0));
-
-        let held = match self.mode {
+        let (held, mut works) = match self.mode {
             PolytimeMode::Aot => {
+                let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
+                if progress {
+                    ::std::eprintln!("Polytime AOT reads work declarations");
+                }
+                let bytes = fs::read(poly)?;
+                let works = self::aot_works(&bytes)?;
+                if progress {
+                    ::std::eprintln!("Polytime AOT found {} named works", works.len());
+                }
                 let object = self.emit(poly)?;
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT opens shared object {}", object.display());
+                }
                 // SAFETY: the object is the one this call just emitted from
                 // the container it was handed, so its initialization routines
                 // are this crate's own emitter's output.
                 let module = unsafe { self::open_object(&object) }?;
-                Held::Aot {
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT opened shared object");
+                }
+                (Held::Aot {
                     module,
                     poly: poly.to_owned(),
-                }
+                }, works)
             }
             PolytimeMode::Jit => {
+                let decoded = self.engine.load(poly)?;
+                let mut works = Vec::new();
+                for id in decoded.ids() {
+                    let template = decoded.get(id)?;
+                    let Some((namespace, name)) = template.named() else {
+                        continue;
+                    };
+                    works.push((
+                        Symbol { namespace, name },
+                        id,
+                        template.manifest_bytes()?.to_vec(),
+                    ));
+                }
                 self::steppable(&self.engine)?;
-                Held::Jit(decoded)
+                (Held::Jit(decoded), works)
             }
         };
+        works.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(PolytimeModule { held, works })
     }
 
@@ -317,6 +332,75 @@ impl PolytimeLane {
         );
         Ok(object)
     }
+}
+
+/// Discovers the work declarations needed by an emitted image.
+/// The executable and lifecycle codecs validate their own wire formats here;
+/// the AOT emitter subsequently links and checks the complete image.
+fn aot_works(bytes: &[u8]) -> Result<Vec<(Symbol<String>, u32, Vec<u8>)>> {
+    use ::polyasm_format::{SectionKind, executable, work};
+
+    let container = crate::map_result(
+        ::polytime_core::portable::container::decode(bytes),
+    )?;
+    let mut executable_section = None;
+    for section in &container.sections {
+        if section.standardized_kind() == SectionKind::PolytimeExecutable
+            && executable_section.replace(section).is_some()
+        {
+            refuse!(InvalidData, "PolyASM container has multiple executable sections")
+        }
+    }
+    let section = executable_section.ok_or_else(|| {
+        refused!(InvalidData, "PolyASM container has no executable section")
+    })?;
+    let image = executable::decode(section).map_err(|error| {
+        refused!(InvalidData, "PolyASM executable: {error}")
+    })?;
+    let function_count = u32::try_from(image.functions().len()).map_err(|_| {
+        refused!(InvalidData, "PolyASM executable has too many functions")
+    })?;
+    if function_count != container.header.function_count
+        || image.entry() != container.header.entry
+    {
+        refuse!(InvalidData, "PolyASM executable disagrees with its container header")
+    }
+    let lifecycle = work::decode_for_module(
+        &container.sections,
+        function_count,
+    )
+    .map_err(|error| refused!(InvalidData, "PolyASM work table: {error}"))?
+    .ok_or_else(|| {
+        refused!(InvalidData, "PolyASM container publishes no work table")
+    })?;
+    let mut works = Vec::with_capacity(lifecycle.works.len());
+    for work in &lifecycle.works {
+        let Some(start) = usize::try_from(work.start)
+            .ok()
+            .and_then(|index| image.functions().get(index))
+        else {
+            refuse!(InvalidData, "PolyASM work start record is absent")
+        };
+        let Some((namespace, name)) = crate::symbol::work_label(
+            start.name(),
+            work::Role::Start,
+        ) else {
+            continue;
+        };
+        let manifest = ::core::ffi::CStr::from_bytes_with_nul(&work.manifest)
+            .map_err(|_| {
+                refused!(InvalidData, "PolyASM work publishes no valid manifest")
+            })?;
+        works.push((
+            Symbol {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
+            },
+            work.id,
+            manifest.to_bytes().to_vec(),
+        ));
+    }
+    Ok(works)
 }
 
 impl PolytimeEngine {
@@ -426,12 +510,7 @@ fn emit_into(
         )
     };
     let object = dir.join(name);
-    crate::compile_shared_object(
-        poly,
-        &object,
-        engine.emitter(),
-        engine.shape(),
-    )?;
+    crate::compile_shared_object(poly, &object, engine.emitter(), engine.shape())?;
     Ok(object)
 }
 
@@ -508,7 +587,10 @@ pub unsafe fn open_native(object: &Path) -> Result<NativeWorkModule> {
     err(Display, level = tracing::Level::WARN),
 ))]
 unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
+    let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
+    if progress { ::std::eprintln!("Polytime AOT inspects imports"); }
     let missing = crate::unresolved_imports(object)?;
+    if progress { ::std::eprintln!("Polytime AOT inspected imports"); }
     if !missing.is_empty() {
         refuse!(
             InvalidInput,
@@ -520,9 +602,13 @@ unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
     }
     let path: ::wasm_direct_core::path::PathBuf =
         object.to_owned().try_into()?;
+    if progress { ::std::eprintln!("Polytime AOT loads native module"); }
     // SAFETY: the obligation is forwarded whole to this caller.
     match unsafe { NativeWorkModule::new(&path) } {
-        Ok(module) => Ok(module),
+        Ok(module) => {
+            if progress { ::std::eprintln!("Polytime AOT loaded native module"); }
+            Ok(module)
+        },
         Err(error) => refuse!(
             InvalidData,
             "this process opens no library at {}: {error}, and every strong \
@@ -548,9 +634,12 @@ thread_local! {
     /// Entering one container twice on one thread against two mappings would
     /// give the second entry a fresh copy of the guest's statics and leave the
     /// first entry's guest addressing the older one.
-    static RESERVED: RefCell<HashMap<PathBuf, Reserved>> =
+    static RESERVED: RefCell<HashMap<PathBuf, Arc<AotMemory>>> =
         RefCell::new(HashMap::new());
 }
+
+type AotMemory =
+    ::polytime_machine_host::sys::linux::virtual_memory::GuestMapping;
 
 /// Answers what the calling thread runs one container's emitted works against,
 /// reserving it the first time this thread asks.
@@ -565,7 +654,7 @@ thread_local! {
     skip(),
     err(Display),
 ))]
-fn reserve(poly: &Path) -> Result<Reserved> {
+fn reserve(poly: &Path) -> Result<Arc<AotMemory>> {
     RESERVED.with(|held| {
         let mut held = held.borrow_mut();
         if let Some(reserved) = held.get(poly) {
@@ -579,7 +668,7 @@ fn reserve(poly: &Path) -> Result<Reserved> {
         );
 
         let mapping = crate::reserve_aot_guest_memory(poly)?;
-        let reserved: Reserved = Arc::new(mapping);
+        let reserved = Arc::new(mapping);
         held.insert(poly.to_owned(), reserved.clone());
         Ok(reserved)
     })
@@ -603,7 +692,7 @@ pub struct PolytimeModule {
     ///
     /// A work that answers no name is left out. That is a work no name
     /// selects rather than a container that cannot be read.
-    works: Vec<(Symbol<String>, u32)>,
+    works: Vec<(Symbol<String>, u32, Vec<u8>)>,
 }
 
 /// What one lane left standing to cut works from.
@@ -626,7 +715,7 @@ impl PolytimeModule {
     #[must_use]
     pub fn ids(&self) -> Vec<u32> {
         match &self.held {
-            Held::Aot { .. } => self.works.iter().map(|(_, id)| *id).collect(),
+            Held::Aot { .. } => self.works.iter().map(|(_, id, _)| *id).collect(),
             Held::Jit(module) => module.ids(),
         }
     }
@@ -636,8 +725,8 @@ impl PolytimeModule {
     pub fn get_id(&self, id: u32) -> Result<PolytimeTemplate> {
         match &self.held {
             Held::Aot { .. } => {
-                let Some((symbol, _)) =
-                    self.works.iter().find(|(_, candidate)| *candidate == id)
+                let Some((symbol, _, _)) =
+                    self.works.iter().find(|(_, candidate, _)| *candidate == id)
                 else {
                     refuse!(
                         NotFound,
@@ -675,7 +764,7 @@ impl PolytimeModule {
     /// than the order the guest's source declares them.
     #[must_use]
     pub fn symbols(&self) -> Vec<Symbol<String>> {
-        self.works.iter().map(|(named, _)| named.clone()).collect()
+        self.works.iter().map(|(named, _, _)| named.clone()).collect()
     }
 
     /// Answers one work of this container by the name it publishes.
@@ -686,8 +775,8 @@ impl PolytimeModule {
         err(Display),
     ))]
     pub fn get(&self, symbol: &Symbol<String>) -> Result<PolytimeTemplate> {
-        let Some((_, id)) =
-            self.works.iter().find(|(named, _)| named == symbol)
+        let Some((_, id, manifest)) =
+            self.works.iter().find(|(named, _, _)| named == symbol)
         else {
             refuse!(
                 NotFound,
@@ -698,6 +787,9 @@ impl PolytimeModule {
         };
         let held = match &self.held {
             Held::Aot { module, poly } => {
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT gets work {}::{}", symbol.namespace, symbol.name);
+                }
                 // SAFETY: the object is the one this lane emitted from the
                 // container this table was read off, so a symbol it publishes
                 // carries the work ABI this crate's own emitter writes.
@@ -707,6 +799,7 @@ impl PolytimeModule {
                 TemplateHeld::Aot {
                     poly: poly.clone(),
                     template,
+                    manifest: manifest.clone(),
                 }
             }
             Held::Jit(module) => TemplateHeld::Jit(module.get(*id)?),
@@ -729,6 +822,8 @@ enum TemplateHeld {
         poly: PathBuf,
         /// The published entry points of one work of the image.
         template: NativeWorkTemplate,
+        /// The work's declaration read from its container before emission.
+        manifest: Vec<u8>,
     },
     /// A work of the decoded container.
     Jit(JitTemplate),
@@ -746,10 +841,14 @@ impl PolytimeTemplate {
     where
         T: ::serde::de::DeserializeOwned,
     {
-        use ::wasm_direct_core::dylib::handle::GuestWorkHandleExt;
-
         match &self.held {
-            TemplateHeld::Aot { .. } => self.instantiate()?.manifest(),
+            TemplateHeld::Aot { manifest, .. } =>
+                ::serde_json::from_slice(manifest).map_err(|error| {
+                    wasm_direct_core::error::error!(
+                        InvalidData,
+                        "invalid manifest: {error}"
+                    )
+                }),
             TemplateHeld::Jit(template) => template.manifest(),
         }
     }
@@ -767,9 +866,22 @@ impl PolytimeTemplate {
     /// memory of its own.
     pub fn instantiate(&self) -> Result<PolytimeWork> {
         let held = match &self.held {
-            TemplateHeld::Aot { poly, template } => {
+            TemplateHeld::Aot { poly, template, .. } => {
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT instantiates work");
+                }
                 let reserved = self::reserve(poly)?;
-                WorkHeld::Aot(template.clone().holding(reserved).instantiate()?)
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT reservation obtained");
+                }
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT native work allocator enter");
+                }
+                let work = template.clone().holding(reserved.clone()).instantiate()?;
+                if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
+                    ::std::eprintln!("Polytime AOT native work allocator returned");
+                }
+                WorkHeld::Aot { work }
             }
             TemplateHeld::Jit(template) => {
                 WorkHeld::Jit(template.instantiate()?)
@@ -791,26 +903,27 @@ pub struct PolytimeWork {
 /// What one lane hands a host to drive.
 enum WorkHeld {
     /// A work of the emitted image.
-    Aot(NativeWork),
+    Aot {
+        work: NativeWork,
+    },
     /// A work of the decoded container.
     Jit(JitWork),
 }
 
 impl PolytimeWork {
-    /// Allocates one uninitialised object of `V` in the guest's own heap, and
-    /// answers the guest address and the host pointer together.
+    /// Allocates one uninitialised object of `V` through the in-process lane,
+    /// returning its guest address and host pointer.
     ///
     /// What a host that hands a work its request needs: the guest stores the
     /// first and the host writes through the second. The in-process lane
     /// reaches the container's own allocator record for it.
     ///
-    /// The emitted lane does not expose guest heap allocation to the host.
     pub fn alloc_uninit<V>(&mut self) -> Result<(u32, *mut V)> {
         match &mut self.held {
-            WorkHeld::Aot(_) => Err(wasm_direct_core::error::error!(
+            WorkHeld::Aot { .. } => refuse!(
                 Unsupported,
-                "an emitted PolyASM image publishes no door onto its guest's heap"
-            )),
+                "AOT guest storage follows the published work lifecycle"
+            ),
             WorkHeld::Jit(work) => crate::map_result(work.alloc_uninit::<V>()),
         }
     }
@@ -820,7 +933,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn layout(&self) -> &GuestFutureLayout {
         match &self.held {
-            WorkHeld::Aot(work) => work.layout(),
+            WorkHeld::Aot { work, .. } => work.layout(),
             WorkHeld::Jit(work) => work.layout(),
         }
     }
@@ -828,7 +941,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn params(&mut self) -> *mut c_void {
         match &mut self.held {
-            WorkHeld::Aot(work) => work.params(),
+            WorkHeld::Aot { work, .. } => work.params(),
             WorkHeld::Jit(work) => work.params(),
         }
     }
@@ -836,7 +949,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn ret(&self) -> *const c_void {
         match &self.held {
-            WorkHeld::Aot(work) => work.ret(),
+            WorkHeld::Aot { work, .. } => work.ret(),
             WorkHeld::Jit(work) => work.ret(),
         }
     }
@@ -844,7 +957,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn start(&mut self) -> GuestPoll {
         match &mut self.held {
-            WorkHeld::Aot(work) => work.start(),
+            WorkHeld::Aot { work, .. } => work.start(),
             WorkHeld::Jit(work) => work.start(),
         }
     }
@@ -852,7 +965,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn poll(&mut self) -> GuestPoll {
         match &mut self.held {
-            WorkHeld::Aot(work) => work.poll(),
+            WorkHeld::Aot { work, .. } => work.poll(),
             WorkHeld::Jit(work) => work.poll(),
         }
     }
@@ -860,7 +973,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
         match &mut self.held {
-            WorkHeld::Aot(work) => work.manifest_ptr(),
+            WorkHeld::Aot { work, .. } => work.manifest_ptr(),
             WorkHeld::Jit(work) => work.manifest_ptr(),
         }
     }
@@ -868,7 +981,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn manifest_len(&mut self) -> usize {
         match &mut self.held {
-            WorkHeld::Aot(work) => work.manifest_len(),
+            WorkHeld::Aot { work, .. } => work.manifest_len(),
             WorkHeld::Jit(work) => work.manifest_len(),
         }
     }

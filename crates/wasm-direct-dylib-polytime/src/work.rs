@@ -123,6 +123,15 @@ pub(crate) struct JitTemplate {
 }
 
 impl JitTemplate {
+    /// Reads the declaration carried by this work before a guest memory is
+    /// reserved. The AOT lane retains these bytes beside its native symbol.
+    pub(crate) fn manifest_bytes(&self) -> Result<&[u8]> {
+        let Some(s) = self.template.manifest_str() else {
+            refuse!(InvalidData, "PolyASM work publishes no manifest")
+        };
+        Ok(s.to_bytes())
+    }
+
     /// Reads the work's published manifest without instantiating it.
     ///
     /// A module publishes one work per offloadable graph unit, so a caller
@@ -134,10 +143,7 @@ impl JitTemplate {
     where
         T: ::serde::de::DeserializeOwned,
     {
-        let Some(s) = self.template.manifest_str() else {
-            refuse!(InvalidData, "PolyASM work publishes no manifest")
-        };
-        match ::serde_json::from_slice(s.to_bytes()) {
+        match ::serde_json::from_slice(self.manifest_bytes()?) {
             Ok(value) => Ok(value),
             Err(error) => refuse!(InvalidData, "invalid manifest: {error}"),
         }

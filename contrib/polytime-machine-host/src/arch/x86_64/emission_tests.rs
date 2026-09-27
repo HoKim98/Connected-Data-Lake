@@ -1677,6 +1677,7 @@ fn a_function_address_preserves_its_function_relocation() {
     assert_eq!(
         pending[0],
         Some(Pending {
+            source_pc: None,
             transfer: Transfer { patch: 3, after: 7 },
             entered: Entered::Function {
                 target_index: 31,
@@ -1759,6 +1760,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
         &pending[..5],
         &[
             Some(Pending {
+            source_pc: None,
                 transfer: Transfer {
                     patch: 27,
                     after: 31,
@@ -1766,6 +1768,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
                 entered: Entered::EpipeRunHost,
             }),
             Some(Pending {
+            source_pc: None,
                 transfer: Transfer {
                     patch: 40,
                     after: 44,
@@ -1773,6 +1776,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
                 entered: Entered::RuntimeWorkRead,
             }),
             Some(Pending {
+            source_pc: None,
                 transfer: Transfer {
                     patch: 58,
                     after: 62,
@@ -1780,6 +1784,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
                 entered: Entered::RuntimeWorkAbort,
             }),
             Some(Pending {
+            source_pc: None,
                 transfer: Transfer {
                     patch: 72,
                     after: 76,
@@ -1787,6 +1792,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
                 entered: Entered::RuntimeWorkWake,
             }),
             Some(Pending {
+            source_pc: None,
                 transfer: Transfer {
                     patch: 81,
                     after: 85,
@@ -1835,6 +1841,7 @@ fn a_generic_host_call_preserves_its_typed_operation() {
     assert_eq!(
         pending[0],
         Some(Pending {
+            source_pc: None,
             transfer: Transfer { patch: 3, after: 7 },
             entered: Entered::Host(Id::PipeGetMaxPipeSize),
         }),

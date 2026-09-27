@@ -243,6 +243,9 @@ pub fn reserve_aot_guest_memory(
 ) -> Result<::polytime_machine_host::sys::linux::virtual_memory::GuestMapping> {
     use ::wasm_direct_core::primitive::Primitive;
 
+    let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
+    if progress { ::std::eprintln!("Polytime AOT reserve reads container"); }
+
     let bytes_read = fs::read(poly)?;
     let container =
         map_result(::polytime_core::portable::container::decode(&bytes_read))?;
@@ -256,6 +259,7 @@ pub fn reserve_aot_guest_memory(
             "the image asks for more guest memory than this host addresses"
         )
     };
+    if progress { ::std::eprintln!("Polytime AOT reserve maps {bytes} bytes"); }
     self::global::set_guest_memory_bytes(bytes);
     // The mapping and the address an emitted guest reads are one value: it
     // publishes where the kernel placed it for exactly as long as it stands,
@@ -272,6 +276,7 @@ pub fn reserve_aot_guest_memory(
             )
         })?;
     let base = reserved.base();
+    if progress { ::std::eprintln!("Polytime AOT reserve commits memory"); }
     // SAFETY: the reservation is just made at this address for this length.
     unsafe {
         ::polytime_machine_host::sys::linux::virtual_memory::commit_at(
@@ -284,12 +289,14 @@ pub fn reserve_aot_guest_memory(
             "the kernel commits none of the {bytes} reserved guest bytes"
         )
     })?;
+    if progress { ::std::eprintln!("Polytime AOT reserve links image"); }
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
     let artifact = map_result(runtime.image(
         &bytes_read,
         ::polytime_machine_host::portable::memory::stack_base(),
     ))?;
     let image = artifact.data();
+    if progress { ::std::eprintln!("Polytime AOT reserve copies {} bytes", image.len()); }
     // The two were reconciled by taking the smaller of them, which copies
     // what fits and says nothing about the rest. What the rest is is the tail
     // of the guest's own initialized data, and a guest reads an uncopied tail
@@ -310,7 +317,9 @@ pub fn reserve_aot_guest_memory(
     unsafe {
         ::core::ptr::copy_nonoverlapping(image.as_ptr(), base, image.len());
     }
+    if progress { ::std::eprintln!("Polytime AOT reserve protects read-only data"); }
     self::keep_read_only(base, bytes, artifact.read_only())?;
+    if progress { ::std::eprintln!("Polytime AOT reserve ready"); }
     Ok(reserved)
 }
 

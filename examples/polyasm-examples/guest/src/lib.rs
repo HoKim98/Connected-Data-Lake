@@ -24,9 +24,9 @@ use polyasm::property::{
     RuntimeCallable, Rust as RustProperty, StaticClock, StaticMemory,
     StaticMemoryUpper, TickPair, TickSample, Verilog, Wasm, XDP, arch,
     bind_static_clock, invoke_runtime_faster, invoke_static_faster_exact,
-    invoke_static_faster_on, invoke_static_faster_proven, require_always,
-    require_not_always, require_statement, runtime_tick_cmp, runtime_tick_eq,
-    static_tick_cmp, static_tick_eq,
+    invoke_static_faster_on, invoke_static_faster_proven, offload,
+    require_always, require_not_always, require_statement, runtime_tick_cmp,
+    runtime_tick_eq, static_tick_cmp, static_tick_eq,
 };
 #[cfg(feature = "wasm-direct")]
 use wasm_direct_core::error::ErrorKind;
@@ -701,8 +701,12 @@ fn validate_evidence() {
     require_always::<LinuxSafe, arch::Ebpf, _>(universal);
     require_always::<Verilog, arch::Fpga, _>(universal);
     require_always::<Accelerator, arch::Gpu, _>(universal);
+    require_always::<Accelerator, arch::Npu, _>(universal);
     require_always::<Wasm, arch::Wasm32, _>(universal);
     require_always::<XDP, arch::Xdp, _>(universal);
+
+    let requested = offload::<Accelerator, arch::Npu, _>(universal);
+    let _ = requested();
 
     require_always::<Verilog, arch::XilinxZynq7000At100Mhz, _>(universal);
     require_always::<Verilog, arch::XilinxAlveoU250At250Mhz, _>(universal);

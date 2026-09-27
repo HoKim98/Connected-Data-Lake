@@ -211,9 +211,15 @@ impl EngineSet {
             ::tracing::debug!("Created a new handler instance: {key}");
 
             // delegate
-            Some(move |handle: HttpHandle| match &mut delegate {
-                Either::Left(delegate) => Either::Left(delegate(handle)),
-                Either::Right(delegate) => Either::Right(delegate(handle)),
+            Some(move |handle: HttpHandle| {
+                let call = match &mut delegate {
+                    Either::Left(delegate) => Either::Left(delegate(handle)),
+                    Either::Right(delegate) => Either::Right(delegate(handle)),
+                };
+                async move {
+                    let result = call.await;
+                    result
+                }
             })
         };
 

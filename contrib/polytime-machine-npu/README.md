@@ -6,7 +6,24 @@ Warboy and RNGD contracts live under `src/arch/furiosa/`. Future NPU/TPU
 families can add their own instruction sets, images and transports alongside
 Furiosa. Only RNGD has an implemented numerical execution path.
 
+The current driverless path enters a PolyASM image with `wasm-direct run
+--machine rngd --machine-npu-pci DDDD:BB:SS.F` inside a Linux KVM guest. It
+binds the PCI function through VFIO, emits the RNGD task directly, and
+checks its FP32 output. The exact command and hardware receipt are in
+[BF16_VM_CONTRACTION.md](docs/furiosa/rngd/BF16_VM_CONTRACTION.md); the BAR,
+DMA, admin queue and PE ownership contract is in
+[VIRT_PCI.md](docs/furiosa/rngd/VIRT_PCI.md).
+
 ## Implemented execution
+
+The paths below are implemented in this crate. The current physical RNGD
+Linux VM receipt covers the BF16 8×16 tile and one GPT-OSS checkpoint tile;
+the other paths retain their separate whole-model and hardware-mode acceptance
+gates. The auxiliary Linux KVM suite currently passes 1,529 cases across 89
+executed harnesses, with two feature-gated skips; its
+[result](tests/reference/rngd-linux-vm.json) and
+[console](tests/reference/rngd-linux-vm-console.log) are pinned separately
+from the physical RNGD receipts.
 
 - BF16 8×16 matrix/vector multiplication with eight FP32 outputs, including
   native TRF weight packing and separate input/weight DMA.
@@ -116,24 +133,17 @@ native fixture uses token 9707 (`Hello`) and two generated tokens. That tested
 revision took about 367 seconds/token on one PE and did not reproduce official
 performance. The source now accepts comma-separated prompt token IDs, indexed
 BF16 shards, untied output weights and up to 1,024 total prompt/generated tokens.
-The complete acceptance receipt records passing synthetic Qwen3, Qwen2,
-Llama and Granite decoders with sharded weights and multi-token prompts.
-Mistral completed native generation; its CPU reference failed during tokenizer
-dependency initialization, leaving that comparison incomplete. The reference
-loader now selects the synthetic WordLevel tokenizer directly; this change has
-compilation/source-review scope and awaits an authorized execution.
-
-The whole acceptance result stands at **140 of 250 functional cases passed
-(56.0%)**. The passing cases are the spectral training/inference model in VM
-and native execution, pretrained Qwen3-0.6B, and 138 catalog models that each
-generate tokens on RNGD and match an independent CPU reference, together with
-the complete instruction-semantics verdict over all 128 encodable opcodes.
-Decoders for the other 103 catalog models, the thirteen open hardware
-requirements and matched published performance carry the rest. See
-[`rngd-complete-acceptance-run-3.json`](tests/reference/rngd-complete-acceptance-run-3.json)
-for the indivisible verdict and
+The older [`rngd-complete-acceptance-run-3.json`](tests/reference/rngd-complete-acceptance-run-3.json)
+records 140/250 functional cases on its own native/model mix. It is an
+archived intermediate fixture. The current final acceptance requires one
+Linux KVM run through `wasm-direct run` or `wasm-direct gateway`, every
+instruction contract, all September 2026 popular Ollama catalog models,
+GPT-OSS-120B serving and matched performance. Its result is **0%** until
+that one run passes. The current hardware-backed VM evidence covers exact
+BF16 8×16 contraction output and one GPT-OSS-120B checkpoint
+key-projection tile through the driverless PCI path. See
 [`rngd-instruction-semantics.json`](tests/reference/rngd-instruction-semantics.json)
-for the instruction table and its evidence boundaries.
+for the opcode encoding inventory and its evidence boundaries.
 
 The direct encoders also build with `--no-default-features --lib` under
 `no_std`. The all-feature example build and `no_std` build share the source
@@ -169,6 +179,43 @@ and `mlp-probe` modes compare complete native outputs with explicit fixtures;
 other probe modes establish only their named transport/configuration contracts.
 
 ## Features and transport
+
+Polytime's portable runtime reads the guest's value-level
+`marker::<Accelerator, arch::Npu, _>(function)` request as an NPU placement
+hint. The host checks the `ACCELERATOR` request, the linked function body,
+its ABI and its memory bounds before opening the RNGD PCI session. Scalar
+and 8×16 contraction records pass through `NpuMachine`; bounded BF16 matrix
+records pass through the linked-body and shape checks in
+`contrib/polytime/src/rngd.rs`. The fixed 128×2880 body uses a canonical
+digest with its two PC-relative bound addresses masked; placement then reads
+both bound pairs from linked read-only data and checks `[0,128]` and
+`[0,2880]`. Each accepted matrix invocation writes the
+RNGD readback into guest memory. The RowOrder runtime computes a host
+reference to identify rows whose first device schedule used a different
+addition order, then replays those rows through native RNGD scalar tasks.
+The replayed device readback supplies every output value. An FP64 tile
+request compares every device row with its linked FP64 reduction. A differing
+row runs each 16-column tile on the native DPE, checks the native tile value,
+and accumulates the tile values through native FP32 vector adds in linked
+order. The final native readback receives a bit comparison before writeback.
+The NativeTree candidate pins a separate linked guest body to a 16-column
+FP32 reduction: the physical TRF order pairs logical columns `(0,8)` through
+`(7,15)`, then sums the eight pair values in lane order. On a real RNGD,
+132 of 512 Qwen output rows differed from that candidate, and a 56-tile row
+probe located five differences inside the tile reduction. The runtime
+declines this candidate for production placement. Set
+`POLYTIME_NPU_DIAG_NATIVE_TREE=1` to collect the candidate comparison on
+the first matrix invocation. The TileFp64 path retains a dynamic bit check.
+The PCI session lock covers device work and releases before guest-memory
+writeback. The RowOrder PE loop
+stores one 32-byte physical BF16 row per 16-column tile in HBM. Tensor DMA
+broadcasts that row to 64 processing slices, and a separate 32-byte-row
+scratch window serves exact replay. An 8 GiB HBM arena retains packed rows
+across requests by SHA-256, matrix contents and shape. Set
+`POLYTIME_NPU_PE_LOOP=1` to use this packed PE loop and HBM cache. Set
+`POLYTIME_NPU_BATCH8=1` to execute eight output rows per DPE tile through a
+512-byte repeated TRF packet; this mode folds device tile readbacks into
+FP32 rows on the host and applies the TileFp64 row check before writeback.
 
 Default features are empty: encoders, architecture selection, image layout,
 PCI parsers and tensor task builders use neither `std` nor an allocator.
@@ -210,13 +257,14 @@ inside that guest. No SDK, physical NPU, KVM, network or persistent guest disk
 is required. Requirements are Cargo, `ldd`, BusyBox, QEMU, a readable Linux
 kernel, and Python with Unicorn 2.1.4 for the numerical suite.
 
-The verified guest run passes **125 Rust tests, 215 numerical cases, 206
-invalid-configuration rejections and 72 failure-path cases**. Queue wraparound,
-corrupt configurations, busy queues and intermediate-layer timeout exits are
-covered. Native evidence includes four successive inputs per session for both
-matrix and multilayer inference, with all output bytes matching independent
-reference calculations. Exact tensor bits and hashes are in
-`tests/reference/rngd-neural-native.json`; VM records are alongside it.
+The older software-model guest run records 125 Rust tests, 215 numerical
+cases, 206 invalid-configuration rejections and 72 failure-path cases. Its
+queue wraparound and arithmetic cases validate the model at their fixture
+scope. The current all-feature crate suite passes 623 local tests, recorded
+at `/mnt/build/polytime-npu-work/npu-all-features-2026-09-24.log`. The
+hardware-backed KVM receipts for the current direct path are
+`/mnt/build/polytime-npu-work/vfio-vm-dma-attempt/bf16-audited-9e.log` and
+`/mnt/build/polytime-npu-work/vfio-vm-dma-attempt/gptoss-tile-9e.log`.
 
 To reproduce the complete native comparison on an authorized idle host:
 

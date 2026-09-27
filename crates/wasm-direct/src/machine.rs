@@ -16,7 +16,6 @@ mod bpf;
 mod consts;
 mod cpu;
 mod device;
-mod npu;
 mod packet;
 mod program;
 mod shader;
@@ -39,8 +38,6 @@ enum Target {
     Cuda,
     #[value(alias = "dpa")]
     Dpu,
-    #[value(alias = "npu", alias = "furiosa")]
-    Rngd,
     P4,
     Shader,
     #[value(name = "x86_64", alias = "x86-64")]
@@ -58,7 +55,6 @@ impl Target {
             Self::Ptx => "ptx",
             Self::Cuda => "cubin",
             Self::Dpu => "s",
-            Self::Rngd => "rngd",
             Self::P4 => "p4",
             Self::Shader => "wgsl",
             Self::X86_64 | Self::Aarch64 | Self::Rv64 => "elf",
@@ -74,7 +70,6 @@ impl Target {
             Self::Ptx => "ptx",
             Self::Cuda => "cuda",
             Self::Dpu => "dpu",
-            Self::Rngd => "rngd",
             Self::P4 => "p4",
             Self::Shader => "shader",
             Self::X86_64 => "x86_64",
@@ -130,8 +125,6 @@ pub(super) struct Selection {
     machine: Option<Target>,
     #[command(flatten)]
     device: device::Options,
-    #[command(flatten)]
-    npu: npu::Options,
     #[command(flatten)]
     shader: shader::Options,
     #[command(flatten)]
@@ -206,45 +199,31 @@ impl Selection {
                 Target::Ubpf
                     | Target::Verilog
                     | Target::Shader
-                    | Target::Rngd
                     | Target::X86_64
             )
         {
             bail!(
                 InvalidInput,
-                "initial register values require ubpf, verilog, shader, rngd or an x86_64 packet invocation"
+                "initial register values require ubpf, verilog, shader or an x86_64 packet invocation"
             )
         }
         if self.machine_memory.is_some()
             && !matches!(
                 target,
-                Target::Ubpf
-                    | Target::Verilog
-                    | Target::Ptx
-                    | Target::Cuda
-                    | Target::Rngd
+                Target::Ubpf | Target::Verilog | Target::Ptx | Target::Cuda
             )
         {
             bail!(
                 InvalidInput,
-                "linear memory input requires ubpf, verilog, ptx, cuda or rngd"
+                "linear memory input requires ubpf, verilog, ptx or cuda"
             )
         }
         if self.machine_memory_output.is_some()
-            && !matches!(
-                target,
-                Target::Ubpf | Target::Verilog | Target::Rngd
-            )
+            && !matches!(target, Target::Ubpf | Target::Verilog)
         {
             bail!(
                 InvalidInput,
-                "linear memory output requires ubpf, verilog or rngd"
-            )
-        }
-        if target == Target::Rngd && !self.machine_expect.is_empty() {
-            bail!(
-                InvalidInput,
-                "RNGD records answer in bound tensor memory; read it back with --machine-memory-output"
+                "linear memory output requires ubpf or verilog"
             )
         }
         if (target.cpu() || target == Target::Dpu)
@@ -256,7 +235,6 @@ impl Selection {
             )
         }
         self.shader.validate(target)?;
-        self.npu.validate(target)?;
         self.device.validate(target)?;
         self.vm.validate(vm::Validation {
             target,
@@ -491,10 +469,6 @@ impl Selection {
                 machine.emit_table()?;
                 Ok(machine.emitted().to_vec())
             }
-            Target::Rngd => self.npu.artifact(npu::Artifact {
-                program,
-                registers: &self.machine_register,
-            }),
             Target::Shader => self.shader.artifact(program),
             Target::P4 => bail!(
                 Unsupported,
@@ -656,12 +630,6 @@ impl Selection {
                 );
                 Ok(measured)
             }
-            Target::Rngd => self.npu.execute(npu::Execution {
-                program,
-                registers: &self.machine_register,
-                memory_output: self.machine_memory_output.as_deref(),
-                samples,
-            }),
             Target::Shader => self.shader.execute(shader::Execution {
                 program,
                 samples,

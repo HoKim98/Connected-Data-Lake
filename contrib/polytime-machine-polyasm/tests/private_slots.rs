@@ -5,6 +5,7 @@ use polyasm_format::{
     decode::decoded,
     decode_container, decode_sections,
     executable::{OperandSite, instructions},
+    ir::Attributes,
     operands::{self, OpCode},
     register::{Banked, Register},
     spill::Slot,
@@ -102,6 +103,9 @@ fn bodies_arenas_and_independent_decoders_agree_on_slot_boundaries() {
                 assert_eq!(decoded(&fields).unwrap(), row);
 
                 let independent = decode(&[RawFunction {
+                    approximate_dot: None,
+                    architecture: None,
+                    attributes: Attributes::NONE,
                     code: body.stream.bytes().to_vec(),
                     code_size: body.stream.code_size(),
                     name: "body".into(),

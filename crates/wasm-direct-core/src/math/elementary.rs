@@ -110,6 +110,89 @@ fn reduced(angle: f32) -> (usize, f64) {
     (quadrant, fraction * ELEMENTARY_HALF_PI)
 }
 
+/// The natural logarithm of `value`.
+///
+/// Computes `ln(value)` from the same reduction [`Portable::pow`] evaluates:
+/// the binary32 exponent field supplies the whole multiple of `ln 2` and an
+/// eighteen-term `atanh` series in f64 supplies the remainder, which is then
+/// rounded once to binary32. No external math library is required.
+///
+/// The special values follow IEEE 754-2019 `log`: a negative argument
+/// answers NaN, zero answers negative infinity, positive infinity answers
+/// itself, and NaN answers itself. Subnormal arguments are scaled into the
+/// normal range first, so they answer the logarithm and not the exponent of
+/// zero.
+///
+/// Accuracy: the series carries eighteen terms of `atanh(r)` over
+/// `|r| <= (sqrt 2 - 1) / (sqrt 2 + 1)`, whose first omitted term is below
+/// `2^-64`, so the f64 result is exact to well under one binary32 unit in
+/// the last place and the single rounding to binary32 is what remains. The
+/// test beside this file measures the deviation against an independent
+/// logarithm over the whole binary32 range.
+pub fn ln(value: f32) -> f32 {
+    if value.is_nan() || value == f32::INFINITY {
+        return value;
+    }
+    if value < F32_ZERO {
+        return f32::NAN;
+    }
+    if value == F32_ZERO {
+        return f32::NEG_INFINITY;
+    }
+    logarithm(value) as f32
+}
+
+/// The whole part of `value`, taken toward zero.
+///
+/// A whole value answers itself, which covers every value of magnitude at
+/// or above `2^23`, both infinities and NaN. The sign carries through, so a
+/// value inside the unit interval answers a signed zero.
+fn truncated(value: f32) -> f32 {
+    let bits = value.to_bits();
+    let exponent =
+        i32::try_from((bits >> F32_EXPONENT_SHIFT) & F32_EXPONENT_FIELD)
+            .unwrap_or(ZERO as i32)
+            - ELEMENTARY_F32_BIAS;
+    if exponent < ZERO as i32 {
+        return f32::from_bits(bits & F32_SIGN_MASK);
+    }
+    let width = i32::try_from(F32_EXPONENT_SHIFT).unwrap_or(ZERO as i32);
+    if exponent >= width {
+        return value;
+    }
+    let mask = ELEMENTARY_F32_FRACTION >> exponent;
+    if bits & mask == U32_ZERO {
+        return value;
+    }
+    f32::from_bits(bits & !mask)
+}
+
+/// The largest whole number at or below `value`.
+///
+/// This is `roundToIntegralTowardNegative` of IEEE 754-2019, and it is
+/// exact: the answer is a binary32 value whenever the argument is one.
+pub fn floor(value: f32) -> f32 {
+    let whole = truncated(value);
+    if whole > value {
+        whole - F32_ONE
+    } else {
+        whole
+    }
+}
+
+/// The smallest whole number at or above `value`.
+///
+/// This is `roundToIntegralTowardPositive` of IEEE 754-2019, and it is
+/// exact: the answer is a binary32 value whenever the argument is one.
+pub fn ceiling(value: f32) -> f32 {
+    let whole = truncated(value);
+    if whole < value {
+        whole + F32_ONE
+    } else {
+        whole
+    }
+}
+
 impl Math for Portable {
     fn exp(&mut self, value: f32) -> f32 {
         exponential(f64::from(value))
@@ -210,5 +293,261 @@ impl Math for Portable {
             root = F64_HALF * (root + value / root);
         }
         root as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::approx::ulps, *};
+
+    /// How far an answer may sit from the value an independent
+    /// implementation computed, counted in representable binary32 values.
+    ///
+    /// The tables below hold the correctly rounded binary32 of a float64
+    /// evaluation, so this bound is the whole error of these routines. The
+    /// sweeps at the end of this file measured zero over two hundred
+    /// thousand arguments each; the bound stands at one because the oracle
+    /// itself rounds twice, from float64 to binary32, and may therefore
+    /// differ from the exactly rounded answer by one.
+    const ALLOWED: u64 = 1;
+
+    /// Whether two answers sit within [`ALLOWED`], stating the distance when
+    /// they do not.
+    fn agrees(answer: f32, expected: u32, what: &str) {
+        let expected = f32::from_bits(expected);
+        let distance = ulps(answer, expected);
+        assert!(
+            distance.is_some_and(|distance| distance <= ALLOWED),
+            "{what}: answered {answer:e} ({:#010x}) against {expected:e} \
+({:#010x}), {distance:?} representable values apart",
+            answer.to_bits(),
+            expected.to_bits(),
+        );
+    }
+
+    #[test]
+    fn the_logarithm_answers_what_an_independent_logarithm_answers() {
+        // Source: numpy 2.5.3 `log` in float64 over the binary32 argument,
+        // rounded once to binary32. Run at
+        // `/mnt/build/polytime-npu-work/math-stream/reference2.py`,
+        // section "ln, arguments taken as f32 first".
+        const CASES: [(u32, u32); 15] = [
+            (0x3f80_0000, 0x0000_0000),
+            (0x4000_0000, 0x3f31_7218),
+            (0x3f00_0000, 0xbf31_7218),
+            (0x4120_0000, 0x4013_5d8e),
+            (0x4812_7c00, 0x413e_b1ba),
+            (0x0da2_4260, 0xc28a_27b5),
+            (0x7f7f_c99e, 0x42b1_71ab),
+            (0x0080_0000, 0xc2ae_ac50),
+            (0x40e0_0000, 0x3ff9_1395),
+            (0x3dcc_cccd, 0xc013_5d8e),
+            (0x0000_0001, 0xc2ce_8ed0),
+            (0x3880_0000, 0xc11b_43d5),
+            (0x3f7f_fffe, 0xb400_0001),
+            (0x3f80_0001, 0x33ff_ffff),
+            (0x3586_37bd, 0xc15d_0c55),
+        ];
+        for (argument, expected) in CASES {
+            let argument = f32::from_bits(argument);
+            agrees(ln(argument), expected, "the logarithm");
+        }
+    }
+
+    #[test]
+    fn the_logarithm_answers_the_special_values_as_values() {
+        assert_eq!(ln(0.0), f32::NEG_INFINITY);
+        assert_eq!(ln(-0.0), f32::NEG_INFINITY);
+        assert!(ln(-1.0).is_nan());
+        assert!(ln(f32::NAN).is_nan());
+        assert_eq!(ln(f32::INFINITY), f32::INFINITY);
+    }
+
+    #[test]
+    fn the_exponential_answers_what_an_independent_exponential_answers() {
+        // Source: numpy 2.5.3 `exp` in float64, same run, section
+        // "sin/cos, exp, sqrt reference".
+        const CASES: [(f32, u32); 7] = [
+            (0.0, 0x3f80_0000),
+            (1.0, 0x402d_f854),
+            (-1.0, 0x3ebc_5ab2),
+            (7.5, 0x44e2_015b),
+            (-20.0, 0x310d_a433),
+            (80.0, 0x792a_bbce),
+            (-90.0, 0x0008_ec28),
+        ];
+        for (argument, expected) in CASES {
+            agrees(Portable.exp(argument), expected, "the exponential");
+        }
+    }
+
+    #[test]
+    fn the_square_root_answers_what_an_independent_square_root_answers() {
+        // Source: numpy 2.5.3 `sqrt` in float64, same run.
+        const CASES: [(u32, u32); 6] = [
+            (0x0000_0000, 0x0000_0000),
+            (0x3f80_0000, 0x3f80_0000),
+            (0x4000_0000, 0x3fb5_04f3),
+            (0x4280_0000, 0x4100_0000),
+            (0x1e3c_e508, 0x2edb_e6ff),
+            (0x7f7f_c99e, 0x5f7f_e4ce),
+        ];
+        for (argument, expected) in CASES {
+            let argument = f32::from_bits(argument);
+            agrees(Portable.sqrt(argument), expected, "the square root");
+        }
+        assert!(Portable.sqrt(-1.0).is_nan());
+        assert_eq!(Portable.sqrt(f32::INFINITY), f32::INFINITY);
+    }
+
+    #[test]
+    fn the_circular_pair_answers_an_independent_sine_and_cosine() {
+        // Source: numpy 2.5.3 `sin` and `cos` in float64, same run.
+        const CASES: [(u32, u32, u32); 8] = [
+            (0x0000_0000, 0x0000_0000, 0x3f80_0000),
+            (0x3f00_0000, 0x3ef5_7744, 0x3f60_a940),
+            (0x3f80_0000, 0x3f57_6aa4, 0x3f0a_5140),
+            (0xc010_0000, 0xbf47_2fce, 0xbf20_cffd),
+            (0x4049_0fdb, 0xb3bb_bd2e, 0xbf80_0000),
+            (0x42c8_0000, 0xbf01_a12e, 0x3f5c_c0ee),
+            (0x447a_0000, 0x3f53_ae61, 0x3f0f_f813),
+            (0x4974_2400, 0xbeb3_3259, 0x3f6f_cefd),
+        ];
+        for (angle, sine, cosine) in CASES {
+            let (answered_sine, answered_cosine) =
+                Portable.sin_cos(f32::from_bits(angle));
+            agrees(answered_sine, sine, "the sine");
+            agrees(answered_cosine, cosine, "the cosine");
+        }
+    }
+
+    #[test]
+    fn the_whole_part_answers_what_an_independent_rounding_answers() {
+        // Source: numpy 2.5.3 `floor` and `ceil`, same run, section
+        // "floor / ceil reference".
+        const CASES: [(u32, u32, u32); 12] = [
+            (0x0000_0000, 0x0000_0000, 0x0000_0000),
+            (0x8000_0000, 0x8000_0000, 0x8000_0000),
+            (0x3f00_0000, 0x0000_0000, 0x3f80_0000),
+            (0xbf00_0000, 0xbf80_0000, 0x8000_0000),
+            (0x3fc0_0000, 0x3f80_0000, 0x4000_0000),
+            (0xbfc0_0000, 0xc000_0000, 0xbf80_0000),
+            (0x4101_7c06, 0x4100_0000, 0x4110_0000),
+            (0x418b_2f28, 0x4188_0000, 0x4190_0000),
+            (0x4b18_9680, 0x4b18_9680, 0x4b18_9680),
+            (0xcb18_9680, 0xcb18_9680, 0xcb18_9680),
+            (0x4b00_0000, 0x4b00_0000, 0x4b00_0000),
+            (0x4b80_0000, 0x4b80_0000, 0x4b80_0000),
+        ];
+        for (value, below, above) in CASES {
+            let value = f32::from_bits(value);
+            assert_eq!(
+                floor(value).to_bits(),
+                below,
+                "the whole number below {value}"
+            );
+            assert_eq!(
+                ceiling(value).to_bits(),
+                above,
+                "the whole number above {value}"
+            );
+        }
+        assert_eq!(floor(f32::INFINITY), f32::INFINITY);
+        assert_eq!(ceiling(f32::NEG_INFINITY), f32::NEG_INFINITY);
+        assert!(floor(f32::NAN).is_nan());
+        assert!(ceiling(f32::NAN).is_nan());
+    }
+
+    /// One reproducible stream of binary32 bit patterns, so a sweep that
+    /// fails names a value anyone can rebuild.
+    #[cfg(feature = "std")]
+    fn stream(seed: &mut u64) -> u32 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 24) as u32
+    }
+
+    /// The largest distance and the argument carrying it, which is what
+    /// turns the bound above into a measurement.
+    #[cfg(feature = "std")]
+    fn sweep(
+        count: usize,
+        mut argument: impl FnMut(u32) -> Option<f32>,
+        mut answer: impl FnMut(f32) -> f32,
+        mut oracle: impl FnMut(f64) -> f64,
+    ) -> (u64, f32) {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut worst = (0, 0.0);
+        for _ in 0..count {
+            let Some(value) = argument(stream(&mut seed)) else {
+                continue;
+            };
+            let expected = oracle(f64::from(value)) as f32;
+            let distance = ulps(answer(value), expected).unwrap_or(u64::MAX);
+            if distance > worst.0 {
+                worst = (distance, value);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn the_logarithm_holds_its_bound_over_the_whole_range() {
+        let (distance, value) = sweep(
+            200_000,
+            |bits| {
+                let value = f32::from_bits(bits & 0x7fff_ffff);
+                (value.is_finite() && value > 0.0).then_some(value)
+            },
+            ln,
+            f64::ln,
+        );
+        assert!(
+            distance <= ALLOWED,
+            "the logarithm of {value:e} sits {distance} values away"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn the_exponential_holds_its_bound_over_the_range_it_answers_in() {
+        let (distance, value) = sweep(
+            200_000,
+            |bits| {
+                let value = f32::from_bits(bits & 0x7fff_ffff) % 88.0;
+                let value = if bits & 0x8000_0000 == 0 {
+                    value
+                } else {
+                    -value
+                };
+                value.is_finite().then_some(value)
+            },
+            |value| Portable.exp(value),
+            f64::exp,
+        );
+        assert!(
+            distance <= ALLOWED,
+            "the exponential of {value:e} sits {distance} values away"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn the_square_root_holds_its_bound_over_the_whole_range() {
+        let (distance, value) = sweep(
+            200_000,
+            |bits| {
+                let value = f32::from_bits(bits & 0x7fff_ffff);
+                value.is_finite().then_some(value)
+            },
+            |value| Portable.sqrt(value),
+            f64::sqrt,
+        );
+        assert!(
+            distance <= ALLOWED,
+            "the square root of {value:e} sits {distance} values away"
+        );
     }
 }

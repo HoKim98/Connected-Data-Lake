@@ -157,6 +157,21 @@ impl ResultRegister {
 pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
     arguments: Arguments<'_, INTEGER, FLOAT>,
 ) -> Result<()> {
+    initialize_arguments_kind(arguments, false)
+}
+
+/// Offline constructor entry admits one leading hidden structure-return
+/// pointer. Ordinary work entries retain their normal-scalar ABI.
+pub fn initialize_capture_arguments<const INTEGER: usize, const FLOAT: usize>(
+    arguments: Arguments<'_, INTEGER, FLOAT>,
+) -> Result<()> {
+    initialize_arguments_kind(arguments, true)
+}
+
+fn initialize_arguments_kind<const INTEGER: usize, const FLOAT: usize>(
+    arguments: Arguments<'_, INTEGER, FLOAT>,
+    capture_sret: bool,
+) -> Result<()> {
     let Arguments {
         entered,
         args,
@@ -173,8 +188,12 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
     }
     let mut next_float = 0;
     let mut next_integer = 0;
-    for (&value, &param) in args.iter().zip(&entered.function.params) {
-        if !normal_scalar(param) {
+    for (position, (&value, &param)) in args.iter()
+        .zip(&entered.function.params).enumerate() {
+        let hidden_result = capture_sret && position == 0
+            && param.purpose == AbiPurpose::StructReturn
+            && matches!(param.ty, AbiType::I32 | AbiType::I64);
+        if !normal_scalar(param) && !hidden_result {
             return Err(invalid);
         }
         match param.ty {

@@ -24,8 +24,9 @@ script that produces its evidence, the evidence file, the JSON property the
 assembler reads and the condition that property satisfies. It is the sheet the
 next hardware run works from.
 
-State when this sheet was written: 15 rows, 105 fields, 50 fields true, 2 rows
-complete.
+State when this sheet was written: 15 rows, 105 fields, 78 fields true, 7 rows
+complete. The command of section 2 prints that state, and the repository
+answers it with the outside build tree present and with it hidden alike.
 
 All evidence paths are relative to `contrib/polytime-machine-npu/tests/reference/`.
 All producer paths are relative to `hack/polytime/furiosa-npu/`.
@@ -325,27 +326,50 @@ Six fields answer `true`.
 
 Producer: `verify-rngd-multi-pe.py`, reading the JSON lines that
 `rngd-multi-pe-probe CHIP BOOT FIRMWARE [PEER_CHIP]` prints on the accelerator
-host. Evidence: `rngd-multi-pe.json`, with `rngd-network-native.json` already
-complete.
+host, or the pinned evidence when it is given no run. Evidence:
+`rngd-multi-pe.json`, with `rngd-network-native.json` already complete.
 
 `implementation`, `calling_convention`, `usage` and `examples` answer `true`:
 the file names `src/arch/furiosa/rngd/transport.rs`, all four contracts carry
-text, `cards` reads `[0, 1]`, `card_modes` reads 2534, `case_count` and
-`len(cases)` both read 5070, the `phase` tally equals the declared phase case
-counts, both cards publish the same 2534 case names, `card-to-card` carries two
+text, `cards` reads `[0, 1]`, `card_modes` reads 2566, `case_count` and
+`len(cases)` both read 5134, the `phase` tally equals the declared phase case
+counts, both cards publish the same 2566 case names, `card-to-card` carries two
 cases and `message-send` carries 256, and `request-word` cases carry a string
 `observed` with numeric `dma_tag_id` and `profile_id`.
 
 | Open field | Evidence | Property | Condition |
 | --- | --- | --- | --- |
-| `expected_results` | `rngd-multi-pe.json` | `cases[].matches_model` | Every one of the 5070 cases carries `matches_model: true`. 132 carry `false` today. |
-| `expected_results` | `rngd-multi-pe.json` | `miss_count`, `missed_cases` | `miss_count == 0` and `missed_cases` is empty. They read 133 today. |
-| `expected_results` | `rngd-multi-pe.json` | `phases.<name>.misses` | Every phase carries `misses: 0`. Today `shared-fields` carries 4, `fusions` 28, `slot-masks` 16, `trampoline` 64, `message-send` 16, `message-loopback` 2 and `card-to-card` 2. |
+| `expected_results` | `rngd-multi-pe.json` | `cases[].matches_model` | Every one of the 5134 cases carries `matches_model: true`. 306 carry `false` today. |
+| `expected_results` | `rngd-multi-pe.json` | `miss_count`, `missed_cases` | `miss_count == 0` and `missed_cases` is empty. They read 307 today. |
+| `expected_results` | `rngd-multi-pe.json` | `phases.<name>.misses` | Every phase carries `misses: 0`. Today `remote-windows` carries 240, `trampoline` 64 and `card-to-card` 2. |
+| `expected_results` | `rngd-multi-pe.json` | `recomputation_failures` | Empty. It holds 240 case names today, the unrouted data-aperture reads. |
 | `native_verified` | `rngd-multi-pe.json` | `multi_pe_verified` | `multi_pe_verified == true`. `run_sha256` is already 64 characters. |
 | `vm_verified` | `rngd-linux-vm.json` | `passed` | Section 3, suite `multi_pe`. |
 
-The same file's `reconciled_misses` array states the four causes and the probe
-change each one takes, so the next run applies them before it records its cases:
+`misses` counts the verdicts the probe formed on the accelerator host when it
+printed each row of run `e123cbcb`. The probe now carries the rules
+`MULTI_PE_SEMANTICS.md` states, so a fresh run turns the 64 completion rows
+and the 2 card-to-card rows of that count. `recomputation_failures` counts the
+cases the verifier's own model misses, and one family fills it.
+
+One family stays unpredicted and one rule misses one recorded answer:
+
+1. The words a read of an unrouted data-aperture entry answers follow no rule
+   over the case inputs. Run `e123cbcb` answered
+   `0xf768000000000065 0xf768000000007821 0xf768000000007829
+   0xf768000000007831` on all 240, run `c272e85e` answered
+   `0xf76800000000006c 0xf768000000007829 0xf768000000007831
+   0xf768000000007839` on all 240, and run `ea6d74c3` answered four zero
+   words on all 240 with a task that issues the aperture read alone. The
+   `zero-landing-line` candidate predicts 0 of 240 in each of the two
+   nonzero runs and 240 of 240 in `ea6d74c3`. 240 cases, open.
+2. The card-to-card rule, a receive holds in a session that publishes one
+   peer, explains five of the six directions the three runs record. Run
+   `c272e85e` answered "RNGD task launch failed" to its `npu0-to-npu1`
+   receive on the same inputs. 1 case, open, and outside the pinned run.
+
+Four earlier misses are repaired, and `reconciled_misses` in the same file
+states each cause and the change that removed it:
 
 1. `self_remote_base` and `pert_isr` read zero because PERT leaves the task half
    of the shared tail zero. The identity task publishes both slots from
@@ -356,27 +380,35 @@ change each one takes, so the next run applies them before it records its cases:
    `TASK_IMAGE_BASE` (`0x100000`) exactly, and the retirement rule follows
    `self_cluster_pe_base`, which masks the PE index with three, so every mask
    retires. 44 cases.
-3. The trampoline probe asks for a DMA completion identifier no outstanding
-   request carries. `trampoline_dma_probe` stages a `DMA_W` whose request word
-   carries the identifier in `dma_tag_id` before it enters the trampoline.
-   64 cases.
+3. The window sweep models all sixteen data-aperture entries as remote PE
+   windows. `get_base_raw_dram` splits the aperture, so the sweep names the
+   role of each entry and reads a partition entry beside the DRAM address
+   `dram_alias` names. 240 cases.
 4. The send, loopback and card-to-card phases address `msg_send` by `npu_id`.
    The destination names the aperture entry `npu_vid` carries, and an own-entry
    send returns when a PE of the running card drains it. 20 cases.
+5. The trampoline probe asks for a DMA completion identifier no outstanding
+   request carries, and stages a Tensor DMA under `dma_tag_id` to put one in
+   flight. `pcie_completion_probe` calls `shared->dma_send` once for each
+   request and then enters `TRAMPOLINE_COMPLETE_DMA | identifier`, so the
+   selector and the request share one identifier space. A Tensor DMA tag
+   rides `dma_w_operand0_t::dma_tag_id` and retires through the TUC `WAIT`
+   command instead, which is a separate space. 64 cases.
 
 ### 4.14 Full model architectures and checkpoint encodings
 
 Producer: `verify-rngd-architectures.py`, reading the JSON lines that
 `rngd-architectures-probe CHIP BOOT FIRMWARE` prints on the accelerator host.
 Evidence: `rngd-architectures.json`, with `rngd-model-coverage.json`,
-`rngd-model-fixtures.json` and `ollama-catalog.json` already complete.
+`rngd-model-fixtures.json` and `ollama-catalog.json` defining the pending
+full-model contract.
 
 The evidence on disk reads `{"architectures_verified": false, "cases": []}`.
-Every field is open. The three companion files already satisfy the catalog
-clause: `models_awaiting_a_decoder` is 0, `ready_fraction` is 1.0,
-`required_models` is 240 and equals both `len(models)` and the catalog's model
-count, `all_pages_exhausted` is `true`, and every fixture names a safetensors
-`checkpoint_format`.
+Every field is open. The model coverage file now records
+`models_awaiting_a_decoder: 240`, `ready_fraction: 0.0`, and
+`required_models: 240`. The catalog has 240 names and exhausted pages; the
+fixtures are synthetic safetensors shape examples. Hardware row T14 stays
+open until complete checkpoints execute through PolyASM in the VM.
 
 | Open field | Evidence | Property | Condition |
 | --- | --- | --- | --- |
@@ -385,7 +417,7 @@ count, `all_pages_exhausted` is `true`, and every fixture names a safetensors
 | `calling_convention` | `rngd-architectures.json` | `cases[].identity_published`, `.receipt_published`, `.receipt`, `.checkpoint_digest` | Every case carries both flags as `true`, a string `receipt` and a string `checkpoint_digest`. |
 | `usage` | `rngd-architectures.json` | `driver_example` | Reads `examples/rngd-architectures-probe.rs`, a file the crate carries. |
 | `usage` | `rngd-architectures.json` | `architectures`, `cases[].case` | Every case name is distinct and `len(cases) == architectures`. See section 5.3. |
-| `usage` | `rngd-model-coverage.json` | `native_architectures` | All 30 names appear among the case names of `rngd-architectures.json`. The producer's case table already carries all 30. |
+| `usage` | `rngd-model-coverage.json` | `native_architectures` | The PolyASM VM implementation registry currently lists zero whole-model names; any future name must have matching VM cases. |
 | `expected_results` | `rngd-architectures.json` | `cases[].matches_model`, `.logits`, `.model_logits` | Every case carries `matches_model: true`, a non-empty `logits` list and a `model_logits` list of the same length. |
 | `expected_results` | `rngd-architectures.json` | `architecture_axes`, `axis_values`, `cases[].axes` | `architecture_axes` names the eleven non-encoding axes, every value of every axis appears in some case's `axes`, and `axis_values == 49`, the sum of the axis value counts. |
 | `expected_results` | `rngd-architectures.json` | `agreement` | Carries text. |
@@ -499,4 +531,5 @@ python3 hack/polytime/furiosa-npu/assemble-rngd-hardware-coverage.py
 ```
 
 It writes `contrib/polytime-machine-npu/tests/reference/rngd-acceptance-requirements.json`
-and prints `fields_verified` out of `fields_total`, which reads 50 of 105 today.
+and prints `fields_verified` out of `fields_total`, which reads 78 of 105
+today, over 7 complete rows.

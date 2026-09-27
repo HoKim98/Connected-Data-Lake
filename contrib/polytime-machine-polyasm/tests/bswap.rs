@@ -8,6 +8,7 @@ use polyasm_format::{
         CallingConvention, DefinedFunction, Function, Image, Linkage, Opcode,
         OperandSite, instructions,
     },
+    ir::Attributes,
     operands::{self, OpCode},
     register::{Banked, Register},
     spill::Slot,
@@ -86,6 +87,9 @@ fn every_register_pair_roundtrips_through_body_arena_and_selection() {
             assert_eq!(framed[0].opcode(), Opcode::Bswap16);
             assert_eq!(framed[0].operands(), expected);
             let program = decode(&[RawFunction {
+                approximate_dot: None,
+                architecture: None,
+                attributes: Attributes::NONE,
                 code: body.stream.bytes().to_vec(),
                 code_size: 4,
                 name: "body".into(),

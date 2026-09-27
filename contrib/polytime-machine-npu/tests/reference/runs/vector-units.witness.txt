@@ -1,0 +1,238 @@
+nonce 76ba2b5c874c453e767104ae9f3c1c33
+stream vector-units chip 0 bdf 0000:9d:00.0 hwmon /sys/bus/pci/devices/0000:9d:00.0/hwmon/hwmon8
+cadence dense 0.05 standing 15 seconds, dense budget 2400 samples
+== before
+1790148904.838084498
+temp1_input 31574
+temp2_input 26474
+temp3_input 25619
+temp4_input 25582
+temp5_input 25069
+temp6_input 26224
+temp7_input 25976
+temp8_input 25363
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 36000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+holder_sample_seconds 0.027
+== during
+1790148904.903231741
+temp1_input 31574
+temp2_input 26474
+temp3_input 25619
+temp4_input 25582
+temp5_input 25069
+temp6_input 26224
+temp7_input 25976
+temp8_input 25363
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 36000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+== during
+1790148904.991840463
+temp1_input 31574
+temp2_input 26474
+temp3_input 25619
+temp4_input 25582
+temp5_input 25069
+temp6_input 26224
+temp7_input 25976
+temp8_input 25363
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 36000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| PID    | NPU core | CMD                                                                                                                                    |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| 622197 | npu0:0   | /tmp/rngd-vector-units-probe-words 0 /tmp/furiosa-opt-bootloader.signed /tmp/furiosa-opt-firmware.bin 76ba2b5c874c453e767104ae9f3c1c33 |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+== during
+1790148920.041606014
+temp1_input 31574
+temp2_input 27218
+temp3_input 25805
+temp4_input 25768
+temp5_input 25255
+temp6_input 26410
+temp7_input 25790
+temp8_input 25549
+temp9_input 25640
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| PID    | NPU core | CMD                                                                                                                                    |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| 622197 | npu0:0   | /tmp/rngd-vector-units-probe-words 0 /tmp/furiosa-opt-bootloader.signed /tmp/furiosa-opt-firmware.bin 76ba2b5c874c453e767104ae9f3c1c33 |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+== during
+1790148935.096585790
+temp1_input 31574
+temp2_input 27218
+temp3_input 25991
+temp4_input 25768
+temp5_input 25255
+temp6_input 26596
+temp7_input 25976
+temp8_input 25549
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+== during
+1790148935.195457427
+temp1_input 31760
+temp2_input 27032
+temp3_input 25805
+temp4_input 25954
+temp5_input 25255
+temp6_input 26410
+temp7_input 25790
+temp8_input 25363
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+== during
+1790148935.285247794
+temp1_input 31760
+temp2_input 27032
+temp3_input 25805
+temp4_input 25954
+temp5_input 25255
+temp6_input 26410
+temp7_input 25790
+temp8_input 25363
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+== during
+1790148935.372553813
+temp1_input 31760
+temp2_input 27032
+temp3_input 25805
+temp4_input 25954
+temp5_input 25255
+temp6_input 26410
+temp7_input 25790
+temp8_input 25363
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| PID    | NPU core | CMD                                                                                                                                    |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| 622197 | npu0:0   | /tmp/rngd-vector-units-probe-words 0 /tmp/furiosa-opt-bootloader.signed /tmp/furiosa-opt-firmware.bin 76ba2b5c874c453e767104ae9f3c1c33 |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+== during
+1790148950.426631658
+temp1_input 31760
+temp2_input 27032
+temp3_input 25991
+temp4_input 25954
+temp5_input 25069
+temp6_input 26596
+temp7_input 25790
+temp8_input 25549
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+== during
+1790148950.521990508
+temp1_input 31760
+temp2_input 27032
+temp3_input 25991
+temp4_input 25954
+temp5_input 25069
+temp6_input 26596
+temp7_input 25790
+temp8_input 25549
+temp9_input 25826
+temp10_input 27000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| PID    | NPU core | CMD                                                                                                                                    |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+| 622197 | npu0:0   | /tmp/rngd-vector-units-probe-words 0 /tmp/furiosa-opt-bootloader.signed /tmp/furiosa-opt-firmware.bin 76ba2b5c874c453e767104ae9f3c1c33 |
++--------+----------+----------------------------------------------------------------------------------------------------------------------------------------+
+== after
+1790148957.567299165
+temp1_input 31760
+temp2_input 27218
+temp3_input 25991
+temp4_input 25768
+temp5_input 25255
+temp6_input 26596
+temp7_input 25976
+temp8_input 25549
+temp9_input 25640
+temp10_input 28000
+temp11_input 26000
+temp12_input 22000
+power1_average 37000000
+power1_max 225000000
+-- sudo furiosa-smi ps
++-----+----------+-----+
+| PID | NPU core | CMD |
++-----+----------+-----+
+probe_status 0
+samples 11 holder_named 4
+== digests
+2fb6285c91172171294247375f8ca378b68e315a4d8c2a6f0dcf3020f32e18ef  /tmp/rngd-vector-units-probe-words
+b415bdedd9e886f1a411e37af61471129efed2fb370bb1b2cf43cded83df8543  /tmp/furiosa-opt-bootloader.signed
+f3220fc409407cc197cda14d0f77f30e38cfc8ef6c42e1f93d3df4b771dc4486  /tmp/furiosa-opt-firmware.bin

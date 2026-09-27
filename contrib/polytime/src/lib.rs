@@ -53,13 +53,19 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 mod consts;
 mod global;
 
 #[cfg(feature = "runtime-portable")]
 use ::polyasm_format::work::{Role, Work};
+#[cfg(feature = "runtime-portable")]
+use ::polyasm_format::SectionKind;
 use ::polyasm_format::{Header, syscall::Id, work::Table};
+#[cfg(feature = "runtime-portable")]
+use ::polyasm_format::ir::Program as _;
 /// Named only where a body is entered, which is the one place a failure
 /// has a record to name. A build with no portable lane enters none, so
 /// importing it unconditionally would name a type this crate never spells.
@@ -607,6 +613,7 @@ pub struct RuntimeWorkModule<
     /// The decoded, linked `.poly` every template and work of this module
     /// reads.
     image: ::alloc::sync::Arc<RuntimeImage>,
+
 }
 
 /// Answers how many guest pages a declared linear memory of `bytes` occupies.
@@ -648,7 +655,7 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
             #[cfg(feature = "runtime-interpreter")]
             backend: ::polytime_backend_interpret::InterpretBackend::default(),
             host: ::polytime_machine_host::UnsupportedPortableHost,
-            image: Self::opened(bytes)?,
+            image: Self::opened(bytes, true)?,
         })
     }
 
@@ -674,7 +681,7 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
                 ..InterpretOptions::default()
             }),
             host: ::polytime_machine_host::UnsupportedPortableHost,
-            image: Self::opened(bytes)?,
+            image: Self::opened(bytes, true)?,
         })
     }
 
@@ -684,22 +691,114 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
     /// answered in one place: a second reading would be a second opinion on
     /// whether an artifact publishes works.
     fn opened(
-        bytes: &[u8],
+        bytes: &[u8], require_lifecycle: bool,
     ) -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
+        let envelope = container::decode(bytes)?;
+        let width = envelope.sections.iter()
+            .find(|section| section.standardized_kind() == SectionKind::PolytimeExecutable)
+            .and_then(|section| ::polyasm_format::executable::decode(section).ok())
+            .and_then(|image| image.pointer_width())
+            .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
+        let heap_end = ::polytime_machine_host::portable::memory::stack_base_for(width)
+            .map(|edge| edge.min(u64::from(u32::MAX)));
         let runtime = Runtime::<(), (), (), ()>::default();
-        let image = runtime.image(
-            bytes,
-            ::polytime_machine_host::portable::memory::stack_base(),
-        )?;
-        if image.lifecycle().is_none() {
+        let image = runtime.image(bytes, heap_end)?;
+        if require_lifecycle && image.lifecycle().is_none() {
             return Err(refusal(ErrorKind::InvalidModule));
         }
         let Some(pages) = guest_pages(image.memory_bytes()) else {
             return Err(refusal(ErrorKind::InvalidModule));
         };
-        if !::polytime_machine_host::portable::memory::private_stack_pages(
-            pages,
-        ) {
+        if !::polytime_machine_host::portable::memory::private_stack_pages_for(pages, width) {
+            return Err(refusal(ErrorKind::InvalidModule));
+        }
+        Ok(::alloc::sync::Arc::new(image))
+    }
+
+    /// Bind a host directly to an offline record capture. The capture object
+    /// alone receives an image containing accelerator requests; normal work
+    /// instantiation retains its accelerator admission rule.
+    #[cfg(feature = "runtime-interpreter")]
+    pub fn record_capture_with_host<T>(self, host: T)
+        -> PortableResult<RuntimeRecordCapture<T>>
+    where
+        T: Clone + ::polytime_machine_host::Host
+            + ::polytime_machine_host::PortableHost,
+    {
+        RuntimeWorkModule {
+            backend: self.backend,
+            host,
+            image: self.image,
+        }.record_capture()
+    }
+
+    /// Open an offline constructor snapshot directly from a PolyASM image.
+    /// Constructor-only images need no published work lifecycle. This entry
+    /// creates only a guarded record capture and never a normal work module.
+    #[cfg(feature = "runtime-interpreter")]
+    pub fn decode_for_record_capture(
+        bytes: &[u8],
+    ) -> PortableResult<RuntimeRecordCapture<::polytime_machine_host::UnsupportedPortableHost>> {
+        let image = Self::opened_capture(bytes)?;
+        let width = image.linked.pointer_width;
+        let ceiling = ::polytime_machine_host::portable::memory::stack_base_for(width)
+            .ok_or_else(|| refusal(ErrorKind::MemoryUnavailable))?
+            .min(u64::from(u32::MAX) + 1);
+        let floor = (ceiling / 4).max(image.memory_bytes());
+        let instance = RuntimeInstance::new_from_parts(
+            image,
+            ::polytime_machine_host::UnsupportedPortableHost,
+            ::polytime_backend_interpret::InterpretBackend::default(),
+        )?;
+        Ok(RuntimeRecordCapture {
+            instance,
+            heap_alloc: None,
+            capture_top: ceiling,
+            capture_floor: floor,
+        })
+    }
+
+    /// Keep the full PolyASM64 guest aperture for checkpoint shards larger
+    /// than four gigabytes. All returned capture addresses use u64.
+    #[cfg(feature = "runtime-interpreter")]
+    pub fn decode_for_wide_record_capture(
+        bytes: &[u8],
+    ) -> PortableResult<RuntimeRecordCapture<::polytime_machine_host::UnsupportedPortableHost>> {
+        let image = Self::opened_capture(bytes)?;
+        let ceiling = ::polytime_machine_host::portable::memory::stack_base_for(
+            image.linked.pointer_width)
+            .ok_or_else(|| refusal(ErrorKind::MemoryUnavailable))?;
+        let floor = (ceiling / 4).max(image.memory_bytes());
+        let instance = RuntimeInstance::new_from_parts(
+            image,
+            ::polytime_machine_host::UnsupportedPortableHost,
+            ::polytime_backend_interpret::InterpretBackend::default(),
+        )?;
+        Ok(RuntimeRecordCapture {
+            instance, heap_alloc: None,
+            capture_top: ceiling, capture_floor: floor,
+        })
+    }
+
+    #[cfg(feature = "runtime-interpreter")]
+    fn opened_capture(bytes: &[u8])
+        -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
+        let envelope = container::decode(bytes)?;
+        let low_ceiling = ::polytime_machine_host::portable::memory::stack_base_for(
+            ::polyasm_format::syscall::PointerWidth::Bits32)
+            .ok_or_else(|| refusal(ErrorKind::MemoryUnavailable))?;
+        // The guest allocator owns the low quarter. Offline capture reserves
+        // checkpoint spans downward from the high three quarters.
+        let heap_end = low_ceiling / 4;
+        let runtime = Runtime::<(), (), (), ()>::default();
+        let image = runtime.image(bytes, Some(heap_end))?;
+        if image.memory_bytes() > heap_end || envelope.header.memory_bytes > heap_end {
+            return Err(refusal(ErrorKind::InvalidModule));
+        }
+        let width = image.linked.pointer_width;
+        let pages = guest_pages(image.memory_bytes())
+            .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
+        if !::polytime_machine_host::portable::memory::private_stack_pages_for(pages, width) {
             return Err(refusal(ErrorKind::InvalidModule));
         }
         Ok(::alloc::sync::Arc::new(image))
@@ -747,6 +846,12 @@ where
     {
         if self.image.imports().iter().any(|id| !host.supports(*id)) {
             return Err(refusal(ErrorKind::UnsupportedSyscall));
+        }
+        if self.image.program().records().any(|record| {
+            self.image.program().request(record).architecture()
+                == Some(::polyasm_format::ir::Architecture::Npu)
+        }) {
+            return Err(refusal(ErrorKind::LaneUnavailable));
         }
         Ok(RuntimeWorkModule {
             #[cfg(feature = "runtime-interpreter")]
@@ -822,6 +927,7 @@ pub struct RuntimeWorkTemplate<H> {
 
     /// The lifecycle roles this work publishes.
     work: Work,
+
 }
 
 #[cfg(feature = "runtime-portable")]
@@ -878,6 +984,156 @@ where
     }
 }
 
+/// One offline snapshot of an unmarked PolyASM constructor invocation.
+/// Guest memory belongs to this object and retains all allocations after
+/// each call so a compiler can inspect the resulting object graph.
+#[cfg(feature = "runtime-interpreter")]
+pub struct RuntimeRecordCapture<H>
+where
+    H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
+{
+    instance: RuntimeInstance<H>,
+    heap_alloc: Option<u32>,
+    capture_top: u64,
+    capture_floor: u64,
+}
+
+#[cfg(feature = "runtime-interpreter")]
+struct CaptureAdmission {
+    denied: ::alloc::collections::BTreeSet<u32>,
+}
+
+#[cfg(feature = "runtime-interpreter")]
+impl ::polytime_core::plugin::Guard for CaptureAdmission {
+    fn name(&self) -> ::polyasm_format::plugin::Role {
+        ::polyasm_format::plugin::Role::Noop
+    }
+
+    fn admits_record(&self, record: u32) -> bool {
+        !self.denied.contains(&record)
+    }
+}
+
+#[cfg(feature = "runtime-interpreter")]
+impl<H> RuntimeWorkModule<H>
+where
+    H: Clone + ::polytime_machine_host::Host
+        + ::polytime_machine_host::PortableHost,
+{
+    /// Allocate an offline guest snapshot using the image's own allocator.
+    /// Record entry remains separately guarded by its reachable call closure.
+    pub fn record_capture(&self) -> PortableResult<RuntimeRecordCapture<H>> {
+        let id = self.ids().next().ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
+        let template = self.get(id)?;
+        Ok(RuntimeRecordCapture {
+            instance: RuntimeInstance::new(&template)?,
+            heap_alloc: Some(template.heap_alloc),
+            capture_top: 0,
+            capture_floor: 0,
+        })
+    }
+}
+
+#[cfg(feature = "runtime-interpreter")]
+impl<H> RuntimeRecordCapture<H>
+where
+    H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
+{
+    /// Allocate an object whose pointer can be passed to a PolyASM record.
+    pub fn allocate(&mut self, bytes: usize, alignment: usize) -> PortableResult<u32> {
+        let address = self.allocate_wide(bytes, alignment)?;
+        u32::try_from(address).map_err(|_| refusal(ErrorKind::NumericOverflow))
+    }
+
+    /// Reserve a guest object using the image pointer width. This permits
+    /// source checkpoint captures whose one file exceeds four gigabytes.
+    pub fn allocate_wide(&mut self, bytes: usize, alignment: usize)
+        -> PortableResult<u64> {
+        let layout = ::core::alloc::Layout::from_size_align(bytes, alignment)
+            .map_err(|_| refusal(ErrorKind::InvalidArgument))?;
+        if let Some(heap_alloc) = self.heap_alloc {
+            return allocate(&mut self.instance, heap_alloc, layout)
+                .map(|(address, _)| u64::from(address));
+        }
+        let length = u64::try_from(layout.size())
+            .map_err(|_| refusal(ErrorKind::NumericOverflow))?;
+        let mask = u64::try_from(layout.align() - 1)
+            .map_err(|_| refusal(ErrorKind::NumericOverflow))?;
+        let start = self.capture_top.checked_sub(length)
+            .map(|value| value & !mask)
+            .filter(|value| *value >= self.capture_floor)
+            .ok_or_else(|| refusal(ErrorKind::MemoryUnavailable))?;
+        self.capture_top = start;
+        Ok(start)
+    }
+
+    /// Write exact guest bytes into the snapshot before constructor entry.
+    pub fn write_guest(&mut self, address: u32, value: &[u8]) -> PortableResult<()> {
+        self.write_guest_wide(u64::from(address), value)
+    }
+
+    pub fn write_guest_wide(&mut self, address: u64, value: &[u8])
+        -> PortableResult<()> {
+        let target = ::polytime_machine_host::PortableGuestMemory::write(
+            self.instance.memory_mut(), address, value.len(), None,
+        )?;
+        target.copy_from_slice(value);
+        Ok(())
+    }
+
+    /// Read the constructor's return object or one of its referenced fields.
+    pub fn read_guest(&mut self, address: u32, bytes: usize)
+        -> PortableResult<::alloc::vec::Vec<u8>> {
+        self.read_guest_wide(u64::from(address), bytes)
+    }
+
+    pub fn read_guest_wide(&mut self, address: u64, bytes: usize)
+        -> PortableResult<::alloc::vec::Vec<u8>> {
+        let source = ::polytime_machine_host::PortableGuestMemory::read(
+            self.instance.memory_mut(), address, bytes, None,
+        )?;
+        Ok(source.to_vec())
+    }
+
+    /// Enter a record only when its complete direct-call closure carries no
+    /// accelerator request. The marked model invocation therefore stays on
+    /// its NPU path while ordinary setup code runs during compilation.
+    pub fn invoke(&mut self, record: u32, args: &[u64]) -> PortableResult<u64> {
+        let program = self.instance.image.program();
+        let mut pending = ::alloc::vec![record];
+        let mut seen = ::alloc::collections::BTreeSet::new();
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) { continue; }
+            let function = program.function_by_record(next)
+                .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
+            if function.requested().architecture().is_some() {
+                return Err(refusal(ErrorKind::LaneUnavailable));
+            }
+            for index in 0..function.count {
+                let step = function.first.checked_add(index)
+                    .and_then(|at| program.at(at))
+                    .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
+                if step.requested.architecture().is_some() {
+                    return Err(refusal(ErrorKind::LaneUnavailable));
+                }
+                if matches!(step.opcode,
+                    ::polyasm_format::executable::Opcode::Call
+                    | ::polyasm_format::executable::Opcode::Call1
+                    | ::polyasm_format::executable::Opcode::Call2
+                    | ::polyasm_format::executable::Opcode::Call3
+                    | ::polyasm_format::executable::Opcode::Call4)
+                {
+                    let callee = program.callee(::polyasm_format::ir::Site {
+                        record: next, index,
+                    }).ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
+                    pending.push(callee);
+                }
+            }
+        }
+        self.instance.invoke_record_capture(record, args)
+    }
+}
+
 /// One `.poly` running over one fixed allocation and one host.
 ///
 /// This is where the two halves of the design meet, and the only place in
@@ -886,6 +1142,11 @@ where
 /// answers what entering a record means. Neither names the other, which is
 /// why the composition has to live in the facade rather than in either of
 /// them.
+#[cfg(all(feature = "runtime-portable", target_os = "linux"))]
+type RuntimeLinear = ::polytime_machine_host::fixed::SparseGuestMemory;
+#[cfg(all(feature = "runtime-portable", not(target_os = "linux")))]
+type RuntimeLinear = ::alloc::boxed::Box<[u8]>;
+
 #[cfg(feature = "runtime-portable")]
 struct RuntimeInstance<H> {
     /// Immutable instructions prepared on the first record invocation.
@@ -917,8 +1178,9 @@ struct RuntimeInstance<H> {
 
     /// The guest's linear memory and private stack.
     memory: ::polytime_machine_host::portable::memory::Memory<
-        ::alloc::boxed::Box<[u8]>,
+        RuntimeLinear,
     >,
+
 }
 
 #[cfg(feature = "runtime-portable")]
@@ -959,29 +1221,46 @@ where
     where
         H: Clone,
     {
-        let image = template.image.clone();
-        let host = template.host.clone();
+        Self::new_from_parts(
+            template.image.clone(), template.host.clone(),
+            #[cfg(feature = "runtime-interpreter")]
+            template.backend.clone(),
+        )
+    }
+
+    fn new_from_parts(
+        image: ::alloc::sync::Arc<RuntimeImage>, host: H,
+        #[cfg(feature = "runtime-interpreter")]
+        backend: ::polytime_backend_interpret::InterpretBackend,
+    ) -> PortableResult<Self> {
+        let width = image.linked.pointer_width;
         let declared = guest_pages(image.memory_bytes())
             .ok_or_else(|| refusal(ErrorKind::NumericOverflow))?;
-        let Some(pages) =
-            ::polytime_machine_host::portable::memory::max_memory_pages()
+        let Some(maximum) =
+            ::polytime_machine_host::portable::memory::max_memory_pages_for(width)
                 .filter(|below| *below >= declared)
         else {
             return Err(refusal(ErrorKind::InvalidModule));
         };
+        let pages = maximum;
         let bytes =
             ::wasm_direct_core::primitive::ShortPrimitive::to_usize(pages)
                 .checked_mul(::polytime_machine_host::fixed::guest_page_bytes())
                 .ok_or_else(|| refusal(ErrorKind::NumericOverflow))?;
+        #[cfg(target_os = "linux")]
+        let linear = ::polytime_machine_host::fixed::SparseGuestMemory::map(pages, width)
+            .map_err(|_| refusal(ErrorKind::MemoryUnavailable))?;
+        #[cfg(not(target_os = "linux"))]
         let linear: ::alloc::boxed::Box<[u8]> =
             ::alloc::vec![0_u8; bytes].into_boxed_slice();
         let memory =
-            ::polytime_machine_host::portable::memory::Memory::preserving(
+            ::polytime_machine_host::portable::memory::Memory::preserving_with_width(
                 linear,
                 pages,
                 image.data(),
                 image.read_only(),
                 ::polytime_machine_host::portable::memory::PrivateStack::Present,
+                width,
             )?;
         #[cfg(feature = "runtime-interpreter")]
         let capabilities = {
@@ -992,7 +1271,7 @@ where
         };
         Ok(Self {
             #[cfg(feature = "runtime-interpreter")]
-            backend: template.backend.clone(),
+            backend,
             #[cfg(feature = "runtime-interpreter")]
             execution: None,
             #[cfg(feature = "runtime-interpreter")]
@@ -1008,7 +1287,7 @@ where
     fn memory_mut(
         &mut self,
     ) -> &mut ::polytime_machine_host::portable::memory::Memory<
-        ::alloc::boxed::Box<[u8]>,
+        RuntimeLinear,
     > {
         &mut self.memory
     }
@@ -1044,6 +1323,25 @@ where
         record: u32,
         args: &[u64],
     ) -> PortableResult<u64> {
+        self.invoke_record_kind(record, args, false)
+    }
+
+    #[cfg(feature = "runtime-interpreter")]
+    fn invoke_record_capture(
+        &mut self,
+        record: u32,
+        args: &[u64],
+    ) -> PortableResult<u64> {
+        self.invoke_record_kind(record, args, true)
+    }
+
+    #[cfg(feature = "runtime-interpreter")]
+    fn invoke_record_kind(
+        &mut self,
+        record: u32,
+        args: &[u64],
+        capture_sret: bool,
+    ) -> PortableResult<u64> {
         let entered = ::core::panic::Location::caller();
         let program = self.image.program();
         let Some(function) = program.function_by_record(record) else {
@@ -1062,7 +1360,12 @@ where
                 &mut self.host,
                 self.capabilities,
             );
-        let Ok(result) = environment.initialize(function, args) else {
+        let initialized = if capture_sret {
+            environment.initialize_capture(function, args)
+        } else {
+            environment.initialize(function, args)
+        };
+        let Ok(result) = initialized else {
             return Err(Error::in_function(InFunction {
                 function: record,
                 kind: ErrorKind::InvalidArgument,
@@ -1081,12 +1384,28 @@ where
                 Some(self.backend.prepare(program).map_err(|_| trapped())?);
         }
         let execution = self.execution.as_ref().ok_or_else(trapped)?;
-        if execution
-            .perform(
+        let run = if capture_sret {
+            let mut denied = ::alloc::collections::BTreeSet::new();
+            for candidate in program.records() {
+                let function = program.function_by_record(candidate)
+                    .ok_or_else(trapped)?;
+                let requested = function.requested().architecture().is_some()
+                    || (0..function.count).any(|index| function.first.checked_add(index)
+                        .and_then(|at| program.at(at))
+                        .is_some_and(|step| step.requested.architecture().is_some()));
+                if requested { denied.insert(candidate); }
+            }
+            execution.perform_under(
+                ::polytime_core::backend::Reach::Entered(record),
+                &mut environment, &CaptureAdmission { denied },
+            )
+        } else {
+            execution.perform(
                 ::polytime_core::backend::Reach::Entered(record),
                 &mut environment,
             )
-            .is_err()
+        };
+        if run.is_err()
         {
             return Err(trapped());
         }

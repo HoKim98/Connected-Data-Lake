@@ -1,0 +1,93 @@
+{
+  "schema": "polytime.furiosa.rngd.acceptance-preflight/1",
+  "generated_at_utc": "2026-09-24T11:40:32.772784+00:00",
+  "scope": "Read-only local evidence; zero VM, PCI, accelerator, SSH, model or HTTP requests",
+  "diagnostic_only": true,
+  "complete_hardware_acceptance_executed": false,
+  "acceptance_rule": "All four gates must pass together in a complete hardware run; any missing gate or no complete run gives 0% acceptance",
+  "passed": false,
+  "passed_gates": 0,
+  "required_gates": 4,
+  "acceptance_percent": 0,
+  "gates": [
+    {
+      "name": "all_128_isa_effects_and_hardware_functions",
+      "passed": false,
+      "verified_opcode_effects": 0,
+      "required_opcode_effects": 128,
+      "complete_hardware_functions": 0,
+      "required_hardware_functions": 15,
+      "blockers": [
+        "Instruction execution semantics remain open for 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127",
+        "Incomplete hardware requirements: all TUC instructions and operand semantics, DMA including indirect source and destination, PCI and MMIO transport, TRF and VRF modes, all fetch conversions and table lookup, BF16, FP8, INT8 and INT4 contraction, temporal and spatial accumulators, vector arithmetic, predicates and indexers, all nonlinear modes and special values, sparse hardware addressing, training gradients and updates, FFT, multi-PE and multi-card execution, full model architectures and checkpoint encodings, matched published-model performance"
+      ]
+    },
+    {
+      "name": "all_240_catalog_models_full_native_execution",
+      "passed": false,
+      "catalog_models": 240,
+      "catalog_identity_valid": true,
+      "polyasm_ready_catalog_models": 0,
+      "synthetic_catalog_fixtures": 240,
+      "usable_real_native_specs": 0,
+      "current_run_full_model_receipts": 0,
+      "blockers": [
+        "Model coverage names no implemented native decoder",
+        "All 240 catalog fixtures are synthetic and lack a native PolyASM driver/artifact",
+        "No current-run full-model VM receipts were produced by this read-only preflight"
+      ]
+    },
+    {
+      "name": "gpt_oss_120b_gateway_http",
+      "passed": false,
+      "current_run_gateway_http_series": false,
+      "current_run_full_model_receipt": false,
+      "blockers": [
+        "Published gpt-oss measurement needs a passing full-model VM receipt"
+      ]
+    },
+    {
+      "name": "official_same_condition_performance",
+      "passed": false,
+      "published_targets": [
+        "qwen3:32b",
+        "gpt-oss-120b"
+      ],
+      "missing_publication_conditions": {
+        "qwen3:32b": [
+          "precision",
+          "prompt_tokens",
+          "generated_tokens",
+          "checkpoint_revision",
+          "throughput_timing_boundary"
+        ],
+        "gpt-oss-120b": [
+          "batch_size",
+          "prompt_tokens",
+          "generated_tokens",
+          "checkpoint_revision",
+          "throughput_timing_boundary"
+        ]
+      },
+      "blockers": [
+        "Published performance targets unmet: [{\"model\": \"qwen3:32b\", \"error\": \"Benchmark model did not pass native end-to-end execution in this run\"}, {\"model\": \"gpt-oss-120b\", \"error\": \"Published gpt-oss measurement needs a passing full-model VM receipt\"}]",
+        "Published comparison conditions remain unspecified"
+      ]
+    }
+  ],
+  "historical_output_is_not_current_run_evidence": true,
+  "source_sha256": {
+    "hack/polytime/furiosa-npu/validate-rngd-end-to-end.py": "54e342c563878fa90c98504ea7564eceb9857b68e32851e5518c20df0a617215",
+    "hack/polytime/furiosa-npu/preflight-rngd-end-to-end.py": "fa0d8f7891857e450b0b7dbe16c241b28266e0b1d051217b3e190c42a2abc382"
+  },
+  "input_sha256": {
+    "contrib/polytime-machine-npu/tests/reference/ollama-catalog.json": "0c0eb1b754222e0f8408eea85ea87df1d3051fa96d73d9877060f40ef9f9d5b1",
+    "contrib/polytime-machine-npu/tests/reference/rngd-model-fixtures.json": "06ca671e05fe72c9bd32e7e15b7dc52cd3bec31a118baba6475f23ed4487ff60",
+    "contrib/polytime-machine-npu/tests/reference/rngd-synthetic-checkpoints.json": "711714cd5fc4374163271352e6da320e8fd8be75454089813394be6f3a164c81",
+    "contrib/polytime-machine-npu/tests/reference/rngd-catalog-fixtures.json": "86e41dc29b1713e7915d6d7e6ec16482e4fd1d1f0772ac025eba0b47adb1e707",
+    "contrib/polytime-machine-npu/tests/reference/rngd-model-coverage.json": "d85bcad52cf974bf115fbac2ff95050bd2871fc49ab3e8f7ab105467956c3942",
+    "contrib/polytime-machine-npu/tests/reference/rngd-instruction-semantics.json": "f42f59b2141c459ba073d1e9848321cd3b3103fba29dbd20386526cd05d47ac5",
+    "contrib/polytime-machine-npu/tests/reference/rngd-acceptance-requirements.json": "fd69cce025ef49770e91f6c1bcb68c9ad6eb80825faeaa9fe202b6961ef84c7d",
+    "contrib/polytime-machine-npu/tests/reference/rngd-published-performance.json": "407c3d77784d0f8b2b7b0a82b60a149c25f8bdba9a5cd74f5e4ec1482fc970cc"
+  }
+}

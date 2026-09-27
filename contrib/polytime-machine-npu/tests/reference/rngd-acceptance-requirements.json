@@ -1,5 +1,804 @@
 {
  "hardware_instruction_universe_established": true,
+ "pin_readings": [
+  {
+   "stream": "accumulators",
+   "evidence": "rngd-accumulators.json",
+   "run_file": "accumulators.jsonl",
+   "pins": {
+    "run_sha256": "d8c466165842973b8741312fa74a103b1c71e5590fa50190b4ac2cb3f3f60d51"
+   },
+   "run_file_sha256_carried": "d8c466165842973b8741312fa74a103b1c71e5590fa50190b4ac2cb3f3f60d51",
+   "run_read_by_fields": true,
+   "cases": 863,
+   "run_rows": 863,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "d8c466165842973b8741312fa74a103b1c71e5590fa50190b4ac2cb3f3f60d51",
+   "pin_is_evidence_serialization": true,
+   "run_file_is_evidence_serialization": true,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "architectures",
+   "evidence": "rngd-architectures.json",
+   "run_file": "architectures.jsonl",
+   "pins": {
+    "run_sha256": "e677ec5023032c1929dde43c6620b75e7548309af149a2a650691e853b046e17"
+   },
+   "run_file_sha256_carried": "024f4137c050834cfcac6b195555e6c46d901e5451fb71495653778a3b8e2b11",
+   "run_read_by_fields": false,
+   "cases": 79,
+   "run_rows": 79,
+   "rows_the_evidence_does_not_answer": 1,
+   "cases_the_run_does_not_answer": 1,
+   "evidence_serialization_sha256": "9bc924dcd47d97b1eed975286ffd8e12aec609ef727f39257405b86975486913",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": false,
+   "records_held": "two",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this run holds 1 row this evidence does not answer and this evidence carries 1 case no row of this run answers, so the two records disagree and no field reads a verified value out of a run that contradicts its evidence; the bytes this tree carries answer no digest this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it and its bytes answer no run_sha256 this evidence names"
+  },
+  {
+   "stream": "contraction",
+   "evidence": "rngd-contraction.json",
+   "run_file": "contraction.jsonl",
+   "pins": {
+    "run_sha256": "65a3272dd3d42d3c726f2f655f3d54131746f140278736747e0fd0637fec6268"
+   },
+   "run_file_sha256_carried": "65a3272dd3d42d3c726f2f655f3d54131746f140278736747e0fd0637fec6268",
+   "run_read_by_fields": true,
+   "cases": 1568,
+   "run_rows": 1568,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "65a3272dd3d42d3c726f2f655f3d54131746f140278736747e0fd0637fec6268",
+   "pin_is_evidence_serialization": true,
+   "run_file_is_evidence_serialization": true,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "fetch-modes",
+   "evidence": "rngd-fetch-modes.json",
+   "run_file": "fetch-modes.jsonl",
+   "pins": {
+    "run_sha256": "73b1547844a90ff6f68ed9aa943d0a58a94614620f23fa14895240e8e39b6e6f"
+   },
+   "run_file_sha256_carried": "73b1547844a90ff6f68ed9aa943d0a58a94614620f23fa14895240e8e39b6e6f",
+   "run_read_by_fields": true,
+   "cases": 184,
+   "run_rows": 184,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "8fb07f003f8066eed36e9a22444c8251b527f2f4e645b02bfdee060b94402093",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "carried": true,
+    "stream_named_holds": true,
+    "rows_digest_holds": true,
+    "rows_count_holds": true,
+    "commitment_holds": true,
+    "open_record_carried": true,
+    "close_record_carried": true,
+    "counter_frequency_holds": true,
+    "counter_spans_advance": true,
+    "iterations_retired": true,
+    "status_complete": true,
+    "queue_heads_in_ring": true,
+    "records_bracket_rows": true,
+    "open_echo_holds": true,
+    "close_echo_holds": true,
+    "device_span_inside_host_span": true,
+    "receipted": true,
+    "reading": "this run file carries a receipt whose parts bind to each other and whose two device records carry all eight words \u00a78.2 fixes: one counter rate above zero, two spans that advance and stand either side of the rows, a retired iteration in each, status complete in each, four queue heads inside the six-bit ring, a device span the host clocks around this run contain, and the two echoes of the commitments over these rows. A probe that reached no card leaves all sixteen of those words null, so this reading refuses such a run. It is not a card answer: the probe writes every word, and a hand editing this file writes them too (\u00a79.1, \u00a711)"
+   },
+   "witness": {
+    "pinned": true,
+    "file_carried": true,
+    "file_answers_pin": true,
+    "carries_nonce": true,
+    "carries_holder": true,
+    "brackets_host_span": true,
+    "witnessed": true,
+    "reading": "this evidence names a witness, this tree carries the file that answers that digest, and the file carries the nonce, the holding process identifier and two clock readings that bracket the host interval the receipt carries"
+   },
+   "run_receipted": true,
+   "run_witnessed": true,
+   "run_publishes": true,
+   "independent_record": true,
+   "reading": "this run file carries a receipt whose parts bind to each other and whose two device records carry all eight words \u00a78.2 fixes: one counter rate above zero, two spans that advance and stand either side of the rows, a retired iteration in each, status complete in each, four queue heads inside the six-bit ring, a device span the host clocks around this run contain, and the two echoes of the commitments over these rows. A probe that reached no card leaves all sixteen of those words null, so this reading refuses such a run. It is not a card answer: the probe writes every word, and a hand editing this file writes them too (\u00a79.1, \u00a711); this evidence names a witness, this tree carries the file that answers that digest, and the file carries the nonce, the holding process identifier and two clock readings that bracket the host interval the receipt carries; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes its rows, because the receipt holds, the witness holds and the bytes answer the digest this evidence names"
+  },
+  {
+   "stream": "fft",
+   "evidence": "rngd-fft.json",
+   "run_file": "fft.jsonl",
+   "pins": {
+    "run_sha256": "4145cbd4029fb9e4181399bb5af49876a1b4d52eea8eccc86664653a8b74bc36"
+   },
+   "run_file_sha256_carried": "4145cbd4029fb9e4181399bb5af49876a1b4d52eea8eccc86664653a8b74bc36",
+   "run_read_by_fields": true,
+   "cases": 68,
+   "run_rows": 68,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "01f0a5390462446128747a2d41fc8fcfb4b0adaef09b77e3094157f483c12b15",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "indirect-dma",
+   "evidence": "rngd-indirect-dma.json",
+   "run_file": "indirect-dma.jsonl",
+   "pins": {
+    "run_sha256": "a90100d71374e3ab39a19bc76eff99f6453f6cdf137e92ffe0c92330066d7450"
+   },
+   "run_file_sha256_carried": null,
+   "run_read_by_fields": false,
+   "cases": 7,
+   "run_rows": null,
+   "rows_the_evidence_does_not_answer": null,
+   "cases_the_run_does_not_answer": null,
+   "evidence_serialization_sha256": "a90100d71374e3ab39a19bc76eff99f6453f6cdf137e92ffe0c92330066d7450",
+   "pin_is_evidence_serialization": true,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": false,
+   "records_held": "none",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this tree carries no readable run file for this stream; this tree carries no file under this name; this run publishes no row, because its receipt does not check out and no witness answers for it and its bytes answer no run_sha256 this evidence names and this tree carries no readable run file for it"
+  },
+  {
+   "stream": "multi-pe",
+   "evidence": "rngd-multi-pe.json",
+   "run_file": "multi-pe.jsonl",
+   "pins": {
+    "run_file_sha256": "ea6d74c34f3d6625845f63ab34ac8aee9c1ad2ef8b228ddc7584908839d68adc"
+   },
+   "run_file_sha256_carried": "ea6d74c34f3d6625845f63ab34ac8aee9c1ad2ef8b228ddc7584908839d68adc",
+   "run_read_by_fields": false,
+   "cases": 5134,
+   "run_rows": 5071,
+   "rows_the_evidence_does_not_answer": 5071,
+   "cases_the_run_does_not_answer": 5134,
+   "evidence_serialization_sha256": "04cd33bc0c6c920d01887192432014995f6048588320408eaa7ed0ad59739441",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": false,
+   "records_held": "two",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this run holds 5071 rows this evidence does not answer and this evidence carries 5134 cases no row of this run answers, so the two records disagree and no field reads a verified value out of a run that contradicts its evidence; the bytes this tree carries answer this evidence's run_file_sha256, which no acceptance field reads; this run publishes no row, because its receipt does not check out and no witness answers for it and its bytes answer no run_sha256 this evidence names"
+  },
+  {
+   "stream": "nonlinear",
+   "evidence": "rngd-nonlinear.json",
+   "run_file": "nonlinear.jsonl",
+   "pins": {
+    "run_sha256": "0dff57d75e794543be92eda8ff182c776d23208de81349a15af6eebaeb99f9e5"
+   },
+   "run_file_sha256_carried": "0dff57d75e794543be92eda8ff182c776d23208de81349a15af6eebaeb99f9e5",
+   "run_read_by_fields": true,
+   "cases": 295,
+   "run_rows": 295,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "43732d997a0043848ec93e68f4202ec74bf3c68be246c218215c48c73f4d91f2",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "pcie-transport",
+   "evidence": "rngd-pcie-transport.json",
+   "run_file": "pcie-transport.jsonl",
+   "pins": {
+    "run_sha256": "98e29509b4297e69e391f5d0686dab647d5a9c1589c97604004b055ed27b1e81"
+   },
+   "run_file_sha256_carried": "98e29509b4297e69e391f5d0686dab647d5a9c1589c97604004b055ed27b1e81",
+   "run_read_by_fields": true,
+   "cases": 2910,
+   "run_rows": 2910,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "98e29509b4297e69e391f5d0686dab647d5a9c1589c97604004b055ed27b1e81",
+   "pin_is_evidence_serialization": true,
+   "run_file_is_evidence_serialization": true,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "performance",
+   "evidence": "rngd-performance.json",
+   "run_file": "performance.jsonl",
+   "pins": {
+    "run_sha256": "a676d5b071aeb00161d581010fb8efe7bea7f048e41eb89732097f2975dd75e0"
+   },
+   "run_file_sha256_carried": "a676d5b071aeb00161d581010fb8efe7bea7f048e41eb89732097f2975dd75e0",
+   "run_read_by_fields": true,
+   "cases": 60,
+   "run_rows": 60,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "947af318ccd064aa0e64cb01c48375c73b4f2f10b06edb9bac8f2758a3ba2b5d",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "register-file",
+   "evidence": "rngd-register-file.json",
+   "run_file": "register-file.jsonl",
+   "pins": {
+    "run_sha256": "c004cfdbacdbae6977a9ffdfd3b5c7108984d5bc17cf7cb007f8e51f26d21e46"
+   },
+   "run_file_sha256_carried": "c004cfdbacdbae6977a9ffdfd3b5c7108984d5bc17cf7cb007f8e51f26d21e46",
+   "run_read_by_fields": true,
+   "cases": 582,
+   "run_rows": 582,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "c004cfdbacdbae6977a9ffdfd3b5c7108984d5bc17cf7cb007f8e51f26d21e46",
+   "pin_is_evidence_serialization": true,
+   "run_file_is_evidence_serialization": true,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "sparse",
+   "evidence": "rngd-sparse.json",
+   "run_file": "sparse.jsonl",
+   "pins": {
+    "run_sha256": "9067cbdf53254e889b0b64c1c3d14d8f30965e5b84925eadfa69aed628733268"
+   },
+   "run_file_sha256_carried": "9067cbdf53254e889b0b64c1c3d14d8f30965e5b84925eadfa69aed628733268",
+   "run_read_by_fields": true,
+   "cases": 115,
+   "run_rows": 115,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "4ffa21ebe3b557d580d257d251c16bd727a3d17bd30a990a5a5242b858c9d3ba",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "training",
+   "evidence": "rngd-training.json",
+   "run_file": "training.jsonl",
+   "pins": {
+    "run_sha256": "818ad333988151a4bc8f65766aa5e950d770a44eeab91e747c3c2bd440fb0120"
+   },
+   "run_file_sha256_carried": "818ad333988151a4bc8f65766aa5e950d770a44eeab91e747c3c2bd440fb0120",
+   "run_read_by_fields": true,
+   "cases": 49,
+   "run_rows": 49,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "818ad333988151a4bc8f65766aa5e950d770a44eeab91e747c3c2bd440fb0120",
+   "pin_is_evidence_serialization": true,
+   "run_file_is_evidence_serialization": true,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "stream_named_holds": false,
+    "rows_digest_holds": false,
+    "rows_count_holds": false,
+    "commitment_holds": false,
+    "open_record_carried": false,
+    "close_record_carried": false,
+    "counter_frequency_holds": false,
+    "counter_spans_advance": false,
+    "iterations_retired": false,
+    "status_complete": false,
+    "queue_heads_in_ring": false,
+    "records_bracket_rows": false,
+    "device_span_inside_host_span": false,
+    "close_echo_holds": false,
+    "open_echo_holds": false,
+    "carried": false,
+    "receipted": false,
+    "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run"
+   },
+   "witness": {
+    "pinned": false,
+    "file_carried": false,
+    "file_answers_pin": false,
+    "carries_nonce": false,
+    "carries_holder": false,
+    "brackets_host_span": false,
+    "witnessed": false,
+    "reading": "this evidence names no witness for this run, so nothing outside the probe records that it ran"
+   },
+   "run_receipted": false,
+   "run_witnessed": false,
+   "run_publishes": false,
+   "independent_record": false,
+   "reading": "this run file carries no receipt line, so no run wrote one over these rows and no field reads this run; this evidence names no witness for this run, so nothing outside the probe records that it ran; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes no row, because its receipt does not check out and no witness answers for it"
+  },
+  {
+   "stream": "vector-units",
+   "evidence": "rngd-vector-units.json",
+   "run_file": "vector-units.jsonl",
+   "pins": {
+    "run_sha256": "2e43f7a09858d9449b1fc8aece3a9f0a386a226480da9cd61419c9205443d6ba"
+   },
+   "run_file_sha256_carried": "2e43f7a09858d9449b1fc8aece3a9f0a386a226480da9cd61419c9205443d6ba",
+   "run_read_by_fields": true,
+   "cases": 6125,
+   "run_rows": 6125,
+   "rows_the_evidence_does_not_answer": 0,
+   "cases_the_run_does_not_answer": 0,
+   "evidence_serialization_sha256": "b7b5c5f341db4191d973124d243229b1fed064996c7d34d23dbd11a30e0d31d4",
+   "pin_is_evidence_serialization": false,
+   "run_file_is_evidence_serialization": false,
+   "run_is_evidence": true,
+   "records_held": "one",
+   "receipt": {
+    "carried": true,
+    "stream_named_holds": true,
+    "rows_digest_holds": true,
+    "rows_count_holds": true,
+    "commitment_holds": true,
+    "open_record_carried": true,
+    "close_record_carried": true,
+    "counter_frequency_holds": true,
+    "counter_spans_advance": true,
+    "iterations_retired": true,
+    "status_complete": true,
+    "queue_heads_in_ring": true,
+    "records_bracket_rows": true,
+    "open_echo_holds": true,
+    "close_echo_holds": true,
+    "device_span_inside_host_span": true,
+    "receipted": true,
+    "reading": "this run file carries a receipt whose parts bind to each other and whose two device records carry all eight words \u00a78.2 fixes: one counter rate above zero, two spans that advance and stand either side of the rows, a retired iteration in each, status complete in each, four queue heads inside the six-bit ring, a device span the host clocks around this run contain, and the two echoes of the commitments over these rows. A probe that reached no card leaves all sixteen of those words null, so this reading refuses such a run. It is not a card answer: the probe writes every word, and a hand editing this file writes them too (\u00a79.1, \u00a711)"
+   },
+   "witness": {
+    "pinned": true,
+    "file_carried": true,
+    "file_answers_pin": true,
+    "carries_nonce": true,
+    "carries_holder": true,
+    "brackets_host_span": true,
+    "witnessed": true,
+    "reading": "this evidence names a witness, this tree carries the file that answers that digest, and the file carries the nonce, the holding process identifier and two clock readings that bracket the host interval the receipt carries"
+   },
+   "run_receipted": true,
+   "run_witnessed": true,
+   "run_publishes": true,
+   "independent_record": true,
+   "reading": "this run file carries a receipt whose parts bind to each other and whose two device records carry all eight words \u00a78.2 fixes: one counter rate above zero, two spans that advance and stand either side of the rows, a retired iteration in each, status complete in each, four queue heads inside the six-bit ring, a device span the host clocks around this run contain, and the two echoes of the commitments over these rows. A probe that reached no card leaves all sixteen of those words null, so this reading refuses such a run. It is not a card answer: the probe writes every word, and a hand editing this file writes them too (\u00a79.1, \u00a711); this evidence names a witness, this tree carries the file that answers that digest, and the file carries the nonce, the holding process identifier and two clock readings that bracket the host interval the receipt carries; this evidence answers every row of this run and this run answers every case of this evidence, paired both ways and with multiplicity, the relation a verifier carrying the probe's own lines into its cases and a writer copying a case list into a run file both produce, which names neither and refuses neither; the bytes this tree carries answer the run_sha256 this evidence names; this run publishes its rows, because the receipt holds, the witness holds and the bytes answer the digest this evidence names"
+  }
+ ],
+ "runs_receipted": [
+  "fetch-modes",
+  "vector-units"
+ ],
+ "runs_without_receipt": [
+  "accumulators",
+  "architectures",
+  "contraction",
+  "fft",
+  "indirect-dma",
+  "multi-pe",
+  "nonlinear",
+  "pcie-transport",
+  "performance",
+  "register-file",
+  "sparse",
+  "training"
+ ],
+ "runs_witnessed": [
+  "fetch-modes",
+  "vector-units"
+ ],
+ "runs_publishing_rows": [
+  "fetch-modes",
+  "vector-units"
+ ],
+ "pins_equal_to_evidence_serialization": [
+  "accumulators",
+  "contraction",
+  "indirect-dma",
+  "pcie-transport",
+  "register-file",
+  "training"
+ ],
+ "run_files_identical_to_evidence_serialization": [
+  "accumulators",
+  "contraction",
+  "pcie-transport",
+  "register-file",
+  "training"
+ ],
  "scope": "Fifteen full-scope hardware requirements, each field derived from a pinned evidence artifact",
  "fields": [
   "implementation",
@@ -10,27 +809,38 @@
   "native_verified",
   "vm_verified"
  ],
+ "vm_evidence_accepted": true,
+ "vm_empty_passes": [],
+ "all_requirements_verified": false,
  "requirements": [
   {
    "name": "all TUC instructions and operand semantics",
    "evidence_files": [
     "rngd-opcode-universe.json",
     "rngd-instruction-semantics.json",
-    "rngd-packed-fields.json",
-    "rngd-instruction-set.json"
+    "rngd-packed-fields.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/opcode.rs",
     "src/arch/furiosa/rngd/instruction.rs",
     "src/arch/furiosa/rngd/operand.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
-   "vm_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
+   "vm_verified": false,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/opcode.rs, src/arch/furiosa/rngd/instruction.rs, src/arch/furiosa/rngd/operand.rs and this evidence names its implementation inside them, and this tree carries no readable contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl, so this field reads no row for the rows that implementation published; that run, receipted and witnessed, closes this field, and this crate counts 512 rows for this stream, and no row of that run reaches this field, and this row names rngd-instruction-set.json no longer: that file indexes 21 field-packing variants lifted out of the vendor driver under native_semantics_verified false, it answers no part of the 128-opcode hardware sweep this row claims, and no condition here ever opened it",
+    "calling_convention": "this tree carries no contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl answering the sweep_sha256 1fd632d5e8a832c67a7b8c1d3dbf531cd0c459546cf31bba6414f94bea57420b this evidence pins over 512 rows, so this field reads no row for the command word each opcode answered under every operand and option variant the probe published; that run, receipted and witnessed, closes this field",
+    "usage": "this tree carries no contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl answering the sweep_sha256 1fd632d5e8a832c67a7b8c1d3dbf531cd0c459546cf31bba6414f94bea57420b this evidence pins over 512 rows, so this field reads no row for the outcome the driver this evidence names recorded for each word it published; that run, receipted and witnessed, closes this field",
+    "expected_results": "this tree carries no contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl answering the sweep_sha256 1fd632d5e8a832c67a7b8c1d3dbf531cd0c459546cf31bba6414f94bea57420b this evidence pins over 512 rows, so this field reads no row for the outcome and the queue head every one of the 128 opcode values answered with; that run, receipted and witnessed, closes this field",
+    "examples": "this tree carries no contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl answering the sweep_sha256 1fd632d5e8a832c67a7b8c1d3dbf531cd0c459546cf31bba6414f94bea57420b this evidence pins over 512 rows, so this field reads no row for the worked words the instruction ledger quotes for each opcode; that run, receipted and witnessed, closes this field",
+    "native_verified": "this tree carries no contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl answering the sweep_sha256 1fd632d5e8a832c67a7b8c1d3dbf531cd0c459546cf31bba6414f94bea57420b this evidence pins over 512 rows, so this field reads no row for the outcome, the poll iterations and the queue head each of the four probes of each opcode answered; that run, receipted and witnessed, closes this field",
+    "vm_verified": "the guest ran this crate's tests/opcode_universe.rs to a pass in every crate feature configuration the runner builds, and this tree carries no contrib/polytime-machine-npu/tests/reference/runs/opcode-universe.jsonl answering the sweep_sha256 1fd632d5e8a832c67a7b8c1d3dbf531cd0c459546cf31bba6414f94bea57420b this evidence pins over 512 rows, so this field reads no row for the probe rows that suite asserted over; that run, receipted and witnessed, closes this field"
+   },
    "established_scope": "All 128 encodable opcode values carry four hardware-probed command words with recorded retirement results; operand data effects for the five pinned names that hold the queue follow their operand schedules",
    "hardware_sweep": {
     "file": "rngd-opcode-universe.json",
@@ -64,33 +874,56 @@
      26
     ]
    },
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified",
+    "vm_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "DMA including indirect source and destination",
    "evidence_files": [
-    "rngd-indirect-dma.json",
-    "rngd-runtime-analysis.json",
-    "rngd-control-source.json"
+    "rngd-indirect-dma.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/tuc.rs",
     "src/arch/furiosa/rngd/task.rs",
     "src/arch/furiosa/rngd/control.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
-   "vm_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
+   "vm_verified": false,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/tuc.rs, src/arch/furiosa/rngd/task.rs, src/arch/furiosa/rngd/control.rs and this evidence names its implementation inside them, and this tree carries no readable contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so this field reads no row for the rows that implementation published; that run, receipted and witnessed, closes this field, and this crate counts 4 rows for this stream, and no row of that run reaches this field, and this row names rngd-runtime-analysis.json and rngd-control-source.json no longer: the first inventories the vendor runtime archive under executes_vendor_code false, the second the driver C sources under hardware_execution false, neither carries a descriptor row the additive address-entry contract claims, and each stood here as a file whose presence alone held the row open; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/indirect_dma.rs to a pass in every crate feature configuration the runner builds, and this tree carries no readable contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so the guest ran over rows no run holds; that run, answering a90100d71374e3ab39a19bc76eff99f6453f6cdf137e92ffe0c92330066d7450, closes this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/indirect-dma.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Native linear tensor DMA schedules, the additive address-entry index contract verified byte for byte in both indirect directions, and the list-entry path recorded for every candidate table encoding",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified",
+    "vm_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "PCI and MMIO transport",
@@ -103,46 +936,76 @@
     "src/arch/furiosa/rngd/pcie.rs",
     "src/arch/furiosa/rngd/pcie_mapping.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/pcie.rs, src/arch/furiosa/rngd/pcie_mapping.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl holds 2910 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 2910 rows for this stream, and no row of that run reaches this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "rngd-control-source.json carries 63 PLDA register names and 17 named bitfield views, and this field holds every C aggregate the record contract names to that inventory, which answers it; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/pcie_transport.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 2910 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl answers the run_sha256 this evidence names with those same 2910 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/pcie-transport.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every PLDA channel plan, descriptor mode, control word, interrupt mask, status decode, doorbell and register offset carried through the host PCIe DMA path and the device Tensor DMA engine, over the owned BAR mmap transport",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "TRF and VRF modes",
    "evidence_files": [
     "rngd-register-file.json",
-    "rngd-packed-fields.json",
-    "rngd-lowering-contracts.json"
+    "rngd-packed-fields.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/register_file.rs",
     "src/arch/furiosa/rngd/operand.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/register_file.rs, src/arch/furiosa/rngd/operand.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl holds 582 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 582 rows for this stream, and no row of that run reaches this field, and this row names rngd-lowering-contracts.json no longer: that file lists the vendor lowering packages config_, validate_ and check_ functions under hardware_semantic_completion false, the one term that read it asked only that the list carry an entry, and no register-file mode word stands in it; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/register_file_modes.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 582 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl answers the run_sha256 this evidence names with those same 582 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/register-file.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every LoadRegisterFile and LoadVectorRegisterFile mode: each conversion code, write mode, sequencer, interleaving, topology, slice, row and stride field, with the pinned BF16 dot schedule load",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "all fetch conversions and table lookup",
    "evidence_files": [
     "rngd-fetch-modes.json",
-    "rngd-field-catalog.json",
     "rngd-packed-fields.json"
    ],
    "implementation_paths": [
@@ -150,63 +1013,99 @@
     "src/arch/furiosa/rngd/operand.rs"
    ],
    "implementation": true,
-   "calling_convention": true,
+   "calling_convention": false,
    "usage": true,
-   "expected_results": true,
+   "expected_results": false,
    "examples": true,
-   "native_verified": true,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/fetch.rs, src/arch/furiosa/rngd/operand.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes its 184 rows, and this field reads the rows that implementation published out of them, and this crate counts 16 rows for this stream, and that run publishes 184 rows, which answer every one of the 184 cases this evidence declares, and this row names rngd-field-catalog.json no longer: that file records 103 string and field extents read out of the vendor driver image, the conversion codes and table geometries this row sweeps come from fetch.rs, and the catalog stood here as a file whose presence alone held the row open; contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "calling_convention": "contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "usage": "contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "expected_results": "contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "examples": "contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "native_verified": "contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "vm_verified": "the guest ran this crate's tests/fetch_modes.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 184 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl answers the run_sha256 this evidence names with those same 184 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; contrib/polytime-machine-npu/tests/reference/runs/fetch-modes.jsonl publishes 182 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and the agreement every row declares about itself is the agreement this reading recomputes for it, and the word every lookup-geometry row reads back is the word recomputed from the word that row wrote and the mask it names; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading"
+   },
    "established_scope": "All sixteen fetch conversion codes, every fetch mode word with its zero-point settings, every lookup geometry field and every LoadTable table geometry",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "calling_convention",
+    "expected_results",
+    "native_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "BF16, FP8, INT8 and INT4 contraction",
    "evidence_files": [
-    "rngd-contraction.json",
-    "rngd-complete-acceptance-run-1.json"
+    "rngd-contraction.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/dot.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
+   "implementation": false,
+   "calling_convention": false,
    "usage": false,
    "expected_results": false,
    "examples": false,
-   "native_verified": true,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/dot.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl holds 1568 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 1568 rows for this stream, and no row of that run reaches this field, and this row names rngd-complete-acceptance-run-1.json no longer: that file records one whole-tree acceptance attempt under passed false with 484 errors beside its 253 cases, it answers for every requirement at once and for the element-type sweep of this row in particular, and it stood here as a file whose presence alone held the row open; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/contraction_modes.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 1568 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl answers the run_sha256 this evidence names with those same 1568 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/contraction.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "The fetch conversion nibble and all three DotProductEngine element-type bytes swept whole, with the pinned BF16 kernel rows identified against an exact reference",
    "full_requirement_verified": false,
    "open_fields": [
+    "implementation",
+    "calling_convention",
     "usage",
     "expected_results",
-    "examples"
+    "examples",
+    "native_verified"
    ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "temporal and spatial accumulators",
    "evidence_files": [
-    "rngd-accumulators.json",
-    "rngd-accumulator-candidates-native.json"
+    "rngd-accumulators.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/commit.rs"
    ],
-   "implementation": true,
+   "implementation": false,
    "calling_convention": false,
-   "usage": true,
-   "expected_results": true,
+   "usage": false,
+   "expected_results": false,
    "examples": false,
-   "native_verified": true,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/commit.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl holds 863 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 863 rows for this stream, and no row of that run reaches this field, and this row names rngd-accumulator-candidates-native.json no longer: that file records a two-distinct-row DPE launch under supported false, every one of its 32 observations is the same unavailable launch, and a launch that never reached the engine carries no reduce-layer mode field this row claims; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/accumulator_modes.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 863 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl answers the run_sha256 this evidence names with those same 863 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/accumulators.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every reduce-layer mode field on both the temporal and the spatial accumulation axis, read back from the SFR block beside an independent encoder",
    "full_requirement_verified": false,
    "open_fields": [
+    "implementation",
     "calling_convention",
-    "examples"
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified"
    ],
    "completion": "open on at least one acceptance field"
   },
@@ -222,17 +1121,29 @@
     "src/arch/furiosa/rngd/arithmetic.rs"
    ],
    "implementation": true,
-   "calling_convention": true,
+   "calling_convention": false,
    "usage": false,
-   "expected_results": true,
+   "expected_results": false,
    "examples": false,
-   "native_verified": true,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/vector.rs, src/arch/furiosa/rngd/arithmetic.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes its 6125 rows, and this field reads the rows that implementation published out of them, and this crate counts 6090 rows for this stream, and that run publishes 6125 rows, which answer every one of the 6125 cases this evidence declares; contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "calling_convention": "rngd-vector-semantics.json indexes 60 operations, and this field reads the group, the operation and the defining expression of each one against the group and operation totals that file counts, which they answer; contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "usage": "contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "expected_results": "contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "examples": "rngd-vector-units-native.json carries 39 device cases over 8 lanes, and this field reads the unit, the mode and the committed lane words of each one, which they carry; contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "native_verified": "contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading",
+    "vm_verified": "the guest ran this crate's tests/vector_units.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 6125 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl answers the run_sha256 this evidence names with those same 6125 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; contrib/polytime-machine-npu/tests/reference/runs/vector-units.jsonl publishes 6125 answered rows, and every field of this row reads the answers in them: each answer carries the shape of the model published beside it, the answers partition exactly as those models do so an answer column repeating one token raises nothing, and every committed answer carries the lane words its own model owes it and every row declares the agreement it stands in; these answers are held to the model column of the same rows and to each other, which one hand writes together, so this is the crate's own model and no independent comparison; these answers stand under that reading"
+   },
    "established_scope": "Every operation nibble on every unit, every fixed-point encoder, every predicate field triple on every operand port and every accumulator indexer configuration",
    "full_requirement_verified": false,
    "open_fields": [
+    "calling_convention",
     "usage",
-    "examples"
+    "expected_results",
+    "examples",
+    "native_verified"
    ],
    "completion": "open on at least one acceptance field"
   },
@@ -247,84 +1158,143 @@
     "src/arch/furiosa/rngd/activation.rs",
     "src/arch/furiosa/rngd/float.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
    "expected_results": false,
    "examples": false,
-   "native_verified": true,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/activation.rs, src/arch/furiosa/rngd/float.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl holds 295 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 295 rows for this stream, and no row of that run reaches this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "rngd-float-fields.json names 6 route fields, 6 mode fields and 10 conversion codes, and this field reads the bit position of every route, the name and offset of every field and the code of every conversion entry, which they carry; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "rngd-activation-vm.json carries 8 guest cases, and this field reads one committed word for every value each case fed in, the command words behind it and the count that file declares beside them, which they answer; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/nonlinear_modes.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 295 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl answers the run_sha256 this evidence names with those same 295 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/nonlinear.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Both four-bit unit mode fields, all 256 commit conversion codes and the composed activations, each driven with the IEEE special values and their sign pairs",
    "full_requirement_verified": false,
    "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
     "expected_results",
-    "examples"
+    "examples",
+    "native_verified"
    ],
    "completion": "open on at least one acceptance field"
   },
   {
    "name": "sparse hardware addressing",
    "evidence_files": [
-    "rngd-sparse.json",
-    "rngd-virtual-model.json"
+    "rngd-sparse.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/addressing.rs",
     "src/arch/furiosa/rngd/task.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/addressing.rs, src/arch/furiosa/rngd/task.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl holds 115 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 115 rows for this stream, and no row of that run reaches this field, and this row names rngd-virtual-model.json no longer: that file records one synthetic end-to-end classifier under all_hardware_isa_covered false, it carries no iterator dimension, no indirect entry kind and no compressed walk this row claims, and it stood here as a file whose presence alone held the row open; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/sparse_addressing.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 115 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl answers the run_sha256 this evidence names with those same 115 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/sparse.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every iterator indexer dimension, both indirect entry kinds in both directions, the full index table, the dual-side opcode, the CSR and CSC walks and the sparse products",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "training gradients and updates",
    "evidence_files": [
-    "rngd-training.json",
-    "rngd-virtual-model.json"
+    "rngd-training.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/training.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
-   "vm_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
+   "vm_verified": false,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/training.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/training.jsonl holds 49 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 49 rows for this stream, and no row of that run reaches this field, and this row names rngd-virtual-model.json no longer: that file records one synthetic end-to-end classifier under whole_task_complete false, it carries no backward product, no gradient and no parameter-update rule this row claims, and it stood here as a file whose presence alone held the row open; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/training_updates.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 49 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/training.jsonl answers the run_sha256 this evidence names with those same 49 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/training.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Backward matrix products, bias and weight gradients, activation derivatives, the parameter-update rules, the vector steps and the whole forward, backward and update steps",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified",
+    "vm_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "FFT",
    "evidence_files": [
-    "rngd-fft.json",
-    "rngd-virtual-model.json"
+    "rngd-fft.json"
    ],
    "implementation_paths": [
     "src/arch/furiosa/rngd/compute.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
-   "examples": true,
-   "native_verified": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
+   "examples": false,
+   "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/compute.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl holds 68 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 68 rows for this stream, and no row of that run reaches this field, and this row names rngd-virtual-model.json no longer: that file records one synthetic end-to-end classifier and no butterfly schedule, it carries no size, direction, radix or sample domain this row claims, and it stood here as a file whose presence alone held the row open; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/fft_transform.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 68 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl answers the run_sha256 this evidence names with those same 68 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/fft.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every size, direction, radix and sample domain the butterfly schedules support, each held against a term-by-term discrete Fourier transform in f64",
-   "full_requirement_verified": true,
-   "open_fields": [],
-   "completion": "established across every acceptance field"
+   "full_requirement_verified": false,
+   "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
+    "examples",
+    "native_verified"
+   ],
+   "completion": "open on at least one acceptance field"
   },
   {
    "name": "multi-PE and multi-card execution",
@@ -335,18 +1305,32 @@
    "implementation_paths": [
     "src/arch/furiosa/rngd/transport.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
    "expected_results": false,
-   "examples": true,
+   "examples": false,
    "native_verified": false,
-   "vm_verified": true,
+   "vm_verified": false,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/transport.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl holds 5071 rows and publishes none, because its receipt does not check out and no witness answers for it and its bytes answer no run_sha256 this evidence names; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 5132 rows for this stream, and no row of that run reaches this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl holds 5071 rows and publishes none, because its receipt does not check out and no witness answers for it and its bytes answer no run_sha256 this evidence names; this field reads those rows for the request word, the DMA tag and the profile identifier each request-word row carries and answers false until that run publishes them; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "rngd-network-native.json carries 14 device cases, and this field reads one answered lane for every lane each case expected, which they carry; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest's own rows raise no pass for this crate's tests/multi_pe.rs in every crate feature configuration the runner builds, and this evidence pins no run_sha256, so contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl is held to no digest; the run its driver publishes, pinned beside these cases, closes this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/multi-pe.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every remote aperture, request word, descriptor fusion, slot mask and trampoline operation, with the message path inside one card and between two cards",
    "full_requirement_verified": false,
    "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
     "expected_results",
-    "native_verified"
+    "examples",
+    "native_verified",
+    "vm_verified"
    ],
    "completion": "open on at least one acceptance field"
   },
@@ -368,7 +1352,16 @@
    "expected_results": false,
    "examples": false,
    "native_verified": false,
-   "vm_verified": true,
+   "vm_verified": false,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/model.rs, src/arch/furiosa/rngd/tensor.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl holds 79 rows and publishes none, because its receipt does not check out and no witness answers for it and its bytes answer no run_sha256 this evidence names; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 79 rows for this stream, and no row of that run reaches this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "ollama-catalog.json publishes 1 pages and 0/240 executable model decoders. This field checks each catalog model against its coverage row and the crate PolyASM whole-model architecture registry; the complete decoder condition remains open; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "rngd-model-fixtures.json publishes 1 checkpoint fixture, and this field reads the checkpoint format of each one against the encodings the run packs a dedicated stream for, which they carry; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/model_architectures.rs to a pass in every crate feature configuration the runner builds, and contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl carries bytes answering no run_sha256 this evidence names, so the record the guest ran over is not the run this evidence pins; the run answering e677ec5023032c1929dde43c6620b75e7548309af149a2a650691e853b046e17 closes this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/architectures.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every decoder architecture the pinned catalog requires, decoded on device from its own checkpoint encoding and held against an independent software model",
    "full_requirement_verified": false,
    "open_fields": [
@@ -377,7 +1370,8 @@
     "usage",
     "expected_results",
     "examples",
-    "native_verified"
+    "native_verified",
+    "vm_verified"
    ],
    "completion": "open on at least one acceptance field"
   },
@@ -390,16 +1384,29 @@
    "implementation_paths": [
     "src/arch/furiosa/rngd/benchmark.rs"
    ],
-   "implementation": true,
-   "calling_convention": true,
-   "usage": true,
-   "expected_results": true,
+   "implementation": false,
+   "calling_convention": false,
+   "usage": false,
+   "expected_results": false,
    "examples": false,
    "native_verified": false,
    "vm_verified": true,
+   "field_readings": {
+    "implementation": "this crate carries src/arch/furiosa/rngd/benchmark.rs and this evidence names its implementation inside them, and contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl holds 60 rows and publishes none, because its receipt does not check out and no witness answers for it; this field reads those rows for the rows that implementation published and answers false until that run publishes them, and this crate counts 60 rows for this stream, and no row of that run reaches this field; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "calling_convention": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "usage": "rngd-published-performance.json pins 2 published targets, and this field reads the source url, the quoted excerpt, the chart digest, the stated conditions and the conditions the publication leaves open for each one, which they carry; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "expected_results": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "examples": "those 2 targets stand answered only when each carries a native measurement of its own, which they do not carry; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "native_verified": "this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands",
+    "vm_verified": "the guest ran this crate's tests/published_performance.rs to a pass in every crate feature configuration the runner builds, and the suite asserted over the 60 cases this evidence carries, and contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl answers the run_sha256 this evidence names with those same 60 rows, paired both ways, so every row is answered by a case of its own and every case by a row of its own and the record the suite read is the run this evidence pins; a card writing that run is what native_verified reads the receipt and the witness for; this tree publishes no row of contrib/polytime-machine-npu/tests/reference/runs/performance.jsonl, so every field of this row reads no device answer at all and none of them stands"
+   },
    "established_scope": "Every published RNGD throughput claim measured under the device counter and the host clock across all three timing boundaries, against the pinned publication",
    "full_requirement_verified": false,
    "open_fields": [
+    "implementation",
+    "calling_convention",
+    "usage",
+    "expected_results",
     "examples",
     "native_verified"
    ],

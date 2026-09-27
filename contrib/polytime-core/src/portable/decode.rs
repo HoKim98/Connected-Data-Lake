@@ -12,7 +12,10 @@ use polyasm_format::{
         self, AbiParam, Opcode, OperandLayout, PACKED_REGISTER_BITS,
         PACKED_REGISTER_MASK, PACKED_SHIFT_AMOUNT_MASK,
     },
-    ir::{Program as IrProgram, Record as IrRecord, Site as IrSite},
+    ir::{
+        Architecture, Attributes, Program as IrProgram, Record as IrRecord,
+        Request, Site as IrSite,
+    },
     operands::OpCode,
     register::Register,
     result::Result as FormatResult,
@@ -87,6 +90,9 @@ pub struct Instruction {
     pub next_index: Option<u32>,
     pub opcode: Opcode,
     pub pc: u32,
+    /// Untrusted target wish attached to this exact direct call site.
+    /// Placement proves the callee independently before honoring it.
+    pub requested: Request,
     /// The register slots this row's schema named, in schema order.
     ///
     /// A closed name per slot and never a wire byte. Six bytes stood here and
@@ -125,6 +131,23 @@ pub struct Instruction {
 
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// Numerical request from the executable; native admission proves it.
+    pub approximate_dot: Option<executable::ApproximateDot>,
+    /// The target this record's offload request names, carried from the
+    /// image unchanged and absent where the record names none.
+    ///
+    /// Kept beside the claims for the reason they are kept at all: a
+    /// placement asks a record where it wanted to run as well as what it
+    /// claims, and reading the bytes again would mean decoding the container
+    /// a second time to answer a question the first decode already read.
+    pub architecture: Option<Architecture>,
+    /// What the record claims of itself, carried from the image unchanged.
+    ///
+    /// An offload request and never a proof. It is kept on the decoded body
+    /// because this is what a placement asks about a record, and asking the
+    /// bytes again would mean decoding the container a second time to answer
+    /// a question the first decode already read.
+    pub attributes: Attributes,
     /// Program-wide index of this function's first decoded instruction.
     pub first: u32,
     /// Decoded instruction count, so `first..first + count` is this body.
@@ -135,6 +158,20 @@ pub struct Function {
     pub record: u32,
     pub returns: Vec<AbiParam>,
     pub start: u32,
+}
+
+impl Function {
+    /// Answers this record's whole offload request, as the image wrote it.
+    ///
+    /// The two fields read as the one value they encode as, so a caller that
+    /// is about to weigh machines asks once and gets both halves.
+    #[inline]
+    pub const fn requested(&self) -> Request {
+        match self.architecture {
+            None => Request::claiming(self.attributes),
+            Some(architecture) => Request::onto(self.attributes, architecture),
+        }
+    }
 }
 
 /// One decoded program: every instruction in one program counter order, and
@@ -415,6 +452,9 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
                 })
             })?;
         decoded.push(Function {
+            approximate_dot: function.approximate_dot,
+            architecture: function.architecture,
+            attributes: function.attributes,
             first,
             count,
             name: function.name.clone(),
@@ -564,6 +604,7 @@ fn decode_function(decoding: DecodingBody<'_, '_>) -> Result<()> {
             next,
             opcode: frame.opcode(),
             pc,
+            requested: frame.requested(),
         })?;
         decoded.function = function.record;
         instructions.try_reserve(1).map_err(|_| {
@@ -600,6 +641,7 @@ struct Decoding<'a, 'bytes> {
     opcode: Opcode,
     /// The counter this frame begins at.
     pc: u32,
+    requested: Request,
 }
 
 fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
@@ -608,6 +650,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         next,
         opcode,
         pc,
+        requested,
     } = decoding;
     let mut instruction = Instruction {
         address: 0,
@@ -622,6 +665,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         next_index: None,
         opcode,
         pc,
+        requested,
         regs: [None; SCHEMA_SLOTS],
         target_index: None,
         arms: Vec::new(),
@@ -1435,6 +1479,44 @@ impl IrProgram for Program {
             .map_or("", |function| function.name.as_str())
     }
 
+    /// Answers what one record claims of itself, as the image wrote it.
+    ///
+    /// The claims half of a guest's offload request: the compiler proved the
+    /// claim while the guest was built, the producer wrote it onto the record
+    /// at offset 5, this reads it back, and it travels from here as
+    /// `Demands::requested`. The target half stands at offset 6 and is read
+    /// through [`Program::request`] beside this.
+    ///
+    /// An ordinal naming no body claims nothing, which is the same answer a
+    /// record that asked for nothing gives. That collapse is deliberate: a
+    /// reader of this may only narrow what it is willing to try, so reading
+    /// "nothing" for a record that is not there costs it a machine it would
+    /// have weighed and never a machine it would have refused.
+    #[inline]
+    fn attributes(&self, record: u32) -> Attributes {
+        self.function_by_record(record)
+            .map_or(Attributes::NONE, |function| function.attributes)
+    }
+
+    /// Answers the whole offload request one record carries, as the image
+    /// wrote it.
+    ///
+    /// Overridden rather than left to the default, because the default
+    /// answers the claims and no target, and this program read a container
+    /// whose records state both. A reader choosing which machines to ask gets
+    /// the target the guest named from here and from nowhere else in this
+    /// crate.
+    ///
+    /// An ordinal naming no body asks for nothing, which is the same answer a
+    /// record that asked for nothing gives, and it collapses for the reason
+    /// [`Program::attributes`] collapses: a reader of this may only narrow
+    /// what it is willing to try.
+    #[inline]
+    fn request(&self, record: u32) -> Request {
+        self.function_by_record(record)
+            .map_or(Request::NONE, Function::requested)
+    }
+
     /// Answers how many steps one record carries.
     #[inline]
     fn length(&self, record: u32) -> u32 {
@@ -1745,6 +1827,9 @@ mod tests {
                     }])
                     .unwrap();
                 let raw = RawFunction {
+                    approximate_dot: None,
+                    architecture: None,
+                    attributes: Attributes::NONE,
                     code: stream.bytes().to_vec(),
                     code_size: stream.code_size(),
                     name: ::alloc::string::String::new(),
@@ -1786,6 +1871,9 @@ mod tests {
         let stream = executable_records(code)
             .and_then(|records| InstructionStream::try_encoded(&records).ok());
         RawFunction {
+            approximate_dot: None,
+            architecture: None,
+            attributes: Attributes::NONE,
             code: stream.as_ref().map_or_else(
                 || code.to_vec(),
                 |stream| stream.bytes().to_vec(),
@@ -1803,6 +1891,101 @@ mod tests {
             returns: Vec::new(),
             start: 16,
         }
+    }
+
+    /// One record's offload request reaches a walk, and no other record's.
+    ///
+    /// The last link of the chain the guest's marker starts: the compiler
+    /// proves the property, a producer writes the claim onto the record, the
+    /// container carries it, and this is where a walk asks for it and gets it
+    /// back. Beyond here the figure is copied once, into
+    /// `Demands::requested`, and a placement reads it to decide which
+    /// machines are worth weighing.
+    ///
+    /// Two records and not one, because a program-wide answer would satisfy a
+    /// test of a single record: the body that asked is asserted beside the
+    /// body that did not, so a reader that lost the record ordinal fails here
+    /// rather than passing on the one it happened to be handed.
+    #[test]
+    fn a_records_offload_request_reaches_a_walk_of_that_record() {
+        let mut requested = function(&[]);
+        requested.attributes = Attributes::ACCELERATOR;
+        requested.record = 7;
+        let mut silent = function(&[]);
+        silent.record = 9;
+        silent.start = 4096;
+        let program =
+            decode(&[requested, silent]).expect("two empty bodies decode");
+        assert_eq!(
+            IrProgram::attributes(&program, 7),
+            Attributes::ACCELERATOR,
+            "the record that asked did not get its request back",
+        );
+        assert_eq!(
+            IrProgram::attributes(&program, 9),
+            Attributes::NONE,
+            "a record that asked for nothing was given another's request",
+        );
+        assert_eq!(
+            IrProgram::attributes(&program, 11),
+            Attributes::NONE,
+            "an ordinal naming no body claimed something",
+        );
+    }
+
+    /// One record's whole request reaches a walk of that record, target and
+    /// all.
+    ///
+    /// The sibling of the test above, and the half of the request a walk had
+    /// no way to ask for until the record carried it. Three records: one
+    /// naming a property and a target, one naming a property and no target,
+    /// and one naming nothing, so a decoder that answered the first record's
+    /// target for every record, or that dropped the target while keeping the
+    /// claims, fails on the record it got wrong.
+    ///
+    /// The expectations are the pairs a guest writes — `Accelerator` onto
+    /// `arch::Npu`, and a bare claim — and not what the decoder produced.
+    #[test]
+    fn a_records_whole_request_reaches_a_walk_of_that_record() {
+        let mut onto_npu = function(&[]);
+        onto_npu.attributes = Attributes::ACCELERATOR;
+        onto_npu.architecture = Some(Architecture::Npu);
+        onto_npu.record = 7;
+        let mut claiming = function(&[]);
+        claiming.attributes = Attributes::STATIC_MEMORY;
+        claiming.record = 9;
+        claiming.start = 4096;
+        let mut silent = function(&[]);
+        silent.record = 11;
+        silent.start = 8192;
+        let program = decode(&[onto_npu, claiming, silent])
+            .expect("three empty bodies decode");
+
+        assert_eq!(
+            IrProgram::request(&program, 7),
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+            "the record that named a target did not get it back",
+        );
+        assert_eq!(
+            IrProgram::request(&program, 9),
+            Request::claiming(Attributes::STATIC_MEMORY),
+            "a record naming no target was given one",
+        );
+        assert_eq!(
+            IrProgram::request(&program, 11),
+            Request::NONE,
+            "a record that asked for nothing was given another's request",
+        );
+        assert_eq!(
+            IrProgram::request(&program, 13),
+            Request::NONE,
+            "an ordinal naming no body asked for something",
+        );
+        assert_eq!(
+            IrProgram::attributes(&program, 7),
+            IrProgram::request(&program, 7).property(),
+            "the two readings of one record's claims disagree",
+        );
     }
 
     fn executable_records(code: &[u8]) -> Option<Vec<InstructionRecord>> {

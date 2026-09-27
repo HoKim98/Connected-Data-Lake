@@ -6,6 +6,7 @@
 //! provider implements and the capture that judges it.
 
 use ::polyasm_format::limits::MAX_MEMORY_BYTES;
+use ::polyasm_format::syscall::PointerWidth;
 use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
 use crate::global::linear_memory_base;
@@ -36,11 +37,12 @@ pub unsafe trait FixedMemory {
     /// Returns whether this allocation is the head of one reservation of the
     /// whole PolyASM guest address space.
     ///
-    /// A guest address is thirty-two bits wide, so an allocation that begins
-    /// one four-gigabyte reservation holds every address the guest can name:
-    /// the linear extent at offset zero and the private stack at its own
-    /// offset, with the rest of the reservation unreadable. That is what lets
-    /// the compiled lane resolve a guest address by addition alone.
+    /// The provider reserves the address budget selected for the guest's
+    /// pointer ABI by `polytime_core::geometry::guest_address_bytes_for`.
+    /// The linear extent begins at offset zero and the private stack sits at
+    /// its own guest offset. The compiled lane then resolves a guest address
+    /// by addition alone. A provider reporting true must own that complete
+    /// reservation for the lifetime of the allocation.
     #[inline]
     fn is_reserved(&self) -> bool {
         false
@@ -139,6 +141,7 @@ pub struct MemoryLayout {
     pages: u32,
     pinned: bool,
     reserved: bool,
+    pointer_width: PointerWidth,
 }
 
 impl MemoryLayout {
@@ -146,6 +149,19 @@ impl MemoryLayout {
     pub fn capture(
         memory: &mut (impl FixedMemory + ?Sized),
         pages: u32,
+    ) -> Option<Self> {
+        Self::capture_for_width(memory, pages, PointerWidth::Bits32)
+    }
+
+    /// Captures a fixed extent under the guest's pointer ABI.
+    ///
+    /// The page count stays a wire-size `u32`; its byte product is retained
+    /// as `usize`, so PolyASM64 extents above four gigabytes keep their full
+    /// address and length throughout the host memory path.
+    pub fn capture_for_width(
+        memory: &mut (impl FixedMemory + ?Sized),
+        pages: u32,
+        pointer_width: PointerWidth,
     ) -> Option<Self> {
         let expected = memory_len(pages)?;
         let (address, bytes, pinned, reserved) = observe(memory)?;
@@ -158,7 +174,14 @@ impl MemoryLayout {
             pages,
             pinned,
             reserved,
+            pointer_width,
         })
+    }
+
+    /// Returns the guest pointer ABI captured with this extent.
+    #[inline]
+    pub const fn pointer_width(self) -> PointerWidth {
+        self.pointer_width
     }
 
     /// Returns the immutable base address retained by the executable instance.
@@ -243,4 +266,94 @@ fn observe(
         return None;
     }
     Some((read_address, read_len, pinned, memory.is_reserved()))
+}
+
+/// A sparse Linux mapping for a fixed PolyASM guest extent.
+///
+/// The mapping reserves the whole pointer-width address budget and admits
+/// only the declared linear pages. Anonymous pages remain physically sparse
+/// until guest code writes them. The private stack is admitted separately by
+/// `portable::memory::Memory` at its guest address.
+#[cfg(target_os = "linux")]
+pub struct SparseGuestMemory {
+    mapping: crate::sys::linux::virtual_memory::GuestMapping,
+    linear_bytes: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl SparseGuestMemory {
+    /// Reserves the address budget and admits a fixed linear extent.
+    pub fn map(
+        pages: u32,
+        width: PointerWidth,
+    ) -> ::wasm_direct_core::result::Result<Self> {
+        use ::wasm_direct_core::error::{Error, ErrorKind};
+
+        let invalid = || Error::from_kind(ErrorKind::InvalidInput);
+        let linear_bytes = memory_len(pages).ok_or_else(invalid)?;
+        if !::polytime_core::geometry::max_memory_pages_for(width)
+            .is_some_and(|maximum| pages <= maximum)
+        {
+            return Err(invalid());
+        }
+        let reserved_bytes =
+            ::polytime_core::geometry::guest_address_bytes_for(width)
+                .try_to_usize()
+                .ok_or_else(invalid)?;
+        let mapping = crate::sys::linux::virtual_memory::GuestMapping::map(
+            reserved_bytes,
+        )?;
+        // SAFETY: the mapping owns the full reservation; `linear_bytes` is
+        // page-aligned and ends below this ABI's private stack.
+        unsafe {
+            crate::sys::linux::virtual_memory::commit_at(
+                mapping.base(),
+                linear_bytes,
+            )?
+        };
+        Ok(Self {
+            mapping,
+            linear_bytes,
+        })
+    }
+
+    /// Returns the complete reserved virtual address budget.
+    #[inline]
+    pub fn reserved_bytes(&self) -> usize {
+        self.mapping.len()
+    }
+}
+
+// SAFETY: `GuestMapping` owns a stable, live reservation. Its admitted linear
+// window has a fixed base and length; moving this wrapper moves only metadata.
+#[cfg(target_os = "linux")]
+unsafe impl FixedMemory for SparseGuestMemory {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: `map` admitted this entire anonymous linear extent, and
+        // this shared borrow outlives no mapping owned by `self`.
+        unsafe {
+            ::core::slice::from_raw_parts(
+                self.mapping.base(),
+                self.linear_bytes,
+            )
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `map` admitted this entire anonymous linear extent. The
+        // unique borrow of `self` gives this slice exclusive access.
+        unsafe {
+            ::core::slice::from_raw_parts_mut(
+                self.mapping.base(),
+                self.linear_bytes,
+            )
+        }
+    }
+
+    #[inline]
+    fn is_reserved(&self) -> bool {
+        true
+    }
 }

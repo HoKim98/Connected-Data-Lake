@@ -110,6 +110,28 @@ pub const Q8_BLOCK_BYTES: usize = WEIGHT_F16_BYTES + QUANT_BLOCK_ELEMENTS;
 pub const QUANT_NIBBLE_MASK: u8 = 15;
 pub const QUANT_NIBBLE_SHIFT: usize = 4;
 pub const QUANT_Q4_ZERO: i16 = 8;
+/// Binary32 fields the scaling and rounding helpers read directly.
+pub const F32_SIGN_MASK: u32 = 0x8000_0000;
+pub const F32_EXPONENT_FIELD: u32 = 0xff;
+/// The exponent every binary32 normal value stands at or above.
+pub const F32_MIN_NORMAL_EXPONENT: i32 = -126;
+/// The exponent every finite binary32 value stands at or below.
+pub const F32_MAX_EXPONENT: i32 = 127;
+/// The exponent one subnormal staging step of binary32 scaling takes.
+pub const F32_SUBNORMAL_STAGE: i32 = 24;
+
+/// The coefficient the YaRN attention factor takes on the logarithm of the
+/// interpolation factor, and the offset it adds to that product.
+pub const YARN_MSCALE: f32 = 0.1;
+pub const YARN_MSCALE_OFFSET: f32 = 1.0;
+/// The separation the YaRN ramp takes when its two correction bounds meet,
+/// which is what keeps the ramp's denominator away from zero.
+pub const YARN_RAMP_SINGULARITY: f32 = 0.001;
+
+/// Values one packed micro-scaled byte carries: its low nibble is the value
+/// at the even index and its high nibble the value at the odd index.
+pub const MXFP4_PAIR: usize = 2;
+
 /// One micro-scaled four-bit float block: an eight-bit power-of-two exponent
 /// followed by thirty-two packed four-bit floats.
 pub const MXFP4_BLOCK_BYTES: usize = 1 + QUANT_HALF_BLOCK;
@@ -121,8 +143,7 @@ pub const MXFP4_SIGN_MASK: u8 = 8;
 pub const MXFP4_MAGNITUDE_MASK: u8 = 7;
 /// The eight magnitudes a four-bit float with two exponent bits and one
 /// mantissa bit reaches, indexed by its magnitude bits.
-pub const MXFP4_LEVELS: [f32; 8] =
-    [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+pub const MXFP4_LEVELS: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 
 /// Distinct inputs used to validate compiled benchmark kernels.
 pub const BENCH_SEEDS: [u32; 2] = [BENCH_LEFT, BENCH_RIGHT];

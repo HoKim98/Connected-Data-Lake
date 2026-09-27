@@ -218,6 +218,31 @@ pub(crate) struct Linked {
     pub(crate) program: ::polytime_core::portable::decode::Program,
 }
 
+/// Reads and relocates the image once, leaving instruction decoding to the
+/// consumer that needs it. Native emission shapes the original container
+/// separately so it can retain relocation ordinals; decoding the linked
+/// instructions there would duplicate that full body walk.
+fn linked_image(
+    bytes: &[u8],
+    heap_end: Option<u64>,
+) -> ::wasm_direct_core::result::Result<
+    ::polytime_core::portable::link::LinkedImage,
+> {
+    let ::polytime_core::portable::container::ExecutableContainer {
+        header,
+        sections,
+    } = crate::core_host::map_result(
+        ::polytime_core::portable::container::decode(bytes),
+    )?;
+    crate::core_host::map_result(::polytime_core::portable::link::link(
+        ::polytime_core::portable::link::Linkable {
+            sections: &sections,
+            header,
+            heap_end,
+        },
+    ))
+}
+
 /// Reads one `.poly` file the whole way down to the records a walk directs.
 ///
 /// Four steps and no shortcut, which is the path `polytime-machine-polyasm`'s
@@ -242,20 +267,7 @@ pub(crate) fn linked_program(
     bytes: &[u8],
     heap_end: Option<u64>,
 ) -> ::wasm_direct_core::result::Result<Linked> {
-    let ::polytime_core::portable::container::ExecutableContainer {
-        header,
-        sections,
-    } = crate::core_host::map_result(
-        ::polytime_core::portable::container::decode(bytes),
-    )?;
-    let linked =
-        crate::core_host::map_result(::polytime_core::portable::link::link(
-            ::polytime_core::portable::link::Linkable {
-                sections: &sections,
-                header,
-                heap_end,
-            },
-        ))?;
+    let linked = self::linked_image(bytes, heap_end)?;
     let data = linked.data;
     let data_placements = linked.data_placements;
     let pointer_width = linked.pointer_width;
@@ -366,17 +378,19 @@ pub(crate) fn compile_shared_object(
     };
 
     let bytes = ::std::fs::read(poly)?;
-    let Linked {
-        data: _,
-        data_placements,
-        lifecycle,
-        names: _,
-        pointer_width,
-        program: _,
-    } = self::linked_program(
+    let linked = self::linked_image(
         &bytes,
         ::polytime_machine_host::portable::memory::stack_base(),
     )?;
+    let data_placements = linked.data_placements;
+    let pointer_width = linked.pointer_width;
+    let Some(lifecycle) = linked.lifecycle else {
+        refuse!(
+            InvalidData,
+            "the image publishes no work table, so nothing names the record \
+             a lifecycle role is entered at"
+        )
+    };
     let backend = AheadOfTime::new(
         JitBackend {
             options: JitOptions {
@@ -393,6 +407,10 @@ pub(crate) fn compile_shared_object(
     // linked operand already holds an address and cannot name a data record.
     let bodies = shape_container(&bytes, &options.shape, &mut metrics)?;
     let records = bodies.bodies().len();
+    let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
+    if progress {
+        ::std::eprintln!("Polytime AOT shaped records={records}");
+    }
     let lent = records.max(1);
 
     let native = NativeMachineOptions::default();
@@ -442,7 +460,10 @@ pub(crate) fn compile_shared_object(
     let mut compiled = 0_usize;
     let causes = Causes::default();
     let mut refused: Vec<(::alloc::string::String, usize)> = Vec::new();
-    for body in bodies.bodies() {
+    for (ordinal, body) in bodies.bodies().iter().enumerate() {
+        if progress && ordinal % 1000 == 0 {
+            ::std::eprintln!("Polytime AOT emitted {ordinal}/{records} records");
+        }
         let mut counting = ::polytime_backend_jit::Counting {
             capabilities: Capabilities::NATIVE,
             ..::polytime_backend_jit::Counting::default()
@@ -611,7 +632,9 @@ pub(crate) fn compile_shared_object(
     );
 
     #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
-    let emitted = crate::object::write(
+    let emitted = {
+        if progress { ::std::eprintln!("Polytime AOT writes shared object"); }
+        crate::object::write(
         crate::object::Image {
             code: emitted_code,
             lifecycle: &lifecycle,
@@ -623,7 +646,9 @@ pub(crate) fn compile_shared_object(
         },
         &labels,
         out,
-    )?;
+    )?
+    };
+    if progress { ::std::eprintln!("Polytime AOT shared object ready"); }
 
     #[cfg(feature = "tracing")]
     ::tracing::info!(

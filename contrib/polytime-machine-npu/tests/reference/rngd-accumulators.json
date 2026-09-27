@@ -135,7 +135,14 @@
   "rowpair": 72,
   "tree": 16,
   "reserved": 8,
-  "width": 47
+  "limit": 8,
+  "base": 6,
+  "initial": 6,
+  "indexer": 6,
+  "division": 6,
+  "layer": 4,
+  "tail": 3,
+  "gap": 8
  },
  "modes_enumerated": 863,
  "accumulators_verified": true,

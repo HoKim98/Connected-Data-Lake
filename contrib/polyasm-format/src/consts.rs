@@ -831,15 +831,43 @@ pub(crate) const FOUR_I64: &[Param] = &[
 /// encoder to it.
 pub(crate) const FRAME_HEADER_BYTES: usize = 10;
 
+/// The architecture a function record carries where it requests none.
+///
+/// A function record spells the architecture its offload request names in a
+/// fixed byte, so a record that asks for nothing still occupies that byte;
+/// zero is the value, because [`crate::ir::Architecture`] numbers its rows
+/// from one for exactly this reason. It is the **encoding's** spelling and
+/// nothing else: [`crate::ir::Request::architecture`] answers an
+/// `Option<Architecture>`, and both codecs convert here rather than passing
+/// the sentinel on, so no reader downstream can index the architecture table
+/// by a number that names no architecture.
+pub const NO_ARCHITECTURE: u8 = 0;
+
 /// The encoded bytes of one function's fixed header in a `.poly` executable.
 ///
-/// The name length as a `u16`, then linkage, defined, call convention and one
-/// reserved byte, the parameter and return counts as `u16`s, the alignment, the
-/// code length, the code size and the relocation count as `u32`s, and the
-/// syscall id as a `u16`: twenty-eight bytes. `code_size` is carried beside
-/// the code length because the two differ once a body is linked, and a reader
-/// that had only the length could not tell how much room the body occupies.
-pub(crate) const FUNCTION_HEADER_BYTES: usize = 28;
+/// The name length as a `u16`, then linkage, defined, call convention, the
+/// requested claims and the requested architecture as one byte each, the
+/// parameter and return counts as `u16`s, the alignment, the code length, the
+/// code size and the relocation count as `u32`s, and the syscall id as a
+/// `u16`: twenty-nine bytes. `code_size` is carried beside the code length
+/// because the two differ once a body is linked, and a reader that had only
+/// the length could not tell how much room the body occupies.
+///
+/// The byte at offset 5 was reserved and written zero, which is where the
+/// offload request's claims now live: [`crate::ir::Attributes`] is what a
+/// producer claims of one body, every declared claim fits in a byte, and the
+/// record already spent the byte. A claim this build does not name is refused
+/// at the decoder rather than carried, the same refusal the zero check made
+/// before it.
+///
+/// The byte at offset 6 is the other half of the same request and the reason
+/// this header grew by one: a guest's marker names a property **and** a
+/// target, `offload::<Accelerator, arch::Npu, _>`, and a record carrying only
+/// the property states a claim nobody asked anything of. The two bytes are
+/// adjacent because they are one value, [`crate::ir::Request`], and a reader
+/// that took one without the other would be reading half of what the guest
+/// wrote.
+pub(crate) const FUNCTION_HEADER_BYTES: usize = 32;
 
 /// The encoded bytes of a `.poly` executable section's own header.
 ///

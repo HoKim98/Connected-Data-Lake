@@ -307,7 +307,7 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
         Ok(stream) => stream,
     };
     let relocations = relocations(machine, ordinal, &stream)?;
-    Ok(Function::defined(DefinedFunction {
+    let mut function = Function::defined(DefinedFunction {
         alignment: options.record_align,
         call_conv: CallingConvention::Fast,
         linkage: Linkage::Export,
@@ -316,7 +316,14 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
         relocations,
         returns: Vec::new(),
         stream,
-    }))
+    });
+    if let Some(marker) = machine.marker_for(ordinal) {
+        function.request(marker.requested);
+        if let Some(contract) = marker.approximate_dot {
+            function = function.with_approximate_dot(contract);
+        }
+    }
+    Ok(function)
 }
 
 /// Answers the body of a record nothing opened.

@@ -148,6 +148,13 @@ where
         records.entry(body.record).or_insert(index);
         counters.entry(body.pc).or_insert(body.record);
     }
+    if !plugin.admits_record(record) {
+        plugin.refuse(Refused {
+            refusal: Refusal::Record,
+            site: Site { function: record, pc: 0 },
+        })?;
+        bail!(Interrupted, "a run entered a refused record")
+    }
     let mut here = entered(&records, record)?;
     let mut index = 0_u32;
     loop {
@@ -201,6 +208,17 @@ where
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
+                if !plugin.admits_record(record) {
+                    plugin.refuse(Refused {
+                        refusal: Refusal::Record,
+                        site: Site { function: record, pc: step.pc },
+                    })?;
+                    bail!(Interrupted, "a run called a refused record")
+                }
+                if environment.offload(record, step.pc)? {
+                    index += 1;
+                    continue;
+                }
                 frames.push(Frame {
                     body: here,
                     index: index + 1,

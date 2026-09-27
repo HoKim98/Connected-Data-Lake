@@ -1,7 +1,10 @@
 mod callable;
 mod function;
+mod tile;
 
 use core::{cmp::Ordering, marker::PhantomData, num::NonZeroU64};
+
+use ::polyasm_format::ir::Attributes;
 
 use crate::consts::NANOSECONDS_PER_SECOND;
 
@@ -14,16 +17,82 @@ pub use self::{
         static_tick_cmp, static_tick_eq,
     },
     function::{
-        bind_static_clock, require_always, require_not_always,
-        require_statement,
+        approximate_dot, bind_static_clock, lower_marked_call_site, marker, offload, request_offload,
+        require_always, require_not_always, require_statement,
     },
+    tile::bf16_tile_8x16,
 };
 
 /// A marker implemented by verified code properties.
-pub trait Property {}
+pub trait Property {
+    /// How this property is spelled in one record's offload request.
+    ///
+    /// The bridge between a property, which is a type the compiler reasons
+    /// about and which no image can carry, and
+    /// [`::polyasm_format::ir::Attributes`], which is a set of bits an image
+    /// carries and no compiler reads. [`offload`] is what crosses it: a guest
+    /// names a property and a target in its source, the compiler proves
+    /// `Always<P, Arch>` or refuses the build, and what survives into the
+    /// record is this constant.
+    ///
+    /// A property the record format states no bit for answers
+    /// [`::polyasm_format::ir::Attributes::NONE`], which is the same answer a
+    /// frontend that proved nothing gives. That is deliberate: the format's
+    /// claim set is small on purpose, and a property outside it is proven at
+    /// compile time and asks nothing of a placement.
+    const REQUEST: ::polyasm_format::ir::Attributes;
+
+    /// Optional numerical request retained alongside the marked body.
+    /// The compiler reads this from the concrete property's type parameter;
+    /// a host proves the decoded function and target arithmetic separately.
+    const APPROXIMATE_DOT: Option<::polyasm_format::executable::ApproximateDot> = None;
+}
+
+/// FP32 accumulation requested for an approximate dot product.
+#[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_dot_fp32")]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fp32;
+
+/// Accumulator formats accepted by [`approximate_dot`].
+pub trait DotAccumulator {}
+
+impl DotAccumulator for Fp32 {}
+
+/// Function-level absolute error request
+/// `|computed - exact| <= 2^-GAMMA_EXPONENT * sum(abs(x_i * w_i))`.
+/// The compiler binds this property to the concrete callable passed through
+/// [`marker`] and the host proves the contract from the decoded body.
+#[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_approximate_dot")]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApproximateDot<const GAMMA_EXPONENT: u8, Accumulator = Fp32>(PhantomData<Accumulator>);
+
+impl<const GAMMA_EXPONENT: u8> Property for ApproximateDot<GAMMA_EXPONENT, Fp32> {
+    const REQUEST: Attributes = Attributes::ACCELERATOR;
+    const APPROXIMATE_DOT: Option<::polyasm_format::executable::ApproximateDot> =
+        Some(match ::polyasm_format::executable::ApproximateDot::fp32(GAMMA_EXPONENT) {
+            Some(contract) => contract,
+            None => panic!("ApproximateDot exponent must be in 1..=127"),
+        });
+}
 
 /// A type-level execution architecture.
-pub trait Architecture {}
+pub trait Architecture {
+    /// How this architecture is spelled in one record's offload request.
+    ///
+    /// The other half of [`Property::REQUEST`], and the bridge the same kind
+    /// of gap: an architecture is a type the compiler reasons about and no
+    /// image can carry, and [`::polyasm_format::ir::Architecture`] is a byte
+    /// an image carries and no compiler reads. [`offload`] is what crosses
+    /// it. A guest names a property and a target in its source, the compiler
+    /// proves `Always<P, Arch>` or refuses the build, and what survives into
+    /// the record is this constant beside that one.
+    ///
+    /// Every architecture has a row, and the row is named by this type's own
+    /// name, so an architecture declared here and missing from the record
+    /// format stops the build rather than reaching an image as some other
+    /// target.
+    const REQUEST: ::polyasm_format::ir::Architecture;
+}
 
 mod architecture_seal {
     /// The seal on [`super::StaticClockArchitecture`].
@@ -71,7 +140,18 @@ pub mod arch {
                 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 pub struct $name;
 
-                impl Architecture for $name {}
+                impl Architecture for $name {
+                    /// The row the record format spells this architecture in.
+                    ///
+                    /// Named by this type's own name and never by a second
+                    /// table: the record format's rows carry the same
+                    /// spellings as the types here, so an architecture added
+                    /// in one place and missed in the other fails to compile
+                    /// at this line instead of encoding as whatever row a
+                    /// hand-written table happened to pair it with.
+                    const REQUEST: ::polyasm_format::ir::Architecture =
+                        ::polyasm_format::ir::Architecture::$name;
+                }
             )+
         };
     }
@@ -84,6 +164,7 @@ pub mod arch {
         Fpga => "polyasm_arch_fpga",
         Gpu => "polyasm_arch_gpu",
         Host => "polyasm_arch_host",
+        Npu => "polyasm_arch_npu",
         Polyasm => "polyasm_arch_polyasm",
         Riscv64 => "polyasm_arch_riscv64",
         Wasm32 => "polyasm_arch_wasm32",
@@ -115,7 +196,16 @@ pub mod arch {
                 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 pub struct $name;
 
-                impl Architecture for $name {}
+                impl Architecture for $name {
+                    /// The row the record format spells this board in.
+                    ///
+                    /// The same rule the plain architectures follow: the row
+                    /// carries this type's own name, so a board registered in
+                    /// `polyasm-format` and missing a row there stops the
+                    /// build here rather than requesting some other board.
+                    const REQUEST: ::polyasm_format::ir::Architecture =
+                        ::polyasm_format::ir::Architecture::$name;
+                }
                 impl super::architecture_seal::StaticClockArchitecture for $name {}
 
                 impl super::StaticClockArchitecture for $name {
@@ -317,7 +407,7 @@ where
 }
 
 macro_rules! properties {
-    ($($(#[$attribute:meta])* $name:ident),+ $(,)?) => {
+    ($($(#[$attribute:meta])* $name:ident => $request:expr),+ $(,)?) => {
         $(
             $(#[$attribute])*
             /// One provable property, generated once per name.
@@ -326,11 +416,15 @@ macro_rules! properties {
             /// The attributes are forwarded from the invocation rather than
             /// written here, because each property carries its own doc comment
             /// and its own diagnostic item, the macro supplies the shape, not
-            /// the meaning.
+            /// the meaning. The request is forwarded for the same reason: how
+            /// a property is spelled in an image is part of what the property
+            /// means, and the macro knows only that every property has one.
             #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
             pub struct $name;
 
-            impl Property for $name {}
+            impl Property for $name {
+                const REQUEST: ::polyasm_format::ir::Attributes = $request;
+            }
         )+
     };
 }
@@ -338,60 +432,60 @@ macro_rules! properties {
 properties!(
     /// Heterogeneous accelerator eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_accelerator")]
-    Accelerator,
+    Accelerator => Attributes::ACCELERATOR,
     /// CUDA bridge eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_cuda")]
-    CUDA,
+    CUDA => Attributes::NONE,
     /// DPA eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_dpa")]
-    DPA,
+    DPA => Attributes::NONE,
     /// eBPF eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_ebpf")]
-    EBPF,
+    EBPF => Attributes::EBPF,
     /// Cranelift-to-LLVM bridge eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_llvm_bridge")]
-    LLVMBridge,
+    LLVMBridge => Attributes::NONE,
     /// Linux kernel-space safety.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_linux_safe")]
-    LinuxSafe,
+    LinuxSafe => Attributes::LINUX_SAFE,
     /// Native-code eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_native")]
-    Native,
+    Native => Attributes::NONE,
     /// P4 eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_p4")]
-    P4,
+    P4 => Attributes::NONE,
     /// PTX eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_ptx")]
-    PTX,
+    PTX => Attributes::NONE,
     /// Rust recovery eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_rust")]
-    Rust,
+    Rust => Attributes::NONE,
     /// Statically predictable clock behavior.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_clock")]
-    StaticClock,
+    StaticClock => Attributes::STATIC_CLOCK,
     /// Statically addressed memory behavior.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_memory")]
-    StaticMemory,
+    StaticMemory => Attributes::STATIC_MEMORY,
     /// Statically bounded memory behavior.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_memory_upper")]
-    StaticMemoryUpper,
+    StaticMemoryUpper => Attributes::STATIC_MEMORY_UPPER,
     /// Verilog eligibility with compiler-verified linear-memory accesses.
     ///
     /// Sized Rust references provide their pointee's alignment and extent.
     /// Integer atomics retain this evidence through their `UnsafeCell`
     /// storage. An unproven raw pointer provides no such memory guarantee.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_verilog")]
-    Verilog,
+    Verilog => Attributes::NONE,
     /// Wasm eligibility with ordinary runtime linear-memory checks.
     ///
     /// This property admits dynamic loops and indexing; it does not imply
     /// [`StaticMemory`] or authorize removing a memory check. Concrete
     /// iterator and method bodies are checked after MIR normalization.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_wasm")]
-    Wasm,
+    Wasm => Attributes::NONE,
     /// XDP eligibility.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_xdp")]
-    XDP,
+    XDP => Attributes::NONE,
 );
 
 /// Verified, zero-sized evidence for `Always<T>`.
@@ -789,11 +883,35 @@ mod tests {
     use core::{cmp::Ordering, num::NonZeroU64};
 
     use crate::property::{
-        Always, ClockChoice, ClockEq, ClockOrd, ClockSchedule,
-        CompilerNegativeEvidence, NotAlways, Proof, StaticClock,
-        StaticClockArchitecture, StaticClockProof, StaticMemory, arch,
+        Accelerator, Always, Attributes, CUDA, ClockChoice, ClockEq, ClockOrd,
+        ClockSchedule, CompilerEvidence, CompilerNegativeEvidence, DPA, EBPF,
+        LLVMBridge, LinuxSafe, Native, NotAlways, P4, PTX, Proof, Property,
+        Rust, StaticClock, StaticClockArchitecture, StaticClockProof,
+        StaticMemory, StaticMemoryUpper, Verilog, Wasm, XDP, arch, offload,
         select_clock,
     };
+
+    /// The body [`offloads_a_body_and_answers_the_same_callable`] moves.
+    ///
+    /// A named function and not a closure, because the marker exists to carry
+    /// the identity of a body the compiler can resolve, and a test whose
+    /// subject had no name could not assert that the same body came back.
+    fn doubled(value: u32) -> u32 {
+        value.wrapping_mul(2)
+    }
+
+    /// [`doubled`] named at the pointer type the witness below is attached to.
+    ///
+    /// An ascription rather than a cast, for the reason `callable`'s fixtures
+    /// give: a cast would accept any body whose signature merely happened to
+    /// be castable, and the ascription makes the compiler check this one.
+    const DOUBLED: fn(u32) -> u32 = doubled;
+
+    // SAFETY: This test-only witness stands for a body the analyzer proved on
+    // the accelerator, which is what a call site off the PolyASM target has
+    // no compiler to issue. It grants nothing at run time: the marker answers
+    // its argument and the assertions below read that answer.
+    unsafe impl CompilerEvidence<Accelerator, arch::Npu> for fn(u32) -> u32 {}
 
     /// A token standing for a body the analyzer concretely rejected.
     ///
@@ -968,6 +1086,79 @@ mod tests {
 
         require::<Rejected>()
     };
+
+    /// The marker stands at a call site, answers the callable it was handed,
+    /// and the callable it answers computes what the original computes.
+    ///
+    /// Three assertions and not one. That it compiles is the request being
+    /// accepted at all, which is what a guest writes. That the answer is the
+    /// same function is what lets the request be written into the expression
+    /// naming the body rather than beside it, so the two cannot drift apart.
+    /// That the answer computes the same thing is what says the marker is a
+    /// request and not a wrapper: nothing of it survives into the call, and a
+    /// guest pays no dispatch for having asked.
+    #[test]
+    fn offloads_a_body_and_answers_the_same_callable() {
+        // The ascription is half the assertion: the marker's answer is `F`,
+        // so a wrapper type smuggled in here would fail to compile.
+        let offloaded: fn(u32) -> u32 =
+            offload::<Accelerator, arch::Npu, _>(DOUBLED);
+        assert!(
+            ::core::ptr::fn_addr_eq(offloaded, DOUBLED),
+            "the marker answered some callable other than the one it took",
+        );
+        assert_eq!(offloaded(19), DOUBLED(19));
+        assert_eq!(offloaded(19), 38);
+        assert_eq!(offloaded(u32::MAX), DOUBLED(u32::MAX));
+    }
+
+    /// The compiler's diagnostic item and the property's own image claim
+    /// remain one contract across the `polyasm` and `polyasm-format` crates.
+    #[test]
+    fn property_diagnostic_items_encode_their_declared_requests() {
+        let declared = [
+            ("polyasm_property_accelerator", Accelerator::REQUEST),
+            ("polyasm_property_cuda", CUDA::REQUEST),
+            ("polyasm_property_dpa", DPA::REQUEST),
+            ("polyasm_property_ebpf", EBPF::REQUEST),
+            ("polyasm_property_llvm_bridge", LLVMBridge::REQUEST),
+            ("polyasm_property_linux_safe", LinuxSafe::REQUEST),
+            ("polyasm_property_native", Native::REQUEST),
+            ("polyasm_property_p4", P4::REQUEST),
+            ("polyasm_property_ptx", PTX::REQUEST),
+            ("polyasm_property_rust", Rust::REQUEST),
+            ("polyasm_property_static_clock", StaticClock::REQUEST),
+            ("polyasm_property_static_memory", StaticMemory::REQUEST),
+            (
+                "polyasm_property_static_memory_upper",
+                StaticMemoryUpper::REQUEST,
+            ),
+            ("polyasm_property_verilog", Verilog::REQUEST),
+            ("polyasm_property_wasm", Wasm::REQUEST),
+            ("polyasm_property_xdp", XDP::REQUEST),
+        ];
+        for (name, requested) in declared {
+            assert_eq!(
+                Attributes::from_property_diagnostic_item(name),
+                Some(requested)
+            );
+        }
+        assert_eq!(
+            Attributes::from_property_diagnostic_item("unregistered"),
+            None
+        );
+    }
+
+    /// The claim the marker's property is written into an image as.
+    ///
+    /// Not a `#[test]`, for the reason the two items below it are not: the
+    /// constant is computed while this crate is compiled, so there is no run
+    /// in which it could differ, and the assertion is that the bridge from a
+    /// property the compiler proves to a claim an image carries exists at all.
+    const _: () = assert!(
+        <Accelerator as Property>::REQUEST.bits()
+            == Attributes::ACCELERATOR.bits()
+    );
 
     /// The edge of [`checked_ceil_div`]: one cycle at three hertz rounds up
     /// to 333_333_334 nanoseconds rather than down, which is the case that

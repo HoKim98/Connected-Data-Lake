@@ -1,0 +1,287 @@
+//! Prompt assembly, tokenization and the decode drive over the placement.
+//!
+//! The checkpoint this guest decodes with is placed once and borrowed for the
+//! life of the container, because the published release is tens of gigabytes
+//! and every request reads the same tensors. [`crate::checkpoint`] holds that
+//! placement; this module turns one parsed request into the token run the
+//! decoder consumes, drives the decode, and turns the produced tokens back
+//! into the text and the per-token deltas the exchange answers with.
+//!
+//! Every failure is a [`Refusal`], which carries the status code, the error
+//! family and the sentence that failure answers with, so no path unwinds.
+
+use alloc::{string::String, vec::Vec};
+use core::fmt::Write;
+use wasm_direct_core::math::elementary::Portable;
+
+use wasm_direct_service_ai_inference_protocol::{
+    request::{Chat, Role},
+    response::Finish,
+};
+
+use crate::{checkpoint, consts::*, model};
+
+/// Why one request produced no completion.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// This container holds no checkpoint to decode with.
+    CheckpointAbsent,
+    /// The checkpoint disagrees with the published decoder shape.
+    CheckpointRejected,
+    /// The host has no independently proved RNGD placement for this Work.
+    RngdPlacementUnavailable,
+    /// The body names a model this container does not hold.
+    UnknownModel,
+    /// The body carries no message to answer.
+    EmptyConversation,
+    /// The text-chat protocol cannot represent this template input.
+    UnsupportedConversation,
+    /// The vocabulary covers no encoding of the prompt.
+    UnencodablePrompt,
+    /// The prompt and its bound outrun the context this guest serves.
+    ContextExceeded,
+    /// The decoder refused one step.
+    DecodeRefused,
+    /// The produced tokens carry no text.
+    UndecodableCompletion,
+}
+
+impl Refusal {
+    /// The status code this refusal answers with.
+    pub const fn status(self) -> u16 {
+        match self {
+            Self::EmptyConversation
+            | Self::UnsupportedConversation
+            | Self::UnencodablePrompt => BAD_REQUEST,
+            Self::UnknownModel => NOT_FOUND,
+            Self::ContextExceeded => TOO_LARGE,
+            Self::CheckpointAbsent
+            | Self::CheckpointRejected
+            | Self::RngdPlacementUnavailable => UNAVAILABLE,
+            Self::DecodeRefused | Self::UndecodableCompletion => INTERNAL_ERROR,
+        }
+    }
+
+    /// The error family this refusal belongs to.
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::EmptyConversation
+            | Self::UnsupportedConversation
+            | Self::UnencodablePrompt
+            | Self::ContextExceeded => INVALID_REQUEST,
+            Self::UnknownModel => MODEL_NOT_FOUND,
+            Self::CheckpointAbsent
+            | Self::CheckpointRejected
+            | Self::RngdPlacementUnavailable => SERVICE_UNAVAILABLE,
+            Self::DecodeRefused | Self::UndecodableCompletion => SERVER_ERROR,
+        }
+    }
+
+    /// What this refusal states.
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::CheckpointAbsent => {
+                "This endpoint holds no checkpoint to decode with."
+            }
+            Self::CheckpointRejected => {
+                "The checkpoint disagrees with the published decoder shape."
+            }
+            Self::RngdPlacementUnavailable => {
+                "The host has no verified RNGD placement for this endpoint."
+            }
+            Self::UnknownModel => MODEL_ERROR,
+            Self::EmptyConversation => "The request carries no message.",
+            Self::UnsupportedConversation => {
+                "The conversation places a system or developer message after the first message."
+            }
+            Self::UnencodablePrompt => {
+                "The vocabulary covers no encoding of the prompt."
+            }
+            Self::ContextExceeded => {
+                "The prompt and its bound outrun the served context."
+            }
+            Self::DecodeRefused => "The decoder refused a step.",
+            Self::UndecodableCompletion => "The produced tokens carry no text.",
+        }
+    }
+}
+
+/// What one served request decoded.
+pub struct Output {
+    /// The whole completion, as one text.
+    pub content: String,
+    /// The completion one delta per generated token, in order.
+    pub deltas: Vec<String>,
+    /// Tokens the prompt occupied.
+    pub prompt_tokens: usize,
+    /// Tokens the completion produced.
+    pub completion_tokens: usize,
+    /// What ended the completion.
+    pub finish: Finish,
+}
+
+/// The published text-only Harmony template for one request and UTC date.
+///
+/// This mirrors `chat_template.jinja` with its default model identity,
+/// `reasoning_effort = medium`, no tools, and `add_generation_prompt = true`.
+/// The first developer or system message becomes the template's developer
+/// instructions. A later one is rejected: the published template would
+/// silently discard it, which would change the meaning of the request.
+pub fn conversation(
+    request: &Chat<'_, MESSAGES>,
+    unix_seconds: u64,
+) -> core::result::Result<String, Refusal> {
+    let mut prompt = String::new();
+    let days = unix_seconds / 86_400;
+    let (year, month, day) = civil_from_unix_days(days);
+    prompt.push_str("<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n");
+    prompt.push_str("Knowledge cutoff: 2024-06\nCurrent date: ");
+    write!(&mut prompt, "{year:04}-{month:02}-{day:02}")
+        .map_err(|_| Refusal::DecodeRefused)?;
+    prompt.push_str("\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>");
+
+    let mut messages = request.messages.iter().flatten();
+    let first = messages.next().ok_or(Refusal::EmptyConversation)?;
+    let mut first_exchange = Some(first);
+    if matches!(first.role, Role::System | Role::Developer) {
+        prompt.push_str("<|start|>developer<|message|># Instructions\n\n");
+        for character in first.content.chars() {
+            prompt.push(character);
+        }
+        prompt.push_str("\n\n<|end|>");
+        first_exchange = None;
+    }
+    let mut has_user = false;
+    for message in first_exchange.into_iter().chain(messages) {
+        match message.role {
+            Role::User => {
+                has_user = true;
+                prompt.push_str("<|start|>user<|message|>");
+                for character in message.content.chars() {
+                    prompt.push(character);
+                }
+                prompt.push_str("<|end|>");
+            }
+            Role::Assistant => {
+                prompt
+                    .push_str("<|start|>assistant<|channel|>final<|message|>");
+                for character in message.content.chars() {
+                    prompt.push(character);
+                }
+                prompt.push_str("<|end|>");
+            }
+            Role::System | Role::Developer => {
+                return Err(Refusal::UnsupportedConversation);
+            }
+        }
+    }
+    if !has_user {
+        return Err(Refusal::EmptyConversation);
+    }
+    prompt.push_str("<|start|>assistant");
+    Ok(prompt)
+}
+
+/// Converts days since 1970-01-01 to a Gregorian civil date.
+fn civil_from_unix_days(days: u64) -> (u64, u64, u64) {
+    // Hinnant's 400-year era decomposition, on nonnegative Unix days.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    year += u64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Decodes one parsed request against the checkpoint this container holds.
+pub fn infer(
+    request: &Chat<'_, MESSAGES>,
+    unix_seconds: u64,
+) -> core::result::Result<Output, Refusal> {
+    if !request.model.is(MODEL) {
+        return Err(Refusal::UnknownModel);
+    }
+    let placement = checkpoint::held().ok_or(Refusal::CheckpointAbsent)?;
+    let prompt = conversation(request, unix_seconds)?;
+    let tokens = placement
+        .tokenizer
+        .encode(&prompt)
+        .ok_or(Refusal::UnencodablePrompt)?;
+    if tokens.is_empty() {
+        return Err(Refusal::EmptyConversation);
+    }
+    let limit = request.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
+    if tokens.len().saturating_add(limit) > placement.context {
+        return Err(Refusal::ContextExceeded);
+    }
+    let mut math = Portable;
+    let (produced, finish) = model::generate(
+        &mut math,
+        &placement.model,
+        &tokens,
+        limit,
+        placement.context,
+    )
+    .ok_or(Refusal::DecodeRefused)?;
+    let deltas = placement
+        .tokenizer
+        .deltas(&produced)
+        .ok_or(Refusal::UndecodableCompletion)?;
+    Ok(Output {
+        content: deltas.concat(),
+        prompt_tokens: tokens.len(),
+        completion_tokens: produced.len(),
+        deltas,
+        finish,
+    })
+}
+
+/// Decodes one parsed request from bounded checkpoint windows.
+pub async fn infer_streamed(
+    request: &Chat<'_, MESSAGES>,
+    unix_seconds: u64,
+) -> core::result::Result<Output, Refusal> {
+    if !request.model.is(MODEL) {
+        return Err(Refusal::UnknownModel);
+    }
+    let placement = checkpoint::streamed().ok_or(Refusal::CheckpointAbsent)?;
+    let prompt = conversation(request, unix_seconds)?;
+    let tokens = placement
+        .tokenizer
+        .encode(&prompt)
+        .ok_or(Refusal::UnencodablePrompt)?;
+    if tokens.is_empty() {
+        return Err(Refusal::EmptyConversation);
+    }
+    let limit = request.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
+    if tokens.len().saturating_add(limit) > placement.context {
+        return Err(Refusal::ContextExceeded);
+    }
+    let mut math = Portable;
+    let (produced, finish) = model::generate_streamed(
+        &mut math,
+        &placement.inventory,
+        &placement.final_norm,
+        &tokens,
+        limit,
+        placement.context,
+    )
+    .await
+    .ok_or(Refusal::DecodeRefused)?;
+    let deltas = placement
+        .tokenizer
+        .deltas(&produced)
+        .ok_or(Refusal::UndecodableCompletion)?;
+    Ok(Output {
+        content: deltas.concat(),
+        prompt_tokens: tokens.len(),
+        completion_tokens: produced.len(),
+        deltas,
+        finish,
+    })
+}

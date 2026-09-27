@@ -1,0 +1,16 @@
+[package]
+name = "rngd-loop-guest"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+diagnostic-compare = []
+
+[dependencies]
+polyasm = { workspace = true }
+polyasm-format = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "macros", "unwind"] }

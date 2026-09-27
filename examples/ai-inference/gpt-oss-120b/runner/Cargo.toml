@@ -1,7 +1,7 @@
 [package]
 name = "gpt-oss-120b-runner"
 default-run = "gpt-oss-120b-runner"
-description = "Drive the GPT-OSS-120B PolyASM guest and report its decode rate"
+description = "Report GPT-OSS-120B decoder shape and a supplied latency reference"
 
 authors = { workspace = true }
 documentation = { workspace = true }
@@ -21,6 +21,15 @@ workspace = true
 [dependencies]
 example-runner = { workspace = true }
 polyasm-format = { workspace = true, features = ["std"] }
+polyasm = { workspace = true }
+polytime-core = { workspace = true }
+polytime-machine-npu = { workspace = true, features = ["std", "polyasm"] }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
-guest = { package = "gpt-oss-120b-guest", path = "../guest", features = ["std"] }
+# The runner reads the published decoder shape and never enters the served
+# record, so it takes the guest without `export`: that feature publishes the
+# HTTP record, whose imports only a gateway resolves.
+guest = { package = "gpt-oss-120b-guest", path = "../guest", default-features = false, features = [
+    "std",
+    "unwind",
+] }
 serde-json = { workspace = true, features = ["std"] }

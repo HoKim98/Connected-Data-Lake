@@ -44,7 +44,7 @@ pub use core::polyasm::{PacketContext, packet};
 
 pub use self::{
     block::always_block_starts,
-    decode::{Decoder, decode},
+    decode::{Decoder, decode, decode_structural},
     disassemble::disassemble,
     encode::{Encoder, encode},
     error::{Error, ErrorKind},

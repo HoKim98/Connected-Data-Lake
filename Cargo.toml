@@ -43,6 +43,7 @@ members = [
     "contrib/polytime-frontend-c",
     "contrib/polytime-frontend-cranelift",
     "contrib/polytime-frontend-llvm",
+    "contrib/polytime-fxb-compiler",
     "contrib/polytime-machine-device",
     "contrib/polytime-machine-dpu",
     "contrib/polytime-machine-ebpf",
@@ -124,7 +125,7 @@ rust-version = "1.98"
 homepage = "https://github.com/SmartX-Team/Connected-Data-Lake"
 repository = "https://github.com/SmartX-Team/Connected-Data-Lake"
 
-version = "0.0.0" # A placeholder
+version = "0.1.0" # A placeholder
 
 [workspace.lints.clippy]
 # A cast that truncates or reinterprets says nothing about which it does, so

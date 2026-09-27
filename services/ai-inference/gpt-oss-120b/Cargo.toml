@@ -1,0 +1,28 @@
+[package]
+name = "wasm-direct-service-ai-inference-gpt-oss-120b"
+description = "GPT-OSS-120B HTTP inference service"
+
+authors = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["export", "unwind"]
+export = []
+std = ["gpt-oss-120b-guest/std", "wasm-direct-core/std"]
+tracing = ["gpt-oss-120b-guest/tracing", "wasm-direct-core/tracing", "wasm-direct-http/tracing"]
+unwind = ["gpt-oss-120b-guest/unwind", "wasm-direct-core/unwind"]
+
+[dependencies]
+gpt-oss-120b-guest = { path = "../../../examples/ai-inference/gpt-oss-120b/guest", default-features = false }
+wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
+wasm-direct-http = { workspace = true, features = ["macros"] }

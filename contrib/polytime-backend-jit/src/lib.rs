@@ -42,10 +42,7 @@ use core::marker::PhantomData;
 
 pub use self::analysis::Metrics;
 use self::analysis::{Bodies, shape, shape_ir};
-use ::polyasm_format::{
-    ir::{Program, Site},
-    operands::OpCode,
-};
+use ::polyasm_format::{ir::{Program, Site}, operands::OpCode};
 pub use ::polytime_core::{
     Result,
     backend::{
@@ -252,6 +249,9 @@ where
 /// [`Settling`] with the shaping policy the backend would have supplied. The
 /// two are apart because a caller holding a backend has the policy already and
 /// a caller holding none has to state it.
+///
+/// The plain form supplies an empty proof. A caller holding a guard uses
+/// [`settle_proving`] with [`Proving`].
 pub struct Settled<'a, P, M, L>
 where
     P: Program + ?Sized,
@@ -268,10 +268,41 @@ where
     pub into: &'a mut [Placed],
 }
 
-/// One record, and the policy the body behind it is shaped with.
-struct Weighing<'a, P>
+/// Everything [`settle_proving`] is handed.
+///
+/// [`Settled`] with one field more, and it is the field C4 named: what proves
+/// a record. It stands beside the program rather than inside the function so
+/// that a build which assembled a prover settles against that prover's
+/// verdict, and so that the guard a settlement used is a value a caller can
+/// point at.
+pub struct Proving<'a, P, M, L, G>
 where
     P: Program + ?Sized,
+    G: Guard + ?Sized,
+{
+    /// How the program is shaped before anything is weighed.
+    pub shape: &'a analysis::ShapeOptions,
+    /// The program whose records are being placed.
+    pub program: &'a P,
+    /// The set of machines the records may go to.
+    pub machines: &'a M,
+    /// The policy that decides which machine each record goes to.
+    pub placement: &'a L,
+    /// What states what it has established about each record.
+    ///
+    /// Read for [`Guard::proven`] and nothing else, and that verdict is the
+    /// only attribute set [`Demands::met_by`] weighs.
+    pub plugin: &'a G,
+    /// Where the answer is written, one entry per record.
+    pub into: &'a mut [Placed],
+}
+
+/// One record, the policy the body behind it is shaped with, and what states
+/// a verdict about it.
+struct Weighing<'a, P, G>
+where
+    P: Program + ?Sized,
+    G: Guard + ?Sized,
 {
     /// How the program is shaped before the body is read.
     shape: &'a analysis::ShapeOptions,
@@ -279,6 +310,10 @@ where
     program: &'a P,
     /// The record being weighed.
     record: u32,
+    /// What states what it has itself established about that record.
+    ///
+    /// Supplied by the caller. The plain [`settle`] route supplies `()`.
+    plugin: &'a G,
 }
 
 /// One record, and the program whose constants may name its entry.
@@ -499,21 +534,9 @@ where
     }
 }
 
-/// Settles where every record of one program goes, in call order.
+/// Settles where every record of one program goes with an empty proof.
 ///
-/// Two things make this a walk and not a loop over ordinals. The first is
-/// that [`Placement::machine_for`] is asked where the *caller* landed, so a
-/// cost model reads the boundary it would be paying for; a record whose
-/// caller has not been placed yet could only be told a machine chosen at
-/// random. The second is that the answer is the same for a program whatever
-/// order its records happen to be numbered in, which is what makes a
-/// placement a property of the program rather than of the file.
-///
-/// So the records are walked breadth-first from the entry, through
-/// [`Program::callee`], and each is asked with the machine its first caller
-/// took. A record the walk never reaches (one nothing calls and the entry is
-/// not) is asked afterwards, from [`::polytime_core::consts::DEFAULT_MACHINE`],
-/// because a body nothing enters is entered from wherever the host is.
+/// A caller with a guard supplies it through [`settle_proving`].
 ///
 /// It is a free function and not only a method because the ahead-of-time
 /// backend settles a placement too and holds the lazy backend behind a
@@ -529,6 +552,60 @@ where
         program,
         machines,
         placement,
+        into,
+    } = named;
+    settle_proving(Proving {
+        shape,
+        program,
+        machines,
+        placement,
+        plugin: &(),
+        into,
+    })
+}
+
+/// Settles where every record goes, proving with the guard it is handed.
+///
+/// [`settle`] with the guard stated rather than filled in. What the two share
+/// is the whole of the walk; what parts them is where the verdict in
+/// [`Demands::proven`] comes from, and that is the one thing a placement is
+/// allowed to rely on.
+///
+/// A caller that has assembled a guard hands it here, and its verdicts shape
+/// placement. The plain [`settle`] form supplies an empty proof.
+///
+/// The guard is read for [`Guard::proven`] alone. Nothing here asks it to
+/// admit a record or a step, because nothing here lowers one: this settles a
+/// placement, and what a guard refuses at a site is asked where the site is
+/// walked.
+///
+/// # Why this is a walk and not a loop over ordinals
+///
+/// [`Placement::machine_for`] is asked where the *caller* landed, so a cost
+/// model reads the boundary it would be paying for; a record whose caller has
+/// not been placed yet could only be told a machine chosen at random. And the
+/// answer is the same for a program whatever order its records happen to be
+/// numbered in, which is what makes a placement a property of the program
+/// rather than of the file.
+///
+/// So the records are walked breadth-first from the entry, through
+/// [`Program::callee`], and each is asked with the machine its first caller
+/// took. A record the walk never reaches (one nothing calls and the entry is
+/// not) is asked afterwards, from [`::polytime_core::consts::DEFAULT_MACHINE`],
+/// because a body nothing enters is entered from wherever the host is.
+pub fn settle_proving<P, M, L, G>(named: Proving<'_, P, M, L, G>) -> Result<()>
+where
+    P: Program + ?Sized,
+    M: Machines<P>,
+    L: Placement<P>,
+    G: Guard + ?Sized,
+{
+    let Proving {
+        shape,
+        program,
+        machines,
+        placement,
+        plugin,
         into,
     } = named;
     let records = program.records().to_usize();
@@ -584,6 +661,7 @@ where
                 shape,
                 program,
                 record,
+                plugin,
             }),
             offers: &offers,
             from,
@@ -621,6 +699,7 @@ where
                 shape,
                 program,
                 record,
+                plugin,
             }),
             offers: &offers,
             from: home,
@@ -681,14 +760,16 @@ where
 /// place of them, which is what leaves a policy able to tell a request from
 /// evidence. A program that will not shape demands nothing, because a body
 /// nothing could read is a body no machine can be offered.
-fn demands_of<P>(named: &Weighing<'_, P>) -> Demands
+fn demands_of<P, G>(named: &Weighing<'_, P, G>) -> Demands
 where
     P: Program + ?Sized,
+    G: Guard + ?Sized,
 {
     let &Weighing {
         shape,
         program,
         record,
+        plugin,
     } = named;
     let mut metrics = Metrics::default();
     let Ok(bodies) = shape_ir(program, shape, &mut metrics) else {
@@ -701,7 +782,8 @@ where
     walk::demands(&walk::Demanding {
         bodies: &bodies,
         body,
-        plugin: &(),
+        plugin,
         requested: program.attributes(record),
     })
 }
+

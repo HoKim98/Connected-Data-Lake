@@ -5,9 +5,10 @@ This document defines the two HTTP serving paths that carry
 loop produces, and the rule that compares them. One path is the PolyASM
 guest that `wasm-direct gateway` serves; the other is the published
 FuriosaAI path, `furiosa-llm serve furiosa-ai/gpt-oss-120b`. The two
-paths receive the same request body, the same headers and the same
-number of sequential requests, so the two series differ only in what
-answers them.
+paths receive the same request body apart from the API model name, the
+same headers and the same number of sequential requests. The report
+records their accelerator card counts separately: two for the published
+latency demonstration and four for the current official model bundle.
 
 **Contents**
 
@@ -77,9 +78,9 @@ The gateway takes no positional artifact argument and no `--machine`
 flag. `--machine` belongs to `wasm-direct run`, and its target list is
 `ebpf`, `xdp`, `ubpf`, `verilog`, `ptx`, `cuda`, `dpu`, `rngd` (aliases
 `npu` and `furiosa`), `p4`, `shader`, `x86_64`, `aarch64`, `rv64`. The
-gateway therefore selects the device through the PolyASM lane and the
-guest it serves, and `wasm-direct run --machine rngd` is the single-shot
-counterpart of the same instantiation.
+current gateway PolyASM lane selects its host machine. An RNGD device
+session is available to `wasm-direct run --machine rngd` for record-ABI
+images. Gateway RNGD selection requires a machine-aware HTTP Work lane.
 
 ### 3.2 Artifact discovery
 
@@ -127,16 +128,11 @@ to compile registers no route.
 
 The manifest reaches the gateway through the lane the artifact sits on.
 The native loader resolves `manifest-ptr` and `manifest-len` with `dlsym`
-and the Wasmtime loader resolves them as module exports, so on both lanes
-the bytes a record published are the bytes the router reads. The PolyASM
-lane reads `Work::manifest` out of the container's lifecycle section
-instead, and `polytime_frontend_llvm::work::manifest` writes that field as
-`"{namespace}::{name}"`, so a `.poly` the LLVM lane emits carries
-`rpc::http` where the router expects JSON and the container is refused
-with `InvalidData: PolyASM module publishes no HTTP work`. A conforming
-PolyASM container carries the route JSON in `Work::manifest`, so the
-frontend that emits one SHALL carry over the manifest a record publishes
-rather than derive a manifest from the record's name.
+and the Wasmtime loader resolves them as module exports. The PolyASM lane
+reads `Work::manifest` from the container lifecycle. The current Cranelift
+GPT-OSS HTTP image carries the JSON route manifest in that field. Historical
+LLVM images with `rpc::http` in that field identify an older frontend
+failure and are excluded from serving acceptance.
 
 Route selection walks the registered artifacts in path order and returns
 the first route whose pattern matches and whose handler pool has a free
@@ -159,16 +155,14 @@ The guest-side declaration is:
 
 ```rust
 #[wasm_direct_http::offload(
-    arch = "CPU",
-    protocol = "L7/http",
+    route = r"^/v1/chat/completions/?$",
     method = "POST",
-    route = "^/v1/chat/completions$",
+    protocol = "L7/http",
 )]
-async fn handle(mut handle: HttpHandle) -> Result<()> {
+async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let body = handle.body().await?;
     let answer = decode(&body)?;
-    handle.ok().await?.body(answer).await?;
-    Ok(())
+    handle.ok().await?.body(answer).await
 }
 ```
 
@@ -178,9 +172,8 @@ is built through `HttpResponseBuilder`: `append_header`,
 streamed answer.
 
 `route` and `method` are the two manifest fields the router reads.
-`arch` and `protocol` travel in the manifest as metadata and select no
-device: the device comes from the lane the gateway enters the container
-on and from the machine the guest's own code targets.
+`protocol` is metadata; the device comes from the lane selected by the
+gateway and the host's independent placement proof.
 
 ### 3.5 Connection handling
 
@@ -194,32 +187,24 @@ signal descriptor in that order.
 
 ### 3.6 Current state
 
-`examples/ai-inference/gpt-oss-120b/guest` is a `no_std` library crate
-that depends on `wasm-direct-core` alone and publishes one `rpc`/`http`
-record. `src/serving.rs` holds the route manifest §4.1 names, publishes it
-through `manifest-ptr` and `manifest-len` as plain exported readers over a
-constant, and carries the whole OpenAI exchange: `ChatRequest::parse`,
-`Vocabulary`, `Serving::answer` and `Answer::http`, every failure a
-`Refusal` that names its status code. The manifest the host-target library
-publishes reads
-`{"arch":["CPU"],"method":"POST","protocol":["L7/http"],"path":"^/v1/chat/completions$"}`,
-which is the same text `#[offload]` serializes, so the declaration holds
-the crate to its one dependency.
+`examples/ai-inference/gpt-oss-120b/guest/src/lib.rs` exports
+`POST ^/v1/chat/completions/?$` through `wasm-direct-http`. It parses the
+OpenAI-shaped request, drives `engine::infer`, and formats completion JSON or
+SSE. `contraction::contracted` marks eligible BF16 matrix tiles with a
+value-level `marker::<Accelerator, arch::Npu, _>` request. The host proves
+the recorded function independently before placement.
 
-Two hops remain between that record and a served completion. The record
-receives the guest address of a `wasm_direct_http::LazyHttpHandle<u32>`,
-whose layout is the private `HttpState<T, S>` of
-`crates/wasm-direct-http/src/lib.rs`, so reading the request out of that
-allocation and writing the answer back over its descriptor belongs to that
-crate. The `.poly` the LLVM lane emits carries `rpc::http` in
-`Work::manifest` rather than the JSON, for the reason §3.3 states, so the
-gateway discovers the route on the native and Wasmtime lanes and refuses
-the PolyASM container until the frontend carries the published manifest
-over.
-
-`wasm-direct` carries `polytime-machine-npu` under its `machine-targets`
-feature with `linux`, `polyasm` and `std`, and `--machine rngd` names the
-RNGD target on `wasm-direct run`.
+The 64-bit guest binder assembles the published checkpoint through bounded
+inventory readers and installs one immutable model after host placement
+attestation. The current HTTP route's `placement::require_rngd` guard answers
+`503 service_unavailable` with `RngdPlacementUnavailable` before model loading,
+which keeps CPU-only runs out of NPU acceptance. The Cranelift PolyASM32
+HTTP image compiles, while the PolyASM64
+executable build stops in a compiler ICE in `wasm-direct-http`;
+PolyASM64 type checking succeeds. The gateway host lane lacks an RNGD
+machine session for HTTP Work records. [The guest integration contract](../../../../../examples/ai-inference/gpt-oss-120b/INTEGRATION.md)
+pins the artifact hashes, the exact JSON 503 response and the cached Harmony
+prompt branch.
 
 <a id="section-4"></a>
 
@@ -228,40 +213,40 @@ RNGD target on `wasm-direct run`.
 ### 4.1 Guest requirements
 
 The PolyASM guest SHALL publish exactly one HTTP record whose manifest
-carries `route = "^/v1/chat/completions$"` and `method = "POST"`, and
+carries `route = "^/v1/chat/completions/?$"` and `method = "POST"`, and
 whose handler:
 
 1. Reads the request body as an OpenAI-shaped chat-completions request.
-2. Decodes with the `gpt-oss-120b` decoder the guest already holds,
-   offloaded onto RNGD.
+2. Installs the complete verified checkpoint in a 64-bit guest, decodes with
+   its `gpt-oss-120b` decoder, and places sound marked matrix tiles on RNGD.
 3. Answers `200` with an OpenAI-shaped response carrying
    `choices[0].message.content` and a `usage` block whose
    `completion_tokens` states the output token count.
-4. Answers every failure as a value: `handle_error` maps an error kind
-   onto a status code, so the handler returns the error rather than
-   unwinding.
+4. Answers every failure as a value through `engine::Refusal` and the
+   `failure` response writer.
 
 A streamed answer SHALL send one server-sent event per generated token,
 each carrying `choices[0].delta.content`, and SHALL close the stream
-with a `usage` event and a `data: [DONE]` line.
+with a `data: [DONE]` line.
 
 ### 4.2 Build
 
 ```sh
-env CARGO_TARGET_DIR=target/gpt-oss-120b-guest \
-  RUSTFLAGS=-Zcodegen-backend=cranelift \
-  cargo +polyasm-stage1 build --offline --release --lib \
-  --target polyasm32-unknown-unknown -p gpt-oss-120b-guest
+rustup run polyasm-09bf-npuarch cargo build \
+  -p gpt-oss-120b-guest --target polyasm32-unknown-unknown \
+  --profile nostd --no-default-features \
+  --features export,unwind,request-npu --offline
 ```
 
-The emitted container is
-`target/gpt-oss-120b-guest/polyasm32-unknown-unknown/release/gpt_oss_120b_guest.poly`.
-It SHALL be placed alone in the directory the gateway watches, so route
-selection reaches it first and no second guest shadows its pattern:
+The emitted 32-bit container is
+`target/polyasm32-unknown-unknown/nostd/gpt_oss_120b_guest.poly`.
+It verifies the HTTP Work image build and 503 guard; its full checkpoint requires 64-bit
+addressing. A conforming serving image SHALL be placed alone in the
+directory the gateway watches:
 
 ```sh
 install -D -m 0644 \
-  target/gpt-oss-120b-guest/polyasm32-unknown-unknown/release/gpt_oss_120b_guest.poly \
+  target/polyasm32-unknown-unknown/nostd/gpt_oss_120b_guest.poly \
   /mnt/build/polytime-gateway/gpt_oss_120b_guest.poly
 ```
 
@@ -271,16 +256,17 @@ install -D -m 0644 \
 cargo build --offline --profile production -p wasm-direct \
   --no-default-features --features dylib-polytime,machine-targets
 
-./target/production/wasm-direct gateway \
+./target/production/wasm-direct gateway --machine rngd \
   --watcher-dir /mnt/build/polytime-gateway \
   --addr 0.0.0.0:9000 \
-  --polytime-mode aot
+  --polytime-mode jit
 ```
 
-The endpoint is then `http://127.0.0.1:9000/v1/chat/completions`. The
-gateway logs the registration of each artifact it loads under the
-`tracing` feature; a build without that feature registers silently and
-answers the first request instead.
+This is the required target invocation for
+`http://127.0.0.1:9000/v1/chat/completions`. The current gateway CLI rejects
+`--machine`; the host Work lane also lacks RNGD session binding. A 64-bit
+executable guest image and that lane are both required before a generated
+HTTP response can enter the cURL comparison.
 
 <a id="section-5"></a>
 
@@ -356,7 +342,9 @@ python3 hack/polytime/furiosa-npu/measure-gpt-oss-serving.py \
   --polytime-url http://127.0.0.1:9000/v1/chat/completions \
   --baseline-url http://127.0.0.1:8000/v1/chat/completions \
   --requests 32 --warmup 4 --stream --max-tokens 256 \
-  --cards 2 --card-note 'two RNGD cards, as the publication states' \
+  --cards 2 --card-note 'two RNGD cards for the gateway target' \
+  --baseline-cards 4 \
+  --baseline-card-note 'the current Furiosa model card specifies TP32 over four cards' \
   --work-dir /mnt/build/polytime-npu-work/serving-harness/run \
   --output /mnt/build/reports/gpt-oss-serving.json
 ```
@@ -367,8 +355,9 @@ construction, so a measured latency covers one request against an
 otherwise idle server. `--work-dir` names the directory the request
 bodies, the response bodies and the cURL error text are written to; the
 harness creates it and writes no scratch file anywhere else. `--cards`
-and `--card-note` carry the §9 requirement that a run record its own
-card count beside the measurement.
+and `--card-note` describe the gateway deployment. `--baseline-cards`
+and `--baseline-card-note` describe the official bundle deployment. The
+§9 published 5.8 ms target applies to the two-card gateway series.
 
 ### 6.4 Rehearsal against a stand-in endpoint
 
@@ -454,7 +443,7 @@ over on stdout. Every duration is reported in milliseconds.
 | `generation_span_ms` | The span from the first generated token to the last, from the arrival timestamps of their events |
 | `content_deltas` | Streamed deltas carrying `content` or `reasoning` |
 | `output_tokens` | `usage.completion_tokens` the server reports; absent that, `content_deltas` |
-| `per_output_token_ms` (stream) | `generation_span_ms / (content_deltas − 1)` |
+| `per_output_token_ms` (stream) | `generation_span_ms / (content_deltas − 1)`; the final gate requires the independent server usage token count to equal `content_deltas` |
 | `per_output_token_ms` (whole response) | `request_ms / output_tokens` |
 | `starttransfer_per_output_token_ms` | `(request_ms − ttft_ms) / (output_tokens − 1)`: recorded for audit under both bases, never compared |
 | `response_bytes` | `size_download`: bytes the response body occupied |
@@ -487,9 +476,10 @@ otherwise. The event-arrival form reads 6.08 ms under both flush orders,
 because it never leaves the stream: it starts at the first generated
 token and ends at the last.
 
-The streamed form is therefore time per output token as the publication
-defines it, with the prefill outside the divisor by construction rather
-than by assumption. The whole-response form is an inverse output rate,
+The streamed form is time per output token when one streamed content
+delta carries one generated token. The final acceptance gate checks this
+against the server's usage token count for each response. The interval
+starts after prefill. The whole-response form is an inverse output rate,
 which includes prefill; a run that compares against the published target
 SHALL pass `--stream` so the streamed form applies. The report names the
 form in use as `metric_basis`, with the values `stream-tpot` and
@@ -524,9 +514,9 @@ verdict `unmeasured`.
    baseline median. A ratio below 1.0 places polytime ahead.
 5. The verdict is `polytime-faster`, `baseline-faster`, `equal` or
    `unmeasured`.
-6. Each endpoint is separately read against the published target:
-   `meets_published_target` holds when that endpoint's median
-   per-output-token latency is at or below 5.8 ms.
+6. The two-card gateway series is read against the published 5.8 ms
+   target. The four-card official bundle supplies a separate measured
+   baseline with its card count attached to the result.
 
 <a id="section-9"></a>
 
@@ -549,10 +539,10 @@ no batch size, no tensor-parallel size and no sequence lengths, so a run
 that reproduces the number SHALL record its own batch size, sequence
 lengths and card count beside the measurement.
 
-The model card's parallelism note (32 PEs, four cards) covers the
-released bundle rather than the two-card demonstration the 5.8 ms figure
-comes from; a comparison that uses four cards SHALL say so in the report
-metadata.
+The [current Furiosa model card](https://huggingface.co/furiosa-ai/gpt-oss-120b)
+specifies 32 PEs across four cards for the released bundle. The two-card
+5.8 ms demonstration used a different deployment configuration. The
+comparison states both card counts in its report metadata.
 
 <a id="section-10"></a>
 
@@ -565,10 +555,11 @@ The harness emits one JSON object, `polytime.furiosa.rngd.gpt-oss-serving-compar
 | `schema` | Schema identifier |
 | `generated_at` | UTC timestamp of the run |
 | `published_target` | The §9 table as fields, including `batch` and `source_url` |
-| `run_context` | The run's own `batch_size`, `batch_note`, `max_output_tokens`, `prompt_characters`, `cards` and `card_note`, which §9 requires beside the measurement |
+| `baseline_reference` | The current model card URL, 32-PE tensor parallel setting and four-card deployment |
+| `run_context` | The run's own `batch_size`, `batch_note`, `max_output_tokens`, `prompt_characters`, `cards`, `card_note`, `baseline_cards` and `baseline_card_note` |
 | `loop` | `requests`, `warmup`, `sequential`, `timeout_s`, `stream`, `headers`, `work_dir`, `metric_basis` |
 | `metric_definitions` | The §7 definitions, verbatim in the report |
-| `endpoints[]` | One entry per endpoint: `label`, `role`, `url`, `serve_command`, `curl_command`, `request_body`, `metric_basis`, `series[]`, `summary`, `published_target_comparison` |
+| `endpoints[]` | One entry per endpoint: `label`, `role`, `cards`, `url`, `serve_command`, `curl_command`, `request_body`, `metric_basis`, `series[]`, `summary`, `published_target_comparison` |
 | `comparison` | The §8 rule, the two medians, the ratio and the verdict |
 
 Each `series[]` element carries `index`, `curl_exit`, `http_status`,
@@ -638,7 +629,7 @@ A conforming comparison run satisfies every line:
 9. The verdict is `unmeasured` unless both series carry an answered
    request.
 10. The report carries `run_context` with the run's own batch size,
-    output-token limit and card count, which §9 requires beside any
-    reading against the published figure.
+    output-token limit, two gateway cards and four official-bundle
+    cards beside the measured values.
 11. The run states `--work-dir`, so every scratch file the loop writes
     lands in one named directory.

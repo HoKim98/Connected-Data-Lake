@@ -1,10 +1,5 @@
-//! Report the GPT-OSS-120B decoder shape the guest carries and the published
-//! latency the accelerator run reproduces.
-//!
-//! The measured run instantiates the guest on RNGD through
-//! `wasm-direct run --machine rngd` and serves it through
-//! `wasm-direct gateway`; this runner states the contract that run satisfies
-//! and the shapes both sides agree on.
+//! Report the GPT-OSS-120B decoder shape and an explicitly supplied latency
+//! reference for a later gateway measurement.
 use clap::Parser;
 use guest::config;
 
@@ -13,11 +8,11 @@ struct Args {
     /// Output tokens the reproduction generates.
     #[arg(long, default_value_t = 64, env = "GPT_OSS_TOKENS")]
     tokens: usize,
-    /// Published time per output token, in milliseconds.
-    #[arg(long, default_value_t = 5.8, env = "GPT_OSS_PUBLISHED_TPOT_MS")]
-    published_tpot_ms: f64,
-    /// RNGD cards the published measurement used.
-    #[arg(long, default_value_t = 2, env = "GPT_OSS_CARDS")]
+    /// Source-backed reference time per output token, in milliseconds.
+    #[arg(long, env = "GPT_OSS_PUBLISHED_TPOT_MS")]
+    published_tpot_ms: Option<f64>,
+    /// RNGD cards in the model card's tensor-parallel configuration.
+    #[arg(long, default_value_t = 4, env = "GPT_OSS_CARDS")]
     cards: usize,
 }
 
@@ -41,11 +36,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "rope_factor": config::ROPE_FACTOR,
         "swiglu_alpha": config::SWIGLU_ALPHA,
         "swiglu_limit": config::SWIGLU_LIMIT,
-        "published_tpot_ms": args.published_tpot_ms,
-        "published_cards": args.cards,
-        "reproduction_tokens": args.tokens,
-        "execution": "wasm-direct run --machine rngd",
-        "serving": "wasm-direct gateway",
+        "reference_tpot_ms": args.published_tpot_ms,
+        "model_card_cards": args.cards,
+        "requested_tokens": args.tokens,
+        "measurement_endpoint": "wasm-direct gateway",
     });
     println!("{report}");
     Ok(())

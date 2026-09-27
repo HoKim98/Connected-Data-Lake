@@ -44,13 +44,15 @@
 
 use ::core::num::NonZeroU32;
 
+use ::polyasm::property::{Architecture, Property};
 use ::polyasm_format::{
     access::GuardedRegisters,
     executable::{
         Opcode, PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK, RelocationKind,
         RelocationTarget,
     },
-    ir::Program,
+    ir::{Program, Request},
+    executable::ApproximateDot,
     saved::{FrameSave, carried},
 };
 use ::polytime_core::{
@@ -241,6 +243,22 @@ pub struct Opened {
     pub code_size: u32,
 }
 
+/// The request a source marker attached to the currently emitted function.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Marked {
+    pub(crate) record: u32,
+    pub(crate) requested: Request,
+    pub(crate) approximate_dot: Option<ApproximateDot>,
+}
+
+impl Marked {
+    const EMPTY: Self = Self {
+        record: 0,
+        requested: Request::NONE,
+        approximate_dot: None,
+    };
+}
+
 impl Opened {
     /// The record that is never opened.
     pub const EMPTY: Self = Self {
@@ -280,6 +298,7 @@ pub struct PolyasmMachine<
     relocations: [Called; STEPS],
     address_relocations: [AddressRelocation; STEPS],
     opened: [Opened; STEPS],
+    marked: [Marked; STEPS],
     linear: [u8; 0],
     registers: [u64; REGISTERS],
     written: usize,
@@ -288,6 +307,7 @@ pub struct PolyasmMachine<
     relocation_count: usize,
     address_relocation_count: usize,
     opened_count: usize,
+    marked_count: usize,
     steps: u32,
     pc: u32,
     open: Option<u32>,
@@ -319,6 +339,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             relocations: [Called::EMPTY; STEPS],
             address_relocations: [AddressRelocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
+            marked: [Marked::EMPTY; STEPS],
             linear: [],
             registers: [0; REGISTERS],
             written: 0,
@@ -327,6 +348,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             relocation_count: 0,
             address_relocation_count: 0,
             opened_count: 0,
+            marked_count: 0,
             steps: 0,
             pc: 0,
             open: None,
@@ -366,6 +388,50 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.opened.get(..self.opened_count).unwrap_or(&[])
     }
 
+    /// Attach one recognized value-level source marker to the currently open
+    /// function body. The record identity comes from emission state, and the
+    /// property and target come from the source marker's type arguments.
+    pub fn mark_current<P, Arch>(&mut self) -> Result<()>
+    where
+        P: Property,
+        Arch: Architecture,
+    {
+        let Some(record) = self.open else {
+            bail!(InvalidInput, "a marked function must be open")
+        };
+        if let Some(existing) = self.marked[..self.marked_count]
+            .iter_mut().find(|marked| marked.record == record)
+        {
+            if existing.requested.architecture() != Some(Arch::REQUEST)
+                || existing.approximate_dot.zip(P::APPROXIMATE_DOT)
+                    .is_some_and(|(left, right)| left != right)
+            {
+                bail!(InvalidInput, "conflicting markers on one function")
+            }
+            existing.requested = Request::onto(
+                existing.requested.property() | P::REQUEST,
+                Arch::REQUEST,
+            );
+            existing.approximate_dot = existing.approximate_dot.or(P::APPROXIMATE_DOT);
+            return Ok(());
+        }
+        let Some(slot) = self.marked.get_mut(self.marked_count) else {
+            bail!(OutOfMemory, "more marked functions than machine steps")
+        };
+        *slot = Marked {
+            record,
+            requested: Request::onto(P::REQUEST, Arch::REQUEST),
+            approximate_dot: P::APPROXIMATE_DOT,
+        };
+        self.marked_count += 1;
+        Ok(())
+    }
+
+    pub(crate) fn marker_for(&self, record: u32) -> Option<Marked> {
+        self.marked[..self.marked_count]
+            .iter().find(|marked| marked.record == record).copied()
+    }
+
     /// Answers one instruction's operand bytes.
     #[inline]
     pub fn operands(&self, frame: &Frame) -> &[u8] {
@@ -396,6 +462,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.relocation_count = 0;
         self.address_relocation_count = 0;
         self.opened_count = 0;
+        self.marked_count = 0;
         self.steps = 0;
         self.pc = 0;
         self.open = None;

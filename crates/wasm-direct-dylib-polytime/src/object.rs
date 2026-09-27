@@ -581,17 +581,20 @@ pub(crate) fn write(
                 binding: Binding::ExternalEntry,
                 symbol: runtime_work_wake_current,
             },
-            Entered::Record(record) => Bound {
-                addend: stub_abi.relative_relocation_addend,
-                binding: Binding::LocalEntry,
-                symbol: match self::body_of(&bodies, record) {
+            Entered::Record(record) => {
+                let symbol = match self::body_of(&bodies, record) {
                     Some(symbol) => symbol,
                     None => {
                         refused += 1;
                         refusal
                     }
-                },
-            },
+                };
+                Bound {
+                    addend: stub_abi.relative_relocation_addend,
+                    binding: Binding::LocalEntry,
+                    symbol,
+                }
+            }
         };
         let field = self::field_of(start, site.transfer)?;
         match binding {
@@ -626,7 +629,6 @@ pub(crate) fn write(
             )?,
         }
     }
-
     for (ordinal, (work, namespace, name)) in works.iter().enumerate() {
         // A work says what it is in bytes its own image carries, and a host
         // that cannot read them cannot tell one work of a library from

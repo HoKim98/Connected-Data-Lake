@@ -74,7 +74,16 @@ const ENTRY_ORACLES: [&str; 20] = [
     "runtime_call_counts",
     "reset_runtime_call_counts",
 ];
-const PROOF_MARKERS: [&str; 7] = [
+/// Every compiler-owned marker, spelled as the emitted symbol carries it.
+///
+/// Seven of the eight are named by their verb alone, which no other callable
+/// in this guest spells. The offload marker is named in full, because
+/// `polyasm_format::executable::Image::request_offload` is an ordinary
+/// library callable an image may legitimately carry, and the verb alone
+/// would refuse an image for holding the function that writes requests
+/// rather than for holding a proof that escaped codegen.
+const PROOF_MARKERS: [&str; 8] = [
+    "__polyasm_compiler_offload",
     "bind_static_clock",
     "invoke_static_faster_exact",
     "invoke_static_faster_on",

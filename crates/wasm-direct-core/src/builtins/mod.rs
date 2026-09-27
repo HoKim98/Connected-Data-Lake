@@ -27,6 +27,7 @@ define_builtins! {
     fs: "builtins-fs",
     fs_stream: "builtins-fs",
     pipe: "builtins-pipe",
+    process: "builtins-process",
     socket: "builtins-socket",
     socket_stream: "builtins-socket",
     stdio: "builtins-stdio",

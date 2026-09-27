@@ -1,0 +1,49 @@
+use std::{collections::BTreeMap, path::Path, process::ExitCode};
+
+use polytime_fxb_compiler::{compile::compile_to_fxb,
+    checkpoint::CheckpointCatalog, checkpoint_export::export_checkpoint,
+    descriptor::DescriptorLowering, manifest::read_manifest_identity};
+
+fn compile() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("compile") {
+        return Err("usage: polytime-fxb compile --polyasm MODEL.poly --model MODEL_DIRECTORY --layout DEPLOYMENT.json --loader-identity LOADER.json --output MODEL.fxb [--export-model DIRECTORY]".into());
+    }
+    let mut options = BTreeMap::new();
+    while let Some(key) = args.next() {
+        let value = args.next().ok_or_else(|| format!("missing value for {key}"))?;
+        options.insert(key, value);
+    }
+    let path = |key: &str| options.get(key).map(|v| Path::new(v))
+        .ok_or_else(|| format!("missing {key}"));
+    let source_path = path("--polyasm")?;
+    let source = std::fs::read(source_path)
+        .map_err(|e| format!("{}: {e}", source_path.display()))?;
+    let identity = read_manifest_identity(path("--loader-identity")?)?;
+    let lowerer = DescriptorLowering::read(path("--layout")?)?;
+    let output = path("--output")?;
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let result = compile_to_fxb(&source, path("--model")?, output, &identity, &lowerer)?;
+    if let Some(directory) = options.get("--export-model") {
+        let layout: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(path("--layout")?).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let empty = serde_json::json!({"transforms": []});
+        let transforms = layout.get("checkpoint").unwrap_or(&empty);
+        let catalog = CheckpointCatalog::discover(path("--model")?)?;
+        export_checkpoint(&catalog, path("--model")?, Path::new(directory), transforms)?;
+        println!("compiled checkpoint: {directory}");
+    }
+    println!("{}: {} source callables, {} scheduler entries, {} checkpoint tensors",
+        output.display(), result.source_roots.len(), result.fx_buckets, result.checkpoint_tensors);
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match compile() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+    }
+}

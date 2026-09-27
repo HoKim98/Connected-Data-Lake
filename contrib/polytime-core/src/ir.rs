@@ -53,7 +53,7 @@ use crate::portable::{
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
     error::{Error, ErrorKind},
-    ir::{Program, Record, Site},
+    ir::{Attributes, Program, Record, Request, Site},
     operands::OpCode,
     result::Result as WireResult,
 };
@@ -220,6 +220,45 @@ impl Program for Image {
         self.program.record_name(ordinal)
     }
 
+    /// Answers what one record claims of itself.
+    ///
+    /// Forwarded, because the claims are the byte at offset 5 of the record
+    /// and the decoded program read them with the rest of it. Answering
+    /// `Attributes::NONE` here instead would say every image claims nothing,
+    /// which is the one thing an image that carries a request cannot be made
+    /// to say.
+    ///
+    /// The value is half of an offload *request*: whoever produced the image
+    /// wrote it and whoever holds the file may rewrite it, so a stage
+    /// deciding where a record runs may use this to narrow which machines are
+    /// worth considering and may never use it as evidence that the record
+    /// satisfies anything. The other half is the target, which
+    /// [`Program::request`] answers.
+    #[inline]
+    fn attributes(&self, record: u32) -> Attributes {
+        self.program.attributes(record)
+    }
+
+    /// Answers the whole offload request one record carries.
+    ///
+    /// Forwarded, for the reason [`Program::attributes`] above is forwarded
+    /// and with one more: the default this overrides is
+    /// `Request::claiming(self.attributes(record))`, which answers the claims
+    /// and **no target**. This type holds a decoded container, every record
+    /// of which spells its request in two bytes, so taking the default here
+    /// would drop the target byte the loader already read. A guest that wrote
+    /// `offload::<Accelerator, arch::Npu, _>` would then arrive at a backend
+    /// as a claim of `ACCELERATOR` asking for nowhere, and the machine the
+    /// guest named would be indistinguishable from every other accelerator.
+    ///
+    /// Both halves are the producer's own word and neither is evidence. A
+    /// stage reads this to decide which machines are worth asking and reads
+    /// its own walk to decide whether one accepts the record.
+    #[inline]
+    fn request(&self, record: u32) -> Request {
+        self.program.request(record)
+    }
+
     /// Answers how many steps one record carries.
     #[inline]
     fn length(&self, record: u32) -> u32 {
@@ -295,5 +334,174 @@ impl Program for Image {
     #[inline]
     fn encoded(&self) -> Option<&[u8]> {
         Some(&self.bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::alloc::{string::ToString, vec, vec::Vec};
+    use ::polyasm_format::{
+        Container, Header, encode_container,
+        executable::{
+            self, AbiParam, CallingConvention, DefinedFunction,
+            Function as ExecutableFunction, Image as ExecutableImage,
+            InstructionRecord, InstructionStream, Linkage, Opcode, ScalarType,
+        },
+        ir::{Architecture, Request},
+    };
+
+    use super::*;
+
+    /// The extent the boundary records are placed against.
+    ///
+    /// Stated rather than left absent, because absent is a refusal and every
+    /// container below has to reach the decode this file's tests are about.
+    const HEAP_END: u64 = 0x1_0000;
+
+    /// One defined body that answers a constant, under `name`.
+    ///
+    /// Two steps and nothing else: what these tests read is a field of the
+    /// record header, so the body is the smallest one the encoder verifies.
+    fn body(name: &str) -> ExecutableFunction {
+        ExecutableFunction::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: name.to_string(),
+            params: Vec::new(),
+            relocations: Vec::new(),
+            returns: vec![AbiParam::normal(ScalarType::I32)],
+            stream: InstructionStream::try_encoded(&[
+                InstructionRecord {
+                    advance: 2,
+                    opcode: Opcode::Xone,
+                    operand_offset: 1,
+                    operands: vec![0],
+                },
+                InstructionRecord {
+                    advance: 1,
+                    opcode: Opcode::Ret,
+                    operand_offset: 1,
+                    operands: Vec::new(),
+                },
+            ])
+            .expect("the fixture stream declares its own advance"),
+        })
+    }
+
+    /// One container of two bodies, the first carrying `asked` and the second
+    /// carrying nothing.
+    ///
+    /// The second body is what makes the first readable: a loader that
+    /// answered one request for every record would pass a test that read only
+    /// the marked one.
+    fn container(asked: Request) -> Vec<u8> {
+        let mut image = ExecutableImage::empty(Some(0));
+        image.push_function(body("marked"));
+        image.push_function(body("plain"));
+        assert!(
+            image.request_offload("marked", asked),
+            "the fixture defines a body under this name",
+        );
+        let section = executable::encode(&image)
+            .expect("the fixture image verifies");
+        encode_container(Container {
+            domain: &[],
+            header: Header {
+                memory_bytes: 1,
+                entry: Some(0),
+                function_count: 2,
+                source_count: 0,
+            },
+            sections: ::core::slice::from_ref(&section),
+        })
+        .expect("the fixture container encodes")
+    }
+
+    /// A loaded image answers the whole request its records carry.
+    ///
+    /// The gate on [`Program::request`] being overridden here. The default
+    /// this type would otherwise inherit answers
+    /// `Request::claiming(self.attributes(record))`, so a record that named
+    /// `arch::Npu` would reach a backend as a request for nowhere and the
+    /// machine the guest asked for would be gone. Both halves are asserted,
+    /// and the unmarked record beside it is asserted to carry neither.
+    ///
+    /// What this proves is the loader's forwarding, over a container
+    /// `polyasm-format`'s own encoder wrote. Whether a compilation writes
+    /// these bytes is a question about the compiler's object path and is not
+    /// under test here.
+    #[test]
+    fn a_loaded_image_answers_the_target_its_record_names() {
+        let asked = Request::onto(Attributes::ACCELERATOR, Architecture::Npu);
+        let image = Image::try_linked(LinkedBytes {
+            bytes: container(asked),
+            heap_end: Some(HEAP_END),
+        })
+        .expect("the fixture container loads");
+
+        assert_eq!(Program::records(&image), 2);
+        assert_eq!(image.record_name(0), "marked");
+        assert_eq!(image.record_name(1), "plain");
+
+        assert_eq!(
+            image.request(0),
+            asked,
+            "the loaded image dropped a half of the request its record \
+             carries",
+        );
+        assert_eq!(image.request(0).architecture(), Some(Architecture::Npu));
+        assert_eq!(image.attributes(0), Attributes::ACCELERATOR);
+
+        assert_eq!(
+            image.request(1),
+            Request::NONE,
+            "a record that asked for nothing was answered the request of the \
+             record beside it",
+        );
+        assert_eq!(image.attributes(1), Attributes::NONE);
+    }
+
+    /// A request of claims alone keeps naming no target through the loader.
+    ///
+    /// The other direction of the same forwarding: the override must not
+    /// invent a target for a producer that named none, because a target
+    /// invented here is a request no guest wrote arriving at a host that
+    /// cannot tell the difference.
+    #[test]
+    fn a_loaded_image_invents_no_target_for_a_record_that_named_none() {
+        let asked = Request::claiming(Attributes::STATIC_MEMORY);
+        let image = Image::try_linked(LinkedBytes {
+            bytes: container(asked),
+            heap_end: Some(HEAP_END),
+        })
+        .expect("the fixture container loads");
+
+        assert_eq!(image.request(0), asked);
+        assert_eq!(image.request(0).architecture(), None);
+        assert_eq!(image.attributes(0), Attributes::STATIC_MEMORY);
+    }
+
+    /// A record naming a target and claiming nothing arrives whole.
+    ///
+    /// The half a reader is likeliest to lose, because the claims are what
+    /// `Demands::requested` carries and a forwarding written against that
+    /// field alone answers `Request::NONE` here.
+    #[test]
+    fn a_loaded_image_answers_a_target_a_record_names_without_claims() {
+        let asked = Request::onto(Attributes::NONE, Architecture::Npu);
+        let image = Image::try_linked(LinkedBytes {
+            bytes: container(asked),
+            heap_end: Some(HEAP_END),
+        })
+        .expect("the fixture container loads");
+
+        assert_eq!(image.request(0), asked);
+        assert_eq!(image.request(0).architecture(), Some(Architecture::Npu));
+        assert_eq!(image.attributes(0), Attributes::NONE);
+        assert!(
+            !image.request(0).is_none(),
+            "a record naming a target was read as one asking for nothing",
+        );
     }
 }

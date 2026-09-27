@@ -69,6 +69,7 @@ mod private;
 #[cfg(all(test, target_os = "linux"))]
 mod qemu_tests;
 pub mod record;
+pub mod raw;
 pub mod sys;
 pub mod syscall;
 pub mod value;

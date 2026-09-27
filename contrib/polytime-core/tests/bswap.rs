@@ -3,6 +3,7 @@
 use polyasm_format::{
     decode::decoded,
     executable::{InstructionRecord, InstructionStream, Opcode, OperandLayout},
+    ir::Attributes,
     operands::OpCode,
     register::Register,
 };
@@ -36,6 +37,9 @@ fn bswap16_wire_preserves_all_register_pairs_and_refuses_invalid_names() {
             assert_eq!(stream.bytes().len(), 12);
             assert_eq!(stream.code_size(), 4);
             let program = decode(&[RawFunction {
+                approximate_dot: None,
+                architecture: None,
+                attributes: Attributes::NONE,
                 code: stream.bytes().to_vec(),
                 code_size: stream.code_size(),
                 name: "bswap16".into(),

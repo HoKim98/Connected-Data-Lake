@@ -21,7 +21,7 @@
 
 use ::core::num::NonZeroU32;
 
-use polyasm_format::syscall::PointerWidth;
+use polyasm_format::{ir::Attributes, plugin::Role, syscall::PointerWidth};
 
 use crate::Result;
 
@@ -689,6 +689,31 @@ pub struct Capabilities {
     /// be linked. A machine that answers `false` runs only what fits in
     /// what it is lent.
     pub heap: bool,
+    /// What a record must have had *proven* about it before this machine will
+    /// take it.
+    ///
+    /// The other direction of [`Self::instructions`]: that field says what
+    /// this machine spells, and this one says what a body has to have been
+    /// shown to be before the spelling is sound. A tensor queue whose every
+    /// address is read out of the register file before the task is built
+    /// takes no record whose addresses are formed while it runs, and no set
+    /// of opcodes can say that, because the opcodes are the same either way.
+    ///
+    /// It is read against [`crate::placement::Demands::proven`] and never
+    /// against [`crate::placement::Demands::requested`]. An image may claim
+    /// anything; what is checked is what a walk over the record's own steps
+    /// established. A machine that demands a condition no plugin in the chain
+    /// proves declines every record, which is the correct answer: nothing
+    /// established the condition, so nothing may be placed on it.
+    ///
+    /// [`Attributes::NONE`] is "this machine asks for no proof", which is
+    /// what a machine sound for any body answers.
+    ///
+    /// It carries the bits this machine states itself. What a plugin named in
+    /// [`Self::requires`] is the proof of is added by [`Self::demanded`], so
+    /// the two are never written down twice.
+    #[cfg_attr(feature = "serde", serde(with = "attribute_bits"))]
+    pub demands: Attributes,
     /// The plugins this machine's emission depends on, by the name each
     /// answers to [`crate::plugin::Guard::name`].
     ///
@@ -758,6 +783,7 @@ impl Capabilities {
         design: None,
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: false,
     };
@@ -795,6 +821,7 @@ impl Capabilities {
         design: None,
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: false,
     };
@@ -834,6 +861,7 @@ impl Capabilities {
         design: None,
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: false,
     };
@@ -911,6 +939,7 @@ impl Capabilities {
         design: None,
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: true,
     };
@@ -979,6 +1008,7 @@ impl Capabilities {
         design: None,
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: true,
     };
@@ -1034,6 +1064,7 @@ impl Capabilities {
         }),
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: false,
     };
@@ -1070,6 +1101,7 @@ impl Capabilities {
         design: None,
         windows: Windows::EMPTY,
         context: Context::None,
+        demands: Attributes::NONE,
         requires: &[],
         heap: true,
     };
@@ -1180,6 +1212,39 @@ impl Capabilities {
     pub const fn vectorises_search(&self) -> bool {
         self.instructions.contains(Instructions::VECTOR_BITMASK)
             && self.vector_bytes().is_some()
+    }
+
+    /// Everything a record must have had proven before this machine takes it.
+    ///
+    /// [`Self::demands`] is what the machine states about itself, and a
+    /// plugin it names in [`Self::requires`] adds whatever that plugin is the
+    /// proof of: a machine that stands on the loops plugin takes no record
+    /// whose loops were not shown to end, and a machine writing that down a
+    /// second time in its own `demands` would be two answers to one question,
+    /// drifting apart as either side changes.
+    ///
+    /// Every role is named rather than tested against the one that matters,
+    /// so a role added to the schema stops the compilation here instead of
+    /// quietly answering "demands nothing", which is the answer that lets a
+    /// record through.
+    ///
+    /// This and not [`Self::demands`] is what
+    /// [`crate::placement::Demands::met_by`] reads.
+    #[inline]
+    pub const fn demanded(&self) -> Attributes {
+        let mut demanded = self.demands;
+        let mut rest = self.requires;
+        while let Some((role, tail)) = rest.split_first() {
+            demanded = demanded.union(match role {
+                Role::Bounds => Attributes::NONE,
+                Role::Cost => Attributes::NONE,
+                Role::Fuel => Attributes::NONE,
+                Role::Loops => Attributes::BOUNDED_LOOPS,
+                Role::Noop => Attributes::NONE,
+            });
+            rest = tail;
+        }
+        demanded
     }
 
     /// Whether a guest address has to be biased before it is a host address.
@@ -1293,6 +1358,7 @@ impl Default for Capabilities {
             design: None,
             windows: Windows::EMPTY,
             context: Context::None,
+            demands: Attributes::NONE,
             requires: &[],
             heap: false,
         }
@@ -1337,9 +1403,56 @@ mod pointer_width_bits {
     }
 }
 
+/// Carries [`Capabilities::demands`] as the bit pattern the format numbers it
+/// by.
+///
+/// [`Attributes`] belongs to `polyasm-format`, which carries no `serde` gate,
+/// so the derive here cannot reach it, exactly as it cannot reach
+/// [`PointerWidth`]. The bits are the format's own, and
+/// [`Attributes::from_bits`] refuses a bit this build gives no meaning, so a
+/// description carrying a claim from a producer this build does not know is
+/// refused rather than carried unread.
+///
+/// This module ends the moment `polyasm-format` derives `serde` on the name
+/// itself; it is an adapter across a gate and not a second spelling of the
+/// set.
+#[cfg(feature = "serde")]
+mod attribute_bits {
+    use ::polyasm_format::ir::Attributes;
+    use ::serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    /// Writes the set as the bit pattern its flags are numbered by.
+    pub fn serialize<S>(
+        attributes: &Attributes,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        attributes.bits().serialize(serializer)
+    }
+
+    /// Reads a bit pattern back, refusing every bit this build does not name.
+    pub fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<Attributes, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let bits = u32::deserialize(deserializer)?;
+        Attributes::from_bits(bits).ok_or_else(|| {
+            ::serde::de::Error::custom(
+                "a record condition this build gives no meaning",
+            )
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ::core::num::NonZeroU32;
+
+    use ::polyasm_format::{ir::Attributes, plugin::Role};
 
     use super::{Cache, Capabilities, Instructions};
 
@@ -1468,6 +1581,47 @@ mod tests {
         assert!(lineless.checked().is_ok());
         assert!(uneven.checked().is_err());
         assert!(even.checked().is_ok());
+    }
+
+    /// A machine that has not spoken asks for no proof.
+    ///
+    /// The permissive direction, and deliberately: a demand is something a
+    /// machine makes of a body, so a machine that has not spoken makes none
+    /// and keeps no body out.
+    #[test]
+    fn the_machine_that_promises_nothing_demands_nothing_either() {
+        assert_eq!(Capabilities::default().demands, Attributes::NONE);
+        assert_eq!(Capabilities::default().demanded(), Attributes::NONE);
+    }
+
+    /// What a named plugin is the proof of is a demand, and is not written
+    /// down twice.
+    ///
+    /// The machine states nothing of its own here; the whole of the answer
+    /// comes from the role it stands on, which is what keeps a machine from
+    /// having to repeat its chain's subject in its own words.
+    #[test]
+    fn a_machine_standing_on_the_loops_plugin_demands_the_loop_proof() {
+        let bounded = Capabilities {
+            requires: &[Role::Loops],
+            ..Capabilities::default()
+        };
+        assert_eq!(bounded.demands, Attributes::NONE);
+        assert_eq!(bounded.demanded(), Attributes::BOUNDED_LOOPS);
+    }
+
+    /// A machine's own demand and its chain's stand together.
+    #[test]
+    fn a_machine_demands_its_own_condition_beside_its_plugin_s() {
+        let both = Capabilities {
+            requires: &[Role::Bounds, Role::Loops, Role::Noop],
+            demands: Attributes::STATIC_MEMORY,
+            ..Capabilities::default()
+        };
+        assert_eq!(
+            both.demanded(),
+            Attributes::STATIC_MEMORY.union(Attributes::BOUNDED_LOOPS),
+        );
     }
 
     /// A machine that has not spoken names no level of cache, and the sizes

@@ -1,6 +1,6 @@
 extern crate alloc;
 
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::{ops::Range, panic::Location};
 
 use ::wasm_direct_core::primitive::BigPrimitive;
@@ -10,6 +10,7 @@ use polyasm_format::{
     executable::{
         self, AbiParam, Image, Relocation, RelocationKind, RelocationTarget,
     },
+    ir::{Architecture, Attributes, Request},
     options::{Boundary, boundary, heap_grain},
     syscall::{self, Id, PointerWidth},
     work::{self, Table},
@@ -26,6 +27,24 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub struct RawFunction {
+    /// Untrusted numerical request retained for independent placement proof.
+    pub approximate_dot: Option<executable::ApproximateDot>,
+    /// The target this record's offload request names, carried from the
+    /// image unchanged and absent where the record names none.
+    ///
+    /// The half of the request that says *where*. It is kept beside the
+    /// claims rather than folded into them because the two combine
+    /// differently: claims intersect, and a union of two targets is not a
+    /// target. [`RawFunction::requested`] answers both together, which is how
+    /// the image wrote them.
+    pub architecture: Option<Architecture>,
+    /// What the record claims of itself, carried from the image unchanged.
+    ///
+    /// An offload request and never a proof: the producer wrote these bits
+    /// and whoever holds the file may rewrite them, so a policy may read them
+    /// to decide which machines are worth weighing and may never read them to
+    /// decide that a machine will accept the record.
+    pub attributes: Attributes,
     pub code: Vec<u8>,
     pub code_size: u32,
     /// The name the compiler gave this body, kept for emitted symbols.
@@ -34,6 +53,22 @@ pub struct RawFunction {
     pub record: u32,
     pub returns: Vec<AbiParam>,
     pub start: u32,
+}
+
+impl RawFunction {
+    /// Answers this record's whole offload request, as the image wrote it.
+    ///
+    /// The two fields read as the one value they encode as. A caller that is
+    /// about to weigh machines wants both halves at once, and assembling them
+    /// here rather than at each caller is what keeps one reading of what a
+    /// record asked for.
+    #[inline]
+    pub const fn requested(&self) -> Request {
+        match self.architecture {
+            None => Request::claiming(self.attributes),
+            Some(architecture) => Request::onto(self.attributes, architecture),
+        }
+    }
 }
 
 /// One data record named by the ordinal the image declares it at, and never
@@ -202,8 +237,20 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
     }
     let section =
         executable_section.ok_or_else(|| module(ErrorKind::InvalidModule))?;
-    let executable = executable::decode(section)
-        .map_err(|_| module(ErrorKind::InvalidModule))?;
+    // The installed PolyASM compiler still emits the original function
+    // header, while the current executable codec also accepts three contract
+    // bytes. Both readers validate the whole image. A section has authority
+    // only when they yield one unique executable interpretation.
+    let executable = match (
+        executable::decode(section),
+        executable::decode_compiler_image(section),
+    ) {
+        (Ok(current), Ok(compiler)) if current == compiler => current,
+        (Ok(_), Ok(_)) => return Err(module(ErrorKind::InvalidModule)),
+        (Ok(current), Err(_)) => current,
+        (Err(_), Ok(compiler)) => compiler,
+        (Err(_), Err(_)) => return Err(module(ErrorKind::InvalidModule)),
+    };
     let image = &executable;
     let function_count = u32::try_from(image.functions().len())
         .map_err(|_| module(ErrorKind::InvalidModule))?;
@@ -397,6 +444,9 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
                 site: RelocationSite::Code,
             })?;
             functions.push(RawFunction {
+                approximate_dot: function.approximate_dot(),
+                architecture: function.architecture(),
+                attributes: function.attributes(),
                 code,
                 code_size: function.code_size(),
                 name: ::alloc::string::String::from(function.name()),
@@ -1074,7 +1124,11 @@ fn place_grouped(image: &Image) -> Result<Placement> {
             .collect();
         order.sort_by(|left, right| right.0.cmp(&left.0));
         let start = 0_u32;
-        let mut distinct: Vec<(u64, usize)> = Vec::new();
+        // Group prior constants by digest. A linear scan of every preceding
+        // constant for every object makes linking a model with thousands of
+        // immutable tensors quadratic. Exact bytes and alignment still
+        // decide sharing, with records in their original placement order.
+        let mut distinct: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
         for (_, record) in order {
             let data =
                 image.data().get(record).ok_or_else(|| invalid(record))?;
@@ -1084,11 +1138,10 @@ fn place_grouped(image: &Image) -> Result<Placement> {
                 bytes,
             });
             let shared = data.relocations.is_empty().then(|| {
-                distinct.iter().copied().find_map(|(seen, at)| {
+                distinct.get(&digest)?.iter().copied().find_map(|at| {
                     let other = image.data().get(at)?;
                     let start = data_starts.get(at).copied()?;
-                    (seen == digest
-                        && other.alignment == data.alignment
+                    (other.alignment == data.alignment
                         && &other.bytes == bytes)
                         .then_some(start)
                 })
@@ -1114,7 +1167,7 @@ fn place_grouped(image: &Image) -> Result<Placement> {
             data_len =
                 data_len.checked_add(len).ok_or_else(|| overflow(record))?;
             if data.relocations.is_empty() {
-                distinct.push((digest, record));
+                distinct.entry(digest).or_default().push(record);
             }
         }
         let (Ok(start), Ok(end)) =
@@ -2126,6 +2179,81 @@ mod tests {
             .unwrap_err()
             .kind(),
             ErrorKind::InvalidModule
+        );
+    }
+
+    /// The request one record carries survives the link, on that record.
+    ///
+    /// The step this crate owns of the chain the guest's marker starts: the
+    /// compiler proves `Always<P, Arch>`, a producer writes the pair onto the
+    /// record, the container carries it as two bytes, and this is where the
+    /// linker hands it to everything above. Two records, so a linker that
+    /// carried a request program-wide, or that paired it with the wrong body,
+    /// fails here rather than passing on the one record it was handed.
+    ///
+    /// The expectation is written as the pair the guest named, not as
+    /// whatever the encoder produced: `Accelerator` onto `arch::Npu` for the
+    /// marked body, and nothing at all for the body beside it.
+    #[test]
+    fn a_records_request_reaches_the_linked_record_it_was_written_on() {
+        let mut image = Image::empty(Some(0));
+        for name in ["marked", "plain"] {
+            image.push_function(Function::defined(DefinedFunction {
+                alignment: 1,
+                call_conv: CallingConvention::Fast,
+                linkage: Linkage::Export,
+                name: name.to_string(),
+                params: vec![],
+                relocations: vec![],
+                returns: vec![],
+                stream: InstructionStream::try_encoded(&[InstructionRecord {
+                    advance: 1,
+                    opcode: Opcode::Ret,
+                    operand_offset: 1,
+                    operands: vec![],
+                }])
+                .unwrap(),
+            }));
+        }
+        assert!(image.request_offload(
+            "marked",
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+        ));
+        let section = executable::encode(&image).unwrap();
+        let linked = link(Linkable {
+            sections: ::core::slice::from_ref(&section),
+            header: Header {
+                memory_bytes: 1,
+                entry: Some(0),
+                function_count: 2,
+                source_count: 0,
+            },
+            heap_end: None,
+        })
+        .expect("two bodies and one request link");
+
+        let marked = linked
+            .functions
+            .iter()
+            .find(|function| function.name == "marked")
+            .expect("the marked body linked");
+        let plain = linked
+            .functions
+            .iter()
+            .find(|function| function.name == "plain")
+            .expect("the unmarked body linked");
+
+        assert_eq!(
+            marked.requested(),
+            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
+            "the marked record lost the request the image wrote on it",
+        );
+        assert_eq!(marked.attributes, Attributes::ACCELERATOR);
+        assert_eq!(marked.architecture, Some(Architecture::Npu));
+        assert_eq!(
+            plain.requested(),
+            Request::NONE,
+            "a record nobody marked was given another record's request",
         );
     }
 
