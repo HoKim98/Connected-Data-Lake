@@ -2423,6 +2423,30 @@ macro_rules! opcode_registry {
                 BrIfXugt64 = 4932 => TwoRegistersTarget => [Integer Integer] => None;
                 BrIfXugteq64 = 4933 => TwoRegistersTarget => [Integer Integer]
                     => None;
+                Fload32LeO64 = 4934 => AddressOffsetLoad
+                    => [Float Integer]
+                    => Some(Signed)
+                    => float(FloatAccess {
+                        direction: Read, family: Offset, address_bytes: 8,
+                        width: Four, order: ByteOrder::Little });
+                Fload64LeO64 = 4935 => AddressOffsetLoad
+                    => [Float Integer]
+                    => Some(Signed)
+                    => float(FloatAccess {
+                        direction: Read, family: Offset, address_bytes: 8,
+                        width: Eight, order: ByteOrder::Little });
+                Fstore32LeO64 = 4936 => AddressOffsetStore
+                    => [Float Integer]
+                    => Some(Signed)
+                    => float(FloatAccess {
+                        direction: Write, family: Offset, address_bytes: 8,
+                        width: Four, order: ByteOrder::Little });
+                Fstore64LeO64 = 4937 => AddressOffsetStore
+                    => [Float Integer]
+                    => Some(Signed)
+                    => float(FloatAccess {
+                        direction: Write, family: Offset, address_bytes: 8,
+                        width: Eight, order: ByteOrder::Little });
                 MemoryCopy = 5120 => CountedCopy => [Integer Integer Integer] => None
                     => copies(CopyRun { extent: Counted, disjoint: true });
                 MemoryMove = 5121 => CountedCopy => [Integer Integer Integer] => None
@@ -2464,6 +2488,7 @@ macro_rules! opcode_registry {
                 XSpill64 = 5151 => IntegerSpill => [Integer] => None;
                 XRestore64 = 5152 => IntegerRestore => [Integer] => None;
                 Bswap16 = 5153 => TwoRegisters => [Integer Integer] => None;
+                Fexp32 = 5154 => TwoRegisters => [Float Float] => None;
                 PacketDataLoad8Abs = 5376 => PacketAbsolute
                     => [Integer Integer] => Some(Signed);
                 PacketDataLoad16BeAbs = 5377 => PacketAbsolute

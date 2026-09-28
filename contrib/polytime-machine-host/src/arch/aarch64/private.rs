@@ -14,6 +14,8 @@ enum ZeroRegister {
 }
 use polytime_core::Result;
 
+pub(super) const FREESTANDING_SAVED_BYTES: usize = 32;
+
 impl super::Emitter<'_> {
     pub(super) fn private_entrance(&mut self, body: usize) -> Result<()> {
         let bytes = self.private.bytes();

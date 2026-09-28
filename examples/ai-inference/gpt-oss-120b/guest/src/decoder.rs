@@ -6,8 +6,7 @@
 //! clamped gated activation over MXFP4 weights. Every elementary kernel comes
 //! from `wasm_direct_core::math`, and every stored matrix this decoder
 //! multiplies by enters [`crate::contraction::contracted`], the one entry
-//! that requests [`polyasm::property::bf16_tile_8x16`] for exact BF16
-//! tiles.
+//! for each stored matrix.
 //! The two
 //! weighted sums a mixture takes over values it has just computed stay in
 //! `wasm_direct_core::math::mixture::accumulate`, one scaled addition per
@@ -16,9 +15,9 @@
 //! The checkpoint stays borrowed. A caller maps the published safetensors
 //! payload and hands this module byte ranges; nothing here copies a tensor.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use wasm_direct_core::math::{
-    attention::{KeyValue, KvCache},
+    attention::{Bfloat16, KeyValue, SplitKvCache},
     decoder::Math,
     mixture::{Gate, Route, accumulate, clamped_swiglu, select},
     quantized::Mxfp4Planes,
@@ -35,10 +34,9 @@ use crate::{
         ROPE_ORIGINAL_CONTEXT, ROPE_THETA, SCORE_SCALE, SLIDING_WINDOW,
         SWIGLU_ALPHA, SWIGLU_LIMIT, VOCAB, WIDTH,
     },
-    contraction::{InterleavedMxfp4, contracted, project, project_head_window},
+    contraction::{InterleavedMxfp4, contracted, project, project_head_window, project_into},
     tokenizer::OfficialTokenizer,
 };
-
 /// Width of the query projection output.
 pub const QUERY_WIDTH: usize = QUERY_HEADS * HEAD;
 /// Width of the key and value projection outputs.
@@ -154,30 +152,98 @@ impl Model<'_> {
 /// One decode in progress: the key/value prefix every layer accumulated and
 /// the scratch each step reuses.
 pub struct Decode {
-    caches: Vec<KvCache<KEY_HEADS, HEAD, f32, Vec<KeyValue<KEY_HEADS, HEAD>>>>,
+    caches: Vec<SplitKvCache<KEY_HEADS, HEAD, Bfloat16,
+        Vec<[[Bfloat16; HEAD]; KEY_HEADS]>>>,
     position: usize,
     frequencies: Vec<f32>,
+    scratch: Box<TokenScratch>,
+    logits: Vec<f32>,
+}
+
+struct TokenScratch {
+    state: [f32; WIDTH],
+    normalized: [f32; WIDTH],
+    query: [f32; QUERY_WIDTH],
+    key: [f32; KEY_WIDTH],
+    value: [f32; KEY_WIDTH],
+    token: KeyValue<KEY_HEADS, HEAD>,
+    context: [f32; QUERY_WIDTH],
+    projected: [f32; WIDTH],
+    frequencies: [f32; HEAD / 2],
+    scores: Vec<f32>,
+    router_scores: [f32; EXPERTS],
+    routes: [Route; ACTIVE_EXPERTS],
+    total: [f32; WIDTH],
+    gate: [f32; EXPERT_HIDDEN],
+    up: [f32; EXPERT_HIDDEN],
+    hidden: [f32; EXPERT_HIDDEN],
+    expert_output: [f32; WIDTH],
+}
+
+impl TokenScratch {
+    fn new(context: usize) -> Self {
+        Self {
+            state: [0.0; WIDTH],
+            normalized: [0.0; WIDTH],
+            query: [0.0; QUERY_WIDTH],
+            key: [0.0; KEY_WIDTH],
+            value: [0.0; KEY_WIDTH],
+            token: KeyValue {
+                key: [[0.0; HEAD]; KEY_HEADS],
+                value: [[0.0; HEAD]; KEY_HEADS],
+            },
+            context: [0.0; QUERY_WIDTH],
+            projected: [0.0; WIDTH],
+            frequencies: [0.0; HEAD / 2],
+            scores: vec![0.0; context.saturating_add(1)],
+            router_scores: [0.0; EXPERTS],
+            routes: [Route { expert: 0, weight: 0.0 }; ACTIVE_EXPERTS],
+            total: [0.0; WIDTH],
+            gate: [0.0; EXPERT_HIDDEN],
+            up: [0.0; EXPERT_HIDDEN],
+            hidden: [0.0; EXPERT_HIDDEN],
+            expert_output: [0.0; WIDTH],
+        }
+    }
 }
 
 impl Decode {
     /// A decode that reaches `context` tokens.
     pub fn new(context: usize) -> Self {
-        let empty = KeyValue {
-            key: [[0.0; HEAD]; KEY_HEADS],
-            value: [[0.0; HEAD]; KEY_HEADS],
-        };
+        let empty = [[Bfloat16::default(); HEAD]; KEY_HEADS];
         Self {
             caches: (0..LAYERS)
-                .map(|_| KvCache::new(vec![empty; context]))
+                .map(|_| SplitKvCache::new(vec![empty; context],
+                    vec![empty; context]).expect("equal key and value capacities"))
                 .collect(),
             position: 0,
             frequencies: Vec::new(),
+            scratch: Box::new(TokenScratch::new(context)),
+            logits: vec![0.0; VOCAB],
         }
     }
 
     /// The count of tokens this decode consumed.
     pub const fn position(&self) -> usize {
         self.position
+    }
+
+    /// Copies an initialized prefix into fresh storage sized for a new
+    /// request. The stored prefix remains immutable and can serve requests
+    /// with different generation limits.
+    pub fn clone_prefix(&self, context: usize) -> Option<Self> {
+        if context < self.position {
+            return None;
+        }
+        let mut next = Self::new(context);
+        for (target, source) in next.caches.iter_mut().zip(&self.caches) {
+            for (keys, values) in source.keys().iter().zip(source.values()) {
+                target.push(keys, values)?;
+            }
+        }
+        next.position = self.position;
+        next.frequencies = self.frequencies.clone();
+        Some(next)
     }
 
     /// The YaRN-scaled inverse rotary frequencies, built once per decode.
@@ -266,7 +332,189 @@ impl Decode {
         Some(logits)
     }
 
-    /// Consumes one token from bounded shard windows and selects its next ID.
+    /// Advances the complete resident GPT model and writes its logits using
+    /// preallocated KV and scratch storage.
+    pub(crate) fn forward_logits<M: Math>(
+        &mut self,
+        math: &mut M,
+        model: &Model<'_>,
+        token: usize,
+    ) -> Option<()> {
+        if token >= VOCAB
+            || self.caches.len() != LAYERS
+            || model.layers.len() != LAYERS
+            || model.head.len() != VOCAB * WIDTH
+        {
+            return None;
+        }
+        let position = self.position;
+        let scratch = &mut *self.scratch;
+        let caches = &mut self.caches;
+        model.embedding.decode_range(token * WIDTH, &mut scratch.state)?;
+        fill_rotary_frequencies(math, &mut scratch.frequencies);
+
+        for index in 0..LAYERS {
+            let layer = &model.layers[index];
+            let input_weight: &[f32; WIDTH] = layer.input_norm.try_into().ok()?;
+            rms_norm(
+                &scratch.state, Some(input_weight), &mut scratch.normalized,
+                RMS_EPSILON, |x| math.sqrt(x),
+            )?;
+            project_into(
+                &layer.query, &scratch.normalized, Some(layer.query_bias),
+                &mut scratch.query,
+            )?;
+            project_into(
+                &layer.key, &scratch.normalized, Some(layer.key_bias),
+                &mut scratch.key,
+            )?;
+            project_into(
+                &layer.value, &scratch.normalized, Some(layer.value_bias),
+                &mut scratch.value,
+            )?;
+            rotate(
+                math, &mut scratch.query, QUERY_HEADS, position,
+                &scratch.frequencies, ROPE_ATTENTION,
+            )?;
+            rotate(
+                math, &mut scratch.key, KEY_HEADS, position,
+                &scratch.frequencies, ROPE_ATTENTION,
+            )?;
+            for head in 0..KEY_HEADS {
+                scratch.token.key[head]
+                    .copy_from_slice(&scratch.key[head * HEAD..(head + 1) * HEAD]);
+                scratch.token.value[head]
+                    .copy_from_slice(&scratch.value[head * HEAD..(head + 1) * HEAD]);
+            }
+            let cache = &mut caches[index];
+            cache.push_from_f32(&scratch.token)?;
+            let start = if config::windowed(index) {
+                cache.len().saturating_sub(SLIDING_WINDOW)
+            } else {
+                0
+            };
+            let keys = &cache.keys()[start..];
+            let values = &cache.values()[start..];
+            let count = keys.len() + 1;
+            let scores = scratch.scores.get_mut(..count)?;
+            scratch.context.fill(0.0);
+            for head in 0..QUERY_HEADS {
+                let source = head / GROUP;
+                let query = &scratch.query[head * HEAD..(head + 1) * HEAD];
+                for (at, cached) in keys.iter().enumerate() {
+                    let mut score = 0.0_f32;
+                    for column in 0..HEAD {
+                        score += query[column] * cached[source][column].to_f32();
+                    }
+                    scores[at] = score * SCORE_SCALE;
+                }
+                scores[keys.len()] = layer.sinks[head];
+                let peak = scores.iter()
+                    .fold(f32::NEG_INFINITY, |best, value| best.max(*value));
+                let mut total = 0.0_f32;
+                for score in scores.iter_mut() {
+                    *score = math.exp(*score - peak);
+                    total += *score;
+                }
+                if total == 0.0 { return None; }
+                let slot = &mut scratch.context[head * HEAD..(head + 1) * HEAD];
+                for (at, cached) in values.iter().enumerate() {
+                    let weight = scores[at] / total;
+                    for (output, value) in slot.iter_mut().zip(&cached[source]) {
+                        *output += value.to_f32() * weight;
+                    }
+                }
+            }
+            project_into(
+                &layer.output, &scratch.context, Some(layer.output_bias),
+                &mut scratch.projected,
+            )?;
+            for (slot, value) in scratch.state.iter_mut().zip(&scratch.projected) {
+                *slot += *value;
+            }
+
+            let post_weight: &[f32; WIDTH] =
+                layer.post_attention_norm.try_into().ok()?;
+            rms_norm(
+                &scratch.state, Some(post_weight), &mut scratch.normalized,
+                RMS_EPSILON, |x| math.sqrt(x),
+            )?;
+            project_into(
+                &layer.router, &scratch.normalized, Some(layer.router_bias),
+                &mut scratch.router_scores,
+            )?;
+            select(
+                math, &scratch.router_scores, ACTIVE_EXPERTS,
+                Gate::SoftmaxAfterSelection, &mut scratch.routes,
+            )?;
+            scratch.total.fill(0.0);
+            for route in &scratch.routes {
+                let expert = layer.experts.get(route.expert)?;
+                project_into(
+                    &expert.gate, &scratch.normalized, Some(expert.gate_bias),
+                    &mut scratch.gate,
+                )?;
+                project_into(
+                    &expert.up, &scratch.normalized, Some(expert.up_bias),
+                    &mut scratch.up,
+                )?;
+                for ((slot, gate), up) in scratch.hidden.iter_mut()
+                    .zip(&scratch.gate).zip(&scratch.up)
+                {
+                    *slot = clamped_swiglu(
+                        math, *gate, *up, SWIGLU_ALPHA, SWIGLU_LIMIT,
+                    );
+                }
+                project_into(
+                    &expert.down, &scratch.hidden, Some(expert.down_bias),
+                    &mut scratch.expert_output,
+                )?;
+                accumulate(
+                    &mut scratch.total, &scratch.expert_output, route.weight,
+                )?;
+            }
+            for (slot, value) in scratch.state.iter_mut().zip(&scratch.total) {
+                *slot += *value;
+            }
+        }
+
+        let final_weight: &[f32; WIDTH] = model.final_norm.try_into().ok()?;
+        rms_norm(
+            &scratch.state, Some(final_weight), &mut scratch.normalized,
+            RMS_EPSILON, |x| math.sqrt(x),
+        )?;
+        for row in 0..OfficialTokenizer::token_count() {
+            let mut logit = 0.0_f32;
+            for column in 0..WIDTH {
+                logit += model.head.get(row * WIDTH + column)?
+                    * scratch.normalized[column];
+            }
+            self.logits[row] = logit;
+        }
+        self.position += 1;
+        Some(())
+    }
+
+    /// Portable token selection runs after the model function returns.
+    pub fn select_token(&self) -> Option<usize> {
+        let mut best = None;
+        for (row, &logit) in self.logits[..OfficialTokenizer::token_count()].iter().enumerate() {
+            if logit.is_nan() { return None; }
+            if best.is_none_or(|(_, value)| logit > value) {
+                best = Some((row, logit));
+            }
+        }
+        Some(best?.0)
+    }
+
+    /// Advances a streamed prompt by layer across bounded token windows.
+    ///
+    /// Each layer projects all current tokens together. Attention then
+    /// appends their keys and values in original token order, preserving the
+    /// causal prefix and each layer's sliding-window rule. Expert weights
+    /// enter once per selected expert and serve every assigned token before
+    /// the next layer begins.
+    /// Consumes one token from bounded shard windows and writes its logits.
     ///
     /// Each layer keeps its attention/router owner until routing completes.
     /// The selected experts then enter one at a time. Output-head rows enter
@@ -278,7 +526,7 @@ impl Decode {
         final_norm: &[f32],
         token: usize,
         select_head: bool,
-    ) -> Option<Option<usize>> {
+    ) -> Option<()> {
         if token >= VOCAB || self.caches.len() != LAYERS {
             return None;
         }
@@ -402,30 +650,30 @@ impl Decode {
         }
         self.position += 1;
         if !select_head {
-            return Some(None);
+            return Some(());
         }
         let mut normalized = [0.0_f32; WIDTH];
         let weight: &[f32; WIDTH] = final_norm.try_into().ok()?;
         rms_norm(&state, Some(weight), &mut normalized, RMS_EPSILON, |v| {
             math.sqrt(v)
         })?;
-        let mut best: Option<(usize, f32)> = None;
         let vocabulary = OfficialTokenizer::token_count();
         let mut first = 0;
+        // The head scan uses one bounded checkpoint window in every runtime.
+        // The marked callable selects a device after admission; its portable
+        // body consumes the same row span in a CPU runtime.
+        const HEAD_WINDOW_ROWS: usize = 512;
         while first < vocabulary {
-            let rows = (vocabulary - first).min(128);
-            let bytes = inventory.read_head_rows(first, 128).await.ok()?;
-            let mut logits = vec![0.0_f32; 128];
+            let rows = (vocabulary - first).min(HEAD_WINDOW_ROWS);
+            let bytes = inventory.read_head_rows(first, HEAD_WINDOW_ROWS).await.ok()?;
+            let mut logits = vec![0.0_f32; HEAD_WINDOW_ROWS];
             project_head_window(&bytes, &normalized, &mut logits)?;
             for (offset, value) in logits.into_iter().take(rows).enumerate() {
-                value.partial_cmp(&value)?;
-                if best.is_none_or(|(_, previous)| value > previous) {
-                    best = Some((first + offset, value));
-                }
+                self.logits[first + offset] = value;
             }
             first += rows;
         }
-        Some(Some(best?.0))
+        Some(())
     }
 
     /// Grouped-query attention with learned sinks over the cached prefix.
@@ -444,6 +692,34 @@ impl Decode {
         project(&layer.query, input, Some(layer.query_bias), &mut query)?;
         project(&layer.key, input, Some(layer.key_bias), &mut key)?;
         project(&layer.value, input, Some(layer.value_bias), &mut value)?;
+        let context = self.attend_context(
+            math, layer, index, position, query, key, value, attention_scale,
+        )?;
+        let mut projected = vec![0.0_f32; WIDTH];
+        project(
+            &layer.output,
+            &context,
+            Some(layer.output_bias),
+            &mut projected,
+        )?;
+        Some(projected)
+    }
+
+    /// Appends one projected key/value and computes its causal context.
+    fn attend_context<M: Math>(
+        &mut self,
+        math: &mut M,
+        layer: &Layer<'_>,
+        index: usize,
+        position: usize,
+        mut query: Vec<f32>,
+        mut key: Vec<f32>,
+        value: Vec<f32>,
+        attention_scale: f32,
+    ) -> Option<Vec<f32>> {
+        if query.len() != QUERY_WIDTH || key.len() != KEY_WIDTH || value.len() != KEY_WIDTH {
+            return None;
+        }
         let frequencies: Vec<f32> = self.rotary_frequencies(math).to_vec();
         rotate(
             math,
@@ -471,31 +747,30 @@ impl Decode {
             token.value[head]
                 .copy_from_slice(&value[head * HEAD..head * HEAD + HEAD]);
         }
-        self.caches[index].push(token)?;
+        self.caches[index].push_from_f32(&token)?;
         let cached = self.caches[index].len();
         let start = if config::windowed(index) {
             cached.saturating_sub(SLIDING_WINDOW)
         } else {
             0
         };
-        let tokens = &self.caches[index].tokens()[start..];
+        let keys = &self.caches[index].keys()[start..];
+        let values = &self.caches[index].values()[start..];
         let mut context = vec![0.0_f32; QUERY_WIDTH];
-        let mut scores = vec![0.0_f32; tokens.len() + 1];
+        let mut scores = vec![0.0_f32; keys.len() + 1];
         for head in 0..QUERY_HEADS {
             let source = head / GROUP;
             let slice = &query[head * HEAD..head * HEAD + HEAD];
             let mut at = 0;
-            while at < tokens.len() {
+            while at < keys.len() {
                 scores[at] = 0.0;
-                contracted(
-                    slice,
-                    &tokens[at].key[source],
-                    &mut scores[at..at + 1],
-                )?;
+                for column in 0..HEAD {
+                    scores[at] += slice[column] * keys[at][source][column].to_f32();
+                }
                 scores[at] *= SCORE_SCALE;
                 at += 1;
             }
-            scores[tokens.len()] = layer.sinks[head];
+            scores[keys.len()] = layer.sinks[head];
             let peak = scores
                 .iter()
                 .fold(f32::NEG_INFINITY, |best, value| best.max(*value));
@@ -508,19 +783,14 @@ impl Decode {
                 return None;
             }
             let slot = &mut context[head * HEAD..head * HEAD + HEAD];
-            for (index, token) in tokens.iter().enumerate() {
+            for (index, token) in values.iter().enumerate() {
                 let weight = scores[index] / total;
-                accumulate(slot, &token.value[source], weight)?;
+                for (output, value) in slot.iter_mut().zip(&token[source]) {
+                    *output += value.to_f32() * weight;
+                }
             }
         }
-        let mut projected = vec![0.0_f32; WIDTH];
-        project(
-            &layer.output,
-            &context,
-            Some(layer.output_bias),
-            &mut projected,
-        )?;
-        Some(projected)
+        Some(context)
     }
 
     /// The four active experts, combined under their router weights.
@@ -574,6 +844,26 @@ impl Decode {
 }
 
 /// The largest whole number at or below `value`, without a math library.
+fn fill_rotary_frequencies<M: Math>(
+    math: &mut M,
+    frequencies: &mut [f32; HEAD / 2],
+) {
+    let pairs = HEAD / 2;
+    let width = HEAD as f32;
+    let low = floor(correction(ROPE_BETA_FAST, width, math)).max(0.0);
+    let high = ceiling(correction(ROPE_BETA_SLOW, width, math))
+        .min((pairs - 1) as f32)
+        .max(low + 1.0);
+    for (pair, value) in frequencies.iter_mut().enumerate() {
+        let exponent = 2.0 * pair as f32 / width;
+        let base = 1.0 / math.pow(ROPE_THETA, exponent);
+        let ramp = ((pair as f32 - low) / (high - low)).clamp(0.0, 1.0);
+        let extrapolation = 1.0 - ramp;
+        *value = base / ROPE_FACTOR * (1.0 - extrapolation)
+            + base * extrapolation;
+    }
+}
+
 fn floor(value: f32) -> f32 {
     let truncated = value as i64 as f32;
     if truncated > value {

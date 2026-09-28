@@ -23,8 +23,23 @@ pub struct Aarch64Image {
     /// Guest PC and text offset pairs materialized at final text placement.
     pub indirect_entries: Vec<(u64, usize)>,
     pub register_file_bytes: usize,
+    /// Complete native stack extent, including the raw entry and its callees.
+    /// Recursive or dynamically selected call chains use caller-owned storage.
+    pub native_stack_bytes: Option<usize>,
     pub linear_memory_bytes: u64,
+    /// Upper edge of the reserved linear-memory frame area. Caller-stack
+    /// entries compute their live guest R30 from the incoming native SP.
     pub guest_stack_top: u64,
+}
+
+/// Storage selected for a callable's PolyASM frame addresses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Aarch64GuestStack {
+    #[default]
+    LinearMemory,
+    /// Place frames below the caller's SP when the closure uses 64-bit
+    /// memory addresses throughout. Other closures retain linear frames.
+    Caller,
 }
 
 /// Linker fields whose value depends on the final device text address.
@@ -53,6 +68,8 @@ pub struct Aarch64Replacement<'a> {
     pub record: u32,
     pub text: &'a [u8],
     pub alignment: usize,
+    /// Native stack occupied by this replacement and all of its callees.
+    pub native_stack_bytes: Option<usize>,
 }
 
 impl Aarch64Image {
@@ -65,7 +82,7 @@ impl Aarch64Image {
 /// Cross-compiles a callable PolyASM record and its transitive direct and
 /// address-taken callees. The output uses the existing native row emitters.
 pub fn aarch64(container_bytes: &[u8], entry: u32) -> Result<Aarch64Image> {
-    aarch64_with_replacements(container_bytes, entry, &[])
+    aarch64_with_replacements(container_bytes, entry, &[], Aarch64GuestStack::LinearMemory)
 }
 
 /// Substitutes target-selected callable bodies while resolving their incoming
@@ -74,6 +91,7 @@ pub fn aarch64_with_replacements(
     container_bytes: &[u8],
     entry: u32,
     replacements: &[Aarch64Replacement<'_>],
+    guest_stack: Aarch64GuestStack,
 ) -> Result<Aarch64Image> {
     let opened = container::decode(container_bytes)
         .map_err(|failure| error!(InvalidData, "PolyASM container: {failure}"))?;
@@ -88,6 +106,8 @@ pub fn aarch64_with_replacements(
     let mut records = vec![entry];
     let mut next = 0;
     let mut stack_bytes = 0_u64;
+    let mut wide_addresses = false;
+    let mut narrow_addresses = false;
     while let Some(&record) = records.get(next) {
         next += 1;
         if replacements.iter().any(|replacement| replacement.record == record) {
@@ -98,6 +118,10 @@ pub fn aarch64_with_replacements(
         for index in 0..body.count {
             let site = Site { record, index };
             let row = bodies.at(site);
+            if let Some(access) = row.and_then(|row| row.opcode().access()) {
+                wide_addresses |= access.address_bytes == 8;
+                narrow_addresses |= access.address_bytes == 4;
+            }
             let callee = match row {
                 Some(OpCode::FunctionAddress(address)) => {
                     if address.target_offset != 0 {
@@ -135,5 +159,7 @@ pub fn aarch64_with_replacements(
         }).collect(),
         memory_bytes, stack_bottom, stack_top, packet: None,
     };
-    crate::arch::aarch64::Machine::raw_image(&plan, replacements)
+    let caller_guest_stack = guest_stack == Aarch64GuestStack::Caller
+        && wide_addresses && !narrow_addresses;
+    crate::arch::aarch64::Machine::raw_image(&plan, replacements, caller_guest_stack)
 }

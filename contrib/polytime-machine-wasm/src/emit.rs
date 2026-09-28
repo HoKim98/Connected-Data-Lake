@@ -1084,6 +1084,14 @@ impl<
             OpCode::Fstore64LeO32(operands) => {
                 Selected::Fstore64LeO32(*operands)
             }
+            OpCode::Fload32LeO64(operands) => Selected::Fload32LeO64(*operands),
+            OpCode::Fload64LeO64(operands) => Selected::Fload64LeO64(*operands),
+            OpCode::Fstore32LeO64(operands) => {
+                Selected::Fstore32LeO64(*operands)
+            }
+            OpCode::Fstore64LeO64(operands) => {
+                Selected::Fstore64LeO64(*operands)
+            }
             OpCode::Fload32LeZ(operands) => Selected::Fload32LeZ(*operands),
             OpCode::Fload64LeZ(operands) => Selected::Fload64LeZ(*operands),
             OpCode::Fstore32LeZ(operands) => Selected::Fstore32LeZ(*operands),
@@ -1239,6 +1247,7 @@ impl<
             OpCode::Fceil32(operands) => Selected::Fceil32(*operands),
             OpCode::Fnearest32(operands) => Selected::Fnearest32(*operands),
             OpCode::Fsqrt32(operands) => Selected::Fsqrt32(*operands),
+            OpCode::Fexp32(operands) => Selected::Fexp32(*operands),
             OpCode::Fneg32(operands) => Selected::Fneg32(*operands),
             OpCode::Fabs32(operands) => Selected::Fabs32(*operands),
             OpCode::Fadd64(operands) => Selected::Fadd64(*operands),
@@ -3194,6 +3203,18 @@ impl<
                 Selected::Fstore64LeO32(operands) => {
                     machine.emit(&OpCode::Fstore64LeO32(*operands))
                 }
+                Selected::Fload32LeO64(operands) => {
+                    machine.emit(&OpCode::Fload32LeO64(*operands))
+                }
+                Selected::Fload64LeO64(operands) => {
+                    machine.emit(&OpCode::Fload64LeO64(*operands))
+                }
+                Selected::Fstore32LeO64(operands) => {
+                    machine.emit(&OpCode::Fstore32LeO64(*operands))
+                }
+                Selected::Fstore64LeO64(operands) => {
+                    machine.emit(&OpCode::Fstore64LeO64(*operands))
+                }
                 Selected::Fload32LeZ(operands) => {
                     machine.emit(&OpCode::Fload32LeZ(*operands))
                 }
@@ -3406,6 +3427,9 @@ impl<
                 }
                 Selected::Fsqrt32(operands) => {
                     machine.emit(&OpCode::Fsqrt32(*operands))
+                }
+                Selected::Fexp32(operands) => {
+                    machine.emit(&OpCode::Fexp32(*operands))
                 }
                 Selected::Fneg32(operands) => {
                     machine.emit(&OpCode::Fneg32(*operands))
@@ -10115,6 +10139,94 @@ impl<
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fload32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        if !self.options.wide() {
+            bail!(Unsupported, "a 64-bit float address requires memory64")
+        }
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.put(OP_F32_LOAD)?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Float, value.register, Kind::F32)
+        })
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fload64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        if !self.options.wide() {
+            bail!(Unsupported, "a 64-bit float address requires memory64")
+        }
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.put(OP_F64_LOAD)?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Float, value.register, Kind::F64)
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fstore32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        if !self.options.wide() {
+            bail!(Unsupported, "a 64-bit float address requires memory64")
+        }
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Float, value.register, Kind::F32)?;
+            assembler.put(OP_F32_STORE)?;
+            assembler.memory_argument(4, placed)
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fstore64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        if !self.options.wide() {
+            bail!(Unsupported, "a 64-bit float address requires memory64")
+        }
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Float, value.register, Kind::F64)?;
+            assembler.put(OP_F64_STORE)?;
+            assembler.memory_argument(8, placed)
+        })
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -11254,6 +11366,111 @@ impl<
             assembler.push(Bank::Float, from.register, Kind::F32)?;
             assembler.put(OP_F32_SQRT)?;
             assembler.pop(Bank::Float, into.register, Kind::F32)
+        })
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        use wasm_direct_core::math::consts::{
+            ELEMENTARY_EXP_LOWER, ELEMENTARY_EXP_TERMS, ELEMENTARY_EXP_UPPER,
+            ELEMENTARY_F64_BIAS, ELEMENTARY_F64_SHIFT, ELEMENTARY_LN_2,
+            ELEMENTARY_LOG2_E,
+        };
+        let ::polyasm_format::operands::carried::Fexp32 { into, from } =
+            *operands;
+        self.assemble(|assembler| {
+            let constant = |a: &mut Assembler<'_>, value: f64| -> Result<()> {
+                a.constant(value.to_bits() as i64, Kind::I64)?;
+                a.put(OP_F64_REINTERPRET_I64)
+            };
+            let local = |a: &mut Assembler<'_>, index: u32| -> Result<()> {
+                a.put_indexed(OP_LOCAL_GET, index)?;
+                a.put(OP_F64_REINTERPRET_I64)
+            };
+
+            // Keep the input in a private local when both operands coincide.
+            assembler.push(Bank::Float, from.register, Kind::F32)?;
+            assembler.put(OP_F64_PROMOTE_F32)?;
+            assembler.put(OP_I64_REINTERPRET_F64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
+            assembler.put(OP_BLOCK)?;
+            assembler.put(BLOCK_TYPE_EMPTY)?;
+
+            // Each terminal branch leaves the scalar destination populated.
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            assembler.put(OP_F32_DEMOTE_F64)?;
+            assembler.pop(Bank::Float, into.register, Kind::F32)?;
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            assembler.put(OP_F64_NE)?;
+            assembler.put_indexed(OP_BR_IF, 0)?;
+
+            constant(assembler, f64::INFINITY)?;
+            assembler.put(OP_F32_DEMOTE_F64)?;
+            assembler.pop(Bank::Float, into.register, Kind::F32)?;
+            constant(assembler, ELEMENTARY_EXP_UPPER)?;
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            assembler.put(OP_F64_LT)?;
+            assembler.put_indexed(OP_BR_IF, 0)?;
+
+            constant(assembler, 0.0)?;
+            assembler.put(OP_F32_DEMOTE_F64)?;
+            assembler.pop(Bank::Float, into.register, Kind::F32)?;
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            constant(assembler, ELEMENTARY_EXP_LOWER)?;
+            assembler.put(OP_F64_LT)?;
+            assembler.put_indexed(OP_BR_IF, 0)?;
+
+            // Reduce x to n*ln(2)+r using the portable scalar convention.
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            constant(assembler, ELEMENTARY_LOG2_E)?;
+            assembler.put(OP_F64_MUL)?;
+            assembler.put(OP_I64_REINTERPRET_F64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LOW)?;
+            local(assembler, LOCAL_SCRATCH_LOW)?;
+            constant(assembler, 0.5)?;
+            local(assembler, LOCAL_SCRATCH_LOW)?;
+            assembler.put(OP_F64_COPYSIGN)?;
+            assembler.put(OP_F64_ADD)?;
+            assembler.put(OP_I64_TRUNC_F64_S)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_RIGHT)?;
+            local(assembler, LOCAL_SCRATCH_LEFT)?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+            assembler.put(OP_F64_CONVERT_I64_S)?;
+            constant(assembler, ELEMENTARY_LN_2)?;
+            assembler.put(OP_F64_MUL)?;
+            assembler.put(OP_F64_SUB)?;
+            assembler.put(OP_I64_REINTERPRET_F64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LOW)?;
+
+            constant(assembler, 1.0)?;
+            assembler.put(OP_I64_REINTERPRET_F64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_HIGH)?;
+            constant(assembler, 1.0)?;
+            for index in 1..=ELEMENTARY_EXP_TERMS {
+                local(assembler, LOCAL_SCRATCH_HIGH)?;
+                local(assembler, LOCAL_SCRATCH_LOW)?;
+                constant(assembler, index as f64)?;
+                assembler.put(OP_F64_DIV)?;
+                assembler.put(OP_F64_MUL)?;
+                assembler.put(OP_I64_REINTERPRET_F64)?;
+                assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_HIGH)?;
+                local(assembler, LOCAL_SCRATCH_HIGH)?;
+                assembler.put(OP_F64_ADD)?;
+            }
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+            assembler.constant(i64::from(ELEMENTARY_F64_BIAS), Kind::I64)?;
+            assembler.put(OP_I64_ADD)?;
+            assembler.constant(i64::from(ELEMENTARY_F64_SHIFT), Kind::I64)?;
+            assembler.put(OP_I64_SHL)?;
+            assembler.put(OP_F64_REINTERPRET_I64)?;
+            assembler.put(OP_F64_MUL)?;
+            assembler.put(OP_F32_DEMOTE_F64)?;
+            assembler.pop(Bank::Float, into.register, Kind::F32)?;
+            assembler.put(OP_END)
         })
     }
 

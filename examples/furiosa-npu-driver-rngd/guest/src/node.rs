@@ -56,6 +56,8 @@ pub const MINORS: u32 = 1024;
 /// this tree composes is `0xc000_4e00 | (size << 16) | number`, so the type
 /// occupies bits 15:8.
 pub const IOCTL_TYPE: u32 = 0x4e;
+/// The remote PDMA channel uses the separate `'R'` ioctl family.
+pub const REMOTE_IOCTL_TYPE: u32 = 0x52;
 
 /// Accelerator functions one host publishes nodes for. `MAX_NPU_IN_GROUP` is
 /// eight and `queue::MAX_CHIPS` is eight, so eight functions is the span a
@@ -228,7 +230,7 @@ const fn window(suffix: &'static str, bar: u8) -> Node {
         // The installed driver dispatches `'N'` number zero as BAR info,
         // which `NPU_BAR_IOCTL_START_NR = _IOC_NR(NPU_BAR_GET_INFO)` names.
         base: 0,
-        commands: 1,
+        commands: 2,
         bar,
         elements: 0,
     }
@@ -242,12 +244,10 @@ const fn channel(suffix: &'static str, remote: bool) -> Node {
         } else {
             Role::Channel
         },
-        // The local table starts at `NPU_PDMA_TO_DEVICE` and holds exactly
-        // the three handlers `npu_pdma_ioctl.c` defines. This tree issues
-        // 2, 3 and 4 against it. The remote table starts at
-        // `NPU_PDMA_P2P_ATS_ENABLE`, whose number no record carries.
-        base: if remote { 0 } else { 2 },
-        commands: if remote { 0 } else { 3 },
+        // The local table issues 2, 3 and 4. Installed
+        // `npu_pdma_uapi.h:57` assigns remote ATS to `_IOWR('R', 1, ulong)`.
+        base: if remote { 1 } else { 2 },
+        commands: if remote { 1 } else { 3 },
         bar: NO_BAR,
         elements: 0,
     }
@@ -766,11 +766,13 @@ pub fn argument_bytes(index: usize, number: u32) -> Outcome<u32> {
         .ok_or(Refusal::new(NO_COMMAND, "ioctl number outside this table"))?;
     match (node.role, offset) {
         (Role::Window, 0) => Ok(16),
+        (Role::Window, 1) => Ok(20),
         (Role::Management, 0) => Ok(248),
         (Role::Management, 1) => Ok(18),
         (Role::Management, 2) => Ok(0),
         (Role::Channel, 0 | 1) => Ok(24),
         (Role::Channel, 2) => Ok(16),
+        (Role::RemoteChannel, 0) => Ok(core::mem::size_of::<usize>() as u32),
         (Role::Mapping, 0) => Ok(DMAR_SDK_REQUEST_BYTES),
         (Role::Mapping, 1) => Ok(0),
         (Role::PeerMemory, 0) => Ok(P2PMEM_INFO_BYTES),
@@ -790,8 +792,13 @@ pub fn argument_bytes(index: usize, number: u32) -> Outcome<u32> {
 /// `remote_num` before it reads or writes the trailing descriptors.
 pub fn control(index: usize, request: u32) -> Outcome<u32> {
     let node = node(index)?;
-    if request_type(request) != IOCTL_TYPE {
-        return Err(Refusal::new(NO_COMMAND, "ioctl type is not 'N'"));
+    let expected_type = if node.role == Role::RemoteChannel {
+        REMOTE_IOCTL_TYPE
+    } else {
+        IOCTL_TYPE
+    };
+    if request_type(request) != expected_type {
+        return Err(Refusal::new(NO_COMMAND, "ioctl type"));
     }
     let number = request_number(request);
     let last = node

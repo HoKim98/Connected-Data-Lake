@@ -19,8 +19,11 @@ use crate::{
     isa::RngdAssembler,
     manifest::{SchedulerVariant, plan_manifest},
     matrix_idiom::find_matrix_vectors,
-    native_codegen::{NativeCallable, compile_marked},
-    native_matrix,
+    native_codegen::{NativeCallable, compile_marked, find_argmax_functions, find_array_functions, find_binary_functions, find_matmul_functions,
+        find_pairwise_functions, find_reduction_functions, find_scalar_array_functions, find_scalar_expression_functions,
+        find_scalar_comparison_functions, find_array_comparison_functions,
+        find_silu_functions, find_unary_functions},
+    native_argmax, native_binary, native_compare, native_matrix, native_matmul, native_pairwise, native_reduce, native_scalar, native_vector,
     native_task::{InvocationValue, NativeTaskLayout, emit_callable},
 };
 
@@ -136,6 +139,18 @@ impl DeviceLowering for DescriptorLowering {
         let manifest = plan_manifest(input.model_directory, &variants, identity)?;
         let callables = compile_marked(input.image, input.polyasm_bytes)?;
         let matrix_functions = find_matrix_vectors(input.image);
+        let matmul_functions = find_matmul_functions(input.image);
+        let unary_functions = find_unary_functions(input.image);
+        let array_functions = find_array_functions(input.image);
+        let reduction_functions = find_reduction_functions(input.image);
+        let mut binary_functions = find_binary_functions(input.image);
+        binary_functions.extend(find_silu_functions(input.image));
+        let scalar_array_functions = find_scalar_array_functions(input.image);
+        let scalar_expression_functions = find_scalar_expression_functions(input.image);
+        let pairwise_functions = find_pairwise_functions(input.image);
+        let argmax_functions = find_argmax_functions(input.image);
+        let scalar_comparison_functions = find_scalar_comparison_functions(input.image);
+        let array_comparison_functions = find_array_comparison_functions(input.image);
         let native_stack_bytes = self.deployment.get("native_stack_bytes")
             .and_then(Value::as_u64).unwrap_or(1024 * 1024);
         let clusters = self.deployment.get("clusters_per_chip")
@@ -156,11 +171,28 @@ impl DeviceLowering for DescriptorLowering {
                 .next_multiple_of(256);
             let scratch_bytes = stage.get("scratch_bytes").and_then(Value::as_u64).unwrap_or(0);
             let matrix_offset = (scratch_offset + scratch_bytes).next_multiple_of(256);
-            let widths = input_values.iter().filter(|value|
-                value.get("dtype").and_then(Value::as_str) == Some("Bfloat16"))
+            let mut read_only = Vec::new();
+            for (word, argument) in argument_values.iter().enumerate() {
+                let Some(index) = argument.get("input").and_then(Value::as_u64) else { continue };
+                let value = input_values.get(index as usize).ok_or("argument input index")?;
+                if value.get("mutable").and_then(Value::as_bool).unwrap_or(false)
+                    || value.get("host_updated").and_then(Value::as_bool).unwrap_or(false)
+                    || value.get("dtype").and_then(Value::as_str) != Some("Bfloat16") {
+                    continue;
+                }
+                let elements = array(value, "shape")?.iter()
+                    .try_fold(1_u64, |size, extent| integer(extent).map(|extent| size * extent))?;
+                let offset = argument.get("offset").map(integer).transpose()?.unwrap_or(0);
+                read_only.push(native_matrix::ReadOnlyInput {
+                    invocation_word: invocation_offset + word as u64 * 8,
+                    bytes: (elements * 2).checked_sub(offset)
+                        .ok_or("argument offset exceeds its input allocation")?,
+                });
+            }
+            let widths = input_values.iter().chain(output_values)
                 .filter_map(|value| value.get("shape").and_then(Value::as_array))
-                .filter(|shape| shape.len() == 2)
-                .filter_map(|shape| shape[1].as_u64())
+                .filter(|shape| shape.len() >= 2)
+                .filter_map(|shape| shape.last().and_then(Value::as_u64))
                 .filter(|&width| NativeGroupedBf16Gemv::new(width).is_ok())
                 .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
             let closure = input.source.roots().iter()
@@ -169,23 +201,213 @@ impl DeviceLowering for DescriptorLowering {
             let matrix_tasks = matrix_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
-                    native_matrix::emit_callable(function.arguments, &widths, matrix_offset)?)))
+                    native_matrix::emit_callable_output(function.arguments, &widths, matrix_offset,
+                        &read_only, function.output)?)))
                 .collect::<Result<Vec<_>, String>>()?;
             let matrix_bytes = if matrix_tasks.is_empty() { 0 }
                 else { native_matrix::workspace_bytes(&widths)? };
             if !matrix_tasks.is_empty() {
                 eprintln!("{}: {} Tensor/DPE matrix bodies", variant.edf_path, matrix_tasks.len());
             }
-            let memory_bytes = (matrix_offset + matrix_bytes).next_multiple_of(256);
+            let matmul_offset = (matrix_offset + matrix_bytes).next_multiple_of(256);
+            let matmul_tasks = matmul_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_matmul::emit_callable_output(function.arguments, &widths,
+                        matmul_offset, function.output)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let matmul_bytes = if matmul_tasks.is_empty() { 0 }
+                else { native_matmul::workspace_bytes(&widths)? };
+            if !matmul_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/DPE batched matrix bodies", variant.edf_path,
+                    matmul_tasks.len());
+            }
+            let unary_offset = (matmul_offset + matmul_bytes).next_multiple_of(256);
+            let unary_tasks = unary_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_vector::emit_callable(function.operation, function.arguments,
+                        unary_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let unary_bytes = if unary_tasks.is_empty() { 0 }
+                else { native_vector::WORKSPACE_BYTES };
+            if !unary_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector unary bodies", variant.edf_path, unary_tasks.len());
+            }
+            let array_offset = (unary_offset + unary_bytes).next_multiple_of(256);
+            let array_tasks = array_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_vector::emit_vector_callable(function.operation, function.arguments,
+                        array_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let array_bytes = if array_tasks.is_empty() { 0 }
+                else { native_vector::VECTOR_WORKSPACE_BYTES };
+            if !array_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector array bodies", variant.edf_path, array_tasks.len());
+            }
+            let binary_offset = (array_offset + array_bytes).next_multiple_of(256);
+            let binary_tasks = binary_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_binary::emit_callable_format(function.operation, function.arguments,
+                        binary_offset, function.format)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let binary_bytes = if binary_tasks.is_empty() { 0 }
+                else { native_binary::WORKSPACE_BYTES };
+            if !binary_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector binary bodies", variant.edf_path, binary_tasks.len());
+            }
+            let scalar_array_offset = (binary_offset + binary_bytes).next_multiple_of(256);
+            let scalar_array_tasks = scalar_array_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_binary::emit_scalar_callable_operation(function.operation,
+                        function.arguments, scalar_array_offset, function.format)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let scalar_array_bytes = if scalar_array_tasks.is_empty() { 0 }
+                else { native_binary::WORKSPACE_BYTES };
+            if !scalar_array_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector scalar-array bodies", variant.edf_path,
+                    scalar_array_tasks.len());
+            }
+            let reduction_offset = (scalar_array_offset + scalar_array_bytes).next_multiple_of(256);
+            let reduction_tasks = reduction_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_reduce::emit_callable(function.operation, function.arguments,
+                        reduction_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let reduction_bytes = if reduction_tasks.is_empty() { 0 }
+                else { native_reduce::WORKSPACE_BYTES };
+            if !reduction_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector reduction bodies", variant.edf_path,
+                    reduction_tasks.len());
+            }
+            let expression_offset = (reduction_offset + reduction_bytes).next_multiple_of(256);
+            let expression_functions = scalar_expression_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .collect::<Vec<_>>();
+            let expression_tasks = expression_functions.iter()
+                .map(|function| Ok((function.record,
+                    native_scalar::emit_callable(&function.expression, expression_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let expression_bytes = expression_functions.iter()
+                .map(|function| native_scalar::workspace_bytes(&function.expression))
+                .collect::<Result<Vec<_>, String>>()?.into_iter().max().unwrap_or(0);
+            if !expression_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector scalar expressions", variant.edf_path,
+                    expression_tasks.len());
+            }
+            let pairwise_offset = (expression_offset + expression_bytes).next_multiple_of(256);
+            let pairwise_tasks = pairwise_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_pairwise::emit_callable(function.arguments, pairwise_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let pairwise_bytes = if pairwise_tasks.is_empty() { 0 }
+                else { native_pairwise::WORKSPACE_BYTES };
+            if !pairwise_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector pair transforms", variant.edf_path,
+                    pairwise_tasks.len());
+            }
+            let argmax_offset = (pairwise_offset + pairwise_bytes).next_multiple_of(256);
+            let argmax_tasks = argmax_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_argmax::emit_callable(function.arguments, argmax_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let argmax_bytes = if argmax_tasks.is_empty() { 0 }
+                else { native_argmax::WORKSPACE_BYTES };
+            if !argmax_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector argmax bodies", variant.edf_path,
+                    argmax_tasks.len());
+            }
+            let scalar_comparison_offset = (argmax_offset + argmax_bytes).next_multiple_of(256);
+            let scalar_comparison_tasks = scalar_comparison_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_compare::emit_scalar_callable(function.arguments, scalar_comparison_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let scalar_comparison_bytes = if scalar_comparison_tasks.is_empty() { 0 }
+                else { native_compare::WORKSPACE_BYTES };
+            if !scalar_comparison_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector scalar comparisons", variant.edf_path,
+                    scalar_comparison_tasks.len());
+            }
+            let array_comparison_offset = (scalar_comparison_offset + scalar_comparison_bytes)
+                .next_multiple_of(256);
+            let array_comparison_tasks = array_comparison_functions.iter()
+                .filter(|function| closure.reachable_records.contains(&function.record))
+                .map(|function| Ok((function.record,
+                    native_compare::emit_array_callable(function.arguments, array_comparison_offset)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let array_comparison_bytes = if array_comparison_tasks.is_empty() { 0 }
+                else { native_compare::ARRAY_WORKSPACE_BYTES };
+            if !array_comparison_tasks.is_empty() {
+                eprintln!("{}: {} Tensor/vector array comparisons", variant.edf_path,
+                    array_comparison_tasks.len());
+            }
+            let memory_bytes = (array_comparison_offset + array_comparison_bytes).next_multiple_of(256);
             let lowered;
-            let callable = if matrix_tasks.is_empty() { baseline } else {
+            let callable = if matrix_tasks.is_empty() && matmul_tasks.is_empty() && unary_tasks.is_empty()
+                && array_tasks.is_empty() && binary_tasks.is_empty()
+                && scalar_array_tasks.is_empty() && reduction_tasks.is_empty()
+                && expression_tasks.is_empty() && pairwise_tasks.is_empty()
+                && argmax_tasks.is_empty() && scalar_comparison_tasks.is_empty()
+                && array_comparison_tasks.is_empty() { baseline } else {
                 let replacements = matrix_tasks.iter().map(|(record, task)| Aarch64Replacement {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
-                }).collect::<Vec<_>>();
+                    native_stack_bytes: Some(native_matrix::STACK_BYTES),
+                }).chain(matmul_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_matmul::STACK_BYTES),
+                })).chain(unary_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_vector::STACK_BYTES),
+                })).chain(array_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_vector::VECTOR_STACK_BYTES),
+                })).chain(binary_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_binary::STACK_BYTES),
+                })).chain(scalar_array_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_binary::STACK_BYTES),
+                })).chain(reduction_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_reduce::STACK_BYTES),
+                })).chain(expression_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_scalar::STACK_BYTES),
+                })).chain(pairwise_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_pairwise::STACK_BYTES),
+                })).chain(argmax_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_argmax::STACK_BYTES),
+                })).chain(scalar_comparison_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_compare::STACK_BYTES),
+                })).chain(array_comparison_tasks.iter().map(|(record, task)| Aarch64Replacement {
+                    record: *record, text: &task.bytes,
+                    alignment: task.required_load_alignment as usize,
+                    native_stack_bytes: Some(native_compare::ARRAY_STACK_BYTES),
+                })).collect::<Vec<_>>();
                 lowered = NativeCallable { root_record: baseline.root_record,
                     image: raw::aarch64_with_replacements(input.polyasm_bytes,
-                        baseline.root_record, &replacements)
+                        baseline.root_record, &replacements, raw::Aarch64GuestStack::Caller)
                         .map_err(|e| format!("Tensor/DPE callable {entry}: {e:?}"))?,
                 };
                 &lowered
@@ -221,12 +443,22 @@ impl DeviceLowering for DescriptorLowering {
             let arguments = argument_values.iter().map(|value| {
                 if let Some(v) = value.as_u64() { return Ok(InvocationValue::Immediate(v)); }
                 if let Some(v) = value.get("input") {
-                    return slices.get(integer(v)? as usize).copied()
-                        .map(InvocationValue::TensorAddress).ok_or("argument input index".into());
+                    let mut slice = slices.get(integer(v)? as usize).copied()
+                        .ok_or("argument input index")?;
+                    slice.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
+                    if slice.offset >= slice.block_bytes {
+                        return Err("argument offset exceeds its input allocation".into());
+                    }
+                    return Ok(InvocationValue::TensorAddress(slice));
                 }
                 if let Some(v) = value.get("output") {
-                    return slices.get(input_values.len() + integer(v)? as usize).copied()
-                        .map(InvocationValue::TensorAddress).ok_or("argument output index".into());
+                    let mut slice = slices.get(input_values.len() + integer(v)? as usize).copied()
+                        .ok_or("argument output index")?;
+                    slice.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
+                    if slice.offset >= slice.block_bytes {
+                        return Err("argument offset exceeds its output allocation".into());
+                    }
+                    return Ok(InvocationValue::TensorAddress(slice));
                 }
                 if let Some(v) = value.get("scratch") {
                     return Ok(InvocationValue::Immediate(scratch_offset + integer(v)?));

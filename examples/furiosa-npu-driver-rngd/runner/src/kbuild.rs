@@ -49,6 +49,7 @@ pub const SOURCES: [&str; 10] = [
     "serve.rs",
 ];
 
+
 /// Writes the kbuild inputs, builds the module and answers it.
 pub fn build(layout: &Layout) -> Outcome<PathBuf> {
     let module = layout.module();
@@ -61,6 +62,8 @@ pub fn build(layout: &Layout) -> Outcome<PathBuf> {
         }
         copy_file(&from, &module.join(source))?;
     }
+    copy_file(&kmod.join("bar_dmabuf.c"), &module.join("bar_dmabuf.c"))?;
+    copy_file(&kmod.join("pdma_user.c"), &module.join("pdma_user.c"))?;
     let object = layout.archive_object();
     if !object.is_file() {
         return Err(Refusal::new(format!(
@@ -211,7 +214,7 @@ fn makefile(layout: &Layout) -> String {
         "# Written by the furiosa-npu-driver-rngd runner. The example carries\n\
          # no makefile of its own.\n\
          obj-m += {MODULE}.o\n\
-         {MODULE}-y := {objects} wdcshim.o\n\
+         {MODULE}-y := {objects} bar_dmabuf.o pdma_user.o wdcshim.o\n\
          \n\
          KDIR ?= {}\n\
          PWD  := $(CURDIR)\n\

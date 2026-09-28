@@ -3,11 +3,9 @@
 //!
 //! The provider is registered only after the PCI resource, memory hotplug
 //! range and firmware reservation have all been checked. Its allocation is
-//! released before PCI teardown. This stream deliberately refuses `mmap`:
-//! Linux releases the provider's device-managed page map on driver unbind,
-//! while an mmap can outlive its character-device file descriptor. A mapping
-//! that survived unbind would retain pages backed by a removed BAR. The two
-//! information ioctls have a complete lifetime through the node gate.
+//! released before PCI teardown. The mmap path maps the allocated BAR4
+//! extent as uncached PCI pages, retaining the provider's page accounting.
+//! The two information ioctls have a complete lifetime through the node gate.
 
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -23,7 +21,6 @@ const NO_MEMORY: c_int = -12;
 const NO_ACCESS: c_int = -14;
 const OUTSIDE: c_int = -22;
 const HELD: c_int = -16;
-const UNSUPPORTED: c_int = -95;
 
 #[repr(C)]
 struct Range {
@@ -177,7 +174,8 @@ pub(crate) fn detach(chip: u32) {
         return;
     }
     // SAFETY: this slot owns the allocation and no ioctl is active after the
-    // node stream's withdraw gate. mmap is refused, so no VMA holds it.
+    // node stream's withdraw gate. PCI teardown invalidates the provider
+    // pages, as with the installed driver's BAR-backed mappings.
     unsafe {
         pci_free_p2pmem((*pool).provider, (*pool).allocation, (*pool).size);
         drop(KBox::from_raw(pool));
@@ -280,9 +278,37 @@ pub(crate) unsafe fn ioctl(
     }
 }
 
-/// A BAR backed VMA can survive a driver unbind. Until the kernel side holds
-/// the provider's page map through VMA close, the safe mmap result is an
-/// explicit unsupported operation.
-pub(crate) fn mmap_refusal() -> c_int {
-    UNSUPPORTED
+/// Maps allocated BAR4 physical pages into the caller's shared VMA.
+/// This uses the PCI PFN path of the BAR nodes and leaves P2PDMA page
+/// accounting with the pool's single owner.
+pub(crate) unsafe fn mmap(chip: u32, vma: *mut bindings::vm_area_struct) -> c_int {
+    let Some(slot) = slot(chip) else { return OUTSIDE; };
+    let pool = slot.load(Ordering::Acquire);
+    if pool.is_null() { return NO_DEVICE; }
+    unsafe {
+        if (*vma).__bindgen_anon_2.vm_flags & bindings::VM_MAYSHARE == 0 {
+            return OUTSIDE;
+        }
+        let start = (*vma).__bindgen_anon_1.__bindgen_anon_1.vm_start;
+        let end = (*vma).__bindgen_anon_1.__bindgen_anon_1.vm_end;
+        let Some(length) = end.checked_sub(start) else { return OUTSIDE; };
+        let Some(offset) = (*vma).vm_pgoff.checked_shl(bindings::PAGE_SHIFT) else {
+            return OUTSIDE;
+        };
+        if length > (*pool).size || offset > (*pool).size - length {
+            return OUTSIDE;
+        }
+        let Some(physical) = (*pool).physical.checked_add(offset as u64) else {
+            return OUTSIDE;
+        };
+        let Ok(frame) = c_ulong::try_from(physical >> bindings::PAGE_SHIFT) else {
+            return OUTSIDE;
+        };
+        (*vma).vm_page_prot.pgprot |= bindings::cachemode2protval(
+            bindings::page_cache_mode__PAGE_CACHE_MODE_UC_MINUS,
+        );
+        (*vma).__bindgen_anon_2.vm_flags |=
+            bindings::VM_IO | bindings::VM_DONTEXPAND | bindings::VM_DONTDUMP;
+        bindings::remap_pfn_range(vma, start, frame, length, (*vma).vm_page_prot)
+    }
 }

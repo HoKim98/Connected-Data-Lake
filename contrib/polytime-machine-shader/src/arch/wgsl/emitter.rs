@@ -2922,6 +2922,38 @@ impl Emitter for ShaderMachine {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         _operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -3700,6 +3732,24 @@ impl Emitter for ShaderMachine {
         writeln!(
             self.body,
             "f{into} = sqrt(f{from});",
+            into = operands.into.register.number(),
+            from = operands.from.register.number()
+        )
+        .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        self.floating_used = self
+            .floating_used
+            .with(operands.into.register)
+            .with(operands.from.register);
+        writeln!(
+            self.body,
+            "f{into} = exp(f{from});",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )

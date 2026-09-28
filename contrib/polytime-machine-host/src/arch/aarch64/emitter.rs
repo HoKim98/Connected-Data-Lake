@@ -72,6 +72,23 @@ impl<'lent> Emission<'lent> {
         self.function_placements = placements;
     }
 
+    fn return_fault(&mut self, refusal: u32) -> Result<()> {
+        if self.freestanding {
+            self.assembler.immediate(Immediate {
+                destination: scratch(),
+                value: u64::from(refusal),
+            })?;
+            self.assembler.store_guest(GuestStore {
+                destination: ::polyasm_format::register::Register::R0,
+                source: scratch(),
+                width: Width::Doubleword,
+            })?;
+            self.assembler.trap(self.options.status_trapped)
+        } else {
+            self.assembler.fault(refusal)
+        }
+    }
+
     /// Creates one AArch64 native machine from named borrowed storage.
     #[inline]
     pub fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
@@ -234,7 +251,11 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xf100_001f | (scratch().bits() << 5))?;
         let initialized =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.word(0xd420_0000)?;
+        if self.freestanding {
+            self.return_fault(::polyasm_format::fault::Refusal::Unsupported.code())?;
+        } else {
+            self.assembler.word(0xd420_0000)?;
+        }
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: initialized,
@@ -7976,7 +7997,7 @@ impl Emitter for Emission<'_> {
                  meaning is to refuse"
             )
         };
-        self.assembler.fault(declared.refusal().code())
+        self.return_fault(declared.refusal().code())
     }
 
     #[inline]
@@ -8720,6 +8741,130 @@ impl Emitter for Emission<'_> {
             destination: scratch(),
             source: base.register,
             width: Width::Word,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: super::Register::X11,
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.word(0x8b0b_0129)?;
+        let offset = super::floating_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: super::Register::X11,
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b0b_026b)?;
+        self.assembler.word(0xf940_016a)?;
+        self.assembler.word(0xf900_012a)
+    }
+
+    #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fload32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: super::Register::X11,
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.word(0x8b0b_0129)?;
+        self.assembler.word(0xb940_012a)?;
+        let offset = super::floating_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0xb900_012a)
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fload64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: super::Register::X11,
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.word(0x8b0b_0129)?;
+        self.assembler.word(0xf940_012a)?;
+        let offset = super::floating_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0xf900_012a)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fstore32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: super::Register::X11,
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.word(0x8b0b_0129)?;
+        let offset = super::floating_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: super::Register::X11,
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b0b_026b)?;
+        self.assembler.word(0xb940_016a)?;
+        self.assembler.word(0xb900_012a)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fstore64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -11081,6 +11226,107 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0xbd000120)
+    }
+
+    fn emit_Fexp32(&mut self, operands: &carried::Fexp32<'_>) -> Result<()> {
+        use ::wasm_direct_core::math::consts::{
+            ELEMENTARY_EXP_LOWER, ELEMENTARY_EXP_TERMS, ELEMENTARY_EXP_UPPER,
+            ELEMENTARY_F64_BIAS, ELEMENTARY_F64_SHIFT, ELEMENTARY_LN_2,
+            ELEMENTARY_LOG2_E,
+        };
+        let carried::Fexp32 { into, from } = *operands;
+        let offset = super::floating_offset(from.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?; // add x9, x19, x9
+        self.assembler.word(0xbd40_0120)?; // ldr s0, [x9]
+        self.assembler.word(0x1e22_c000)?; // fcvt d0, s0
+        self.assembler.word(0x1e60_2000)?; // fcmp d0, d0
+        let number = self.assembler.pending_conditional(Condition::NoOverflow)?;
+        let nan = self.assembler.pending_jump()?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: number, landing })?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: ELEMENTARY_EXP_UPPER.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0122)?; // fmov d2, x9
+        self.assembler.word(0x1e62_2000)?; // fcmp d0, d2
+        let upper = self.assembler.pending_conditional(Condition::Greater)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: ELEMENTARY_EXP_LOWER.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0122)?; // fmov d2, x9
+        self.assembler.word(0x1e62_2000)?; // fcmp d0, d2
+        let lower = self.assembler.pending_conditional(Condition::Less)?;
+
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: ELEMENTARY_LOG2_E.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0122)?; // fmov d2, x9
+        self.assembler.word(0x1e62_0801)?; // fmul d1, d0, d2
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: 0.5_f64.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0122)?; // fmov d2, x9
+        self.assembler.word(0x1e60_2028)?; // fcmp d1, #0
+        let positive = self.assembler.pending_conditional(Condition::GreaterOrEqual)?;
+        self.assembler.word(0x1e61_4042)?; // fneg d2, d2
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: positive, landing })?;
+        self.assembler.word(0x1e62_2821)?; // fadd d1, d1, d2
+        self.assembler.word(0x1e78_002a)?; // fcvtzs w10, d1
+        self.assembler.word(0x1e62_0141)?; // scvtf d1, w10
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: ELEMENTARY_LN_2.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0122)?; // fmov d2, x9
+        self.assembler.word(0x1e62_0821)?; // fmul d1, d1, d2
+        self.assembler.word(0x1e61_3800)?; // fsub d0, d0, d1
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: 1.0_f64.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0121)?; // fmov d1, x9: term
+        self.assembler.word(0x9e67_0123)?; // fmov d3, x9: sum
+        for divisor in 1..=ELEMENTARY_EXP_TERMS {
+            self.assembler.immediate(Immediate {
+                destination: scratch(), value: (divisor as f64).to_bits(),
+            })?;
+            self.assembler.word(0x9e67_0122)?; // fmov d2, x9
+            self.assembler.word(0x1e62_1804)?; // fdiv d4, d0, d2
+            self.assembler.word(0x1e64_0821)?; // fmul d1, d1, d4
+            self.assembler.word(0x1e61_2863)?; // fadd d3, d3, d1
+        }
+        self.assembler.word(0x1100_014a | ((ELEMENTARY_F64_BIAS as u32) << 10))?;
+        // Form the binary64 scale from the reduced exponent.
+        self.assembler.word(0xd340_014a
+            | ((64 - ELEMENTARY_F64_SHIFT) << 16)
+            | ((63 - ELEMENTARY_F64_SHIFT) << 10))?;
+        self.assembler.word(0x9e67_0142)?; // fmov d2, x10
+        self.assembler.word(0x1e62_0860)?; // fmul d0, d3, d2
+        let computed = self.assembler.pending_jump()?;
+
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: upper, landing })?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: f64::INFINITY.to_bits(),
+        })?;
+        self.assembler.word(0x9e67_0120)?; // fmov d0, x9
+        let infinite = self.assembler.pending_jump()?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: lower, landing })?;
+        self.assembler.word(0x9e67_03e0)?; // fmov d0, xzr
+        let landing = self.assembler.written;
+        for transfer in [nan, computed, infinite] {
+            self.assembler.resolve(Resolved { transfer, landing })?;
+        }
+        self.assembler.word(0x1e62_4000)?; // fcvt s0, d0
+        let offset = super::floating_offset(into.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(), value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0xbd00_0120)
     }
 
     #[inline]
@@ -22114,13 +22360,13 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: destination.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.load_guest(GuestLoad {
             destination: second_scratch(),
             source: source.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b0a_028a)?;
         self.assembler.load_guest(GuestLoad {
@@ -22162,13 +22408,13 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: destination.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.load_guest(GuestLoad {
             destination: second_scratch(),
             source: source.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b0a_028a)?;
         self.assembler.load_guest(GuestLoad {
@@ -22245,7 +22491,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: destination.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.load_guest(GuestLoad {
@@ -22291,13 +22537,13 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: lhs.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.load_guest(GuestLoad {
             destination: second_scratch(),
             source: rhs.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b0a_028a)?;
         self.assembler.load_guest(GuestLoad {
@@ -22371,13 +22617,13 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: destination.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.load_guest(GuestLoad {
             destination: second_scratch(),
             source: source.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b0a_028a)?;
         self.assembler.word(0xf940_014b)?;
@@ -22396,13 +22642,13 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: destination.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.load_guest(GuestLoad {
             destination: second_scratch(),
             source: source.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b0a_028a)?;
         self.assembler
@@ -22915,7 +23161,7 @@ impl Emitter for Emission<'_> {
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        self.assembler.fault(trapped.refusal.code())
+        self.return_fault(trapped.refusal.code())
     }
 }
 

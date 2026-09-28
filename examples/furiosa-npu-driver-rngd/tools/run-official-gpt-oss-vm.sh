@@ -4,8 +4,12 @@ set -Eeuo pipefail
 # Boot the installed FuriosaAI driver and SDK inside one four-card Linux VM.
 # The host PCI functions return to their installed driver at VM exit.
 work=/mnt/build/official-gpt-oss-vm
-kernel_release=6.8.0-136-generic
-kernel_image=/boot/vmlinuz-$kernel_release
+kernel_release=${RNGD_OFFICIAL_KERNEL_RELEASE:-6.8.0-136-generic}
+kernel_image=${RNGD_OFFICIAL_KERNEL_IMAGE:-/boot/vmlinuz-$kernel_release}
+initramfs=${RNGD_OFFICIAL_INITRAMFS:-$work/initramfs.cpio.gz}
+module_image=${RNGD_OFFICIAL_MODULE_IMAGE:-}
+module_source=${RNGD_OFFICIAL_MODULE_SOURCE:-}
+serve_log=${RNGD_OFFICIAL_SERVE_LOG:-$work/serve.log}
 model_disk=/mnt/build/custom-gpt-oss-vm/model.ext4
 cards=(0000:9d:00.0 0000:9e:00.0 0000:e3:00.0 0000:e4:00.0)
 host_driver=/sys/bus/pci/drivers/furiosa_rngd
@@ -24,10 +28,18 @@ prepare() {
   done
   : >"$root/modules.list"
   for module in netfs 9pnet 9pnet_virtio 9p; do
-    zstd -dc "$(modinfo -n "$module")" >"$root/modules/$module.ko"
+    if [[ -n $module_source ]]; then
+      cp "$module_source/$module.ko" "$root/modules/$module.ko"
+    else
+      zstd -dc "$(modinfo -n "$module")" >"$root/modules/$module.ko"
+    fi
     printf '/modules/%s.ko\n' "$module" >>"$root/modules.list"
   done
-  zstd -dc "$(modinfo -n furiosa_rngd)" >"$root/modules/furiosa_rngd.ko"
+  if [[ -n $module_image ]]; then
+    cp "$module_image" "$root/modules/furiosa_rngd.ko"
+  else
+    zstd -dc "$(modinfo -n furiosa_rngd)" >"$root/modules/furiosa_rngd.ko"
+  fi
   cat >"$root/init" <<'GUEST_INIT'
 #!/bin/sh
 set -eu
@@ -125,8 +137,8 @@ echo OFFICIAL_DRIVER_SERVER_STOPPED
 poweroff -f
 GUEST_INIT
   chmod +x "$root/init"
-  (cd "$root" && find . -print0 | cpio --null -o -H newc --quiet | gzip -1 >"$work/initramfs.cpio.gz")
-  sha256sum "$root/modules/furiosa_rngd.ko" "$work/initramfs.cpio.gz"
+  (cd "$root" && find . -print0 | cpio --null -o -H newc --quiet | gzip -1 >"$initramfs")
+  sha256sum "$root/modules/furiosa_rngd.ko" "$initramfs"
 }
 
 bound=()
@@ -170,7 +182,7 @@ restore() {
 
 run_vm() {
   local card device group index fd
-  [[ -f $kernel_image && -f $work/initramfs.cpio.gz && -f $model_disk ]]
+  [[ -f $kernel_image && -f $initramfs && -f $model_disk ]]
   [[ $(stat -c %s "$model_disk") -ge 70000000000 ]]
   [[ -f /mnt/build/models/furiosa-ai/gpt-oss-120b/model.safetensors.index.json ]]
   [[ -f /mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb ]]
@@ -205,7 +217,7 @@ run_vm() {
   done
   local -a args=(
     -machine 'q35,accel=kvm,kernel-irqchip=split' -cpu host -m 104G -smp 16
-    -nographic -no-reboot -kernel "$kernel_image" -initrd "$work/initramfs.cpio.gz"
+    -nographic -no-reboot -kernel "$kernel_image" -initrd "$initramfs"
     -append 'console=ttyS0 panic=-1 rdinit=/init'
     -virtfs 'local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap,id=hostroot'
     -virtfs "local,path=$work/trace,mount_tag=trace,security_model=none,id=trace"
@@ -218,13 +230,13 @@ run_vm() {
     args+=(-device "pcie-root-port,id=rngd-port-$index,chassis=$((index + 1)),slot=$((index + 1)),port=$((index + 1)),pref64-reserve=128G")
     args+=(-device "vfio-pci,host=${cards[$index]},bus=rngd-port-$index")
   done
-  printf 'OFFICIAL_DRIVER_QEMU log=%s\n' "$work/serve.log"
-  qemu-system-x86_64 "${args[@]}" >"$work/serve.log" 2>&1 &
+  printf 'OFFICIAL_DRIVER_QEMU log=%s\n' "$serve_log"
+  qemu-system-x86_64 "${args[@]}" >"$serve_log" 2>&1 &
   vm_pid=$!
   wait "$vm_pid"
   vm_pid=
-  grep -q '^OFFICIAL_DRIVER_HTTP_READY' "$work/serve.log"
-  grep -q '^OFFICIAL_DRIVER_SERVER_STOPPED' "$work/serve.log"
+  grep -q '^OFFICIAL_DRIVER_HTTP_READY' "$serve_log"
+  grep -q '^OFFICIAL_DRIVER_SERVER_STOPPED' "$serve_log"
 }
 
 case ${1:-} in

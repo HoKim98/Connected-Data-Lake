@@ -20,10 +20,6 @@ workspace = true
 
 [dependencies]
 example-runner = { workspace = true }
-polyasm-format = { workspace = true, features = ["std"] }
-polyasm = { workspace = true }
-polytime-core = { workspace = true }
-polytime-machine-npu = { workspace = true, features = ["std", "polyasm"] }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 # The runner reads the published decoder shape and never enters the served
 # record, so it takes the guest without `export`: that feature publishes the

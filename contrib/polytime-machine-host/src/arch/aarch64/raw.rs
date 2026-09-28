@@ -1,6 +1,7 @@
 //! Freestanding position-independent entry and body linking.
 
 use alloc::vec::Vec;
+use polyasm_format::{ir::{Program as _, Site}, operands::OpCode};
 use polytime_core::{Result, capability::{Arch, Capabilities, Instructions}};
 use wasm_direct_core::error::{bail, error};
 
@@ -13,7 +14,11 @@ use crate::{
 };
 
 impl super::Machine<'_> {
-    pub(crate) fn raw_image(plan: &Plan, replacements: &[Aarch64Replacement<'_>]) -> Result<Aarch64Image> {
+    pub(crate) fn raw_image(plan: &Plan, replacements: &[Aarch64Replacement<'_>],
+        caller_guest_stack: bool) -> Result<Aarch64Image> {
+        let caller_guest_bytes = if caller_guest_stack {
+            plan.stack_top - plan.stack_bottom
+        } else { 0 };
         let mut storage = Storage::create(plan)?;
         let appended = replacements.iter().map(|replacement|
             replacement.text.len() + replacement.alignment).sum::<usize>();
@@ -29,6 +34,7 @@ impl super::Machine<'_> {
         machine.freestanding = true;
         machine.assembler.written = STARTUP_BYTES;
         let mut records = Vec::new();
+        let mut native_frames = Vec::new();
         for &record in &plan.records {
             if let Some(replacement) = replacements.iter()
                 .find(|replacement| replacement.record == record)
@@ -41,13 +47,57 @@ impl super::Machine<'_> {
                 machine.assembler.into[start..end].copy_from_slice(replacement.text);
                 machine.assembler.written = end;
                 records.push((record, start));
+                native_frames.push((record, replacement.native_stack_bytes, Vec::new()));
                 continue;
             }
             executable::lower(Lowering { machine: &mut machine, plan, record })?;
             let offset = machine.output().record_offset
                 .ok_or_else(|| error!(InvalidData, "device callable requires an emitted entry"))?;
             records.push((record, offset));
+            let mut frame = Some(machine.private.bytes() + super::private::FREESTANDING_SAVED_BYTES);
+            let mut callees = Vec::new();
+            for index in 0..plan.bodies.length(record) {
+                let site = Site { record, index };
+                match plan.bodies.at(site) {
+                    Some(OpCode::PushFrame(_)) | Some(OpCode::PushFrameSave(_)) => {
+                        frame = frame.and_then(|bytes| bytes.checked_add(16));
+                    }
+                    Some(OpCode::CallIndirect(_)) => frame = None,
+                    _ => {}
+                }
+                if let Some(callee) = plan.bodies.callee(site) {
+                    if !callees.contains(&callee) { callees.push(callee); }
+                }
+            }
+            native_frames.push((record, frame, callees));
         }
+        // Leaves establish their extents first. Each caller adds its own
+        // invocation storage and the live LR save around its deepest call.
+        let mut native_extents = alloc::vec![None; native_frames.len()];
+        for _ in 0..native_frames.len() {
+            let mut progressed = false;
+            for (index, (_, frame, callees)) in native_frames.iter().enumerate() {
+                if native_extents[index].is_some() { continue; }
+                let Some(frame) = *frame else { continue; };
+                let mut children = Some(0_usize);
+                for callee in callees {
+                    let extent = native_frames.iter().position(|(record, _, _)| record == callee)
+                        .and_then(|callee| native_extents[callee]);
+                    children = children.zip(extent).map(|(largest, extent)| largest.max(extent));
+                }
+                if let Some(children) = children {
+                    native_extents[index] = frame.checked_add(children)
+                        .and_then(|bytes| bytes.checked_add(if callees.is_empty() { 0 } else { 16 }));
+                    progressed |= native_extents[index].is_some();
+                }
+            }
+            if !progressed { break; }
+        }
+        let native_stack_bytes = native_frames.iter().position(|(record, _, _)| *record == plan.entry)
+            .and_then(|entry| native_extents[entry])
+            .and_then(|bytes| bytes.checked_add(48))
+            .and_then(|bytes| usize::try_from(caller_guest_bytes).ok()
+                .and_then(|guest| bytes.checked_add(guest)));
         let pending: Vec<_> = machine.output().pending_relocations.iter().flatten().copied().collect();
         for relocation in pending {
             let record = match relocation.entered {
@@ -131,13 +181,31 @@ impl super::Machine<'_> {
         })?;
         machine.assembler.word(0x8b0a_026a)?; // add x10, x19, x10
         machine.assembler.word(0xf900_0149)?; // str x9, [x10]
-        machine.assembler.immediate(Immediate { destination: Register::X9, value: plan.stack_top })?;
+        if caller_guest_stack {
+            machine.assembler.word(0x9100_03e9)?; // mov x9, sp
+            machine.assembler.immediate(Immediate {
+                destination: Register::X10, value: caller_guest_bytes,
+            })?;
+            machine.assembler.word(0xcb0a_012a)?; // sub x10, x9, x10
+            machine.assembler.word(0x9100_015f)?; // mov sp, x10
+            machine.assembler.word(0xcb14_0129)?; // sub x9, x9, x20
+        } else {
+            machine.assembler.immediate(Immediate { destination: Register::X9, value: plan.stack_top })?;
+        }
         machine.assembler.store_guest(GuestStore {
             destination: polyasm_format::register::Register::R30,
             source: Register::X9, width: Width::Doubleword,
         })?;
         let call = machine.assembler.pending_call()?;
         machine.assembler.resolve(Resolved { transfer: call, landing: entry })?;
+        if caller_guest_stack {
+            machine.assembler.immediate(Immediate {
+                destination: Register::X9, value: caller_guest_bytes,
+            })?;
+            machine.assembler.word(0x9100_03ea)?; // mov x10, sp
+            machine.assembler.word(0x8b09_014a)?; // add x10, x10, x9
+            machine.assembler.word(0x9100_015f)?; // mov sp, x10
+        }
         machine.assembler.word(0xf841_07fe)?; // ldr x30, [sp], #16
         machine.assembler.word(0xa8c1_5bf5)?; // ldp x21, x22, [sp], #16
         machine.assembler.word(0xa8c1_53f3)?;
@@ -148,6 +216,7 @@ impl super::Machine<'_> {
             entry_offset: 0, records, relocations: Vec::new(),
             indirect_index_offset: index, indirect_entries,
             register_file_bytes: machine.output().stub_abi.register_file_bytes,
+            native_stack_bytes,
             linear_memory_bytes: plan.stack_top,
             guest_stack_top: plan.stack_top,
         })

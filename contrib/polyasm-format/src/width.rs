@@ -1084,6 +1084,7 @@ pub fn precision(opcode: Opcode) -> Option<Width> {
         | Opcode::Fceil32
         | Opcode::Fnearest32
         | Opcode::Fsqrt32
+        | Opcode::Fexp32
         | Opcode::Fneg32
         | Opcode::Fabs32
         | Opcode::FExtractV32x4 => Width::Low,

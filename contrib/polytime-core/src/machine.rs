@@ -3562,6 +3562,30 @@ pub trait Emitter: Environment {
     ) -> Result<()>;
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -3994,6 +4018,17 @@ pub trait Emitter: Environment {
         &mut self,
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
     ) -> Result<()>;
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an exponential unit for Fexp32"
+        )
+    }
 
     #[inline]
     fn emit_Fneg32(
@@ -6088,6 +6123,10 @@ pub trait Emitter: Environment {
             OpCode::Fstore64LeO32(operands) => {
                 self.emit_Fstore64LeO32(operands)
             }
+            OpCode::Fload32LeO64(operands) => self.emit_Fload32LeO64(operands),
+            OpCode::Fload64LeO64(operands) => self.emit_Fload64LeO64(operands),
+            OpCode::Fstore32LeO64(operands) => self.emit_Fstore32LeO64(operands),
+            OpCode::Fstore64LeO64(operands) => self.emit_Fstore64LeO64(operands),
             OpCode::Fload32LeZ(operands) => self.emit_Fload32LeZ(operands),
             OpCode::Fload64LeZ(operands) => self.emit_Fload64LeZ(operands),
             OpCode::Fstore32LeZ(operands) => self.emit_Fstore32LeZ(operands),
@@ -6191,6 +6230,7 @@ pub trait Emitter: Environment {
             OpCode::Fceil32(operands) => self.emit_Fceil32(operands),
             OpCode::Fnearest32(operands) => self.emit_Fnearest32(operands),
             OpCode::Fsqrt32(operands) => self.emit_Fsqrt32(operands),
+            OpCode::Fexp32(operands) => self.emit_Fexp32(operands),
             OpCode::Fneg32(operands) => self.emit_Fneg32(operands),
             OpCode::Fabs32(operands) => self.emit_Fabs32(operands),
             OpCode::Fadd64(operands) => self.emit_Fadd64(operands),
@@ -9106,6 +9146,38 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fload32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fload64LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fstore32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fstore64LeO64(operands)
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -9679,6 +9751,14 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
     ) -> Result<()> {
         (**self).emit_Fsqrt32(operands)
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fexp32(operands)
     }
 
     #[inline]
@@ -14261,6 +14341,38 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fload32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fload64LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fstore32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fstore64LeO64(operands)
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -14834,6 +14946,14 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
     ) -> Result<()> {
         (**self).emit_Fsqrt32(operands)
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fexp32(operands)
     }
 
     #[inline]

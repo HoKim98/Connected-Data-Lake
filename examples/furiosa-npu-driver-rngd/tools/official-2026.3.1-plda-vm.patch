@@ -1,0 +1,21 @@
+--- a/src/npu_pdma_pci.c
++++ b/src/npu_pdma_pci.c
+@@ -788,6 +788,18 @@
+ 		}
+ 
+ 		ret = npu_dma_process_status(pdma);
++		if (ret > 0) {
++			plda_dma_control_t control;
++			/* A forwarded completion may precede the channel's idle state. */
++			do {
++				control.raw = pdma_readl(pdma->hw_chan, PLDA_DMA_CONTROL);
++				if (!control.start)
++					break;
++				udelay(1);
++			} while (!time_after(jiffies, timeout));
++			if (control.start)
++				ret = -ETIMEDOUT;
++		}
+ 		if (ret != 0)
+ 			break;
+ 	}

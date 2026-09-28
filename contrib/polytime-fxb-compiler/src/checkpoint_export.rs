@@ -13,8 +13,8 @@ use crate::checkpoint::{CheckpointCatalog, Tensor};
 
 #[derive(Clone, Debug)]
 pub enum OperandTransform {
-    /// Append one bias value to every row of a row-major matrix.
-    Affine { weight: String, bias: String, output: String },
+    /// Append bias to each row, then fill to a whole multiple of columns.
+    Affine { weight: String, bias: String, output: String, columns_multiple: u64 },
     /// Materialize another output tensor from an existing tensor entry.
     Alias { source: String, output: String },
 }
@@ -26,7 +26,7 @@ pub struct CheckpointExportPlan {
 
 impl CheckpointExportPlan {
     /// Read `{ "transforms": [{ "op": "affine", "weight": "...",
-    /// "bias": "...", "output": "..." }, { "op": "alias",
+    /// "bias": "...", "output": "...", "columns_multiple": 1 }, { "op": "alias",
     /// "source": "...", "output": "..." }] }`.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         let Some(transforms) = value.get("transforms").and_then(Value::as_array) else {
@@ -39,6 +39,7 @@ impl CheckpointExportPlan {
             parsed.push(match transform.get("op").and_then(Value::as_str) {
                 Some("affine") => OperandTransform::Affine {
                     weight: string("weight")?, bias: string("bias")?, output: string("output")?,
+                    columns_multiple: transform.get("columns_multiple").and_then(Value::as_u64).unwrap_or(1),
                 },
                 Some("alias") => OperandTransform::Alias {
                     source: string("source")?, output: string("output")?,
@@ -77,7 +78,7 @@ fn output_tensors(catalog: &CheckpointCatalog, plan: &CheckpointExportPlan)
     })).collect::<BTreeMap<_, _>>();
     for transform in &plan.transforms {
         match transform {
-            OperandTransform::Affine { weight, bias, output } => {
+            OperandTransform::Affine { weight, bias, output, columns_multiple } => {
                 let weight = catalog.get(weight).ok_or_else(|| format!("checkpoint tensor {weight}"))?;
                 let bias = catalog.get(bias).ok_or_else(|| format!("checkpoint tensor {bias}"))?;
                 let [rows, columns] = weight.shape.as_slice() else {
@@ -86,9 +87,10 @@ fn output_tensors(catalog: &CheckpointCatalog, plan: &CheckpointExportPlan)
                 if bias.shape.as_slice() != [*rows] || weight.dtype != bias.dtype {
                     return Err(format!("affine bias {} requires [{}] {}", bias.name, rows, weight.dtype));
                 }
+                let output_columns = (columns + 1).next_multiple_of(*columns_multiple);
                 tensors.insert(output.clone(), OutputTensor {
-                    dtype: weight.dtype.clone(), shape: vec![*rows, columns + 1],
-                    bytes: weight.byte_len + bias.byte_len,
+                    dtype: weight.dtype.clone(), shape: vec![*rows, output_columns],
+                    bytes: rows * output_columns * u64::from(weight.element_bytes()?),
                     payload: Payload::Affine { weight: weight.clone(), bias: bias.clone() },
                 });
             }
@@ -119,12 +121,12 @@ fn write_payload(tensor: &OutputTensor, output: &mut impl Write) -> Result<(), S
         Payload::Affine { weight, bias } => {
             let width = weight.element_bytes()? as usize;
             let row_bytes = weight.shape[1] as usize * width;
-            let mut row = vec![0_u8; row_bytes + width];
+            let mut row = vec![0_u8; tensor.shape[1] as usize * width];
             let mut weights = tensor_stream(weight)?;
             let mut biases = tensor_stream(bias)?;
             for _ in 0..weight.shape[0] {
                 weights.read_exact(&mut row[..row_bytes]).map_err(|error| error.to_string())?;
-                biases.read_exact(&mut row[row_bytes..]).map_err(|error| error.to_string())?;
+                biases.read_exact(&mut row[row_bytes..row_bytes + width]).map_err(|error| error.to_string())?;
                 output.write_all(&row).map_err(|error| error.to_string())?;
             }
         }

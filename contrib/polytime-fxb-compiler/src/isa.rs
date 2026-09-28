@@ -46,6 +46,8 @@ pub struct RngdAssembler {
 
 const TUC_POLL_LIMIT: u64 = 0x100000;
 const TUC_TIMEOUT_STATUS: u8 = 37;
+/// X0..X18 and LR retained while the serving firmware schedules another task.
+pub const TUC_YIELD_STACK_BYTES: usize = 160;
 
 fn integer_register(value: u8) -> Result<u32, String> {
     if value <= 31 { Ok(u32::from(value)) }
@@ -593,6 +595,8 @@ impl RngdAssembler {
             return Err(String::from("TUC queue cursor registers overlap"));
         }
         self.mov_imm64(scratch_base, 0x0c00_0000)?;
+        self.mov_imm64(scratch_head, 63)?;
+        self.and_reg64(tail_reg, tail_reg, scratch_head)?;
         self.mov_imm64(scratch_budget, TUC_POLL_LIMIT)?;
         let poll = self.label();
         let ready = self.label();
@@ -604,7 +608,9 @@ impl RngdAssembler {
         self.cmp_imm64(scratch_budget, 0)?;
         self.b_cond(Condition::Ne, poll)?;
         self.tuc_timeout(timeout)?;
-        self.bind(ready)
+        self.bind(ready)?;
+        self.dsb_sy();
+        Ok(())
     }
 
     fn tuc_timeout(&mut self, target: Option<Label>) -> Result<(), String> {
@@ -644,6 +650,7 @@ impl RngdAssembler {
         }
         let [base, head, value, index] = scratch;
         let opcode = command.0 >> 25;
+        let operand_count = if opcode == 1 { 1 } else { 4 };
         let operand_registers = [
             ((command.0 >> 19) & 63) as u8,
             ((command.0 >> 13) & 63) as u8,
@@ -651,8 +658,8 @@ impl RngdAssembler {
             ((command.0 >> 1) & 63) as u8,
         ];
         if !matches!(opcode, 16 | 17 | 18) {
-            for first in 0..4 {
-                for second in first + 1..4 {
+            for first in 0..operand_count {
+                for second in first + 1..operand_count {
                     if operand_registers[first] == operand_registers[second]
                         && operands[first] != operands[second]
                     {
@@ -663,7 +670,7 @@ impl RngdAssembler {
         }
         self.drain_tuc_queue(tail_reg, base, head, index)?;
         if !matches!(opcode, 16 | 17 | 18) {
-            for (slot, operand) in operands.into_iter().enumerate() {
+            for (slot, operand) in operands.into_iter().take(operand_count).enumerate() {
                 match operand {
                     TucOperand::Immediate(number) => self.mov_imm64(value, number)?,
                     TucOperand::Register(register) => self.mov_reg64(value, register)?,
@@ -681,6 +688,8 @@ impl RngdAssembler {
         self.store(Width::Word, value, index, 0)?;
         self.dsb_sy();
         self.add_imm64(tail_reg, tail_reg, 1)?;
+        self.mov_imm64(index, 63)?;
+        self.and_reg64(tail_reg, tail_reg, index)?;
         self.store(Width::Dword, tail_reg, base, 0x28)
     }
 
@@ -691,6 +700,92 @@ impl RngdAssembler {
         commands: &[(TucCommand, [TucOperand; 4])], tail_reg: u8,
         scratch: [u8; 4]) -> Result<(), String> {
         self.submit_tuc_batch_with_timeout(commands, tail_reg, scratch, None)
+    }
+
+    /// Own the completion callback until every command and its trailing
+    /// completion interrupt retire. Pending work yields to the serving
+    /// firmware, which resumes this task through its sticky TUC notification.
+    pub fn submit_tuc_batch_with_completion(&mut self,
+        commands: &[(TucCommand, [TucOperand; 4])], tail_reg: u8,
+        scratch: [u8; 4], timeout: Option<Label>) -> Result<(), String>
+    {
+        let [base, head, value, index] = scratch;
+        self.drain_tuc_queue_with_timeout(tail_reg, base, head, index, timeout)?;
+        let installed = self.label();
+        let callback = self.label();
+        let pending = self.label();
+        let completed = self.label();
+        let failed = self.label();
+        let finished = self.label();
+        self.b(installed)?;
+        let state = self.append_data_aligned(&[0; 16], 8)?;
+        self.bind(callback)?;
+        self.adr(0, state)?;
+        self.load(Width::Dword, 1, 0, 0)?;
+        self.add_imm64(1, 1, 1)?;
+        self.store(Width::Dword, 1, 0, 0)?;
+        self.dsb_sy();
+        self.ret(30)?;
+        self.bind(installed)?;
+        self.adr(base, state)?;
+        self.mov_imm64(head, 0xffff8)?;
+        self.load(Width::Dword, value, head, 0)?;
+        self.store(Width::Dword, value, base, 8)?;
+        self.store(Width::Dword, 31, base, 0)?;
+        self.adr(value, callback)?;
+        self.store(Width::Dword, value, head, 0)?;
+        self.dsb_sy();
+
+        let expected = 1 + commands.iter()
+            .filter(|(command, _)| command.0 >> 25 == 18).count() as u64;
+        let mut submitted = commands.to_vec();
+        submitted.push((TucCommand::interrupt(), [TucOperand::Immediate(0); 4]));
+        self.submit_tuc_batch_with_timeout(&submitted, tail_reg, scratch,
+            Some(failed))?;
+        self.bind(pending)?;
+        self.adr(base, state)?;
+        self.load(Width::Dword, head, base, 0)?;
+        self.mov_imm64(value, expected)?;
+        self.cmp_reg64(head, value)?;
+        self.b_cond(Condition::Cs, completed)?;
+        self.yield_tuc_completion()?;
+        self.b(pending)?;
+        self.bind(completed)?;
+        self.drain_tuc_queue_with_timeout(tail_reg, base, head, index,
+            Some(failed))?;
+        self.adr(base, state)?;
+        self.load(Width::Dword, value, base, 8)?;
+        self.mov_imm64(head, 0xffff8)?;
+        self.store(Width::Dword, value, head, 0)?;
+        self.dsb_sy();
+        self.b(finished)?;
+        self.bind(failed)?;
+        self.adr(base, state)?;
+        self.load(Width::Dword, value, base, 8)?;
+        self.mov_imm64(head, 0xffff8)?;
+        self.store(Width::Dword, value, head, 0)?;
+        self.dsb_sy();
+        self.tuc_timeout(timeout)?;
+        self.bind(finished)
+    }
+
+    fn yield_tuc_completion(&mut self) -> Result<(), String> {
+        self.sub_imm64(31, 31, TUC_YIELD_STACK_BYTES as u16)?;
+        for register in 0..=18_u8 {
+            self.store(Width::Dword, register, 31, u32::from(register) * 8)?;
+        }
+        self.store(Width::Dword, 30, 31, 152)?;
+        self.mov_imm64(0, 0x200)?;
+        self.mov_imm64(1, 0)?;
+        self.mov_imm64(2, 0)?;
+        self.mov_imm64(16, 0xfffc0)?;
+        self.load(Width::Dword, 16, 16, 0)?;
+        self.emit_word(0xd63f_0200); // blr x16
+        for register in 0..=18_u8 {
+            self.load(Width::Dword, register, 31, u32::from(register) * 8)?;
+        }
+        self.load(Width::Dword, 30, 31, 152)?;
+        self.add_imm64(31, 31, TUC_YIELD_STACK_BYTES as u16)
     }
 
     /// Publish a batch while retaining the caller's device-wait return route.
@@ -712,9 +807,8 @@ impl RngdAssembler {
         for (command, operands) in commands {
             let opcode = command.0 >> 25;
             let operand_count = match opcode {
-                1 => 0,
                 2 | 5 | 10 | 11 => 2,
-                4 | 7 => 1,
+                1 | 4 | 7 => 1,
                 8 => 3,
                 12 | 13 | 22 => 4,
                 16 | 17 | 18 => 0,
@@ -763,6 +857,8 @@ impl RngdAssembler {
             self.add_imm64(tail_reg, tail_reg, 1)?;
         }
         self.dsb_sy();
+        self.mov_imm64(index, 63)?;
+        self.and_reg64(tail_reg, tail_reg, index)?;
         self.store(Width::Dword, tail_reg, base, 0x28)
     }
 
@@ -834,9 +930,8 @@ pub struct TucCommand(pub u32);
 pub enum TucOperand { Immediate(u64), Register(u8) }
 
 impl TucCommand {
-    /// Immediate-to-SFR encodes a fixed operand selector and 19-bit literal.
-    /// The operand selector is part of the instruction and stays unchanged
-    /// when queued beside remapped register-form commands.
+    /// Immediate-to-SFR names one cell holding an SFR address descriptor
+    /// and a 19-bit literal. Queue assembly binds and remaps that cell.
     pub fn imm_to_sfr(operand: u8, literal: u32) -> Result<Self, String> {
         if operand > 63 || literal > 0x7ffff {
             return Err(String::from("TUC immediate-to-SFR field exceeds its width"));

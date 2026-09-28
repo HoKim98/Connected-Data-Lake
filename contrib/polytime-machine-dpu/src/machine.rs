@@ -8288,6 +8288,114 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::Fload32LeO64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::Fload64LeO64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::Fstore32LeO64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::Fstore64LeO64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,

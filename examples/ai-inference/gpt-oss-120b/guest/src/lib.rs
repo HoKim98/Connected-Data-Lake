@@ -16,15 +16,6 @@
 //! experts run a clamped gated activation over MXFP4 weights. Every
 //! elementary kernel comes from `wasm_direct_core::math`.
 //!
-//! Every stored matrix that decoder multiplies by — every projection, the
-//! head, and every query head against every cached key — enters
-//! [`contraction::contracted`]. With `request-npu`, the actual matrix kernel
-//! is a value-level callable marked by `polyasm::property::marker`.
-//! The compiler retains its identity and request in the function record.
-//! Host placement proves the record independently. The optional
-//! `offload-proof` build marks a four-column scalar tile using a compiler
-//! `Always` check.
-//!
 //! The full decoder checkpoint stays borrowed. [`checkpoint::hold`] installs
 //! fully bound tensors and vocabulary once. The optional projection fixture
 //! reads a bounded published tensor directly from the safetensors shards.
@@ -41,40 +32,18 @@ pub mod contraction;
 pub mod decoder;
 pub mod engine;
 pub mod model;
-pub mod placement;
 #[cfg(feature = "projection-fixture")]
 pub mod projection;
 pub mod tokenizer;
 
-/// Record-ABI entry for VM execution of the same marked tile callable.
-///
-/// The machine runner enters `bf16_tile_8x16` by its record number with R0,
-/// R1 and R2 bound to input, output and weight windows. This root retains the
-/// callable and its request in an image without an HTTP Work manifest.
-///
-/// # Safety
-///
-/// The three pointers cover disjoint 16-element input, eight-element output
-/// and 128-element weight ranges for the duration of the call.
-#[cfg(feature = "machine-fixture")]
-#[unsafe(no_mangle)]
-pub unsafe fn polyasm_entry(
-    input: *const f32,
-    output: *mut f32,
-    weights: *const u32,
-) {
-    use polyasm::property::{Accelerator, arch, bf16_tile_8x16, marker};
-    let tile = marker::<Accelerator, arch::Npu, _>(bf16_tile_8x16);
-    unsafe { tile(input, output, weights) };
-}
-
-use alloc::{string::String, vec::Vec};
+use alloc::string::String;
+use alloc::vec::Vec;
 use consts::*;
 use core::fmt::Write;
 #[cfg(all(feature = "export", not(feature = "projection-fixture")))]
 use wasm_direct_core::export;
 use wasm_direct_core::{
-    builtins::clock, error::ErrorKind, math::consts::*, result::Result,
+    builtins::clock, error::ErrorKind, math::{consts::*, elementary::Portable}, result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
 #[cfg(all(feature = "export", not(feature = "projection-fixture")))]
@@ -85,6 +54,18 @@ use wasm_direct_service_ai_inference_protocol::{
     response::Completion,
     stream::{Chunk, Delta},
 };
+
+/// Keeps the direct model call in a PolyASM entry, with a placement request
+/// on its call instruction. The HTTP route remains available in this image.
+pub fn polyasm_entry(
+    model: &decoder::Model<'_>,
+    state: &mut decoder::Decode,
+    token: usize,
+) -> usize {
+    let mut math = Portable;
+    model::requested_decode_step(&mut math, model, state, token)
+        .unwrap_or(usize::MAX)
+}
 
 /// Answers one refusal as the status code and the JSON error body the client
 /// receives.
@@ -125,7 +106,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     }
     let Some(request) = core::str::from_utf8(&bytes)
         .ok()
-        .and_then(Chat::<MESSAGES>::parse)
+        .and_then(Chat::<MESSAGES>::parse_gpt_oss)
     else {
         return failure(handle, BAD_REQUEST, REQUEST_ERROR, INVALID_REQUEST)
             .await;
@@ -140,14 +121,25 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         return failure(handle, BAD_REQUEST, LIMIT_ERROR, INVALID_REQUEST)
             .await;
     }
-    if let Err(refusal) = placement::require_rngd() {
-        return failure(
-            handle,
-            refusal.status(),
-            refusal.message(),
-            refusal.kind(),
-        )
-        .await;
+    if request.max_tokens == Some(0) {
+        let created = u64::try_from(clock::wall_clock_now().await?.as_second())
+            .map_err(|_| ErrorKind::InvalidData)?;
+        let mut body = String::new();
+        Completion {
+            id: "chatcmpl-control",
+            created,
+            model: MODEL,
+            content: "",
+            finish: wasm_direct_service_ai_inference_protocol::response::Finish::Length,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }
+        .write_json(&mut body)
+        .map_err(|_| ErrorKind::OutOfMemory)?;
+        let mut response = handle.ok().await?;
+        response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);
+        response.append_header("X-Polytime-Control", "no-decoder");
+        return response.body(body.as_bytes()).await;
     }
     if let Err(refusal) = checkpoint::ensure_loaded().await {
         return failure(
@@ -160,9 +152,35 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     }
     let created = u64::try_from(clock::wall_clock_now().await?.as_second())
         .map_err(|_| ErrorKind::InvalidData)?;
-    let output = match engine::infer_streamed(&request, created).await {
+    let inference = if checkpoint::held().is_some() {
+        engine::infer(&request, created)
+    } else {
+        engine::infer_streamed(&request, created).await
+    };
+    let output = match inference {
         Ok(output) => output,
         Err(refusal) => {
+            if refusal == engine::Refusal::UnencodablePrompt {
+                let tokenizer = checkpoint::held()
+                    .map(|placement| &placement.tokenizer)
+                    .or_else(|| checkpoint::streamed()
+                        .map(|placement| &placement.tokenizer));
+                if let (Ok(prompt), Some(tokenizer)) =
+                    (engine::conversation(&request, created), tokenizer)
+                {
+                    let detail = tokenizer.first_unencodable(&prompt);
+                    let message = match detail {
+                        Some((offset, fragment)) => alloc::format!(
+                            "The vocabulary rejected prompt byte {offset}: {fragment:?}."
+                        ),
+                        None => alloc::format!(
+                            "The prompt encoding stopped after scanning {} bytes.",
+                            prompt.len()
+                        ),
+                    };
+                    return failure(handle, BAD_REQUEST, &message, INVALID_REQUEST).await;
+                }
+            }
             return failure(
                 handle,
                 refusal.status(),
@@ -219,7 +237,12 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         prompt_tokens: output.prompt_tokens,
         completion_tokens: output.completion_tokens,
     }
-    .write_json(&mut body)
+    .write_json_with_ids_and_cache(
+        &mut body,
+        request.return_token_ids.then_some(output.token_ids.as_slice()),
+        request.return_token_ids.then_some(output.prompt_token_ids.as_slice()),
+        Some(output.cached_prompt_tokens),
+    )
     .map_err(|_| ErrorKind::OutOfMemory)?;
     let mut response = handle.ok().await?;
     response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);

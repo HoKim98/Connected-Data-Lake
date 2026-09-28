@@ -4,6 +4,18 @@ use wasm_direct_core::math::quantized::Mxfp4Planes;
 use crate::isa::{Condition, DirectDmaDescriptor, Label, MainSfrImage,
     RngdAssembler, TucCommand, TucOperand, Width};
 
+/// RNGD SRAM has sixteen physical 32 KiB pages. Each table byte combines
+/// the physical page index with the enabled bit at bit seven.
+pub const fn sram_page_table() -> [u8; 128] {
+    let mut pages = [0x80; 128];
+    let mut physical = 0;
+    while physical < 16 {
+        pages[physical] = 0x80 | physical as u8;
+        physical += 1;
+    }
+    pages
+}
+
 #[path = "device_bf16_projection.rs"]
 mod device_bf16_projection;
 pub use device_bf16_projection::{NativeExactBf16Projection,
@@ -1399,7 +1411,7 @@ impl NativeGroupedBf16Gemv {
     pub const PHYSICAL_SLICES: u64 = 64;
     pub const TIME_GROUPS: u64 = 2;
     pub const BF16_PER_FLIT: u64 = 16;
-    pub const BF16_PER_PACKET: u64 = 128;
+    pub const BF16_PER_PACKET: u64 = Self::BF16_PER_FLIT;
 
     pub fn new(input_columns: u64) -> Result<Self, String> {
         if input_columns == 0 {
@@ -1493,19 +1505,20 @@ impl NativeGroupedBf16Gemv {
         let group_stride = i32::try_from(self.input_bytes.checked_mul(Self::PHYSICAL_SLICES)
             .ok_or("grouped GEMV group byte count overflows")?)
             .map_err(|_| "grouped GEMV group stride exceeds i32")?;
+        let packet_bytes = (Self::BF16_PER_PACKET * 2) as i32;
         let limits = [1,64,2,self.column_packets,1,1,1,1];
         let input_dma = DirectDmaDescriptor {
             source_base:input,destination_base:0x1000_0000,
-            source_limits:limits,source_strides:[256,0,0,256,0,0,0,0],
+            source_limits:limits,source_strides:[packet_bytes,0,0,packet_bytes,0,0,0,0],
             destination_limits:limits,
-            destination_strides:[256,0x400000,row_stride,256,0,0,0,0],
+            destination_strides:[packet_bytes,0x400000,row_stride,packet_bytes,0,0,0,0],
         };
         let weight_dma = DirectDmaDescriptor {
             source_base:weights,destination_base:0x1001_0000,
             source_limits:limits,
-            source_strides:[256,row_stride,group_stride,256,0,0,0,0],
+            source_strides:[packet_bytes,row_stride,group_stride,packet_bytes,0,0,0,0],
             destination_limits:limits,
-            destination_strides:[256,0x400000,row_stride,256,0,0,0,0],
+            destination_strides:[packet_bytes,0x400000,row_stride,packet_bytes,0,0,0,0],
         };
         let output_limits = [1,64,2,1,1,1,1,1];
         let output_dma = DirectDmaDescriptor {
@@ -1526,7 +1539,7 @@ impl NativeGroupedBf16Gemv {
         sfr.set_i32(0x34,32)?;
         sfr.set_u32(0x50,u32::from(self.reduction_flits)*2)?;
         sfr.set_u16(0x54,8)?;
-        sfr.set_u8(0x59,8)?;
+        sfr.set_u8(0x59,Self::PHYSICAL_SLICES.ilog2() as u8)?;
         sfr.set_u8(0x5c,1)?;
         sfr.set_u8(0x80,9)?;
         for (i,v) in [2,0,8,1,1,1,0,3].into_iter().enumerate() {
@@ -1557,16 +1570,26 @@ impl NativeGroupedBf16Gemv {
         trf[0x20]=8;
         put16(&mut trf,0x40,u16::from(self.reduction_flits)*2);
         put16(&mut trf,0x44,trf_rows);
-        trf[0x49]=8;
+        trf[0x49]=Self::PHYSICAL_SLICES.ilog2() as u8;
         trf[0x4c]=1;
         trf[0x70]=16;
-        trf[0x80]=4;
-        trf[0x84]=0x13;
-        trf[0x85]=1;
-        trf[0x86]=16;
+        let write_rows = u64::from(self.reduction_flits) * Self::TIME_GROUPS;
+        let write_geometry = 0x0010_0100_0000_0004_u64 | (write_rows << 28);
+        trf[0x80..0x88].copy_from_slice(&write_geometry.to_le_bytes());
         Ok(NativeGroupedBf16GemvConfiguration {
             main_sfr:sfr,trf_sfr:trf,dma:[input_dma,weight_dma,output_dma],
         })
+    }
+
+    /// Narrow the contraction result in the Commit Adapter. The 32-byte DMA
+    /// packet stride carries the first BF16 value at the same row address.
+    pub fn configuration_bf16(&self, input: u64, weights: u64, output: u64)
+        -> Result<NativeGroupedBf16GemvConfiguration, String> {
+        let mut configuration = self.configuration(input, weights, output)?;
+        let input_bytes = configuration.main_sfr.bytes()[0x10c];
+        configuration.main_sfr.set_u8(0x100, 1)?;
+        configuration.main_sfr.set_u8(0x10d, input_bytes / 2)?;
+        Ok(configuration)
     }
 
     /// Emit the two-group Tensor/DPE sequence with HBM addresses supplied by
@@ -1585,7 +1608,7 @@ impl NativeGroupedBf16Gemv {
             .collect::<Result<Vec<_>,_>>()?;
         let main_sfr = a.append_data_aligned(template.main_sfr.bytes(),16)?;
         let trf_sfr = a.append_data_aligned(&template.trf_sfr,64)?;
-        let fill_sfr = a.append_data_aligned(&[0x80_u8;128],64)?;
+        let fill_sfr = a.append_data_aligned(&sram_page_table(),64)?;
         a.bind(entry)?;
 
         fn tensor_address(a:&mut RngdAssembler, register:u8,
@@ -1607,7 +1630,9 @@ impl NativeGroupedBf16Gemv {
         ] {
             a.adr(16,label)?;
             a.store(Width::Dword,pointer,16,offset)?;
+            a.dc_cvac(16)?;
         }
+        a.dsb_sy();
         for (reg,label) in [(23_u8,main_sfr),(28,trf_sfr),(29,fill_sfr)] {
             a.adr(reg,label)?;
         }
@@ -1640,9 +1665,9 @@ impl NativeGroupedBf16Gemv {
         let dma_args=|reg| [TucOperand::Register(reg),imm(0xffff_ffff),
             imm(0xffff_ffff),imm(0xffff_ffff)];
         let commands = [
-            (TucCommand::imm_to_sfr(20,1)?,empty),
+            (TucCommand::imm_to_sfr(0,1)?,[imm(0x0000_0001_00ff_0030),imm(0),imm(0),imm(0)]),
             (op4,[TucOperand::Register(4),imm(0),imm(0),imm(0)]),
-            (TucCommand::imm_to_sfr(26,128)?,empty),
+            (TucCommand::imm_to_sfr(0,128)?,[imm(0x0000_0001_00ff_0200),imm(0),imm(0),imm(0)]),
             (dma,dma_args(25)),
             (wait_dma,empty),
             (op4,[TucOperand::Register(5),imm(0),imm(0),imm(0)]),
@@ -1650,6 +1675,7 @@ impl NativeGroupedBf16Gemv {
             (op4,[TucOperand::Register(7),imm(0),imm(0),imm(0)]),
             (op4,[TucOperand::Register(8),imm(0),imm(0),imm(0)]),
             (TucCommand::execute(true,0,0x141),empty),
+            (TucCommand::wait(true,0,0),empty),
             (op4,[TucOperand::Register(9),imm(0),imm(0),imm(0)]),
             (dma,dma_args(26)),
             (wait_dma,empty),

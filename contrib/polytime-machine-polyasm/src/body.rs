@@ -44,6 +44,7 @@ use ::polyasm_format::{
         PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK, Relocation,
         RelocationKind, RelocationTarget,
     },
+    ir::Request,
     saved::{FrameSave, carried},
     written::{Written, written},
 };
@@ -113,6 +114,8 @@ pub struct Emitted {
     pub stream: InstructionStream,
     /// Relocations resolved against the finished stream, offset-ascending.
     pub relocations: Vec<Relocation>,
+    /// Source call requests paired with their final record-local PCs.
+    pub call_requests: Vec<(u32, Request)>,
 }
 
 /// One already-pushed row's four-byte word, written again.
@@ -160,6 +163,7 @@ pub struct Body {
     linear: [u8; 0],
     operand_offset: u16,
     pending: Vec<Pending>,
+    call_requests: Vec<(usize, Request)>,
     registers: [u64; REGISTER_LIMIT as usize],
     sites: Vec<Site>,
 }
@@ -173,6 +177,7 @@ impl Body {
             linear: [],
             operand_offset,
             pending: Vec::new(),
+            call_requests: Vec::new(),
             registers: [0; REGISTER_LIMIT as usize],
             sites: Vec::new(),
         }
@@ -227,6 +232,12 @@ impl Body {
     #[must_use]
     pub fn position(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Carries a source request with a call's emitted row position.
+    #[inline]
+    pub fn request_call_site(&mut self, at: usize, requested: Request) {
+        self.call_requests.push((at, requested));
     }
 
     /// Whether any row pushed since one position writes a register that no
@@ -408,9 +419,17 @@ impl Body {
                 target_offset: site.target_offset,
             });
         }
+        let call_requests = self
+            .call_requests
+            .into_iter()
+            .filter_map(|(at, requested)| {
+                placed[at].map(|_| (starts[at], requested))
+            })
+            .collect();
         Ok(Emitted {
             stream,
             relocations,
+            call_requests,
         })
     }
 }
@@ -6163,6 +6182,80 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Fload32LeO64 { .. } = row;
+        let mut operands = Vec::new();
+        operands.push(row.value.register.number());
+        operands.push(row.base.register.number());
+        operands.extend_from_slice(&row.displacement.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::Fload32LeO64,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Fload64LeO64 { .. } = row;
+        let mut operands = Vec::new();
+        operands.push(row.value.register.number());
+        operands.push(row.base.register.number());
+        operands.extend_from_slice(&row.displacement.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::Fload64LeO64,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.base.register.number());
+        operands.extend_from_slice(&row.displacement.to_le_bytes());
+        operands.push(row.value.register.number());
+        self.pending.push(Pending {
+            opcode: Opcode::Fstore32LeO64,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.base.register.number());
+        operands.extend_from_slice(&row.displacement.to_le_bytes());
+        operands.push(row.value.register.number());
+        self.pending.push(Pending {
+            opcode: Opcode::Fstore64LeO64,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         row: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -7526,6 +7619,20 @@ impl Emitter for Body {
         self.pending.push(Pending {
             opcode: Opcode::Fsqrt32,
             operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fexp32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
             patches: Vec::new(),
             retracted: false,
         });

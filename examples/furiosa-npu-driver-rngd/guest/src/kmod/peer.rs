@@ -486,23 +486,39 @@ pub(crate) fn copy_to_remote(
     destination: u64,
     length: usize,
 ) -> Result<usize, i32> {
+    copy_peer(chip, channel, 1, source, destination, length, false)
+}
+
+pub(crate) fn copy_peer(
+    chip: u32,
+    channel: usize,
+    direction: u32,
+    source: u64,
+    destination: u64,
+    length: usize,
+    ats: bool,
+) -> Result<usize, i32> {
+    if direction > 1 { return Err(EINVAL); }
     let slot = index(chip)?;
     let span = u64::try_from(length).map_err(|_| EINVAL)?;
-    let end = destination.checked_add(span).ok_or(EINVAL)?;
+    let peer = if direction == 1 { destination } else { source };
+    let end = peer.checked_add(span).ok_or(EINVAL)?;
     let _guard = take();
-    let group = &unsafe { &*STATE.groups.get() }[slot];
+    let group = &mut unsafe { &mut *STATE.groups.get() }[slot];
     if !group.active || group.uncertain { return Err(ENODEV); }
     if !group.members[..group.count].iter().any(|member| {
         let base = member.bar4.address;
         let Some(limit) = base.checked_add(member.bar4.size) else { return false; };
-        destination >= base && end <= limit
+        peer >= base && end <= limit
     }) {
-        pr_err!("peer: npu{chip} remote DMA target outside active BAR4 maps dst={destination:#x} size={length}\n");
+        pr_err!("peer: npu{chip} remote DMA address outside active BAR4 maps peer={peer:#x} size={length}\n");
         return Err(EINVAL);
     }
-    crate::admin::with_bridge(chip, channel, |bridge| unsafe {
-        bridge.copy_device(channel, source, destination, length)
-    })
+    let result = crate::admin::with_bridge(chip, channel, |bridge| unsafe {
+        bridge.copy_remote_device(channel, direction, source, destination, length, ats)
+    });
+    if matches!(result, Err(-117)) { group.uncertain = true; }
+    result
 }
 
 fn transfer_checked(chip: u32, pe: usize, words: &[u64; 3]) -> i64 {

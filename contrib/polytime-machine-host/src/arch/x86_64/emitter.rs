@@ -15324,6 +15324,296 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
+    #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fload32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: base.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: scratch(),
+                displacement,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: floating_slot(FloatingSlot {
+                guest: value.register,
+            })?,
+        })
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fload64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: base.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: scratch(),
+                displacement,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: floating_slot(FloatingSlot {
+                guest: value.register,
+            })?,
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fstore32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: address_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: address_scratch().field(),
+            memory: slot(Slot {
+                guest: base.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: floating_slot(FloatingSlot {
+                guest: value.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: address_scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: address_scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: address_scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: address_scratch(),
+                displacement,
+            },
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fstore64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: address_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: address_scratch().field(),
+            memory: slot(Slot {
+                guest: base.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: floating_slot(FloatingSlot {
+                guest: value.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: address_scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: address_scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: address_scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: address_scratch(),
+                displacement,
+            },
+        })?;
+        Ok(())
+    }
+
     /// Reads four bytes of the guest's memory, low byte first, at a
     /// thirty-two-bit address that may be nothing, into a guest floating
     /// register.
@@ -24261,6 +24551,129 @@ impl Emitter for Emission<'_> {
             memory: floating_slot(FloatingSlot {
                 guest: into.register,
             })?,
+        })
+    }
+
+    /// Compute the binary32 exponential through binary64 range reduction.
+    fn emit_Fexp32(&mut self, operands: &carried::Fexp32<'_>) -> Result<()> {
+        use ::wasm_direct_core::math::consts::{
+            ELEMENTARY_EXP_LOWER, ELEMENTARY_EXP_TERMS, ELEMENTARY_EXP_UPPER,
+            ELEMENTARY_F64_BIAS, ELEMENTARY_F64_SHIFT, ELEMENTARY_LN_2,
+            ELEMENTARY_LOG2_E,
+        };
+        let carried::Fexp32 { into, from } = *operands;
+        let bytes = |a: &mut Assembler<'_>, encoded: &[u8]| -> Result<()> {
+            for &value in encoded { a.byte(Byte { value })?; }
+            Ok(())
+        };
+        let constant = |a: &mut Assembler<'_>, vector: u8, value: f64| -> Result<()> {
+            bytes(a, &[0x48, 0xb8])?; // movabs rax, bits
+            a.immediate_quadword(ImmediateQuadword { value: value.to_bits() as i64 })?;
+            bytes(a, &[0x66, 0x48, 0x0f, 0x6e, 0xc0 | (vector << 3)])
+        };
+        self.assembler.floating_repair()?;
+        bytes(&mut self.assembler, &[0x48, 0x83, 0xec, 0x10])?; // sub rsp, 16
+        self.assembler.byte(Byte { value: Selector::ScalarSingle.byte() })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(), index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte { value: Escaped::ConvertFloatPrecision.byte() })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: floating_slot(FloatingSlot { guest: from.register })?,
+        })?;
+        bytes(&mut self.assembler, &[0x66, 0x0f, 0x2e, 0xc0, 0x0f, 0x8a])?;
+        let nan = self.assembler.pending()?; // ucomisd xmm0, xmm0; jp
+        constant(&mut self.assembler, 1, ELEMENTARY_EXP_UPPER)?;
+        bytes(&mut self.assembler, &[0x66, 0x0f, 0x2e, 0xc1, 0x0f, 0x87])?;
+        let upper = self.assembler.pending()?;
+        constant(&mut self.assembler, 1, ELEMENTARY_EXP_LOWER)?;
+        bytes(&mut self.assembler, &[0x66, 0x0f, 0x2e, 0xc1, 0x0f, 0x82])?;
+        let lower = self.assembler.pending()?;
+
+        constant(&mut self.assembler, 1, ELEMENTARY_LOG2_E)?;
+        bytes(&mut self.assembler, &[0xf2, 0x0f, 0x59, 0xc8])?; // mulsd xmm1, xmm0
+        constant(&mut self.assembler, 2, 0.5)?;
+        bytes(&mut self.assembler, &[
+            0x66, 0x48, 0x0f, 0x7e, 0xc8, // movq rax, xmm1
+            0x48, 0x85, 0xc0,             // test rax, rax
+            0x0f, 0x89,                   // jns
+        ])?;
+        let positive = self.assembler.pending()?;
+        constant(&mut self.assembler, 2, -0.5)?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: positive, landing })?;
+        bytes(&mut self.assembler, &[
+            0xf2, 0x0f, 0x58, 0xca,       // addsd xmm1, xmm2
+            0xf2, 0x44, 0x0f, 0x2c, 0xd9, // cvttsd2si r11d, xmm1
+            0xf2, 0x41, 0x0f, 0x2a, 0xcb, // cvtsi2sd xmm1, r11d
+        ])?;
+        constant(&mut self.assembler, 2, ELEMENTARY_LN_2)?;
+        bytes(&mut self.assembler, &[
+            0xf2, 0x0f, 0x59, 0xca,       // mulsd xmm1, xmm2
+            0xf2, 0x0f, 0x5c, 0xc1,       // subsd xmm0, xmm1
+            0xf2, 0x0f, 0x11, 0x04, 0x24, // movsd [rsp], xmm0
+        ])?;
+        constant(&mut self.assembler, 0, 1.0)?; // sum
+        constant(&mut self.assembler, 1, 1.0)?; // term
+        for divisor in 1..=ELEMENTARY_EXP_TERMS {
+            bytes(&mut self.assembler, &[0x48, 0xb8])?;
+            self.assembler.immediate_quadword(ImmediateQuadword {
+                value: (divisor as f64).to_bits() as i64,
+            })?;
+            bytes(&mut self.assembler, &[
+                0x48, 0x89, 0x44, 0x24, 0x08,       // mov [rsp+8], rax
+                0xf2, 0x0f, 0x10, 0x14, 0x24,       // movsd xmm2, [rsp]
+                0xf2, 0x0f, 0x5e, 0x54, 0x24, 0x08, // divsd xmm2, [rsp+8]
+                0xf2, 0x0f, 0x59, 0xca,             // mulsd xmm1, xmm2
+                0xf2, 0x0f, 0x58, 0xc1,             // addsd xmm0, xmm1
+            ])?;
+        }
+        bytes(&mut self.assembler, &[0x41, 0x81, 0xc3])?; // add r11d, exponent bias
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: ELEMENTARY_F64_BIAS,
+        })?;
+        bytes(&mut self.assembler, &[
+            0x49, 0xc1, 0xe3, ELEMENTARY_F64_SHIFT as u8, // shl r11, 52
+            0x66, 0x49, 0x0f, 0x6e, 0xcb,              // movq xmm1, r11
+            0xf2, 0x0f, 0x59, 0xc1,                    // mulsd xmm0, xmm1
+            0xe9,
+        ])?;
+        let computed = self.assembler.pending()?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: upper, landing })?;
+        constant(&mut self.assembler, 0, f64::INFINITY)?;
+        bytes(&mut self.assembler, &[0xe9])?;
+        let infinite = self.assembler.pending()?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: lower, landing })?;
+        bytes(&mut self.assembler, &[0x66, 0x0f, 0xef, 0xc0])?; // pxor xmm0, xmm0
+        let landing = self.assembler.written;
+        for transfer in [nan, computed, infinite] {
+            self.assembler.resolve(Resolved { transfer, landing })?;
+        }
+        bytes(&mut self.assembler, &[
+            0xf2, 0x0f, 0x5a, 0xc0,       // cvtsd2ss xmm0, xmm0
+            0x66, 0x0f, 0x7e, 0xc0,       // movd eax, xmm0
+            0x48, 0x83, 0xc4, 0x10,       // add rsp, 16
+        ])?;
+        self.assembler.prefixed = None;
+        self.assembler.held = None;
+        self.assembler.loaded = None;
+        self.assembler.preceding = None;
+        self.assembler.clearings = Clearings::joined();
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(), index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte { value: Primary::Store.byte() })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: floating_slot(FloatingSlot { guest: into.register })?,
         })
     }
 

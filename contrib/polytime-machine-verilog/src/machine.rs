@@ -6335,6 +6335,42 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload32LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload64LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore32LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore64LeO64 unit")
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,

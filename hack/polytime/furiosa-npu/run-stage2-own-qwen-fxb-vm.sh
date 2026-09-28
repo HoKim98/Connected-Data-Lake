@@ -11,6 +11,7 @@ fxb=$work/model.fxb
 kernel_release=6.8.0-136-generic
 kernel_image=/boot/vmlinuz-$kernel_release
 module_image=${RNGD_MODULE_IMAGE:-$work/stage/furiosa_rngd.ko}
+ipc_timeout_ms=${RNGD_IPC_TIMEOUT_MS:-0}
 module_source=$work/stage/modules
 card=${RNGD_STAGE2_CARD:-0000:e3:00.0}
 host_npu_id=${RNGD_STAGE2_HOST_NPU_ID:-2}
@@ -41,7 +42,7 @@ stage_remote() {
       "python3 '$work/prepare-v3-model-alias.py' '$source_model' '$model' 'lm_head.weight' 'model.embed_tokens.weight'"
   fi
   ssh -o BatchMode=yes "$remote" \
-    "test -s '$fxb' && sudo -n '$work/run-stage2-own-qwen-fxb-vm.sh' prepare"
+    "test -s '$fxb' && sudo -n env RNGD_MODULE_IMAGE='$module_image' RNGD_IPC_TIMEOUT_MS='$ipc_timeout_ms' '$work/run-stage2-own-qwen-fxb-vm.sh' prepare"
   printf 'STAGE2_QWEN_STAGED remote=%s fxb=%s vm=%s card=%s port=%s\n' \
     "$remote" "$fxb" "$work" "$card" "$host_port"
 }
@@ -61,6 +62,7 @@ prepare() {
     printf '/modules/%s.ko\n' "$module" >>"$root/modules.list"
   done
   cp "$module_image" "$root/modules/furiosa_rngd.ko"
+  printf '%s\n' "$ipc_timeout_ms" >"$root/ipc-timeout-ms"
   cat >"$root/init" <<'GUEST_INIT'
 #!/bin/sh
 set -eu
@@ -72,7 +74,12 @@ while read -r module; do insmod "$module"; done </modules.list
 mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144 hostroot /hostroot
 mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144 trace /trace
 mount --bind /hostroot/lib/firmware /lib/firmware
-insmod /modules/furiosa_rngd.ko
+ipc_timeout_ms=$(cat /ipc-timeout-ms)
+set --
+if [ "$ipc_timeout_ms" -gt 0 ]; then
+  set -- "ipc_timeout_ms=$ipc_timeout_ms"
+fi
+insmod /modules/furiosa_rngd.ko "$@"
 test -c /dev/rngd/npu0mgmt
 echo CUSTOM_QWEN_DRIVER_READY
 /bin/busybox hostname "$(/bin/busybox cat /hostroot/etc/hostname)"
@@ -229,7 +236,7 @@ case ${1:-} in
   launch)
     stage_remote "${2:?Usage: launch LOCAL_FXB}" "${3:-}"
     ssh -o BatchMode=yes "$remote" \
-      "sudo -n env RNGD_STAGE2_CARD='$card' RNGD_STAGE2_HOST_NPU_ID='$host_npu_id' RNGD_STAGE2_HOST_PORT='$host_port' '$work/run-stage2-own-qwen-fxb-vm.sh' serve"
+      "sudo -n env RNGD_STAGE2_CARD='$card' RNGD_STAGE2_HOST_NPU_ID='$host_npu_id' RNGD_STAGE2_HOST_PORT='$host_port' RNGD_MODULE_IMAGE='$module_image' RNGD_IPC_TIMEOUT_MS='$ipc_timeout_ms' '$work/run-stage2-own-qwen-fxb-vm.sh' serve"
     ;;
   prepare) [[ $(id -u) == 0 ]]; [[ -s $fxb ]]; prepare ;;
   serve) [[ $(id -u) == 0 ]]; serve ;;

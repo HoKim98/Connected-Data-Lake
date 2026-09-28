@@ -5720,6 +5720,82 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fload32LeO64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fload64LeO64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fstore32LeO64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fstore64LeO64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -7106,6 +7182,25 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fsqrt32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fexp32,
             reached: None,
         });
         Ok(())

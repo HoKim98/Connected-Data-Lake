@@ -12430,6 +12430,174 @@ impl Emitter for Emission<'_> {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fload32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: third_scratch(),
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: third_scratch(),
+        })?;
+        self.assembler.lwu(IntegerLoad {
+            destination: second_scratch(),
+            base: scratch(),
+            offset: 0,
+        })?;
+        let slot = floating_offset(value.register)?;
+        self.assembler.sw(IntegerStore {
+            source: second_scratch(),
+            base: register_file(),
+            offset: slot,
+        })
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fload64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: third_scratch(),
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: third_scratch(),
+        })?;
+        self.assembler.ld(IntegerLoad {
+            destination: second_scratch(),
+            base: scratch(),
+            offset: 0,
+        })?;
+        let slot = floating_offset(value.register)?;
+        self.assembler.sd(IntegerStore {
+            source: second_scratch(),
+            base: register_file(),
+            offset: slot,
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fstore32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: third_scratch(),
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: third_scratch(),
+        })?;
+        let slot = floating_offset(value.register)?;
+        self.assembler.lwu(IntegerLoad {
+            destination: second_scratch(),
+            base: register_file(),
+            offset: slot,
+        })?;
+        self.assembler.sw(IntegerStore {
+            source: second_scratch(),
+            base: scratch(),
+            offset: 0,
+        })
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let carried::Fstore64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: third_scratch(),
+            value: displacement as i64 as u64,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: third_scratch(),
+        })?;
+        let slot = floating_offset(value.register)?;
+        self.assembler.ld(IntegerLoad {
+            destination: second_scratch(),
+            base: register_file(),
+            offset: slot,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: second_scratch(),
+            base: scratch(),
+            offset: 0,
+        })
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &carried::Fload32LeZ<'_>,

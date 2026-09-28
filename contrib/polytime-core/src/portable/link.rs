@@ -264,10 +264,7 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
         verify_work_abi(WorkAbi { image, table })?;
     }
     let mut linked = link_image(Linking {
-        entry: match lifecycle {
-            Some(_) => Entry::Optional,
-            None => Entry::Required,
-        },
+        entry: Entry::Optional,
         heap_end,
         image,
     })?;

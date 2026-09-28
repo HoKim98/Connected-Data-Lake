@@ -1,0 +1,1 @@
+{"model":"furiosa-ai/Qwen2.5-0.5B-Instruct","messages":[{"role":"system","content":""},{"role":"user","content":"List the integers from 1 through 100 in ascending order, separated by commas."}],"max_tokens":64,"temperature":0,"return_token_ids":true,"stream":true}

@@ -412,6 +412,58 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         }
     }
 
+    fn float_access(
+        &mut self,
+        load: bool,
+        wide: bool,
+        address: Value,
+        value: Register,
+        displacement: i32,
+    ) -> Result<()> {
+        let base = Banked {
+            register: self.register(address)?,
+            file: IntegerFile,
+        };
+        let value = Banked { register: value, file: FloatFile };
+        match self.function.dfg.value_type(address) {
+            types::I32 => {
+                let access = match (load, wide) {
+                    (true, true) => OpCode::Fload64LeO32(
+                        operands::Fload64LeO32 { value, base, displacement },
+                    ),
+                    (true, false) => OpCode::Fload32LeO32(
+                        operands::Fload32LeO32 { value, base, displacement },
+                    ),
+                    (false, true) => OpCode::Fstore64LeO32(
+                        operands::Fstore64LeO32 { value, base, displacement },
+                    ),
+                    (false, false) => OpCode::Fstore32LeO32(
+                        operands::Fstore32LeO32 { value, base, displacement },
+                    ),
+                };
+                ::polytime_core::machine::Emitter::emit(&mut self.body, &access)
+            }
+            types::I64 => {
+                let access = match (load, wide) {
+                    (true, true) => OpCode::Fload64LeO64(
+                        operands::Fload64LeO64 { value, base, displacement },
+                    ),
+                    (true, false) => OpCode::Fload32LeO64(
+                        operands::Fload32LeO64 { value, base, displacement },
+                    ),
+                    (false, true) => OpCode::Fstore64LeO64(
+                        operands::Fstore64LeO64 { value, base, displacement },
+                    ),
+                    (false, false) => OpCode::Fstore32LeO64(
+                        operands::Fstore32LeO64 { value, base, displacement },
+                    ),
+                };
+                ::polytime_core::machine::Emitter::emit(&mut self.body, &access)
+            }
+            _ => bail!(Unsupported, "a floating address must be i32 or i64"),
+        }
+    }
+
     fn constant(&mut self, register: Register, value: i64) -> Result<()> {
         match value {
             0 => ::polytime_core::machine::Emitter::emit(
@@ -2224,35 +2276,14 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     register: destination,
                     file: IntegerFile,
                 };
-                let float_value = Banked {
-                    register: destination,
-                    file: FloatFile,
-                };
                 let base = Banked {
                     register: address,
                     file: IntegerFile,
                 };
                 match (opcode, bank, wide) {
-                    (ClifOpcode::Load, Bank::Float, true) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::Fload64LeO32(operands::Fload64LeO32 {
-                                value: float_value,
-                                base,
-                                displacement,
-                            }),
-                        )
-                    }
-                    (ClifOpcode::Load, Bank::Float, false) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::Fload32LeO32(operands::Fload32LeO32 {
-                                value: float_value,
-                                base,
-                                displacement,
-                            }),
-                        )
-                    }
+                    (ClifOpcode::Load, Bank::Float, _) => self.float_access(
+                        true, wide, arg, destination, displacement,
+                    ),
                     (ClifOpcode::Load, _, true) => {
                         integer_access! {
                             body: self.body,
@@ -2343,35 +2374,14 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     register: source,
                     file: IntegerFile,
                 };
-                let float_value = Banked {
-                    register: source,
-                    file: FloatFile,
-                };
                 let base = Banked {
                     register: address,
                     file: IntegerFile,
                 };
                 match (opcode, bank, wide) {
-                    (ClifOpcode::Store, Bank::Float, true) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
-                                value: float_value,
-                                base,
-                                displacement,
-                            }),
-                        )
-                    }
-                    (ClifOpcode::Store, Bank::Float, false) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::Fstore32LeO32(operands::Fstore32LeO32 {
-                                value: float_value,
-                                base,
-                                displacement,
-                            }),
-                        )
-                    }
+                    (ClifOpcode::Store, Bank::Float, _) => self.float_access(
+                        false, wide, address_value, source, displacement,
+                    ),
                     (ClifOpcode::Store, _, true) => {
                         integer_access! {
                             body: self.body,

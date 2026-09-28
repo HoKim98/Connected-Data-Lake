@@ -9844,6 +9844,82 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 private_slot: None,
                 pc: 0,
             },
+            OpCode::Fload32LeO64(operands) => Selected {
+                table_target: None,
+                opcode: Some(Opcode::Fload32LeO64),
+                registers: [
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                shift: None,
+                private_slot: None,
+                pc: 0,
+            },
+            OpCode::Fload64LeO64(operands) => Selected {
+                table_target: None,
+                opcode: Some(Opcode::Fload64LeO64),
+                registers: [
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                shift: None,
+                private_slot: None,
+                pc: 0,
+            },
+            OpCode::Fstore32LeO64(operands) => Selected {
+                table_target: None,
+                opcode: Some(Opcode::Fstore32LeO64),
+                registers: [
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                shift: None,
+                private_slot: None,
+                pc: 0,
+            },
+            OpCode::Fstore64LeO64(operands) => Selected {
+                table_target: None,
+                opcode: Some(Opcode::Fstore64LeO64),
+                registers: [
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                shift: None,
+                private_slot: None,
+                pc: 0,
+            },
             OpCode::Fload32LeZ(operands) => Selected {
                 table_target: None,
                 opcode: Some(Opcode::Fload32LeZ),
@@ -26234,6 +26310,70 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         bail!(
             Unsupported,
             "eBPF has no non-integer register file for `Fstore64LeO32`"
+        )
+    }
+
+    #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Fload32LeO64 {
+            value: _,
+            base: _,
+            displacement: _,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "eBPF has no non-integer register file for `Fload32LeO64`"
+        )
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Fload64LeO64 {
+            value: _,
+            base: _,
+            displacement: _,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "eBPF has no non-integer register file for `Fload64LeO64`"
+        )
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Fstore32LeO64 {
+            value: _,
+            base: _,
+            displacement: _,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "eBPF has no non-integer register file for `Fstore32LeO64`"
+        )
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Fstore64LeO64 {
+            value: _,
+            base: _,
+            displacement: _,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "eBPF has no non-integer register file for `Fstore64LeO64`"
         )
     }
 

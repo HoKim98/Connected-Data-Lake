@@ -7457,6 +7457,50 @@ impl Emitter for Counting {
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -8238,6 +8282,17 @@ impl Emitter for Counting {
     fn emit_Fsqrt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
     ) -> Result<()> {
         let _ = operands;
         self.directives = self.directives.saturating_add(1);

@@ -78,7 +78,7 @@ pub fn manifest_path(layout: &Layout) -> PathBuf {
 fn inputs(layout: &Layout) -> Outcome<Vec<PathBuf>> {
     let mut files = Vec::new();
     collect(&layout.guest().join("src"), &mut files)?;
-    files.retain(|path| path.extension().is_some_and(|kind| kind == "rs"));
+    files.retain(|path| path.extension().is_some_and(|kind| kind == "rs" || kind == "c"));
     files.push(layout.guest().join("Cargo.toml"));
     files.sort();
     files.push(layout.archive_object());

@@ -107,6 +107,28 @@ static ssize_t dma(int fd, int direction, void *buffer, uint64_t address,
     return ioctl(fd, direction == 0 ? TO_DEVICE : FROM_DEVICE, &desc);
 }
 
+static int retire_groups(void) {
+    int fd = open("/dev/rngd/npu0mgmt", O_RDWR);
+    if (fd < 0) return fail("opening management node for PE deinit");
+    int outcome = 0;
+    const uint32_t masks[] = {0x0f, 0xf0};
+    for (size_t index = 0; index < sizeof(masks) / sizeof(masks[0]); ++index) {
+        uint32_t mask = masks[index];
+        struct admin_cmd reply;
+        if (command(fd, 103, mask, 1, &reply)) {
+            fprintf(stderr, "PE_DEINIT mask=%#x errno=%d\n", mask, errno);
+            outcome = 1;
+            continue;
+        }
+        int16_t status = (int16_t)(reply.cqe[0] >> 16);
+        printf("PE_DEINIT mask=%#x status=%d payload=%u\n",
+               mask, status, reply.cqe[1]);
+        if (status) outcome = 1;
+    }
+    close(fd);
+    return outcome;
+}
+
 static int roundtrip(int fd, uint64_t address, uint32_t length,
                      int firmware_ioctl) {
     unsigned char *saved = malloc(length);
@@ -148,8 +170,9 @@ static int roundtrip(int fd, uint64_t address, uint32_t length,
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--diagnose")) return admin_snapshot();
+    if (argc == 2 && !strcmp(argv[1], "--retire")) return retire_groups();
     if (argc != 1) {
-        fprintf(stderr, "usage: %s [--diagnose]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--diagnose|--retire]\n", argv[0]);
         return 2;
     }
     char value[4096];

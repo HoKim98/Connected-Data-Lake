@@ -8,19 +8,31 @@
 | 9e KVM/VFIO, direct driver | Installed `furiosa-smi info` and `furiosa-smi ps` returned success; 128 MiB ioctl DMA and 1 GiB four-channel `io_uring` DMA restored their original HBM bytes; `io_uring` throughput 830.810 MiB/s | `/tmp/furiosa-rngd-driver-agent-vm-20260924/work/guest/boot.log` |
 | Four-card KVM/VFIO, 9p model path | Four installed SMI rows; 1 GiB exact DMA and restoration at 1,479.761 MiB/s; official 2026.3.0 TP32 FXB model process entered checkpoint serving | `/mnt/build/custom-gpt-oss-vm/serve-9p-20260924.log` |
 | Four-card KVM/VFIO, ext4 model path | Read-only `/dev/vda` mounted over the 65 GiB model; 1 GiB exact DMA and restoration at 1,565.567 MiB/s; official server read 42.6 GB within 2.5 minutes | `/mnt/build/custom-gpt-oss-vm/serve-ext4-spin-20260924.log` |
+| Four-card KVM/VFIO, mutex module | Installed `furiosa-smi ps` displayed the model process on all four cards; 1 GiB exact DMA and restoration at 1,564.415 MiB/s; local opcode-1 completion reached 1.13 GB on card 3 by guest second 563 | `/mnt/build/custom-gpt-oss-vm/serve-ext4-mutex-20260924.log` |
+| Local Linux TCG VM, timed-poll module | Module loaded, printed `FAST_POLL_MODULE_OPEN`, completed command `rc=0`, and unloaded | `/mnt/build/polytime-npu-work/driver-agent-fastpoll-tcg-20260924.log` |
+| e3 KVM/VFIO, timed-poll module | Installed SMI info, full and ps returned success; 1 GiB four-channel `io_uring` DMA completed in 1.016868 seconds at 1,007.013 MiB/s with exact restoration; e3 host binding returned to `furiosa_rngd` | `/tmp/furiosa-rngd-driver-agent-fastpoll-vm-20260924/boot-fastpoll-20260924.log` |
+| e3 KVM/VFIO, asynchronous PE module | Published Qwen FXB served one initial and three shared-loop HTTP 200 completions, each with 14 prompt and one completion token; installed `furiosa-smi info` returned the e3 card row; e3 host binding returned to `furiosa_rngd` | [`evidence/qwen-own`](evidence/qwen-own), module SHA-256 `8fd3e1ea0317a9796509532718a07cf6c09b76b9d360238e485e53a6e15e43ff` |
+| 9d KVM/VFIO, vendor-source PLDA patch and PE retirement preflight | Management ID 103 returned status zero for masks `0x0f` and `0xf0`; the 2026.3.1 vendor-source module served the same Qwen request with HTTP 200, 14 prompt tokens, one completion token and content `Hello` | [`evidence/qwen-own/official-source-patch-response.json`](evidence/qwen-own/official-source-patch-response.json), module SHA-256 `0d2ed5fbd0cd61abe78d235d6ebb7d6f69a3b939ab582faf5d25b9f471dca8da` |
+| 9d KVM/VFIO, unmodified 2026.3.1 module and PE retirement preflight | Management ID 103 returned status zero for both PE masks; Qwen model loading emitted DMA channel-2 status `0x0`, control `0x30023a9`, and PE error `-5`; host 9d binding returned to `furiosa_rngd` | [`evidence/qwen-official-original/serve.log`](evidence/qwen-official-original/serve.log), module SHA-256 `bfbc44a1b0046412ee5b2ef8408804ca240a0ea20103ecfbcc18200f606eb8c4` |
 
 The four-card controller restored PCI functions 9d, 9e, e3 and e4 to the
 host `furiosa_rngd` driver with `(null)` overrides after each completed VM.
-The mutex module serving the current four-card VM has SHA-256
+The mutex module used by the four-card VM has SHA-256
 `a14a0f7f3a07eff369b893d38e8cbf044dbdb47aa9564a539271c8becedf9f0b`.
-The live mutex-driver guest's installed `furiosa-smi ps` displays official
+That guest's installed `furiosa-smi ps` displayed official
 `furiosa-llm` PID 277 across all eight PE cores on 9d, 9e, e3 and e4. Its
 captured output is
 `/mnt/build/polytime-npu-work/driver-agent-mutex-smi-ps-20260924.txt`,
 SHA-256 `4f9133f923de04a467a02f04813115accdd16786d10a2d458091e4a8eafcaa9b`.
-The Linux VM server records streaming cURL token counts under
-`CUSTOM_DRIVER_HTTP_POST_OK` and their elapsed times under
-`CUSTOM_DRIVER_CURL` in the guest log.
+The e3 Qwen VM wrote its three HTTP response bodies and the shared cURL CSV
+to [`evidence/qwen-own`](evidence/qwen-own). The exact SMI commands and their
+outputs from the earlier e3 VM appear in [`evidence/smi-e3`](evidence/smi-e3):
+`info`, `info --format full` and `ps` each returned `rc=0` in that guest.
+The own-driver DMA and HTTP numbers with their raw-log digests appear in
+[`bench.csv`](bench.csv). The current timed-poll module has SHA-256
+`900500fb79eb5b7aad5a176ca8a1a1763d72f73c550d26911c48c367fa1b5d79`;
+its four-card initramfs has SHA-256
+`b406feb410eca156f8d9ecccb97dd8a8fab062799a1864d847dd03accc1b3a67`.
 
 ## Evidence chain
 
@@ -374,12 +386,65 @@ This response verifies the hello exchange; it does not verify EDF execution.
 The installed 2026.3.1 vendor source at `npu_pdma_uring_cmd.c:629-679`
 defines local channel `io_uring_cmd` scatter read, write, local HBM copy and
 DMA-BUF commands; `npu_pdma_remote.c:499-543` defines the remote copy
-command. The independent module now implements local opcodes 0, 1, 2 and
-remote opcode 0. Local DMA-BUF opcodes 3 and 4 return `EOPNOTSUPP` until their
-mapping and lifetime contract is implemented. Its local `read_iter`,
+command. The independent module now implements local opcodes 0 through 4 and
+remote opcode 0. Its local `read_iter`,
 `write_iter` and `llseek` follow the vendor channel file operations in
 `npu_pdma.c:747-851`. The address bound is 47.5 GiB of usable HBM, with the
 PF BAR4 translation offset of 256 MiB from `npu_address_map.h:43-59`.
+The later source-stamped 0.1.0 module adds the installed remote ATS ioctl
+and both remote iterator directions; its PCI-free Linux TCG guest completed
+the 1/2/0 ATS call sequence with success/`EINVAL`/success. Module SHA-256:
+`cd2ce6d5c5deb61d1fe3c5b1b9baf4cf65e01903e2d38547d25b08340bc4bd7c`.
+Guest console SHA-256:
+`620fed34fc5483145b5bedb2ab3c09a56782ee85bf49abcc3b169c891e9d95b6`.
+The dedicated 9d/e3 Linux KVM/VFIO guest executed both peer iterator
+directions with 4,096-byte exact payload comparisons. It restored the
+original 4,096-byte HBM spans on both cards and returned both host functions
+to `furiosa_rngd`; its raw console SHA-256 is
+`6d5dc5ca8caa220b3948bba145067fe02165fe11d66b980b178877c3c613f81e`.
+The matching `bench.csv` row carries the module, source manifest and
+initramfs digests.
+
+The later e3 Linux KVM/VFIO guest allocated a 4,096-byte buffer from the
+system DMA heap. Local PDMA opcode 4 moved its contents into HBM and opcode
+3 moved a second HBM pattern back into the DMA-BUF. Both commands returned
+CQE result zero and both byte comparisons were exact. The probe restored
+the original HBM span and returned e3 to the host driver. The guest printed
+`DMABUF_WRITE_EXACT=1`, `DMABUF_READ_EXACT=1`,
+`DMABUF_HBM_RESTORED=1`, and `DMABUF_PROBE_RC=0` with module SHA-256
+`75ad450069db1949f74e75ae08d13aee66dd94ac6a31cc18bd31e48a4cc8a2d0`.
+The console is
+[`evidence/dmabuf-e3-20260924/boot.log`](evidence/dmabuf-e3-20260924/boot.log),
+SHA-256 `6da1d9c9cd7894d969254793bdfa261904bb1da32995e3c28c9d90b72da418eb`.
+
+The e3 P2PMEM Linux KVM/VFIO guest read provider GET_INFO, mapped its
+allocated BAR4 extent as a 4 KiB shared VMA, wrote and read the exact
+pattern, and restored the original bytes. Its output recorded
+`P2PMEM_MMAP_OK length=4096`, `P2PMEM_WRITE_READ_EXACT=1`,
+`P2PMEM_RESTORED=1` and `P2PMEM_PROBE_RC=0`. The host driver returned to
+`furiosa_rngd`. Its module SHA-256 is
+`1258021f6cd94b53fc6d61d508c85d0b4e9d4b140bbd9c7c3ee086f82b4935c7`;
+the console is
+[`evidence/p2pmem-e3-20260924/boot.log`](evidence/p2pmem-e3-20260924/boot.log),
+SHA-256 `cfdbd38ea1bfd947622d11bd787d46353d6801863d35ab2f494ec4895b3e3cab`.
+The later e3 guest also supplied its own BDF to GET_DISTANCE and received
+distance `0`; it repeated the exact 4 KiB mmap write/read/restore and
+returned the host binding to `furiosa_rngd`. Module SHA-256:
+`c3a1bf22fe73937bcdf46f9ec1dba18f282cc520bed8e30c536fda10097b56c8`;
+console:
+[`evidence/p2pmem-distance-e3-20260924/boot.log`](evidence/p2pmem-distance-e3-20260924/boot.log),
+SHA-256 `fd6635e2d171cf3a5703c8d35b662b146d985819298e508bcd062ef6a155a4b8`.
+
+The e3 DMA-BUF IOPOLL Linux KVM/VFIO guest submitted each SQE before the
+separate poll call. Local opcode 4 and opcode 3 each moved 4,096 bytes,
+the driver completed one polling callback per command, and both CQEs were
+zero. The probe compared both payloads exactly, restored the original HBM
+span, printed `IOPOLL_PROBE_RC=0`, and returned e3 to `furiosa_rngd`.
+Module SHA-256:
+`c3a1bf22fe73937bcdf46f9ec1dba18f282cc520bed8e30c536fda10097b56c8`;
+console:
+[`evidence/dmabuf-iopoll-e3-20260924/boot.log`](evidence/dmabuf-iopoll-e3-20260924/boot.log),
+SHA-256 `afe91ab1e47d3ded7f4c28a47c9b7a2a081061ad89486b4f55f4128b2fdd0ed1`.
 
 The seventh four-card VM ran the official stable TP32 loader with the first
 64 local opcode-1 transfers completing on channels 0–3 of all four cards.
@@ -432,3 +497,66 @@ module at `<work-dir>/module/furiosa_rngd.ko`, then invoke the runner with
 builder's `verify` command. This mode checks the exact module bytes, its
 `sources` stamp and `vermagic` before VM boot. The `--vfio-pci` host check
 still applies, and the guest checks the exact count of bound RNGD functions.
+
+## 2026-09-24 four-card GPT-OSS model placement
+
+The bounded Linux KVM/VFIO VM bound 9d, 9e, e3 and e4, loaded the own-driver
+module SHA-256 `4c810321dd632f3f09c749a4cb43195fd05370568e1c04a2b1fe0c85afde8a38`,
+and entered the published GPT-OSS-120B FXB loader. The local io_uring
+opcode-1 completion counters reached 5,369,296,640, 4,096,300,928,
+3,773,001,344 and 4,647,289,216 bytes respectively: 17,885,888,128 bytes
+total by guest uptime 425.48 seconds. The 540-second host bound ended this
+run during model placement, and the wrapper restored all four functions to
+`furiosa_rngd` with `(null)` overrides. The model-serving HTTP route reached
+its startup phase in a separate future run. The exact console and wrapper
+are in [`evidence/gpt-oss-own-4card-20260924`](evidence/gpt-oss-own-4card-20260924),
+with console SHA-256
+`5c1834f6bbdbb2b0fa5c5b43d26b4092978758ab305f6aca7b12dc89ff2367d0`.
+The throughput calculation and module/initramfs provenance occupy the
+`model-load-PDMA-io_uring-write-partial` row in [`bench.csv`](bench.csv).
+
+## 2026-09-24 BAR4 DMA-BUF fd mmap on e3
+
+The dedicated Linux KVM/VFIO guest loaded own-driver module
+`55ff0155c514870f54401050088cd9849a43b3a90ad87cc529c501dfdda38547`.
+BAR4 GET_INFO returned physical start `0x380000000000` and size
+`68719476736`. EXPORT_DMABUF returned fd `4` for a 4 KiB span at offset
+`268443648`. Shared fd mmap completed exact pattern readback and original
+byte restoration. The guest printed `BAR_DMABUF_PROBE_RC=0`, and the wrapper
+returned e3 to host `furiosa_rngd`. Console SHA-256:
+`2fa29545b3157cb480264d6875c86ff73b69cbf2afa4f49fe3a963807fb549ab`.
+Host binding and artifact hashes occupy
+[`evidence/bar-dmabuf-e3-20260924/host.txt`](evidence/bar-dmabuf-e3-20260924/host.txt).
+
+## 2026-09-24 BAR4 DMA-BUF PCI attachment on e3
+
+The exported BAR4 fd entered the independent driver's PCI attachment path.
+The guest mapped one SG element and completed local io_uring PLDA opcode 4
+and opcode 3, 4,096 bytes each. Both CQEs were `0`, both HBM byte
+comparisons were exact, and both saved HBM spans were restored. The guest
+printed `BAR_DMABUF_PROBE_RC=0`; the host wrapper returned e3 to
+`furiosa_rngd`. Module SHA-256:
+`55ff0155c514870f54401050088cd9849a43b3a90ad87cc529c501dfdda38547`.
+Console SHA-256:
+`080bc74a86af3dae08354f3a5c1c7cb7cd8f92ce8a6dec65a136c6c7adb8b41e`.
+The console and host artifacts occupy
+[`evidence/bar-dmabuf-pdma-e3-20260924`](evidence/bar-dmabuf-pdma-e3-20260924).
+
+## 2026-09-24 current-module official Qwen HTTP on e3
+
+The latest own-driver module SHA-256
+`55ff0155c514870f54401050088cd9849a43b3a90ad87cc529c501dfdda38547`
+loaded in e3 Linux KVM/VFIO. The official `furiosa-llm serve` command loaded
+the published Qwen FXB. The exact shared request JSON produced HTTP 200,
+model `furiosa-ai/Qwen2.5-0.5B-Instruct`, 14 prompt tokens, one completion
+token and content `Hello`. Host cURL recorded first byte at 0.038779 seconds
+and total at 0.038799 seconds. The result is classified
+`functional_preflight_concurrent` because 9e and e4 ran other Qwen work.
+The cURL transcript SHA-256 is
+`a34944cf97374b991023a89da2e74d6de8c5c6b405233ddde8089acaa72843cf`;
+JSON SHA-256 is
+`3774bc06da764273b434b9f28fad053bba69671055a69cf97394f5ccf5884744`;
+server console SHA-256 is
+`ca95425548606278f909ebc945b2469a32e7b07a25c16f8a6515478903e3bf9e`.
+The wrapper restored e3 to the host `furiosa_rngd` driver. Artifacts occupy
+[`evidence/qwen-bar-dmabuf-e3-20260924`](evidence/qwen-bar-dmabuf-e3-20260924).

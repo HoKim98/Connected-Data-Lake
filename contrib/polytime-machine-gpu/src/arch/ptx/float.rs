@@ -36,6 +36,8 @@ impl Width {
 }
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
+    /// A natural exponential through base-two reduction and the GPU SFU.
+    Exponential,
     /// Two registers of one float file into a third of the same file.
     Binary {
         /// The whole PTX mnemonic, type suffix and rounding mode included.
@@ -171,6 +173,7 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
         Opcode::Fabs32 => unary("abs.f32", Width::Single),
         Opcode::Fabs64 => unary("abs.f64", Width::Double),
         Opcode::Fsqrt32 => unary("sqrt.rn.f32", Width::Single),
+        Opcode::Fexp32 => Some(Shape::Exponential),
         Opcode::Fsqrt64 => unary("sqrt.rn.f64", Width::Double),
         Opcode::Ftrunc32 => unary("cvt.rzi.f32.f32", Width::Single),
         Opcode::Ftrunc64 => unary("cvt.rzi.f64.f64", Width::Double),

@@ -435,7 +435,7 @@ impl LlvmFrontend {
                             None => signature(function, &layout)
                                 .unwrap_or_else(|_| (Vec::new(), Vec::new())),
                         };
-                    image.push_function(
+                    let mut defined =
                         ::polyasm_format::executable::Function::defined(
                             ::polyasm_format::executable::DefinedFunction {
                                 alignment: self
@@ -451,8 +451,11 @@ impl LlvmFrontend {
                                 relocations: emitted.relocations,
                                 stream: emitted.stream,
                             },
-                        ),
-                    );
+                        );
+                    for (pc, requested) in emitted.call_requests {
+                        defined.request_call_site(pc, requested);
+                    }
+                    image.push_function(defined);
                 }
             }
         }
@@ -1354,10 +1357,14 @@ fn scalar(
             }
         }
         Some(BasicTypeEnum::FloatType(float)) => {
-            if is_narrow_float(&float) {
-                Ok(ScalarType::I16)
-            } else {
-                Ok(ScalarType::F64)
+            use ::llvm_sys::LLVMTypeKind;
+            match float_kind(&float) {
+                LLVMTypeKind::LLVMHalfTypeKind | LLVMTypeKind::LLVMBFloatTypeKind => {
+                    Ok(ScalarType::I16)
+                }
+                LLVMTypeKind::LLVMFloatTypeKind => Ok(ScalarType::F32),
+                LLVMTypeKind::LLVMDoubleTypeKind => Ok(ScalarType::F64),
+                kind => bail!(Unsupported, "no PolyASM scalar for floating type {kind:?}"),
             }
         }
         Some(other) => bail!(Unsupported, "no PolyASM scalar for {other:?}"),

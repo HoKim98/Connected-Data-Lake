@@ -96,9 +96,29 @@ impl OfficialTokenizer {
             if file.metadata.size > MAX_TOKENIZER_BYTES {
                 return Err(TokenizerError::Capacity);
             }
-            let bytes = file.read().await?;
-            if u64::try_from(bytes.len()).ok() != Some(file.metadata.size) {
-                return Err(TokenizerError::Format);
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(
+                    usize::try_from(file.metadata.size)
+                        .map_err(|_| TokenizerError::Capacity)?,
+                )
+                .map_err(|_| TokenizerError::Capacity)?;
+            let mut offset = 0_u64;
+            while offset < file.metadata.size {
+                let read = file
+                    .read_buf(
+                        &mut bytes,
+                        i64::try_from(offset)
+                            .map_err(|_| TokenizerError::Capacity)?,
+                        file.metadata.size - offset,
+                    )
+                    .await?;
+                if read == 0 {
+                    return Err(TokenizerError::Format);
+                }
+                offset = offset
+                    .checked_add(read)
+                    .ok_or(TokenizerError::Capacity)?;
             }
             Self::from_bytes(&bytes)
         }
@@ -258,9 +278,82 @@ impl OfficialTokenizer {
         Some(tokens)
     }
 
+    /// Identifies the first split or vocabulary fragment rejected by `encode`.
+    /// This runs only while reporting an unsuccessful HTTP request.
+    pub fn first_unencodable(&self, text: &str) -> Option<(usize, String)> {
+        let mut at = 0;
+        let mut tokens = Vec::new();
+        while at < text.len() {
+            if let Some(special) = SPECIALS.iter().find(|special| text[at..].starts_with(**special)) {
+                at += special.len();
+                continue;
+            }
+            let next = SPECIALS
+                .iter()
+                .filter_map(|special| text[at..].find(special).map(|offset| at + offset))
+                .min()
+                .unwrap_or(text.len());
+            let plain = &text[at..next];
+            let mut within = 0;
+            while within < plain.len() {
+                if plain.as_bytes()[within].is_ascii_digit() {
+                    let mut end = within + 1;
+                    while end < plain.len()
+                        && end - within < 3
+                        && plain.as_bytes()[end].is_ascii_digit()
+                    {
+                        end += 1;
+                    }
+                    if self.encode_piece(&plain[within..end], &mut tokens).is_none() {
+                        return Some((at + within, plain[within..end].to_string()));
+                    }
+                    within = end;
+                    continue;
+                }
+                let Some(matched) = self.split.find_at(plain, within) else {
+                    return Some((at + within, plain[within..].chars().take(32).collect()));
+                };
+                if matched.start() != within || matched.end() == within {
+                    return Some((at + within, plain[within..].chars().take(32).collect()));
+                }
+                let mut end = matched.end();
+                let piece = &plain[within..end];
+                if piece.chars().count() > 1
+                    && piece.chars().all(char::is_whitespace)
+                    && !piece.contains(['\r', '\n'])
+                    && plain[end..].chars().next().is_some_and(|next| !next.is_whitespace())
+                {
+                    let (last, _) = piece.char_indices().last()?;
+                    end = within + last;
+                }
+                if self.encode_piece(&plain[within..end], &mut tokens).is_none() {
+                    return Some((at + within, plain[within..end].to_string()));
+                }
+                within = end;
+            }
+            at = next;
+        }
+        None
+    }
+
     fn encode_plain(&self, text: &str, tokens: &mut Vec<usize>) -> Option<()> {
         let mut at = 0;
         while at < text.len() {
+            // This is the published `\p{N}{1,3}` branch for ASCII digits.
+            // The explicit branch also keeps the digit boundary stable in
+            // PolyASM's reduced Unicode regex execution.
+            if text.as_bytes()[at].is_ascii_digit() {
+                let mut end = at + 1;
+                while end < text.len()
+                    && end - at < 3
+                    && text.as_bytes()[end].is_ascii_digit()
+                {
+                    end += 1;
+                }
+                self.encode_piece(&text[at..end], tokens)?;
+                at = end;
+                continue;
+            }
             let matched = self.split.find_at(text, at)?;
             if matched.start() != at || matched.end() == at {
                 return None;
@@ -353,7 +446,182 @@ impl OfficialTokenizer {
             deltas.push(text.to_string());
             held.drain(..taken);
         }
-        if held.is_empty() { Some(deltas) } else { None }
+        if !held.is_empty() {
+            deltas.last_mut()?.push_str(&String::from_utf8_lossy(&held));
+        }
+        Some(deltas)
+    }
+
+    /// Extracts assistant final-channel text from generated Harmony tokens.
+    ///
+    /// The prompt ends at the assistant header. A generated analysis message
+    /// may precede the final message, so channel headers and their other
+    /// bodies occupy empty deltas while preserving the generated token count.
+    pub fn final_deltas(&self, tokens: &[usize]) -> Option<Vec<String>> {
+        #[derive(Clone, Copy)]
+        enum Stage {
+            Direct,
+            Header,
+            Hidden,
+            Final,
+        }
+
+        let mut stage = Stage::Direct;
+        let mut has_channel = false;
+        let mut channel = Vec::new();
+        let mut held = Vec::new();
+        let mut deltas = vec![String::new(); tokens.len()];
+        let mut last_final = None;
+        for (index, &token) in tokens.iter().enumerate() {
+            match token {
+                // <|start|> and <|end|> delimit assistant messages.
+                200_006 | 200_007 => {
+                    stage = Stage::Header;
+                    has_channel = false;
+                    channel.clear();
+                }
+                // <|channel|> introduces analysis, commentary, or final.
+                200_005 => {
+                    stage = Stage::Header;
+                    has_channel = true;
+                    channel.clear();
+                }
+                // <|message|> starts the named channel's body.
+                200_008 => {
+                    stage = if !has_channel || channel.as_slice() == b"final" {
+                        Stage::Final
+                    } else {
+                        Stage::Hidden
+                    };
+                    has_channel = false;
+                    channel.clear();
+                }
+                token if token >= ORDINARY_TOKENS => {}
+                _ => match stage {
+                    Stage::Header if has_channel => {
+                        channel.extend_from_slice(&self.piece_bytes(token)?);
+                    }
+                    Stage::Direct | Stage::Final => {
+                        last_final = Some(index);
+                        held.extend_from_slice(&self.piece_bytes(token)?);
+                        let taken = match core::str::from_utf8(&held) {
+                            Ok(text) => text.len(),
+                            Err(error) => error.valid_up_to(),
+                        };
+                        let text = core::str::from_utf8(held.get(..taken)?).ok()?;
+                        deltas[index].push_str(text);
+                        held.drain(..taken);
+                    }
+                    Stage::Header | Stage::Hidden => {}
+                },
+            }
+        }
+        if !held.is_empty() {
+            deltas
+                .get_mut(last_final?)?
+                .push_str(&String::from_utf8_lossy(&held));
+        }
+        Some(deltas)
+    }
+}
+
+/// One visible GPT Chat stream event after Harmony header filtering.
+pub enum StreamVisible {
+    Skip,
+    Reasoning(String),
+    Content(String),
+}
+
+/// Incremental channel decoder for one generated GPT Harmony stream.
+pub struct FinalStreamDecoder {
+    stage: StreamStage,
+    has_channel: bool,
+    channel: Vec<u8>,
+    held: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+enum StreamStage {
+    Direct,
+    Header,
+    Reasoning,
+    Final,
+}
+
+impl FinalStreamDecoder {
+    pub fn new() -> Self {
+        Self {
+            stage: StreamStage::Direct,
+            has_channel: false,
+            channel: Vec::new(),
+            held: Vec::new(),
+        }
+    }
+
+    /// Accepts one generated ID and returns the own Chat SSE visible event.
+    pub fn push(&mut self, tokenizer: &OfficialTokenizer, token: usize) -> Option<StreamVisible> {
+        match token {
+            200_006 | 200_007 => {
+                self.stage = StreamStage::Header;
+                self.has_channel = false;
+                self.channel.clear();
+            }
+            200_005 => {
+                self.stage = StreamStage::Header;
+                self.has_channel = true;
+                self.channel.clear();
+            }
+            200_008 => {
+                self.stage = if !self.has_channel || self.channel.as_slice() == b"final" {
+                    StreamStage::Final
+                } else {
+                    StreamStage::Reasoning
+                };
+                self.has_channel = false;
+                self.channel.clear();
+                return Some(match self.stage {
+                    StreamStage::Final => StreamVisible::Content(String::new()),
+                    StreamStage::Reasoning => StreamVisible::Reasoning(String::new()),
+                    _ => StreamVisible::Skip,
+                });
+            }
+            token if token >= ORDINARY_TOKENS => {}
+            _ => match self.stage {
+                StreamStage::Header if self.has_channel => {
+                    self.channel.extend_from_slice(&tokenizer.piece_bytes(token)?);
+                }
+                StreamStage::Direct | StreamStage::Final | StreamStage::Reasoning => {
+                    self.held.extend_from_slice(&tokenizer.piece_bytes(token)?);
+                    let taken = match core::str::from_utf8(&self.held) {
+                        Ok(text) => text.len(),
+                        Err(error) => error.valid_up_to(),
+                    };
+                    let text = core::str::from_utf8(self.held.get(..taken)?).ok()?.to_string();
+                    self.held.drain(..taken);
+                    return Some(if matches!(self.stage, StreamStage::Reasoning) {
+                        StreamVisible::Reasoning(text)
+                    } else {
+                        StreamVisible::Content(text)
+                    });
+                }
+                StreamStage::Header => {}
+            },
+        }
+        Some(StreamVisible::Skip)
+    }
+
+    /// Flushes any partial UTF-8 bytes after the backend has stopped.
+    pub fn finish(&mut self) -> Option<StreamVisible> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&self.held).into_owned();
+        self.held.clear();
+        Some(if matches!(self.stage, StreamStage::Reasoning) {
+            StreamVisible::Reasoning(text)
+        } else {
+            StreamVisible::Content(text)
+        })
     }
 }
 

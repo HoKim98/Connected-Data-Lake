@@ -1,17 +1,59 @@
-//! Scalar f32 decoder math using integer operations and f64 arithmetic.
+//! Scalar f32 decoder math using core operations and f64 arithmetic.
 //!
 //! Range reduction keeps exponential/logarithmic series near zero.
 //! Trigonometric reduction multiplies the exact f32 significand by a 256-bit
 //! fixed-point 2/pi value, retaining quadrant and fractional bits even for
-//! large angles. No allocation, platform intrinsic or external math symbol is
-//! required.
+//! large angles. Square root uses the target-independent core math operation.
 
 use super::{consts::*, decoder::Math};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Portable;
 
-fn exponential(value: f64) -> f32 {
+/// The binary32 square root, with the floating-point operation kept callable.
+#[inline(never)]
+pub fn sqrt(value: f32) -> f32 {
+    core::f32::math::sqrt(value)
+}
+
+/// The binary32 exponential, kept as one callable floating-point operation.
+#[inline(never)]
+pub fn exp(value: f32) -> f32 {
+    core::intrinsics::expf32(value)
+}
+
+/// Replaces each binary32 element with its exponential.
+#[inline(never)]
+pub fn exp_values(values: &mut [f32]) {
+    for value in values {
+        *value = core::intrinsics::expf32(*value);
+    }
+}
+
+/// Sum a contiguous binary32 sequence in source order.
+#[inline(never)]
+pub fn sum_values(values: &[f32]) -> f32 {
+    let mut sum = 0.0;
+    for &value in values {
+        sum += value;
+    }
+    sum
+}
+
+/// Select the largest ordered binary32 value, starting at negative infinity.
+#[inline(never)]
+pub fn max_values(values: &[f32]) -> f32 {
+    let mut maximum = f32::NEG_INFINITY;
+    for &value in values {
+        if value > maximum {
+            maximum = value;
+        }
+    }
+    maximum
+}
+
+/// Computes the binary32 exponential through binary64 range reduction.
+pub fn exponential(value: f64) -> f32 {
     if value.is_nan() {
         return value as f32;
     }
@@ -195,7 +237,7 @@ pub fn ceiling(value: f32) -> f32 {
 
 impl Math for Portable {
     fn exp(&mut self, value: f32) -> f32 {
-        exponential(f64::from(value))
+        exp(value)
     }
 
     fn pow(&mut self, base: f32, exponent: f32) -> f32 {
@@ -286,13 +328,7 @@ impl Math for Portable {
         if value < F32_ZERO || value.is_nan() {
             return f32::NAN;
         }
-        let value = f64::from(value);
-        let mut root =
-            f64::from_bits((value.to_bits() >> ONE) + ELEMENTARY_SQRT_SEED);
-        for _ in ZERO..ELEMENTARY_SQRT_STEPS {
-            root = F64_HALF * (root + value / root);
-        }
-        root as f32
+        sqrt(value)
     }
 }
 

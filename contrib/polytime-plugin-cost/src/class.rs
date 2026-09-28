@@ -226,6 +226,10 @@ impl CostClass {
             | Opcode::Fload64LeO32
             | Opcode::Fstore32LeO32
             | Opcode::Fstore64LeO32
+            | Opcode::Fload32LeO64
+            | Opcode::Fload64LeO64
+            | Opcode::Fstore32LeO64
+            | Opcode::Fstore64LeO64
             | Opcode::Fload32LeZ
             | Opcode::Fload64LeZ
             | Opcode::Fstore32LeZ
@@ -525,6 +529,7 @@ impl CostClass {
             | Opcode::Fceil32
             | Opcode::Fnearest32
             | Opcode::Fsqrt32
+            | Opcode::Fexp32
             | Opcode::Fneg32
             | Opcode::Fabs32
             | Opcode::Fadd64

@@ -11,7 +11,8 @@
 
 use alloc::vec::Vec;
 
-use wasm_direct_core::math::{decoder::Math, sampling::argmax};
+use polyasm::property::{Accelerator, arch, marker};
+use wasm_direct_core::math::{decoder::Math, elementary::Portable};
 use wasm_direct_service_ai_inference_protocol::response::Finish;
 
 use crate::{
@@ -19,6 +20,41 @@ use crate::{
     decoder::{Decode, Model},
     tokenizer::OfficialTokenizer,
 };
+
+/// Runs one loaded GPT model token through embedding, all MoE layers,
+/// attention KV updates, and the output head. Logits stay in `state`.
+#[inline(never)]
+pub fn forward_logits<M: Math>(
+    math: &mut M,
+    model: &Model<'_>,
+    state: &mut Decode,
+    token: usize,
+) -> Option<()> {
+    state.forward_logits(math, model, token)
+}
+
+/// One hardware-neutral decode step updates KV/logits and selects a token.
+#[inline(never)]
+pub fn decode_step<M: Math>(
+    math: &mut M,
+    model: &Model<'_>,
+    state: &mut Decode,
+    token: usize,
+) -> Option<usize> {
+    forward_logits(math, model, state, token)?;
+    state.select_token()
+}
+
+/// The placement request decorates the call value, leaving decode math portable.
+#[inline(never)]
+pub fn requested_decode_step<M: Math>(
+    math: &mut M,
+    model: &Model<'_>,
+    state: &mut Decode,
+    token: usize,
+) -> Option<usize> {
+    marker::<Accelerator, arch::Npu, _>(decode_step::<M>)(math, model, state, token)
+}
 
 /// Consumes `prompt` and generates up to `limit` tokens.
 ///
@@ -41,11 +77,7 @@ pub fn generate<M: Math>(
     let mut produced = Vec::new();
     let mut finish = Finish::Length;
     while produced.len() < limit {
-        let logits = decode.step(math, model, token)?;
-        // The checkpoint pads its output head to 201,088 rows, while the
-        // published tokenizer defines 200,019 IDs. A padded row cannot be
-        // decoded into a completion token.
-        let next = argmax(logits.get(..OfficialTokenizer::token_count())?)?;
+        let next = requested_decode_step(math, model, &mut decode, token)?;
         if OfficialTokenizer::is_stop(next) {
             finish = Finish::Stop;
             break;
@@ -80,9 +112,10 @@ pub async fn generate_streamed<M: Math>(
     let mut produced = Vec::new();
     let mut finish = Finish::Length;
     while produced.len() < limit {
-        let next = decode
+        decode
             .step_streamed(math, inventory, final_norm, token, true)
-            .await??;
+            .await?;
+        let next = decode.select_token()?;
         if OfficialTokenizer::is_stop(next) {
             finish = Finish::Stop;
             break;

@@ -36,6 +36,8 @@ pub struct NativeTaskLayout {
     pub dirty: Vec<EdfTensorSlice>,
 }
 
+const SAVED_CONTEXT_BYTES: u16 = 112;
+
 /// Wrap one source-selected callable in the EDF launch and return sequences.
 pub fn emit_callable(callable: &NativeCallable, layout: &NativeTaskLayout)
     -> Result<NativeDeviceTask, String>
@@ -50,38 +52,28 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     let mut a = RngdAssembler::new();
     let entry = a.label();
 
+    // Retain the firmware's AAPCS64 context on its incoming stack.
+    a.sub_imm64(31, 31, SAVED_CONTEXT_BYTES)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
     // The raw entry preserves X19 through X22 across the PolyASM call.
     a.mov_reg64(19, 0)?;
     a.mov_sp(20)?;
     a.mrs_fpcr(21)?;
     a.fpcr_ieee_nearest();
 
-    if !layout.invalidate.is_empty() {
-        a.dsb_sy();
-        cache_line_geometry(&mut a)?;
-        for tensor in &layout.invalidate {
-            tensor_address(&mut a, 8, *tensor)?;
-            a.edf_hbm_slot(10, 19, tensor.table_slot, 9)?;
-            a.mov_imm64(11, tensor.block_bytes)?;
-            a.add_reg64(10, 10, 11)?;
-            a.and_reg64(8, 8, 13)?;
-            let invalidate = a.label();
-            let invalidated = a.label();
-            a.bind(invalidate)?;
-            a.cmp_reg64(8, 10)?;
-            a.b_cond(Condition::Cs, invalidated)?;
-            a.dc_ivac(8)?;
-            a.add_reg64(8, 8, 12)?;
-            a.b(invalidate)?;
-            a.bind(invalidated)?;
-        }
-        a.dsb_sy();
-    }
+    // EDF tensors use the firmware's C0 Device mapping. Order loader DMA
+    // completion before reading invocation data through that mapping.
+    a.dsb_sy();
 
-    tensor_address(&mut a, 0, layout.registers)?;
+    // Keep mutable source registers below the firmware's incoming stack.
+    a.mov_imm64(9, image.register_file_bytes.next_multiple_of(16) as u64)?;
+    a.sub_reg64(0, 20, 9)?;
+    a.add_imm64(31, 0, 0)?;
     tensor_address(&mut a, 1, layout.linear_memory)?;
 
-    // A fresh register file supplies the portable call's entry state.
+    // The task's SCM register file supplies the portable call's entry state.
     a.mov_reg64(2, 0)?;
     a.mov_imm64(3, image.register_file_bytes as u64)?;
     a.add_reg64(3, 0, 3)?;
@@ -115,12 +107,17 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.mov_imm64(3, layout.invocation_offset)?;
     a.store(Width::Dword, 3, 0, Region::Integer.offset() as u32)?;
 
-    // The EDF stack allocation supplies the AAPCS64 downward-growing stack.
-    a.edf_hbm_slot(9, 19, layout.native_stack.table_slot, 10)?;
-    a.mov_imm64(10, layout.native_stack.block_bytes)?;
-    a.add_reg64(9, 9, 10)?;
-    a.lsr_imm64(9, 9, 4)?;
-    a.lsl_imm64(9, 9, 4)?;
+    // Statically sized call chains grow below the source-register frame.
+    // Recursive and dynamic calls use the EDF's HBM stack allocation.
+    if image.native_stack_bytes.is_some() {
+        a.mov_reg64(9, 0)?;
+    } else {
+        a.edf_hbm_slot(9, 19, layout.native_stack.table_slot, 10)?;
+        a.mov_imm64(10, layout.native_stack.block_bytes)?;
+        a.add_reg64(9, 9, 10)?;
+        a.lsr_imm64(9, 9, 4)?;
+        a.lsl_imm64(9, 9, 4)?;
+    }
     a.add_imm64(31, 9, 0)?;
 
     a.adr(16, entry)?;
@@ -129,28 +126,17 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.emit_word(0xd63f_0200); // blr x16
     a.mov_reg64(22, 0)?;
 
-    cache_line_geometry(&mut a)?;
-
-    for tensor in &layout.dirty {
-        tensor_address(&mut a, 8, *tensor)?;
-        a.edf_hbm_slot(10, 19, tensor.table_slot, 9)?;
-        a.mov_imm64(11, tensor.block_bytes)?;
-        a.add_reg64(10, 10, 11)?;
-        a.and_reg64(8, 8, 13)?;
-        let clean = a.label();
-        let cleaned = a.label();
-        a.bind(clean)?;
-        a.cmp_reg64(8, 10)?;
-        a.b_cond(Condition::Cs, cleaned)?;
-        a.dc_cvac(8)?;
-        a.add_reg64(8, 8, 12)?;
-        a.b(clean)?;
-        a.bind(cleaned)?;
-    }
+    // Publish stores through the same Device mapping before task completion.
     a.dsb_sy();
     a.msr_fpcr(21)?;
     a.add_imm64(31, 20, 0)?;
     a.mov_reg64(0, 22)?;
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.add_imm64(31, 31, SAVED_CONTEXT_BYTES)?;
+    a.mov_imm64(1, 0)?;
+    a.mov_imm64(2, 0)?;
     a.mov_imm64(9, 0xfb000)?;
     a.load(Width::Dword, 10, 9, 0x4fc0)?;
     a.br(10)?;
@@ -165,19 +151,6 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
         a.emit_word(u32::from_le_bytes(word));
     }
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
-}
-
-fn cache_line_geometry(a: &mut RngdAssembler) -> Result<(), String> {
-    // CTR_EL0.DminLine gives the data-cache maintenance stride in words.
-    a.emit_word(0xd53b_002c); // mrs x12, ctr_el0
-    a.lsr_imm64(12, 12, 16)?;
-    a.mov_imm64(13, 15)?;
-    a.and_reg64(12, 12, 13)?;
-    a.mov_imm64(13, 4)?;
-    a.emit_word(0x9acc_21ac); // lslv x12, x13, x12
-    a.sub_imm64(13, 12, 1)?;
-    a.mov_imm64(14, u64::MAX)?;
-    a.eor_reg64(13, 13, 14)
 }
 
 fn tensor_address(a: &mut RngdAssembler, register: u8, tensor: EdfTensorSlice)

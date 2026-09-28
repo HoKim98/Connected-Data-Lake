@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+work=/mnt/build/driver-latency-v4a-qwen-vm
+previous=/mnt/build/driver-latency-idle-qwen-vm
+patched=/mnt/build/driver-latency-patched-qwen-vm
+bench=$work/benchmark
+tool=$bench/bench-official-driver-105.py
+host=$bench/official-host
+reference=$previous/benchmark/patched-vm-105
+own=$bench/own-v4a-105
+module_sha=fab9e70d0b6819b78e9066f5e50d9e990a558f3e269601472af271da7a16b4cd
+request_sha=9000700cfc2cc3d11eb7863cc53cd8d28da95665c422a9e28ec03ad8170e5f0b
+tool_sha=667aa7b928e5ffc7bbfd6a21521e30811725a2121ec4c91ee9bb847b845ca357
+
+preflight() {
+  (cd "$work" && sha256sum -c SHA256SUMS)
+  cmp "$work/request.json" "$host/request.json"
+  cmp "$work/request.json" "$patched/request.json"
+  cmp "$work/vmlinuz-7.0.0-30-generic" "$patched/vmlinuz-7.0.0-30-generic"
+  for name in 9p.ko 9pnet.ko 9pnet_virtio.ko netfs.ko; do
+    cmp "$work/stage/modules/$name" "$patched/stage/modules/$name"
+  done
+  [[ $(sha256sum "$work/request.json" | cut -d ' ' -f 1) == "$request_sha" ]]
+  [[ $(sha256sum "$work/root/modules/furiosa_rngd.ko" | cut -d ' ' -f 1) == "$module_sha" ]]
+  [[ $(sha256sum "$tool" | cut -d ' ' -f 1) == "$tool_sha" ]]
+  [[ ! -e "$work/trace/stop" ]]
+  python3 - "$work" "$patched" "$host" "$reference" <<'PY'
+import csv
+import hashlib
+from pathlib import Path
+import sys
+
+work, patched, host, reference = map(Path, sys.argv[1:])
+for name in ('run-idle-qwen-vm.sh', 'root/init'):
+    left = (work / name).read_bytes().replace(str(work).encode(), b'VM_WORK')
+    right = (patched / name).read_bytes().replace(str(patched).encode(), b'VM_WORK')
+    assert left == right, f'VM configuration differs: {name}'
+for root in (host, reference):
+    with (root / 'experiment_rows.csv').open(newline='') as source:
+        rows = list(csv.DictReader(source))
+    assert len(rows) == 105
+    assert [int(row['trial']) for row in rows] == list(range(1, 106))
+    assert sum(row['phase'] == 'warmup' for row in rows) == 5
+    for row in rows:
+        assert row['http_code'] == '200' and row['native_semantic_match'] == 'True'
+        payload = (root / row['response_path']).read_bytes()
+        assert hashlib.sha256(payload).hexdigest() == row['response_sha256']
+print('QWEN_V4A_PREFLIGHT_OK: same VM inputs and 105 original responses per reference')
+PY
+}
+
+compare() {
+  python3 "$tool" compare \
+    --own-csv "$own/experiment_rows.csv" \
+    --official-csv "$host/experiment_rows.csv" \
+    --output "$bench/own-v4a-vs-official-host.json"
+  python3 "$tool" compare \
+    --own-csv "$own/experiment_rows.csv" \
+    --official-csv "$reference/experiment_rows.csv" \
+    --output "$bench/own-v4a-vs-patched-vm.json"
+}
+
+case ${1:-} in
+  preflight) preflight ;;
+  capture)
+    preflight
+    curl --fail --silent --show-error --max-time 3 \
+      http://127.0.0.1:18097/v1/models >/dev/null
+    python3 "$tool" capture \
+      --url http://127.0.0.1:18097/v1/chat/completions \
+      --request "$host/request.json" \
+      --native-request "$work/request.json" \
+      --native-response "$host/responses/official-001.json" \
+      --route own_driver --deployment-scope guest_vm \
+      --output "$own"
+    compare
+    ;;
+  compare) compare ;;
+  *) printf 'Usage: %s preflight|capture|compare\n' "$0" >&2; exit 2 ;;
+esac

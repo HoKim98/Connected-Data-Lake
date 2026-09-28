@@ -23,7 +23,7 @@ use wasm_direct_core::{
     fs::{File, FileOptions},
     math::quantized::Mxfp4Planes,
     math::weights::{BFloat16, Weights},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use crate::{config, contraction::InterleavedMxfp4, decoder::Expert};
@@ -169,9 +169,9 @@ struct Shard {
 
 /// The validated source of the model's 687 published tensors.
 pub struct Inventory {
-    directory: PathBuf,
     tensors: BTreeMap<String, Tensor>,
     shards: Vec<Shard>,
+    files: Vec<File>,
     payload_bytes: u64,
 }
 
@@ -403,7 +403,7 @@ impl Inventory {
         bf16_to_f32(&bytes)
     }
 
-    /// Reads at most 128 contiguous output-head rows in published BF16 form.
+    /// Reads at most 512 contiguous output-head rows in published BF16 form.
     ///
     /// A full 201,088-row head exceeds the 32-bit guest address space.
     /// Callers scan bounded row windows and retain the current winning logit.
@@ -413,7 +413,7 @@ impl Inventory {
         rows: usize,
     ) -> Result<Vec<u8>, AssetError> {
         if rows == 0
-            || rows > 128
+            || rows > 512
             || first
                 .checked_add(rows)
                 .is_none_or(|end| end > config::VOCAB)
@@ -652,42 +652,34 @@ impl Inventory {
             return Err(AssetError::Capacity);
         }
         let shard = self.shards.get(tensor.shard).ok_or(AssetError::Index)?;
-        let filename = shard_name(tensor.shard);
-        let path = self.directory.join(filename.as_str());
-        let file =
-            File::open(&path, FileOptions::default().read_only()).await?;
-        let result = async {
-            if file.metadata.size != shard.file_size {
-                return Err(AssetError::Header);
-            }
-            let prefix = read_exact_at(&file, 0, 8).await?;
-            if u64::from_le_bytes(
-                prefix.try_into().map_err(|_| AssetError::Header)?,
-            ) != u64::try_from(shard.header.len())
-                .map_err(|_| AssetError::Capacity)?
-            {
-                return Err(AssetError::Header);
-            }
-            let header = read_exact_at(
-                &file,
-                8,
-                u64::try_from(shard.header.len())
-                    .map_err(|_| AssetError::Capacity)?,
-            )
-            .await?;
-            if header != shard.header {
-                return Err(AssetError::Header);
-            }
-            let offset = shard
-                .payload_start
-                .checked_add(tensor.start)
-                .and_then(|offset| offset.checked_add(start))
-                .ok_or(AssetError::Capacity)?;
-            read_exact_at(&file, offset, count).await
+        let file = self.files.get(tensor.shard).ok_or(AssetError::Index)?;
+        if file.metadata.size != shard.file_size {
+            return Err(AssetError::Header);
         }
-        .await;
-        file.close().await?;
-        result
+        let prefix = read_exact_at(file, 0, 8).await?;
+        if u64::from_le_bytes(
+            prefix.try_into().map_err(|_| AssetError::Header)?,
+        ) != u64::try_from(shard.header.len())
+            .map_err(|_| AssetError::Capacity)?
+        {
+            return Err(AssetError::Header);
+        }
+        let header = read_exact_at(
+            file,
+            8,
+            u64::try_from(shard.header.len())
+                .map_err(|_| AssetError::Capacity)?,
+        )
+        .await?;
+        if header != shard.header {
+            return Err(AssetError::Header);
+        }
+        let offset = shard
+            .payload_start
+            .checked_add(tensor.start)
+            .and_then(|offset| offset.checked_add(start))
+            .ok_or(AssetError::Capacity)?;
+        read_exact_at(file, offset, count).await
     }
 
     /// Reads a complete tensor when it fits the bounded transfer size.
@@ -747,6 +739,10 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
     shards
         .try_reserve_exact(SHARDS)
         .map_err(|_| AssetError::Capacity)?;
+    let mut files = Vec::new();
+    files
+        .try_reserve_exact(SHARDS)
+        .map_err(|_| AssetError::Capacity)?;
     let mut payload_bytes = 0_u64;
     for shard_index in 0..SHARDS {
         let filename = shard_name(shard_index);
@@ -776,12 +772,18 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
             )
         }
         .await;
-        file.close().await?;
-        let (shard, bytes) = result?;
+        let (shard, bytes) = match result {
+            Ok(validated) => validated,
+            Err(error) => {
+                file.close().await?;
+                return Err(error);
+            }
+        };
         payload_bytes = payload_bytes
             .checked_add(bytes)
             .ok_or(AssetError::Capacity)?;
         shards.push(shard);
+        files.push(file);
     }
     if payload_bytes != total_size {
         return Err(AssetError::Index);
@@ -791,9 +793,9 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
         tensors.insert(name, pending.tensor.ok_or(AssetError::Index)?);
     }
     Ok(Inventory {
-        directory,
         tensors,
         shards,
+        files,
         payload_bytes,
     })
 }

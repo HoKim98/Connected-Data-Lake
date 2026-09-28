@@ -157,13 +157,93 @@ struct PdmaScatterDesc {
     len: u64,
 }
 
+#[repr(C)]
+struct PdmaDmabufIo {
+    fd: i32,
+    count: u32,
+    desc_addr: u64,
+}
+
+/// Pins an exported DMA-BUF for the entire PLDA operation. Its attachment
+/// stays mapped through every completion and is released in reverse order.
+struct DmaBufMap {
+    buffer: *mut bindings::dma_buf,
+    attachment: *mut bindings::dma_buf_attachment,
+    table: *mut bindings::sg_table,
+    direction: bindings::dma_data_direction,
+}
+
+impl DmaBufMap {
+    unsafe fn acquire(
+        fd: i32,
+        function: *mut bindings::pci_dev,
+        direction: bindings::dma_data_direction,
+    ) -> Result<Self, i32> {
+        if function.is_null() { return Err(NO_OPERATION); }
+        let buffer = pointer_result(unsafe { bindings::dma_buf_get(fd) })?;
+        let attachment = match pointer_result(unsafe {
+            bindings::dma_buf_attach(buffer, &raw mut (*function).dev)
+        }) {
+            Ok(value) => value,
+            Err(code) => {
+                unsafe { bindings::dma_buf_put(buffer) };
+                return Err(code);
+            }
+        };
+        let table = match pointer_result(unsafe {
+            bindings::dma_buf_map_attachment(attachment, direction)
+        }) {
+            Ok(value) => value,
+            Err(code) => {
+                unsafe {
+                    bindings::dma_buf_detach(buffer, attachment);
+                    bindings::dma_buf_put(buffer);
+                }
+                return Err(code);
+            }
+        };
+        Ok(Self { buffer, attachment, table, direction })
+    }
+}
+
+impl Drop for DmaBufMap {
+    fn drop(&mut self) {
+        // SAFETY: acquire completed all three ownership steps and DMA has
+        // completed or quiesced before this value reaches Drop.
+        unsafe {
+            bindings::dma_buf_unmap_attachment(self.attachment, self.table, self.direction);
+            bindings::dma_buf_detach(self.buffer, self.attachment);
+            bindings::dma_buf_put(self.buffer);
+        }
+    }
+}
+
+fn pointer_result<T>(value: *mut T) -> Result<*mut T, i32> {
+    let code = value as isize;
+    if (-4095..0).contains(&code) { Err(code as i32) }
+    else if value.is_null() { Err(NO_MEMORY) }
+    else { Ok(value) }
+}
+
+unsafe fn next_scatter(entry: *mut bindings::scatterlist) -> *mut bindings::scatterlist {
+    if unsafe { (*entry).page_link & 1 } != 0 { return ptr::null_mut(); }
+    let next = unsafe { entry.add(1) };
+    if unsafe { (*next).page_link & 2 } != 0 {
+        ptr::with_exposed_provenance_mut(unsafe { (*next).page_link & !3usize })
+    } else {
+        next
+    }
+}
+
 const _: () = assert!(core::mem::size_of::<UringCmdView>() == 64);
 const _: () = assert!(core::mem::size_of::<PeIpcDesc>() == 16);
 const _: () = assert!(core::mem::size_of::<PdmaScatterIo>() == 16);
 const _: () = assert!(core::mem::size_of::<PdmaScatterDesc>() == 24);
+const _: () = assert!(core::mem::size_of::<PdmaDmabufIo>() == 16);
 const URING_NONBLOCK: u32 = 1 << 31;
 const URING_CANCEL: u32 = 1 << 11;
 const URING_IOPOLL: u32 = 1 << 10;
+const URING_QUEUED: i32 = -529;
 const HBM_BASE: u64 = 0xc0_0000_0000;
 const HBM_USABLE: u64 = (48u64 << 30) - (512u64 << 20);
 const PF_HBM_OFFSET: u64 = 256u64 << 20;
@@ -216,6 +296,17 @@ extern "C" {
     fn rngd_node_control(index: usize, request: u32) -> i32;
 }
 
+unsafe extern "C" {
+    fn furiosa_bar_export_dmabuf(function: *mut bindings::pci_dev, bar: i32, argument: c_ulong) -> c_long;
+    fn __io_uring_cmd_done(
+        command: *mut bindings::io_uring_cmd,
+        result: i32,
+        result2: u64,
+        issue_flags: u32,
+        cqe32: bool,
+    );
+}
+
 /// One published character device.
 ///
 /// `cdev` is the first field, so the pointer the kernel hands back in
@@ -242,6 +333,7 @@ struct Device {
     pe: *mut crate::pe::Running,
     gate: bindings::mutex,
     removed: AtomicBool,
+    remote_ats: AtomicBool,
     open_files: AtomicU32,
     retired_next: *mut Device,
 }
@@ -404,6 +496,9 @@ unsafe extern "C" fn node_open(
         if code < 0 {
             return code;
         }
+        if (*device).role == ROLE_REMOTE_CHANNEL {
+            (*device).remote_ats.store(false, Ordering::Release);
+        }
         if (*device).role == ROLE_ELEMENT {
             let chip = (*device).chip;
             let claimed = crate::manage::claim_node(chip, (*device).elements);
@@ -526,6 +621,9 @@ unsafe extern "C" fn node_release(
             0
         };
         let remaining = rngd_node_release((*device).chip, (*device).index);
+        if (*device).role == ROLE_REMOTE_CHANNEL {
+            (*device).remote_ats.store(false, Ordering::Release);
+        }
         if remaining == 0 && (*device).role == ROLE_MAPPING {
             let _ = crate::peer::unset_group((*device).chip);
         }
@@ -655,6 +753,88 @@ unsafe extern "C" fn node_channel_read_iter(
     unsafe { node_channel_iter(kiocb, iter, 1) }
 }
 
+/// Remote channel `readv` moves local HBM to peer BAR; `writev` moves peer
+/// BAR into local HBM. The iovec base denotes a DMA IOVA, not user bytes.
+unsafe fn node_remote_iter(
+    kiocb: *mut bindings::kiocb,
+    iter: *mut bindings::iov_iter,
+    direction: u32,
+) -> isize {
+    if kiocb.is_null() || iter.is_null() { return NO_ADDRESS as isize; }
+    let device = unsafe { device_of((*kiocb).ki_filp) };
+    if device.is_null() { return NO_OPERATION as isize; }
+    let _gate = unsafe { lock_device(device) };
+    if unsafe { (*device).removed.load(Ordering::Acquire) || (*device).role != ROLE_REMOTE_CHANNEL } {
+        return NO_OPERATION as isize;
+    }
+    if unsafe { (*iter).iter_type > 1 || (*iter).data_source != (direction == 0) || (*iter).iov_offset != 0 } {
+        return OUTSIDE as isize;
+    }
+    let segments = unsafe { (*iter).__bindgen_anon_2.nr_segs as usize };
+    if segments == 0 { return 0; }
+    if segments > (1 << 20) { return -7; }
+    let iov = if unsafe { (*iter).iter_type } == 0 {
+        unsafe { (*iter).__bindgen_anon_1.__ubuf_iovec.as_ref() as *const bindings::iovec }
+    } else {
+        let view = unsafe { (*iter).__bindgen_anon_1.__bindgen_anon_1.as_ref() };
+        unsafe { view.__bindgen_anon_1.__iov }
+    };
+    if iov.is_null() { return NO_ADDRESS as isize; }
+    let position = unsafe { (*kiocb).ki_pos };
+    let Ok(local_start) = u64::try_from(position) else { return OUTSIDE as isize; };
+    let chip = unsafe { (*device).chip };
+    let Some(channel) = unsafe { (*device).index }.checked_sub(12).filter(|n| *n < 8) else {
+        return OUTSIDE as isize;
+    };
+    let ats = unsafe { (*device).remote_ats.load(Ordering::Acquire) };
+    let mut total = 0u64;
+    for pass in 0..2 {
+        let mut offset = 0u64;
+        for segment in 0..segments {
+            let entry = unsafe { &*iov.add(segment) };
+            let length = entry.iov_len as u64;
+            if length == 0 { continue; }
+            let Some(next) = offset.checked_add(length) else { return -7; };
+            if next >= (1u64 << 32) { return -7; }
+            let Some(local) = local_start.checked_add(offset) else { return OUTSIDE as isize; };
+            if local < HBM_BASE || local.checked_add(length).is_none_or(|end| end > HBM_BASE + HBM_USABLE) {
+                return OUTSIDE as isize;
+            }
+            if pass == 1 {
+                let Some(physical) = local.checked_add(PF_HBM_OFFSET) else { return OUTSIDE as isize; };
+                let peer = entry.iov_base as usize as u64;
+                let result = if direction == 1 {
+                    crate::peer::copy_peer(chip, channel, 1, physical, peer, length as usize, ats)
+                } else {
+                    crate::peer::copy_peer(chip, channel, 0, peer, physical, length as usize, ats)
+                };
+                match result {
+                    Ok(done) if done == length as usize => {}
+                    Ok(_) => return -5,
+                    Err(code) => return code as isize,
+                }
+            }
+            offset = next;
+        }
+        total = offset;
+    }
+    total as isize
+}
+
+unsafe extern "C" fn node_remote_write_iter(
+    kiocb: *mut bindings::kiocb,
+    iter: *mut bindings::iov_iter,
+) -> isize {
+    unsafe { node_remote_iter(kiocb, iter, 0) }
+}
+
+unsafe extern "C" fn node_remote_read_iter(
+    kiocb: *mut bindings::kiocb,
+    iter: *mut bindings::iov_iter,
+) -> isize {
+    unsafe { node_remote_iter(kiocb, iter, 1) }
+}
+
 /// The vendor local channel's SEEK_END rule is `48 GiB - off`, matching
 /// `npu_pdma.c:380-402`; it accepts nonnegative positions outside HBM and
 /// leaves transfer-time range checking to readv/writev.
@@ -683,10 +863,9 @@ unsafe extern "C" fn node_channel_llseek(
     position
 }
 
-/// Handles the installed `NPU_PE_URING_CMD_IPC` ABI on an io-wq thread.
-/// Returning EAGAIN from inline submission makes Linux reissue from sleepable
-/// context. This synchronous implementation returns its result directly to
-/// the io_uring core, which creates the completion event.
+/// Handles PE IPC in the submitter task, then publishes the reply from the
+/// PE completion worker. Channel DMA retains io-wq submission because its
+/// transfer can occupy the caller for the full DMA timeout.
 unsafe extern "C" fn node_uring_cmd(
     command: *mut bindings::io_uring_cmd,
     issue_flags: c_uint,
@@ -699,9 +878,6 @@ unsafe extern "C" fn node_uring_cmd(
         // This callback does not mark commands cancelable; the core never
         // re-enters it for cancellation. Preserve the command if it does.
         return 0;
-    }
-    if issue_flags & URING_NONBLOCK != 0 {
-        return -11; // EAGAIN: reissue on io-wq before user access or waits.
     }
     // SAFETY: Linux 7.0 passes a live io_uring_cmd, whose C layout is
     // asserted above, with SQE command data at byte offset 48.
@@ -721,13 +897,32 @@ unsafe extern "C" fn node_uring_cmd(
             pr_err!("node: PE uring file has no device\n");
             return NO_OPERATION;
         }
+        if issue_flags & URING_NONBLOCK != 0
+            && ((*device).role == ROLE_CHANNEL || (*device).role == ROLE_REMOTE_CHANNEL)
+        {
+            return -11; // EAGAIN: run the potentially long DMA on io-wq.
+        }
         let _gate = lock_device(device);
         if (*device).removed.load(Ordering::Acquire) {
             return NO_OPERATION;
         }
         if (*device).role == ROLE_CHANNEL || (*device).role == ROLE_REMOTE_CHANNEL {
             if issue_flags & URING_IOPOLL != 0 {
-                return -95; // Vendor scatter commands reject IOPOLL.
+                if (*device).role != ROLE_CHANNEL || (view.cmd_op != 3 && view.cmd_op != 4) {
+                    return -95;
+                }
+                // The DMA operation finishes on io-wq. The ring's polling
+                // callback publishes its CQE after this queued return.
+                let result = channel_dmabuf_cmd(device, view);
+                ptr::write_unaligned(
+                    (*command.cast::<UringCmdView>()).pdu.as_mut_ptr().cast::<i32>(),
+                    result,
+                );
+                pr_info!("channel: iopoll queued opcode={} result={result} flags={issue_flags:#x}\n", view.cmd_op);
+                return URING_QUEUED;
+            }
+            if (*device).role == ROLE_CHANNEL && (view.cmd_op == 3 || view.cmd_op == 4) {
+                return channel_dmabuf_cmd(device, view);
             }
             return channel_uring_cmd(device, view);
         }
@@ -744,16 +939,6 @@ unsafe extern "C" fn node_uring_cmd(
         let desc = ptr::read_unaligned(view.sqe.add(48).cast::<PeIpcDesc>());
         let input_len = usize::from(desc.in_len);
         let output_len = usize::from(desc.buf_len);
-        pr_info!(
-            "node: PE uring npu{} mask={:#x} cmd_op={} flags={:#x} issue_flags={issue_flags:#x} in_len={} buf_len={} reserved={:#x}\n",
-            (*device).chip,
-            (*device).elements,
-            view.cmd_op,
-            view.flags,
-            input_len,
-            output_len,
-            desc.reserved
-        );
         if desc.reserved != 0
             || input_len == 0
             || input_len > 1000
@@ -780,55 +965,144 @@ unsafe extern "C" fn node_uring_cmd(
             );
             return NO_ACCESS;
         }
-        let Ok(mut output) =
-            KBox::new([0u8; crate::pe::MAX_REPLY_BYTES], GFP_KERNEL)
-        else {
-            pr_err!(
-                "node: PE uring npu{} reply allocation failed\n",
-                (*device).chip
-            );
-            return NO_MEMORY;
-        };
         let cap = output_len.min(crate::pe::MAX_REPLY_BYTES);
-        let returned = match crate::pe::send_uring(
+        match crate::pe::send_uring_async(
             (*device).pe,
             &input[..input_len],
-            &mut output[..cap],
+            command,
+            desc.buf,
+            cap,
         ) {
-            Ok(size) => size,
+            Ok(queued) => queued,
             Err(code) => {
                 pr_err!(
-                    "node: PE uring npu{} PE send returned {code} in_len={} cap={}\n",
+                    "node: PE uring npu{} enqueue returned {code} in_len={} cap={}\n",
                     (*device).chip,
                     input_len,
                     cap
                 );
-                return code;
+                code
             }
-        };
-        let mut first_bytes = [0u8; 8];
-        let preview = returned.min(first_bytes.len());
-        first_bytes[..preview].copy_from_slice(&output[..preview]);
-        let first_word = u64::from_le_bytes(first_bytes);
-        pr_info!(
-            "node: PE uring npu{} response bytes={} first_word={first_word:#018x}\n",
-            (*device).chip,
-            returned
-        );
-        let destination =
-            ptr::with_exposed_provenance_mut::<c_void>(desc.buf as usize);
-        if bindings::copy_to_user(destination, output.as_ptr().cast(), returned)
-            != 0
-        {
-            pr_err!(
-                "node: PE uring npu{} response copy_to_user failed bytes={}\n",
-                (*device).chip,
-                returned
-            );
-            return NO_ACCESS;
         }
-        0
     }
+}
+
+/// Completes a DMA-BUF command on an IOPOLL ring after the io-wq transfer.
+/// The command PDU retains the exact PLDA result until io_uring polls it.
+unsafe extern "C" fn node_uring_iopoll(
+    command: *mut bindings::io_uring_cmd,
+    _batch: *mut bindings::io_comp_batch,
+    poll_flags: c_uint,
+) -> c_int {
+    if command.is_null() { return OUTSIDE; }
+    unsafe {
+        let view = &*command.cast::<UringCmdView>();
+        if view.cmd_op != 3 && view.cmd_op != 4 { return OUTSIDE; }
+        let result = ptr::read_unaligned(view.pdu.as_ptr().cast::<i32>());
+        pr_info!("channel: iopoll completion opcode={} result={result} flags={poll_flags:#x}\n", view.cmd_op);
+        __io_uring_cmd_done(command, result, 0, poll_flags, false);
+    }
+    1
+}
+
+/// Executes the installed DMA-BUF opcode 3/4 header and scatter list. The
+/// attachment remains pinned until every PLDA completion is observed; a
+/// controller that cannot quiesce retains that mapping for DMA safety.
+unsafe fn channel_dmabuf_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
+    let Some(channel) = unsafe { (*device).index }.checked_sub(4).filter(|n| *n < 8) else {
+        return OUTSIDE;
+    };
+    let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaDmabufIo>()) };
+    if header.count == 0 || header.count > (1 << 20) || header.desc_addr == 0 {
+        return OUTSIDE;
+    }
+    let Some(bytes) = u64::from(header.count).checked_mul(24) else { return OUTSIDE; };
+    if header.desc_addr.checked_add(bytes).is_none() { return OUTSIDE; }
+    let direction = if view.cmd_op == 4 {
+        bindings::dma_data_direction_DMA_TO_DEVICE
+    } else {
+        bindings::dma_data_direction_DMA_FROM_DEVICE
+    };
+    let mapping = match unsafe { DmaBufMap::acquire(header.fd, (*device).function, direction) } {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let buffer_size = unsafe { (*mapping.buffer).size as u64 };
+    let table = unsafe { &*mapping.table };
+    if table.nents == 0 || table.sgl.is_null() { return OUTSIDE; }
+    let mut total = 0u64;
+    for pass in 0..2 {
+        for index in 0..header.count {
+            let Some(at) = u64::from(index).checked_mul(24).and_then(|n| header.desc_addr.checked_add(n)) else {
+                return OUTSIDE;
+            };
+            let mut bytes = [0u8; 24];
+            if unsafe { bindings::copy_from_user(
+                bytes.as_mut_ptr().cast(),
+                ptr::with_exposed_provenance::<c_void>(at as usize),
+                bytes.len(),
+            ) } != 0 { return NO_ACCESS; }
+            let src = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+            let dst = u64::from_le_bytes(bytes[8..16].try_into().unwrap_or([0; 8]));
+            let length = u64::from_le_bytes(bytes[16..24].try_into().unwrap_or([0; 8]));
+            if length == 0 { continue; }
+            let (local, offset) = if view.cmd_op == 4 { (dst, src) } else { (src, dst) };
+            if local < HBM_BASE
+                || local.checked_add(length).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+                || offset.checked_add(length).is_none_or(|end| end > buffer_size)
+            { return OUTSIDE; }
+            if pass == 0 {
+                let Some(next) = total.checked_add(length) else { return -7; };
+                if next >= (1u64 << 32) { return -7; }
+                total = next;
+                continue;
+            }
+            let mut cursor = 0u64;
+            let mut copied = 0u64;
+            let mut sg = table.sgl;
+            for _ in 0..table.nents {
+                if sg.is_null() { return -5; }
+                let sg_length = unsafe { (*sg).dma_length as u64 };
+                let Some(sg_end) = cursor.checked_add(sg_length) else { return OUTSIDE; };
+                let start = offset.max(cursor);
+                let end = offset.saturating_add(length).min(sg_end);
+                if start < end {
+                    let Some(bus) = unsafe { (*sg).dma_address }.checked_add(start - cursor) else {
+                        return OUTSIDE;
+                    };
+                    let Some(physical) = local.checked_add(PF_HBM_OFFSET)
+                        .and_then(|base| base.checked_add(start - offset))
+                    else { return OUTSIDE; };
+                    let count = (end - start) as usize;
+                    let transfer = crate::admin::with_bridge(
+                        unsafe { (*device).chip }, channel, |bridge| unsafe {
+                            if view.cmd_op == 4 {
+                                bridge.copy_remote_device(channel, 0, bus, physical, count, false)
+                            } else {
+                                bridge.copy_remote_device(channel, 1, physical, bus, count, false)
+                            }
+                        },
+                    );
+                    match transfer {
+                        Ok(done) if done == count => {}
+                        Err(-117) => {
+                            core::mem::forget(mapping);
+                            return -5;
+                        }
+                        Ok(_) => return -5,
+                        Err(code) => return code,
+                    }
+                    copied += count as u64;
+                }
+                cursor = sg_end;
+                sg = unsafe { next_scatter(sg) };
+            }
+            if copied != length { return -5; }
+        }
+    }
+    pr_info!("channel: npu{} ch{channel} dmabuf opcode={} bytes={total} mapped_segments={}\n",
+        unsafe { (*device).chip }, view.cmd_op, table.nents);
+    0
 }
 
 /// Implements the installed local and remote scatter `uring_cmd` ABI.
@@ -908,7 +1182,10 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
                 None => return OUTSIDE,
             };
             let result = if remote {
-                crate::peer::copy_to_remote(chip, channel, translated, dst, count)
+                crate::peer::copy_peer(
+                    chip, channel, 1, translated, dst, count,
+                    unsafe { (*device).remote_ats.load(Ordering::Acquire) },
+                )
             } else if opcode == 2 {
                 let target = match dst.checked_add(PF_HBM_OFFSET) {
                     Some(address) => address,
@@ -1030,6 +1307,9 @@ unsafe extern "C" fn node_mmap(
         let admitted =
             rngd_node_window((*device).index, extent, offset, length);
         if admitted < 0 {
+            if (*device).role == ROLE_PEER_MEMORY {
+                pr_info!("node: p2pmem mmap admission result={admitted} extent={extent} offset={offset} length={length}\n");
+            }
             return c_int::try_from(admitted).unwrap_or(OUTSIDE);
         }
         let Ok(admitted) = c_ulong::try_from(admitted) else {
@@ -1038,7 +1318,7 @@ unsafe extern "C" fn node_mmap(
         match (*device).role {
             ROLE_WINDOW => map_window(device, vma, start, offset, admitted),
             ROLE_ELEMENT => map_status(device, vma, start),
-            ROLE_PEER_MEMORY => crate::p2pmem::mmap_refusal(),
+            ROLE_PEER_MEMORY => crate::p2pmem::mmap((*device).chip, vma),
             _ => NO_OPERATION,
         }
     }
@@ -1073,7 +1353,11 @@ unsafe extern "C" fn node_ioctl(
             return long(number);
         }
         if (*device).role == ROLE_WINDOW {
-            return long(window_information(device, argument));
+            return match number {
+                0 => long(window_information(device, argument)),
+                1 => furiosa_bar_export_dmabuf((*device).function, (*device).bar, argument),
+                _ => long(NO_OPERATION),
+            };
         }
         if (*device).role == ROLE_MANAGEMENT {
             return management_ioctl((*device).chip, number, argument);
@@ -1085,6 +1369,18 @@ unsafe extern "C" fn node_ioctl(
                 number,
                 argument,
             );
+        }
+        if (*device).role == ROLE_REMOTE_CHANNEL && number == 1 {
+            if argument == 0 { return long(NO_ACCESS); }
+            let mut enabled = 0usize;
+            if bindings::copy_from_user(
+                (&raw mut enabled).cast(),
+                ptr::with_exposed_provenance::<c_void>(argument as usize),
+                core::mem::size_of::<usize>(),
+            ) != 0 { return long(NO_ACCESS); }
+            if enabled > 1 { return long(OUTSIDE); }
+            (*device).remote_ats.store(enabled == 1, Ordering::Release);
+            return 0;
         }
         if (*device).role == ROLE_MAPPING {
             return mapping_ioctl((*device).chip, number, argument);
@@ -1552,7 +1848,7 @@ unsafe fn window_information(device: *mut Device, argument: c_ulong) -> c_int {
         let Some((start, length)) = resource(device) else {
             return NO_ADDRESS;
         };
-        let answer: [u64; 2] = [start, start + length - 1];
+        let answer: [u64; 2] = [start, length];
         let bytes = core::mem::size_of::<[u64; 2]>();
         let left = bindings::copy_to_user(
             ptr::with_exposed_provenance_mut::<c_void>(argument),
@@ -1801,6 +2097,7 @@ fn create(chip: u32, index: usize, function: *mut bindings::pci_dev) -> c_int {
             // becomes visible to any VFS operation.
             gate: unsafe { core::mem::zeroed() },
             removed: AtomicBool::new(false),
+            remote_ats: AtomicBool::new(false),
             open_files: AtomicU32::new(0),
             retired_next: ptr::null_mut(),
         },
@@ -1824,9 +2121,13 @@ fn create(chip: u32, index: usize, function: *mut bindings::pci_dev) -> c_int {
         } else if role == ROLE_CHANNEL || role == ROLE_REMOTE_CHANNEL {
             (*device).fops.uring_cmd = Some(node_uring_cmd);
             if role == ROLE_CHANNEL {
+                (*device).fops.uring_cmd_iopoll = Some(node_uring_iopoll);
                 (*device).fops.write_iter = Some(node_channel_write_iter);
                 (*device).fops.read_iter = Some(node_channel_read_iter);
                 (*device).fops.llseek = Some(node_channel_llseek);
+            } else {
+                (*device).fops.write_iter = Some(node_remote_write_iter);
+                (*device).fops.read_iter = Some(node_remote_read_iter);
             }
         }
         (*device).fops.unlocked_ioctl = Some(node_ioctl);

@@ -17,15 +17,16 @@ use ::inkwell::{
     targets::TargetData,
     types::{AsTypeRef, BasicTypeEnum},
     values::{
-        AnyValue, AsValueRef, BasicValue, BasicValueEnum, FunctionValue,
-        InstructionOpcode, InstructionValue, Operand, PhiValue, PointerValue,
-        VectorValue,
+        AnyValue, AsValueRef, BasicMetadataValueEnum, BasicValue,
+        BasicValueEnum, FunctionValue, InstructionOpcode, InstructionValue,
+        Operand, PhiValue, PointerValue, VectorValue,
     },
 };
 use ::polyasm_format::{
     access::access,
     bank::{Bank, FloatFile, IntegerFile, VectorFile},
     executable::Opcode,
+    ir::{Architecture, Attributes, Request},
     operands::{self, OpCode},
     register::{Banked, Register, RegisterSet},
     saved,
@@ -3923,15 +3924,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     InstructionOpcode::Load => {
                         BasicTypeEnum::try_from(instruction.get_type())
                             .ok()
-                            .and_then(narrow_vectored)
-                            .map(|(held, _)| held)
+                            .and_then(|ty| narrow_vectored(ty).map(|(held, _)| held)
+                                .or_else(|| whole_register(ty).filter(|held|
+                                    *held != Vector::X128 && matches!(
+                                        self.pointer_address_width(address::Operand {
+                                            instruction, index: 0,
+                                        }), Ok(address::Width::SixtyFour)))))
                     }
                     InstructionOpcode::Store => instruction
                         .basic_operand(0)
                         .and_then(|operand| operand.value())
                         .map(|value| value.get_type())
-                        .and_then(narrow_vectored)
-                        .map(|(held, _)| held),
+                        .and_then(|ty| narrow_vectored(ty).map(|(held, _)| held)
+                            .or_else(|| whole_register(ty).filter(|held|
+                                *held != Vector::X128 && matches!(
+                                    self.pointer_address_width(address::Operand {
+                                        instruction, index: 1,
+                                    }), Ok(address::Width::SixtyFour))))),
                     _ => continue,
                 };
                 let Some(width) = width else {
@@ -4550,19 +4559,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(OutOfMemory, "a frame slot sits past the end of a frame");
         };
         match opcode {
-            Opcode::Fstore64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: FloatFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
+            Opcode::Fstore64LeO32 => self.float_frame_memory(
+                register, stack_pointer()?, displacement, true,
             ),
             Opcode::VectorStoreX128 => Emitter::emit(
                 &mut self.body,
@@ -4859,19 +4857,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(OutOfMemory, "a frame slot sits past the end of a frame");
             };
             match opcode {
-                Opcode::Fstore64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
-                        value: Banked {
-                            register: *register,
-                            file: FloatFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
+                Opcode::Fstore64LeO32 => self.float_frame_memory(
+                    *register, stack_pointer()?, displacement, true,
                 ),
                 Opcode::VectorStoreX128 => Emitter::emit(
                     &mut self.body,
@@ -5412,19 +5399,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         bank: banked(*float),
                     });
                     match opcode {
-                        Opcode::Fload64LeO32 => Emitter::emit(
-                            &mut self.body,
-                            &OpCode::Fload64LeO32(operands::Fload64LeO32 {
-                                value: Banked {
-                                    register: register,
-                                    file: FloatFile,
-                                },
-                                base: Banked {
-                                    register: block,
-                                    file: IntegerFile,
-                                },
-                                displacement: at,
-                            }),
+                        Opcode::Fload64LeO32 => self.float_frame_memory(
+                            register, block, at, false,
                         ),
                         Opcode::XLoad64LeO32 => match self
                             .frame_address_width()?
@@ -5943,6 +5919,60 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.registers.release(resident.register);
     }
 
+    /// Transfers a floating-point frame word through the module's pointer width.
+    fn float_frame_memory(
+        &mut self,
+        value: Register,
+        address: Register,
+        displacement: i32,
+        write: bool,
+    ) -> Result<()> {
+        let float = Banked { register: value, file: FloatFile };
+        let base = Banked { register: address, file: IntegerFile };
+        match self.frame_address_width()? {
+            address::Width::ThirtyTwo => {
+                if write {
+                    Emitter::emit(&mut self.body,
+                        &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
+                            value: float, base, displacement,
+                        }))
+                } else {
+                    Emitter::emit(&mut self.body,
+                        &OpCode::Fload64LeO32(operands::Fload64LeO32 {
+                            value: float, base, displacement,
+                        }))
+                }
+            }
+            address::Width::SixtyFour => {
+                // The allocator lends one register number to each live value
+                // across all banks. Its integer bank carries the float's bits
+                // during this transfer and joins the frame's saved register set.
+                self.registers.hand(value);
+                self.registers.filed(Filing { register: value, bank: Bank::Integer });
+                let bits = Banked { register: value, file: IntegerFile };
+                if write {
+                    Emitter::emit(&mut self.body,
+                        &OpCode::BitcastIntFromFloat64(operands::BitcastIntFromFloat64 {
+                            into: bits, from: float,
+                        }))?;
+                    Emitter::emit(&mut self.body,
+                        &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                            value: bits, base, displacement,
+                        }))
+                } else {
+                    Emitter::emit(&mut self.body,
+                        &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                            value: bits, base, displacement,
+                        }))?;
+                    Emitter::emit(&mut self.body,
+                        &OpCode::BitcastFloatFromInt64(operands::BitcastFloatFromInt64 {
+                            into: float, from: bits,
+                        }))
+                }
+            }
+        }
+    }
+
     /// Writes one register into the frame slot a value is given.
     ///
     /// The width decides the store, so a value read back through
@@ -5971,19 +6001,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(OutOfMemory, "a frame slot sits past the end of a frame");
         };
         match opcode {
-            Opcode::Fstore64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: FloatFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
+            Opcode::Fstore64LeO32 => self.float_frame_memory(
+                register, stack_pointer()?, displacement, true,
             ),
             Opcode::VectorStoreX128 => Emitter::emit(
                 &mut self.body,
@@ -9398,6 +9417,131 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )
     }
 
+    /// Move a scalar float through a full-width address and its own register bank.
+    fn float_memory64(
+        &mut self,
+        width: u32,
+        value: Register,
+        address: Register,
+        displacement: i32,
+        write: bool,
+    ) -> Result<()> {
+        let value = Banked { register: value, file: FloatFile };
+        let base = Banked { register: address, file: IntegerFile };
+        let row = match (write, width) {
+            (false, 32) => OpCode::Fload32LeO64(operands::Fload32LeO64 {
+                value, base, displacement,
+            }),
+            (false, 64) => OpCode::Fload64LeO64(operands::Fload64LeO64 {
+                value, base, displacement,
+            }),
+            (true, 32) => OpCode::Fstore32LeO64(operands::Fstore32LeO64 {
+                value, base, displacement,
+            }),
+            (true, 64) => OpCode::Fstore64LeO64(operands::Fstore64LeO64 {
+                value, base, displacement,
+            }),
+            (_, width) => bail!(Unsupported, "a scalar float memory access has width {width}"),
+        };
+        Emitter::emit(&mut self.body, &row)
+    }
+
+    /// Move a whole vector through scalar lanes while retaining its pointer width.
+    fn vector_memory64(
+        &mut self,
+        width: Vector,
+        value: Register,
+        address: Register,
+        displacement: i32,
+        write: bool,
+    ) -> Result<()> {
+        let guarded = self.holding(&[value, address]);
+        let bits = self.take()?;
+        let scalar = Banked { register: bits, file: IntegerFile };
+        let vector = Banked { register: value, file: VectorFile };
+        let external = Banked { register: address, file: IntegerFile };
+        if width == Vector::X128 {
+            if !write {
+                Emitter::emit(&mut self.body, &OpCode::Vconst128(operands::Vconst128 {
+                    into: vector, value: 0,
+                }))?;
+            }
+            for lane in 0..2_u8 {
+                let offset = self.placed(i32::from(lane) * 8, displacement)?;
+                if write {
+                    Emitter::emit(&mut self.body,
+                        &OpCode::XExtractV64x2(operands::XExtractV64x2 {
+                            into: scalar, from: vector, immediate: lane,
+                        }))?;
+                    Emitter::emit(&mut self.body,
+                        &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                            value: scalar, base: external, displacement: offset,
+                        }))?;
+                } else {
+                    Emitter::emit(&mut self.body,
+                        &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                            value: scalar, base: external, displacement: offset,
+                        }))?;
+                    Emitter::emit(&mut self.body,
+                        &OpCode::VInsertX64(operands::VInsertX64 {
+                            into: vector, from: vector, lane_source: scalar, lane,
+                        }))?;
+                }
+            }
+        } else {
+            let window = self.lane_seat(width)?;
+            let frame = Banked { register: stack_pointer()?, file: IntegerFile };
+            if write {
+                match width {
+                    Vector::X256 => Emitter::emit(&mut self.body,
+                        &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                            value: vector, base: frame, displacement: window,
+                        })),
+                    Vector::X512 => Emitter::emit(&mut self.body,
+                        &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                            value: vector, base: frame, displacement: window,
+                        })),
+                    Vector::X128 => unreachable!(),
+                }?;
+            }
+            let bytes = access(width.load()).map(|access| access.width.bytes())
+                .ok_or_else(|| error!(Unsupported, "vector memory width"))?;
+            for offset in (0..i32::from(bytes)).step_by(8) {
+                let outside = self.placed(offset, displacement)?;
+                let inside = self.placed(offset, window)?;
+                let (source, source_offset, destination, destination_offset) = if write {
+                    (frame, inside, external, outside)
+                } else {
+                    (external, outside, frame, inside)
+                };
+                Emitter::emit(&mut self.body,
+                    &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                        value: scalar, base: source, displacement: source_offset,
+                    }))?;
+                Emitter::emit(&mut self.body,
+                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                        value: scalar, base: destination, displacement: destination_offset,
+                    }))?;
+            }
+            if !write {
+                match width {
+                    Vector::X256 => Emitter::emit(&mut self.body,
+                        &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                            value: vector, base: frame, displacement: window,
+                        })),
+                    Vector::X512 => Emitter::emit(&mut self.body,
+                        &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                            value: vector, base: frame, displacement: window,
+                        })),
+                    Vector::X128 => unreachable!(),
+                }?;
+            }
+        }
+        self.registers.release(bits);
+        self.unhold(guarded);
+        Ok(())
+    }
+
     /// Selects one load, field by field when the value needs more than one
     /// register.
     fn load(
@@ -9456,6 +9600,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             && let Some(width) = whole_register(ty)
         {
             let destination = self.define(instruction, order)?;
+            if matches!(address_width, address::Width::SixtyFour) {
+                self.vector_memory64(width, destination, address, displacement, false)?;
+                self.discard(temporary);
+                self.expire(instruction, order);
+                return Ok(());
+            }
             match width.load() {
                 Opcode::Fload32LeO32 => Emitter::emit(
                     &mut self.body,
@@ -9794,6 +9944,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     load_opcode(*width)?
                 };
                 let placed = self.placed(*offset, displacement)?;
+                if *float && matches!(address_width, address::Width::SixtyFour) {
+                    self.float_memory64(*width, register, address, placed, false)?;
+                    continue;
+                }
                 match opcode {
                     Opcode::Fload32LeO32 => Emitter::emit(
                         &mut self.body,
@@ -10001,6 +10155,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let width = self.width(instruction.get_type().try_into().ok())?;
         let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
+        if held.is_some_and(is_float)
+            && matches!(address_width, address::Width::SixtyFour)
+        {
+            let destination = self.define(instruction, order)?;
+            self.float_memory64(width, destination, address, displacement, false)?;
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
         let opcode = match (held.is_some_and(is_float), width) {
             (true, 32) => Opcode::Fload32LeO32,
             (true, 64) => Opcode::Fload64LeO32,
@@ -10463,6 +10626,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let value = self.operand(instruction, 0, &mut temporary)?;
             let address = self.operand(instruction, 1, &mut temporary)?;
             let displacement = self.carried(instruction, 1);
+            if matches!(address_width, address::Width::SixtyFour) {
+                self.vector_memory64(width, value, address, displacement, true)?;
+                self.discard(temporary);
+                self.expire(instruction, order);
+                return Ok(());
+            }
             match width.store() {
                 Opcode::Fstore32LeO32 => Emitter::emit(
                     &mut self.body,
@@ -10802,6 +10971,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     store_opcode(*width)?
                 };
                 let placed = self.placed(*offset, displacement)?;
+                if *float && matches!(address_width, address::Width::SixtyFour) {
+                    self.float_memory64(*width, register, address, placed, true)?;
+                    continue;
+                }
                 match opcode {
                     Opcode::Fstore32LeO32 => Emitter::emit(
                         &mut self.body,
@@ -11008,6 +11181,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let displacement = self.carried(instruction, 1);
         let stored = Some(kept.get_type());
         let width = self.width(stored)?;
+        if floating(kept) && matches!(address_width, address::Width::SixtyFour) {
+            self.float_memory64(width, value, address, displacement, true)?;
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
         let opcode = match (floating(kept), width) {
             (true, 32) => Opcode::Fstore32LeO32,
             (true, 64) => Opcode::Fstore64LeO32,
@@ -21751,19 +21930,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let register = self.take()?;
                 temporary.push(register);
                 match opcode {
-                    Opcode::Fload64LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::Fload64LeO32(operands::Fload64LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: FloatFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement: displacement,
-                        }),
+                    Opcode::Fload64LeO32 => self.float_frame_memory(
+                        register, stack_pointer()?, displacement, false,
                     ),
                     Opcode::VectorLoadX128 => Emitter::emit(
                         &mut self.body,
@@ -28772,19 +28940,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Opcode::XStore64LeO32
                 };
                 match opcode {
-                    Opcode::Fstore64LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
-                            value: Banked {
-                                register: value,
-                                file: FloatFile,
-                            },
-                            base: Banked {
-                                register: block,
-                                file: IntegerFile,
-                            },
-                            displacement: at,
-                        }),
+                    Opcode::Fstore64LeO32 => self.float_frame_memory(
+                        value, block, at, true,
                     ),
                     Opcode::XStore64LeO32 => {
                         match self.frame_address_width()? {
@@ -28855,10 +29012,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.registers.release(block);
         }
         match (resolved, through) {
-            (Some((Callee::Record(record), _)), _) => self.emit_record_call(
-                record,
-                carried.saturating_add(usize::from(spilled != 0)),
-            )?,
+            (Some((Callee::Record(record), _)), _) => {
+                let requested = self.call_request(instruction)?;
+                let at = self.body.position();
+                self.emit_record_call(
+                    record,
+                    carried.saturating_add(usize::from(spilled != 0)),
+                )?;
+                if let Some(requested) = requested {
+                    self.body.request_call_site(at, requested);
+                }
+            }
             (Some((Callee::Host(id), _)), _) => Emitter::emit(
                 &mut self.body,
                 &OpCode::CallIndirectHost(operands::CallIndirectHost {
@@ -28919,6 +29083,47 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let destination = self.define(instruction, order)?;
         let float = answering.first().is_some_and(|(_, held)| *held);
         self.shift(destination, Register::R0, float)
+    }
+
+    /// Reads the source property and architecture attached to an LLVM call.
+    fn call_request(
+        &self,
+        instruction: InstructionValue<'ctx>,
+    ) -> Result<Option<Request>> {
+        let kind = self
+            .function
+            .get_type()
+            .get_context()
+            .get_kind_id("polyasm.request");
+        let Some(metadata) = instruction.get_metadata(kind) else {
+            return Ok(None);
+        };
+        let values = metadata.get_node_values();
+        let [
+            BasicMetadataValueEnum::MetadataValue(property),
+            BasicMetadataValueEnum::MetadataValue(architecture),
+        ] = values.as_slice()
+        else {
+            bail!(InvalidData, "polyasm.request expects two metadata strings");
+        };
+        let property = property
+            .get_string_value()
+            .and_then(|value| value.to_str().ok())
+            .and_then(Attributes::from_property_diagnostic_item)
+            .ok_or_else(|| {
+                error!(InvalidData, "polyasm.request names an unknown property")
+            })?;
+        let architecture = architecture
+            .get_string_value()
+            .and_then(|value| value.to_str().ok())
+            .and_then(Architecture::from_diagnostic_item)
+            .ok_or_else(|| {
+                error!(
+                    InvalidData,
+                    "polyasm.request names an unknown architecture"
+                )
+            })?;
+        Ok(Some(Request::onto(property, architecture)))
     }
 
     /// Selects one host-owned ePipe command as its dedicated instruction.
@@ -33811,6 +34016,46 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let head = name.trim_start_matches("llvm.");
         let stem = head.split('.').next().unwrap_or(head);
         match stem {
+            "exp" => {
+                if !intrinsic_rows::scalar_exp(instruction) {
+                    return Ok(false);
+                }
+                let mut temporary = Vec::new();
+                let source = self.operand(instruction, 0, &mut temporary)?;
+                let destination = self.define(instruction, order)?;
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Fexp32(operands::Fexp32 {
+                        into: Banked { register: destination, file: FloatFile },
+                        from: Banked { register: source, file: FloatFile },
+                    }),
+                )?;
+                self.discard(temporary);
+                Ok(true)
+            }
+            "sqrt" => {
+                let Some(width) = intrinsic_rows::scalar_sqrt(instruction) else {
+                    return Ok(false);
+                };
+                let mut temporary = Vec::new();
+                let source = self.operand(instruction, 0, &mut temporary)?;
+                let destination = self.define(instruction, order)?;
+                let into = Banked { register: destination, file: FloatFile };
+                let from = Banked { register: source, file: FloatFile };
+                if width == 32 {
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Fsqrt32(operands::Fsqrt32 { into, from }),
+                    )?;
+                } else {
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Fsqrt64(operands::Fsqrt64 { into, from }),
+                    )?;
+                }
+                self.discard(temporary);
+                Ok(true)
+            }
             "trap" | "debugtrap" => {
                 Emitter::emit(
                     &mut self.body,
@@ -42673,19 +42918,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let register = self.take()?;
             temporary.push(register);
             match opcode {
-                Opcode::Fload64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Fload64LeO32(operands::Fload64LeO32 {
-                        value: Banked {
-                            register: register,
-                            file: FloatFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
+                Opcode::Fload64LeO32 => self.float_frame_memory(
+                    register, stack_pointer()?, displacement, false,
                 ),
                 Opcode::VectorLoadX128 => Emitter::emit(
                     &mut self.body,
@@ -43846,6 +44080,8 @@ fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
     let name = pointer.get_name().to_string_lossy().into_owned();
     packet::recognizes(&name)
         || intrinsic_rows::scalar_min_max(instruction)
+        || intrinsic_rows::scalar_sqrt(instruction).is_some()
+        || intrinsic_rows::scalar_exp(instruction)
         || crate::names_memory_copy(name.as_str())
         || crate::names_memory_move(name.as_str())
         || crate::names_memory_set(name.as_str())

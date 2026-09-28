@@ -10,7 +10,9 @@ cards=(0000:9d:00.0 0000:9e:00.0 0000:e3:00.0 0000:e4:00.0)
 host_driver=/sys/bus/pci/drivers/furiosa_rngd
 vfio_driver=/sys/bus/pci/drivers/vfio-pci
 model_disk=${RNGD_MODEL_DISK:-}
+module_image=${RNGD_MODULE_IMAGE:-$work/stage/furiosa_rngd.ko}
 trace_serve=${RNGD_SERVE_TRACE:-0}
+serve_cpus=${RNGD_SERVE_CPUS:-64}
 
 serving_mode() {
   [[ $1 == serve || $1 == serve-latest ]]
@@ -39,7 +41,7 @@ prepare() {
     cp "$work/stage/modules/$module.ko" "$root/modules/$module.ko"
     printf '/modules/%s.ko\n' "$module" >>"$root/modules.list"
   done
-  cp "$work/stage/furiosa_rngd.ko" "$root/modules/furiosa_rngd.ko"
+  cp "$module_image" "$root/modules/furiosa_rngd.ko"
   cat >"$root/init" <<'GUEST_INIT'
 #!/bin/sh
 set -eu
@@ -90,6 +92,7 @@ if grep -q official_smoke=1 /proc/cmdline; then
     'from openai_harmony import HarmonyEncodingName, load_harmony_encoding; load_harmony_encoding(HarmonyEncodingName.HARMONY_GPT_OSS); print("OFFICIAL_VM_HARMONY_CACHE_READY")'
   poweroff -f
 fi
+ip link set lo up
 ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
@@ -194,9 +197,9 @@ for i in $(/bin/busybox seq 1 720); do
     done
     break
   fi
-  if chroot /hostroot /usr/bin/curl --silent --show-error --fail \
+  if chroot /hostroot /usr/bin/curl --noproxy '*' --silent --show-error --fail \
       --max-time 4 http://127.0.0.1:8000/v1/models \
-      --output /tmp/custom-models.json 2>/dev/null; then
+      --output /dev/null 2>/dev/null; then
     ready=1
     break
   fi
@@ -204,18 +207,20 @@ for i in $(/bin/busybox seq 1 720); do
 done
 if [ "$ready" -eq 1 ]; then
   echo CUSTOM_DRIVER_SERVER_READY
-  if chroot /hostroot /usr/bin/furiosa-smi ps; then
+  if chroot /hostroot /usr/bin/timeout 30 /usr/bin/furiosa-smi ps; then
     echo CUSTOM_DRIVER_SMI_PS_OK
   else
     echo CUSTOM_DRIVER_SMI_PS_FAILED
   fi
   for trial in 1 2 3; do
-    if chroot /hostroot /usr/bin/curl --silent --show-error --fail \
+    if chroot /hostroot /usr/bin/curl --noproxy '*' --silent --show-error --fail \
         --max-time 600 -H 'Content-Type: application/json' \
         --data-binary @/mnt/build/custom-gpt-oss-vm/request.json \
         http://127.0.0.1:8000/v1/chat/completions \
         --write-out "CUSTOM_DRIVER_CURL trial=$trial http=%{http_code} total_s=%{time_total} first_byte_s=%{time_starttransfer}\n" \
         --output "/tmp/custom-response-$trial.sse"; then
+      /bin/busybox cp "/tmp/custom-response-$trial.sse" \
+        "/trace/custom-response-$trial.sse"
       token_events=$(chroot /hostroot /usr/bin/python3 - "/tmp/custom-response-$trial.sse" <<'COUNT_SSE_TOKENS'
 import json
 import sys
@@ -272,6 +277,9 @@ check_cards() {
   local mode=$1 card group device
   [[ -d $work/trace && ! -L $work/trace ]]
   (cd "$work" && sha256sum -c SHA256SUMS)
+  [[ -f $module_image && -f $work/root/modules/furiosa_rngd.ko ]]
+  [[ $(sha256sum "$module_image" | cut -d ' ' -f 1) == \
+     $(sha256sum "$work/root/modules/furiosa_rngd.ko" | cut -d ' ' -f 1) ]]
   [[ $(modinfo -F vermagic "$work/stage/furiosa_rngd.ko") == 7.0.0-30-generic* ]]
   [[ -f $initramfs ]] || prepare
   for card in "${cards[@]}"; do
@@ -360,6 +368,10 @@ restore() {
 
 run_vm() {
   local mode=$1 card index fd group device
+  if serving_mode "$mode"; then
+    [[ $serve_cpus =~ ^[0-9]+$ ]]
+    (( serve_cpus >= 16 && serve_cpus <= $(nproc) ))
+  fi
   if card_mode "$mode"; then
     check_cards "$mode"
     if serving_mode "$mode"; then
@@ -391,7 +403,7 @@ run_vm() {
   local -a args=(
     -machine 'q35,accel=kvm,kernel-irqchip=split' -cpu host
     -m "$(case $mode in serve|serve-latest) echo 104G ;; driver|bandwidth) echo 16G ;; recover|smoke|ssh-smoke) echo 2048 ;; esac)"
-    -smp "$(serving_mode "$mode" && echo 16 || echo 2)"
+    -smp "$(serving_mode "$mode" && echo "$serve_cpus" || echo 2)"
     -nographic -no-reboot -kernel "$kernel" -initrd "$initramfs"
     -append "console=ttyS0 panic=-1 rdinit=/init $([[ $mode == smoke ]] && echo official_smoke=1) $([[ $mode == ssh-smoke ]] && echo official_ssh_smoke=1) $([[ $mode == driver ]] && echo official_driver_smoke=1) $([[ $mode == bandwidth ]] && echo official_bandwidth=1) $([[ $mode == recover ]] && echo 'official_recover=1 intel_iommu=on') $([[ $mode == serve-latest ]] && echo official_latest=1) $(serving_mode "$mode" && echo official_bandwidth_before_serve=1) $([[ -n $model_disk ]] && echo official_model_disk=1) $([[ $trace_serve == 1 ]] && echo official_serve_trace=1)"
     -virtfs 'local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap,id=hostroot'

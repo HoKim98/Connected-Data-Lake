@@ -18,6 +18,7 @@
 //! whose contract needs a mapped RNGD function prints no marker here, because
 //! no such function binds in this build.
 use core::ffi::c_void;
+use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -40,10 +41,40 @@ unsafe extern "C" {
         attrs: usize,
     );
     fn msleep(msecs: u32);
+    fn usleep_range_state(min: usize, max: usize, state: u32);
+    fn ktime_get_mono_fast_ns() -> u64;
+    fn furiosa_user_map_create(
+        dev: *mut c_void,
+        user: usize,
+        length: usize,
+        direction: u32,
+        answer: *mut *mut c_void,
+    ) -> i32;
+    fn furiosa_user_map_segment(
+        map: *mut c_void,
+        index: u32,
+        address: *mut u64,
+        length: *mut u32,
+    ) -> i32;
+    fn furiosa_user_map_destroy(map: *mut c_void);
+    fn furiosa_user_map_matches(map: *mut c_void) -> i32;
+    fn furiosa_user_map_sync_for_device(map: *mut c_void) -> i32;
+    fn furiosa_user_map_sync_for_cpu(map: *mut c_void) -> i32;
 }
 
 const DMA_CHUNK: usize = 1024 * 1024;
+const USER_BOUNCE_CHUNK: usize = 4 * 1024 * 1024;
+// The PLDA descriptor chain carries a full inference scatter transfer in one
+// start. Each descriptor still observes the controller's 24-bit length cap.
+const DIRECT_DMA_CHUNK: usize = 32 * 1024 * 1024;
+const DIRECT_DMA_MINIMUM: usize = 16 * 1024 * 1024;
+const DIRECT_DOWNLOAD_MINIMUM: usize = 256 * 1024;
+const DIRECT_DMA_SPIN_NS: u64 = 4_000_000;
 const DMA_TIMEOUT_MS: usize = 1000;
+const DMA_TIMEOUT_NS: u64 = 1_000_000_000;
+const TASK_UNINTERRUPTIBLE: u32 = 2;
+static DIRECT_DMA_LOGS: AtomicU32 = AtomicU32::new(0);
+static DIRECT_DMA_HIT_LOGS: AtomicU32 = AtomicU32::new(0);
 
 /// One allocation mapped for this PCI function until its transfer settles.
 struct Coherent {
@@ -71,6 +102,27 @@ impl Drop for Coherent {
         // release it only after the channel is idle.
         unsafe { dma_free_attrs(self.dev, self.size, self.address, self.bus, 0) };
     }
+}
+
+/// A userspace region pinned and mapped to this PCI function's DMA domain.
+struct MappedUser(*mut c_void);
+
+impl Drop for MappedUser {
+    fn drop(&mut self) {
+        // SAFETY: the C helper owns the pages, SG table and DMA mapping.
+        unsafe { furiosa_user_map_destroy(self.0) };
+    }
+}
+
+/// One process-owned DMA mapping and descriptor allocation retained across
+/// inference requests. The channel lease protects the entry and its reuse.
+struct DirectCache {
+    user: u64,
+    length: usize,
+    direction: u32,
+    map: MappedUser,
+    descriptors: Coherent,
+    segments: usize,
 }
 
 extern "C" {
@@ -196,9 +248,74 @@ pub(crate) struct Bridge {
     bar0: *mut core::ffi::c_void,
     vectors: i32,
     installed: AtomicU32,
+    // admin::with_bridge holds one exclusive lease per channel. That lease
+    // also protects each channel's reusable coherent DMA allocation.
+    bounce: [UnsafeCell<Option<Coherent>>; 8],
+    direct: [UnsafeCell<[*mut DirectCache; 8]>; 8],
+    direct_next: [UnsafeCell<usize>; 8],
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        for channel in &mut self.direct {
+            for slot in unsafe { &mut *channel.get() } {
+                let raw = core::mem::replace(slot, ptr::null_mut());
+                if !raw.is_null() {
+                    // SAFETY: the slot owns a boxed entry, and PCI teardown
+                    // waits until every channel lease has ended.
+                    unsafe { drop(KBox::from_raw(raw)) };
+                }
+            }
+        }
+    }
 }
 
 impl Bridge {
+    /// Waits for one programmed descriptor with a one-second wall-clock bound.
+    unsafe fn wait_complete(&self, channel: usize) -> Result<(), i32> {
+        unsafe { self.wait_complete_n(channel, 1) }
+    }
+
+    /// Short inference transfers use the same one-millisecond completion
+    /// window as the direct VFIO path before yielding the processor.
+    unsafe fn wait_complete_short(&self, channel: usize) -> Result<(), i32> {
+        unsafe { self.wait_complete_n_spin(channel, 1, 1_000_000) }
+    }
+
+    /// Waits until the PLDA engine reaches the end of a descriptor chain.
+    unsafe fn wait_complete_n(&self, channel: usize, descriptors: usize) -> Result<(), i32> {
+        unsafe { self.wait_complete_n_spin(channel, descriptors, 0) }
+    }
+
+    unsafe fn wait_complete_n_spin(
+        &self,
+        channel: usize,
+        descriptors: usize,
+        spin_ns: u64,
+    ) -> Result<(), i32> {
+        let register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
+        let started = unsafe { ktime_get_mono_fast_ns() };
+        let deadline = started.saturating_add(DMA_TIMEOUT_NS);
+        let spin_deadline = started.saturating_add(spin_ns);
+        loop {
+            let control = unsafe { self.read(register)? };
+            let status = unsafe { self.status(channel)? };
+            let completed = unsafe { rngd_transfer_complete(channel, status, descriptors) };
+            if completed < 0 { return Err(completed); }
+            if control & 1 == 0 && completed == descriptors as i32 { return Ok(()); }
+            let now = unsafe { ktime_get_mono_fast_ns() };
+            if now >= deadline {
+                return Err(-110);
+            }
+            if now < spin_deadline {
+                for _ in 0..256 { core::hint::spin_loop(); }
+                continue;
+            }
+            // SAFETY: transfer callers run in sleepable process context.
+            unsafe { usleep_range_state(100, 200, TASK_UNINTERRUPTIBLE) };
+        }
+    }
+
     /// Copies between two local HBM ranges using one pinned coherent page
     /// sequence. The read completes before the write starts, so even
     /// overlapping ranges have memmove semantics. This uses the same PLDA
@@ -261,25 +378,7 @@ impl Bridge {
                     }
                     return Err(code);
                 }
-                let register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
-                let mut outcome = Err(-110);
-                for _ in 0..DMA_TIMEOUT_MS {
-                    let control = match unsafe { self.read(register) } {
-                        Ok(word) => word,
-                        Err(code) => { outcome = Err(code); break; }
-                    };
-                    let status = match unsafe { self.status(channel) } {
-                        Ok(word) => word,
-                        Err(code) => { outcome = Err(code); break; }
-                    };
-                    let complete = unsafe { rngd_transfer_complete(channel, status, 1) };
-                    if complete < 0 { outcome = Err(complete); break; }
-                    if control & 1 == 0 && complete == 1 {
-                        outcome = Ok(());
-                        break;
-                    }
-                    unsafe { msleep(1) };
-                }
+                let outcome = unsafe { self.wait_complete(channel) };
                 if outcome.is_err() {
                     if unsafe { self.quiesce(channel) }.is_err() {
                         core::mem::forget(data);
@@ -305,12 +404,32 @@ impl Bridge {
         destination: u64,
         length: usize,
     ) -> Result<usize, i32> {
+        unsafe { self.copy_remote_device(channel, 1, source, destination, length, false) }
+    }
+
+    /// Transfers between local HBM and one registered peer BAR IOVA.
+    /// Direction zero reads PCIe into local HBM; one reads local HBM to PCIe.
+    pub(crate) unsafe fn copy_remote_device(
+        &self,
+        channel: usize,
+        direction: u32,
+        source: u64,
+        destination: u64,
+        length: usize,
+        ats: bool,
+    ) -> Result<usize, i32> {
         if channel >= 8 || length == 0 || length >= (1usize << 32) {
             return Err(-22);
         }
-        let end = source.checked_add(length as u64).ok_or(-22)?;
-        if source < 0xc0_0000_0000 || end > 0xcc_0000_0000
-            || destination.checked_add(length as u64).is_none_or(|end| end > (1u64 << 47))
+        if direction > 1 { return Err(-22); }
+        let (local, remote) = if direction == 1 {
+            (source, destination)
+        } else {
+            (destination, source)
+        };
+        let end = local.checked_add(length as u64).ok_or(-22)?;
+        if local < 0xc0_0000_0000 || end > 0xcc_0000_0000
+            || remote.checked_add(length as u64).is_none_or(|end| end > (1u64 << 47))
         {
             return Err(-22);
         }
@@ -319,47 +438,29 @@ impl Bridge {
         while done < length {
             let count = (length - done).min(0x00ff_ffff);
             let descriptor = unsafe { Coherent::allocate(dev, 32)? };
-            let from = source.checked_add(done as u64).ok_or(-22)?;
-            let to = destination.checked_add(done as u64).ok_or(-22)?;
+            let peer_at = remote.checked_add(done as u64).ok_or(-22)?;
+            let local_at = local.checked_add(done as u64).ok_or(-22)?;
             let described = unsafe {
                 rngd_transfer_describe(
-                    channel, 1, to, from, count as u32, 0,
+                    channel, direction, peer_at, local_at, count as u32, 0,
                     descriptor.address.cast::<u8>(), 32,
                 )
             };
             if described != 32 { return Err(if described < 0 { described } else { -22 }); }
-            if let Err(code) = unsafe { self.start(channel, 1, descriptor.bus, count as u32) } {
+            if let Err(code) = unsafe { self.start_with_ats(channel, direction, descriptor.bus, count as u32, ats) } {
                 // `start` reads CONTROL after publishing START. A failed
                 // readback leaves DMA ownership ambiguous until STOP clears.
                 if unsafe { self.quiesce(channel) }.is_err() {
                     core::mem::forget(descriptor);
-                    return Err(-5);
+                    return Err(-117); // EUCLEAN: caller retains mapped DMA memory.
                 }
                 return Err(code);
             }
-            let mut outcome = Err(-110);
-            let control_register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
-            for _ in 0..DMA_TIMEOUT_MS {
-                let control = match unsafe { self.read(control_register) } {
-                    Ok(word) => word,
-                    Err(code) => { outcome = Err(code); break; }
-                };
-                let status = match unsafe { self.status(channel) } {
-                    Ok(word) => word,
-                    Err(code) => { outcome = Err(code); break; }
-                };
-                let completed = unsafe { rngd_transfer_complete(channel, status, 1) };
-                if completed < 0 { outcome = Err(completed); break; }
-                if control & 1 == 0 && completed == 1 {
-                    outcome = Ok(());
-                    break;
-                }
-                unsafe { msleep(1) };
-            }
+            let outcome = unsafe { self.wait_complete(channel) };
             if outcome.is_err() {
                 if unsafe { self.quiesce(channel) }.is_err() {
                     core::mem::forget(descriptor);
-                    return Err(-5);
+                    return Err(-117); // EUCLEAN: caller retains mapped DMA memory.
                 }
                 outcome?;
             }
@@ -368,7 +469,137 @@ impl Bridge {
         Ok(done)
     }
 
-    /// Copies one userspace region through a coherent bounce buffer.
+    /// Pins and maps a large userspace region directly into the PCI DMA domain.
+    /// A resource refusal lets the caller use its coherent bounce path.
+    unsafe fn copy_user_direct(
+        &self,
+        channel: usize,
+        direction: u32,
+        user: u64,
+        device: u64,
+        length: usize,
+    ) -> Result<bool, i32> {
+        // admin::with_bridge grants exclusive use of this channel. Each
+        // cached map also retains its mm identity, so another process cannot
+        // reuse an identical virtual address as a DMA cache hit.
+        let cache = unsafe { &mut *self.direct[channel].get() };
+        let hit = cache.iter().position(|item| {
+            let Some(entry) = (unsafe { (*item).as_ref() }) else { return false; };
+            entry.user == user && entry.length == length && entry.direction == direction
+                && unsafe { furiosa_user_map_matches(entry.map.0) } != 0
+        });
+        if hit.is_some() && DIRECT_DMA_HIT_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+            pr_info!("transfer: ch{channel} direct SG cached bytes={length}\n");
+        }
+        let entry = if let Some(slot) = hit {
+            let raw = core::mem::replace(&mut cache[slot], ptr::null_mut());
+            // SAFETY: this pointer came from one KBox::into_raw in this cache.
+            unsafe { KBox::from_raw(raw) }
+        } else {
+            let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
+            let mut raw = ptr::null_mut();
+            let segments = unsafe {
+                furiosa_user_map_create(dev, user as usize, length, direction, &raw mut raw)
+            };
+            if segments <= 0 {
+                if DIRECT_DMA_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+                    pr_info!("transfer: ch{channel} direct SG fallback bytes={length} code={segments}\n");
+                }
+                return Ok(false);
+            }
+            let map = MappedUser(raw);
+            let segments = segments as usize;
+            // Huge-page scratch normally maps to one IOVA span. Fragmented
+            // short output stays on the reusable coherent bounce path.
+            if direction == 1 && length < DIRECT_DMA_MINIMUM && segments > 4 {
+                if DIRECT_DMA_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+                    pr_info!("transfer: ch{channel} direct download fragmented bytes={length} segments={segments}\n");
+                }
+                return Ok(false);
+            }
+            let descriptors = match unsafe { Coherent::allocate(dev, segments * 32) } {
+                Ok(allocation) => allocation,
+                Err(-12) => return Ok(false),
+                Err(code) => return Err(code),
+            };
+            match KBox::new(
+                DirectCache { user, length, direction, map, descriptors, segments },
+                GFP_KERNEL,
+            ) {
+                Ok(entry) => entry,
+                Err(_) => return Ok(false),
+            }
+        };
+        let mut offset = 0usize;
+        for index in 0..entry.segments {
+            let mut address = 0u64;
+            let mut count = 0u32;
+            let result = unsafe {
+                furiosa_user_map_segment(entry.map.0, index as u32, &raw mut address, &raw mut count)
+            };
+            if result != 0 { return Err(result); }
+            let at = device.checked_add(offset as u64).ok_or(-22)?;
+            let next = if index + 1 == entry.segments {
+                0
+            } else {
+                entry.descriptors.bus.checked_add(((index + 1) * 32) as u64).ok_or(-22)?
+            };
+            let described = unsafe {
+                rngd_transfer_describe(
+                    channel, direction, address, at, count, next,
+                    entry.descriptors.address.cast::<u8>().add(index * 32), 32,
+                )
+            };
+            if described != 32 {
+                return Err(if described < 0 { described } else { -22 });
+            }
+            offset = offset.checked_add(count as usize).ok_or(-22)?;
+        }
+        if offset != length { return Err(-5); }
+        let sync = unsafe { furiosa_user_map_sync_for_device(entry.map.0) };
+        if sync != 0 { return Ok(false); }
+        if let Err(code) = unsafe {
+            self.start(channel, direction, entry.descriptors.bus, length as u32)
+        } {
+            if unsafe { self.quiesce(channel) }.is_err() {
+                let _ = KBox::into_raw(entry);
+                return Err(-117);
+            }
+            return Err(code);
+        }
+        // Large SG packets use the direct VFIO path's short completion
+        // polling window before the kernel scheduler takes over.
+        let outcome = unsafe { self.wait_complete_n_spin(channel, entry.segments, DIRECT_DMA_SPIN_NS) };
+        if outcome.is_err() {
+            if unsafe { self.quiesce(channel) }.is_err() {
+                let _ = KBox::into_raw(entry);
+                return Err(-117);
+            }
+            outcome?;
+        }
+        let sync = unsafe { furiosa_user_map_sync_for_cpu(entry.map.0) };
+        if sync != 0 { return Err(sync); }
+        if unsafe { furiosa_user_map_matches(entry.map.0) } == 0 {
+            return Ok(false);
+        }
+        if DIRECT_DMA_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+            pr_info!("transfer: ch{channel} direct SG bytes={length} segments={} cache={}\n", entry.segments, hit.is_some());
+        }
+        let slot = hit.unwrap_or_else(|| {
+            let next = unsafe { &mut *self.direct_next[channel].get() };
+            let slot = *next;
+            *next = (slot + 1) % cache.len();
+            slot
+        });
+        let old = core::mem::replace(&mut cache[slot], KBox::into_raw(entry));
+        if !old.is_null() {
+            // SAFETY: every occupied slot owns one boxed cache entry.
+            unsafe { drop(KBox::from_raw(old)) };
+        }
+        Ok(true)
+    }
+
+    /// Copies one userspace region through direct SG DMA or a coherent buffer.
     ///
     /// `admin::with_bridge` owns one channel lease and a PCI removal barrier.
     /// Each hardware request is bounded by the vendor's 1000 ms
@@ -391,22 +622,54 @@ impl Bridge {
         }
         // SAFETY: the bridge keeps the PCI function live until removal.
         let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
+        // SAFETY: admin::with_bridge holds the exclusive lease for `channel`
+        // through this call and removal waits for its transfer reference.
+        let cache = unsafe { &mut *self.bounce[channel].get() };
         let mut done = 0;
+        let mut direct_available = true;
         while done < length {
-            let mut count = (length - done).min(DMA_CHUNK);
+            if direct_available && (length >= DIRECT_DMA_MINIMUM
+                || direction == 1 && length >= DIRECT_DOWNLOAD_MINIMUM) {
+                let count = (length - done).min(DIRECT_DMA_CHUNK);
+                let user_at = user.checked_add(done as u64).ok_or(-22)?;
+                let device_at = device.checked_add(done as u64).ok_or(-22)?;
+                if unsafe {
+                    self.copy_user_direct(channel, direction, user_at, device_at, count)
+                }? {
+                    done += count;
+                    continue;
+                }
+                direct_available = false;
+            }
+            let mut count = (length - done).min(USER_BOUNCE_CHUNK);
+            if let Some(stored) = cache.as_ref() {
+                let capacity = stored.size.saturating_sub(64) & !31;
+                if capacity >= 64 * 1024 {
+                    count = count.min(capacity);
+                }
+            }
             let user_at = user.checked_add(done as u64).ok_or(-22)?;
             let device_at = device.checked_add(done as u64).ok_or(-22)?;
             // SAFETY: the PCI function and its 47-bit DMA mask stand for the
             // duration of this call under the bridge lock.
             let data = loop {
-                match unsafe { Coherent::allocate(dev, count) } {
+                let descriptor_offset = (count + 31) & !31;
+                let required = descriptor_offset + 32;
+                if cache.as_ref().is_some_and(|stored| stored.size >= required) {
+                    break cache.take().expect("coherent cache capacity checked");
+                }
+                *cache = None;
+                match unsafe { Coherent::allocate(dev, required) } {
                     Ok(data) => break data,
                     Err(-12) if count > 64 * 1024 => count = (count / 2).max(64 * 1024),
                     Err(code) => return Err(code),
                 }
             };
-            // SAFETY: as above; one descriptor occupies exactly 32 bytes.
-            let descriptor = unsafe { Coherent::allocate(dev, 32)? };
+            // The descriptor shares the coherent allocation with data. Its
+            // offset preserves the PLDA 32-byte descriptor alignment.
+            let descriptor_offset = (count + 31) & !31;
+            let descriptor_address = unsafe { data.address.cast::<u8>().add(descriptor_offset) };
+            let descriptor_bus = data.bus + descriptor_offset as u64;
             if direction == 0 {
                 // SAFETY: copy_from_user validates the caller's pointer.
                 let left = unsafe {
@@ -418,7 +681,8 @@ impl Bridge {
                 };
                 if left != 0 { return Err(-14); }
             }
-            // SAFETY: the 32-byte coherent allocation is exclusively ours.
+            // SAFETY: the descriptor occupies the aligned tail of this
+            // exclusively owned coherent allocation.
             let described = unsafe {
                 rngd_transfer_describe(
                     channel,
@@ -427,57 +691,29 @@ impl Bridge {
                     device_at,
                     count as u32,
                     0,
-                    descriptor.address.cast::<u8>(),
+                    descriptor_address,
                     32,
                 )
             };
             if described != 32 { return Err(if described < 0 { described } else { -22 }); }
-            // SAFETY: the descriptor and data allocations remain coherent and
-            // pinned until completion or a successful stop below.
+            // SAFETY: the combined descriptor and data allocation remains
+            // coherent and pinned until completion or a successful stop.
             if let Err(code) = unsafe {
-                self.start(channel, direction, descriptor.bus, count as u32)
+                self.start(channel, direction, descriptor_bus, count as u32)
             } {
                 // The final readback can fail after START reached hardware.
-                // Keep both coherent allocations pinned if STOP is uncertain.
+                // Keep the coherent allocation pinned if STOP is uncertain.
                 if unsafe { self.quiesce(channel) }.is_err() {
                     core::mem::forget(data);
-                    core::mem::forget(descriptor);
                     return Err(-5);
                 }
                 return Err(code);
             }
-            let mut outcome = Err(-110);
-            // SAFETY: the freestanding contract defines this channel offset.
-            let control_register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
-            for _ in 0..DMA_TIMEOUT_MS {
-                // SAFETY: the bridge owns this BAR0 mapping.
-                let control = match unsafe { self.read(control_register) } {
-                    Ok(word) => word,
-                    Err(code) => { outcome = Err(code); break; }
-                };
-                // SAFETY: as above.
-                let status = match unsafe { self.status(channel) } {
-                    Ok(word) => word,
-                    Err(code) => { outcome = Err(code); break; }
-                };
-                // SAFETY: the freestanding decoder owns the status vocabulary.
-                let completed = unsafe { rngd_transfer_complete(channel, status, 1) };
-                if completed < 0 {
-                    outcome = Err(completed);
-                    break;
-                }
-                if control & 1 == 0 && completed == 1 {
-                    outcome = Ok(());
-                    break;
-                }
-                // SAFETY: this ioctl runs in sleepable process context.
-                unsafe { msleep(1) };
-            }
+            let outcome = unsafe { self.wait_complete_short(channel) };
             if outcome.is_err() {
                 // SAFETY: this bridge owns the channel under the slot lock.
                 if unsafe { self.quiesce(channel) }.is_err() {
                     core::mem::forget(data);
-                    core::mem::forget(descriptor);
                     return Err(-5);
                 }
                 outcome?;
@@ -494,6 +730,7 @@ impl Bridge {
                 if left != 0 { return Err(-14); }
             }
             done += count;
+            *cache = Some(data);
         }
         Ok(done)
     }
@@ -557,25 +794,7 @@ impl Bridge {
                 }
                 return Err(code);
             }
-            let register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
-            let mut outcome = Err(-110);
-            for _ in 0..DMA_TIMEOUT_MS {
-                let control = match unsafe { self.read(register) } {
-                    Ok(word) => word,
-                    Err(code) => { outcome = Err(code); break; }
-                };
-                let status = match unsafe { self.status(channel) } {
-                    Ok(word) => word,
-                    Err(code) => { outcome = Err(code); break; }
-                };
-                let completed = unsafe { rngd_transfer_complete(channel, status, 1) };
-                if completed < 0 { outcome = Err(completed); break; }
-                if control & 1 == 0 && completed == 1 {
-                    outcome = Ok(());
-                    break;
-                }
-                unsafe { msleep(1) };
-            }
+            let outcome = unsafe { self.wait_complete(channel) };
             if outcome.is_err() {
                 if unsafe { self.quiesce(channel) }.is_err() {
                     core::mem::forget(data);
@@ -638,6 +857,9 @@ impl Bridge {
             bar0,
             vectors: 0,
             installed: AtomicU32::new(0),
+            bounce: [const { UnsafeCell::new(None) }; 8],
+            direct: [const { UnsafeCell::new([ptr::null_mut(); 8]) }; 8],
+            direct_next: [const { UnsafeCell::new(0) }; 8],
         };
         // SAFETY: the mapping above covers BAR0, and the offset comes from
         // the freestanding half's own contract.
@@ -829,6 +1051,20 @@ impl Bridge {
         list: u64,
         length: u32,
     ) -> core::result::Result<(), i32> {
+        unsafe { self.start_with_ats(channel, direction, list, length, false) }
+    }
+
+    /// Remote PDMA uses a translated PCIe memory request when its channel
+    /// receives `_IOWR('R', 1, unsigned long)` with value one. The PLDA
+    /// source/destination parameter encodes TLP type at bits 18:16.
+    pub(crate) unsafe fn start_with_ats(
+        &self,
+        channel: usize,
+        direction: u32,
+        list: u64,
+        length: u32,
+        ats: bool,
+    ) -> core::result::Result<(), i32> {
         // SAFETY: the mapping covers BAR0 and the offset is the contract's.
         let control = unsafe {
             self.read(rngd_transfer_register(channel, CONTROL_REGISTER))?
@@ -869,9 +1105,12 @@ impl Bridge {
             if value < 0 {
                 return Err(i32::try_from(value).unwrap_or(-22));
             }
-            let Ok(value) = u32::try_from(value) else {
+            let Ok(mut value) = u32::try_from(value) else {
                 return Err(-22);
             };
+            if ats && ((direction == 0 && step == 0) || (direction == 1 && step == 1)) {
+                value |= 5 << 16;
+            }
             // SAFETY: as above.
             let offset = unsafe { rngd_transfer_start_offset(channel, step) };
             if step == last {

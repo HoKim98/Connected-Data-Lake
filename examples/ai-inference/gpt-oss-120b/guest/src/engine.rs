@@ -28,8 +28,6 @@ pub enum Refusal {
     CheckpointAbsent,
     /// The checkpoint disagrees with the published decoder shape.
     CheckpointRejected,
-    /// The host has no independently proved RNGD placement for this Work.
-    RngdPlacementUnavailable,
     /// The body names a model this container does not hold.
     UnknownModel,
     /// The body carries no message to answer.
@@ -57,7 +55,7 @@ impl Refusal {
             Self::ContextExceeded => TOO_LARGE,
             Self::CheckpointAbsent
             | Self::CheckpointRejected
-            | Self::RngdPlacementUnavailable => UNAVAILABLE,
+            => UNAVAILABLE,
             Self::DecodeRefused | Self::UndecodableCompletion => INTERNAL_ERROR,
         }
     }
@@ -72,7 +70,7 @@ impl Refusal {
             Self::UnknownModel => MODEL_NOT_FOUND,
             Self::CheckpointAbsent
             | Self::CheckpointRejected
-            | Self::RngdPlacementUnavailable => SERVICE_UNAVAILABLE,
+            => SERVICE_UNAVAILABLE,
             Self::DecodeRefused | Self::UndecodableCompletion => SERVER_ERROR,
         }
     }
@@ -85,9 +83,6 @@ impl Refusal {
             }
             Self::CheckpointRejected => {
                 "The checkpoint disagrees with the published decoder shape."
-            }
-            Self::RngdPlacementUnavailable => {
-                "The host has no verified RNGD placement for this endpoint."
             }
             Self::UnknownModel => MODEL_ERROR,
             Self::EmptyConversation => "The request carries no message.",
@@ -114,45 +109,47 @@ pub struct Output {
     pub deltas: Vec<String>,
     /// Tokens the prompt occupied.
     pub prompt_tokens: usize,
+    /// Exact prompt IDs used by the decoder and the prefix-cache key.
+    pub prompt_token_ids: Vec<usize>,
+    /// Initialized key/value tokens reused from an earlier request.
+    pub cached_prompt_tokens: usize,
     /// Tokens the completion produced.
     pub completion_tokens: usize,
     /// What ended the completion.
     pub finish: Finish,
+    /// Exact generated IDs, including Harmony control and hidden-channel IDs.
+    pub token_ids: Vec<usize>,
 }
 
-/// The published text-only Harmony template for one request and UTC date.
-///
-/// This mirrors `chat_template.jinja` with its default model identity,
-/// `reasoning_effort = medium`, no tools, and `add_generation_prompt = true`.
-/// The first developer or system message becomes the template's developer
-/// instructions. A later one is rejected: the published template would
-/// silently discard it, which would change the meaning of the request.
 pub fn conversation(
     request: &Chat<'_, MESSAGES>,
     unix_seconds: u64,
 ) -> core::result::Result<String, Refusal> {
     let mut prompt = String::new();
-    let days = unix_seconds / 86_400;
+    // A benchmark image may pin the observed server prompt day so a stored
+    // native request keeps identical token IDs across a UTC date boundary.
+    // Production images retain the request's live UTC day.
+    let days = option_env!("GPTOSS_PROMPT_UNIX_DAY")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(unix_seconds / 86_400);
     let (year, month, day) = civil_from_unix_days(days);
     prompt.push_str("<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n");
     prompt.push_str("Knowledge cutoff: 2024-06\nCurrent date: ");
     write!(&mut prompt, "{year:04}-{month:02}-{day:02}")
         .map_err(|_| Refusal::DecodeRefused)?;
-    prompt.push_str("\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>");
+    prompt.push_str("\n\nReasoning: ");
+    let reasoning = match request.reasoning_effort {
+        Some(value) if value.is("low") => "low",
+        Some(value) if value.is("high") => "high",
+        _ => "medium",
+    };
+    prompt.push_str(reasoning);
+    prompt.push_str("\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>");
 
-    let mut messages = request.messages.iter().flatten();
-    let first = messages.next().ok_or(Refusal::EmptyConversation)?;
-    let mut first_exchange = Some(first);
-    if matches!(first.role, Role::System | Role::Developer) {
-        prompt.push_str("<|start|>developer<|message|># Instructions\n\n");
-        for character in first.content.chars() {
-            prompt.push(character);
-        }
-        prompt.push_str("\n\n<|end|>");
-        first_exchange = None;
-    }
+    let messages = request.messages.iter().flatten();
+    prompt.push_str("<|start|>developer<|message|><|end|>");
     let mut has_user = false;
-    for message in first_exchange.into_iter().chain(messages) {
+    for message in messages {
         match message.role {
             Role::User => {
                 has_user = true;
@@ -170,8 +167,19 @@ pub fn conversation(
                 }
                 prompt.push_str("<|end|>");
             }
-            Role::System | Role::Developer => {
-                return Err(Refusal::UnsupportedConversation);
+            Role::System => {
+                prompt.push_str("<|start|>system<|message|>");
+                for character in message.content.chars() {
+                    prompt.push(character);
+                }
+                prompt.push_str("<|end|>");
+            }
+            Role::Developer => {
+                prompt.push_str("<|start|>developer<|message|>");
+                for character in message.content.chars() {
+                    prompt.push(character);
+                }
+                prompt.push_str("<|end|>");
             }
         }
     }
@@ -219,6 +227,18 @@ pub fn infer(
     if tokens.len().saturating_add(limit) > placement.context {
         return Err(Refusal::ContextExceeded);
     }
+    if limit == 0 {
+        return Ok(Output {
+            content: String::new(),
+            deltas: Vec::new(),
+            prompt_tokens: tokens.len(),
+            cached_prompt_tokens: 0,
+            prompt_token_ids: tokens,
+            completion_tokens: 0,
+            finish: Finish::Length,
+            token_ids: Vec::new(),
+        });
+    }
     let mut math = Portable;
     let (produced, finish) = model::generate(
         &mut math,
@@ -230,14 +250,17 @@ pub fn infer(
     .ok_or(Refusal::DecodeRefused)?;
     let deltas = placement
         .tokenizer
-        .deltas(&produced)
+        .final_deltas(&produced)
         .ok_or(Refusal::UndecodableCompletion)?;
     Ok(Output {
         content: deltas.concat(),
         prompt_tokens: tokens.len(),
+        cached_prompt_tokens: 0,
+        prompt_token_ids: tokens,
         completion_tokens: produced.len(),
         deltas,
         finish,
+        token_ids: produced,
     })
 }
 
@@ -251,10 +274,7 @@ pub async fn infer_streamed(
     }
     let placement = checkpoint::streamed().ok_or(Refusal::CheckpointAbsent)?;
     let prompt = conversation(request, unix_seconds)?;
-    let tokens = placement
-        .tokenizer
-        .encode(&prompt)
-        .ok_or(Refusal::UnencodablePrompt)?;
+    let tokens = placement.tokenizer.encode(&prompt).ok_or(Refusal::UnencodablePrompt)?;
     if tokens.is_empty() {
         return Err(Refusal::EmptyConversation);
     }
@@ -262,26 +282,24 @@ pub async fn infer_streamed(
     if tokens.len().saturating_add(limit) > placement.context {
         return Err(Refusal::ContextExceeded);
     }
+    if limit == 0 {
+        return Ok(Output {
+            content: String::new(), deltas: Vec::new(),
+            prompt_tokens: tokens.len(), cached_prompt_tokens: 0,
+            prompt_token_ids: tokens, completion_tokens: 0,
+            finish: Finish::Length, token_ids: Vec::new(),
+        });
+    }
     let mut math = Portable;
     let (produced, finish) = model::generate_streamed(
-        &mut math,
-        &placement.inventory,
-        &placement.final_norm,
-        &tokens,
-        limit,
-        placement.context,
-    )
-    .await
-    .ok_or(Refusal::DecodeRefused)?;
-    let deltas = placement
-        .tokenizer
-        .deltas(&produced)
+        &mut math, &placement.inventory, &placement.final_norm,
+        &tokens, limit, placement.context,
+    ).await.ok_or(Refusal::DecodeRefused)?;
+    let deltas = placement.tokenizer.final_deltas(&produced)
         .ok_or(Refusal::UndecodableCompletion)?;
     Ok(Output {
-        content: deltas.concat(),
-        prompt_tokens: tokens.len(),
-        completion_tokens: produced.len(),
-        deltas,
-        finish,
+        content: deltas.concat(), prompt_tokens: tokens.len(),
+        cached_prompt_tokens: 0, prompt_token_ids: tokens,
+        completion_tokens: produced.len(), deltas, finish, token_ids: produced,
     })
 }

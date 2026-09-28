@@ -367,8 +367,10 @@ fn a_pe_node_reports_its_capability_ioctl_with_the_vendor_framing() {
 }
 
 #[test]
-fn an_unrecorded_remote_channel_table_answers_no_command() {
+fn remote_channel_ats_uses_the_installed_r_family() {
     let index = index_of("ch0r");
+    assert_eq!(node::control(index, 0xc008_5201), Ok(1));
+    assert_eq!(node::argument_bytes(index, 1), Ok(8));
     for number in 0..8u32 {
         let request = 0xc000_4e00 | (24 << 16) | number;
         assert_eq!(

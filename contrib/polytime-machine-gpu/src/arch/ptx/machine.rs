@@ -11926,6 +11926,186 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     }
 
     #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fload32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(value.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fload32LeO64 names an unavailable value register"
+                )
+            })?;
+        self.registers
+            .get(usize::from(base.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fload32LeO64 names an unavailable base register"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    add.s64 %addr, ")?;
+        sink.register(base.register)?;
+        sink.text(", ")?;
+        sink.signed(i64::from(displacement))?;
+        sink.text(";\n    add.u64 %addr, %base, %addr;\n")?;
+        sink.text("    ld.global.f32 ")?;
+        sink.float(crate::float::Width::Single, value.register)?;
+        sink.text(", [%addr];\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fload64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(value.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fload64LeO64 names an unavailable value register"
+                )
+            })?;
+        self.registers
+            .get(usize::from(base.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fload64LeO64 names an unavailable base register"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    add.s64 %addr, ")?;
+        sink.register(base.register)?;
+        sink.text(", ")?;
+        sink.signed(i64::from(displacement))?;
+        sink.text(";\n    add.u64 %addr, %base, %addr;\n")?;
+        sink.text("    ld.global.f64 ")?;
+        sink.float(crate::float::Width::Double, value.register)?;
+        sink.text(", [%addr];\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fstore32LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(value.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fstore32LeO64 names an unavailable value register"
+                )
+            })?;
+        self.registers
+            .get(usize::from(base.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fstore32LeO64 names an unavailable base register"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    add.s64 %addr, ")?;
+        sink.register(base.register)?;
+        sink.text(", ")?;
+        sink.signed(i64::from(displacement))?;
+        sink.text(";\n    add.u64 %addr, %base, %addr;\n")?;
+        sink.text("    st.global.f32 [%addr], ")?;
+        sink.float(crate::float::Width::Single, value.register)?;
+        sink.text(";\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fstore64LeO64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(value.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fstore64LeO64 names an unavailable value register"
+                )
+            })?;
+        self.registers
+            .get(usize::from(base.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Fstore64LeO64 names an unavailable base register"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    add.s64 %addr, ")?;
+        sink.register(base.register)?;
+        sink.text(", ")?;
+        sink.signed(i64::from(displacement))?;
+        sink.text(";\n    add.u64 %addr, %base, %addr;\n")?;
+        sink.text("    st.global.f64 [%addr], ")?;
+        sink.float(crate::float::Width::Double, value.register)?;
+        sink.text(";\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
@@ -14608,6 +14788,40 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.float(crate::float::Width::Single, into.register)?;
         sink.text(", ")?;
         sink.float(crate::float::Width::Single, from.register)?;
+        sink.text(";\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Fexp32 { into, from } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        for register in [into.register, from.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Fexp32 requires an available float register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    mul.rn.f32 ")?;
+        sink.float(crate::float::Width::Single, into.register)?;
+        sink.text(", ")?;
+        sink.float(crate::float::Width::Single, from.register)?;
+        sink.text(", 0f3FB8AA3B;\n    ex2.approx.f32 ")?;
+        sink.float(crate::float::Width::Single, into.register)?;
+        sink.text(", ")?;
+        sink.float(crate::float::Width::Single, into.register)?;
         sink.text(";\n")?;
         self.emitted += sink.written();
         Ok(())

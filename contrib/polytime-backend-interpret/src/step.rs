@@ -3672,6 +3672,8 @@ enum UnaryFloat {
     Negate,
     /// The operand with its sign cleared.
     Magnitude,
+    /// The binary32 exponential.
+    Exponential,
 }
 
 /// What one two-operand floating step makes of its operands.
@@ -3700,6 +3702,7 @@ fn unary_float(opcode: Opcode) -> Option<(UnaryFloat, Precision)> {
         Opcode::Fneg64 => (UnaryFloat::Negate, Precision::Wide),
         Opcode::Fabs32 => (UnaryFloat::Magnitude, Precision::Narrow),
         Opcode::Fabs64 => (UnaryFloat::Magnitude, Precision::Wide),
+        Opcode::Fexp32 => (UnaryFloat::Exponential, Precision::Narrow),
         _ => return None,
     })
 }
@@ -3748,6 +3751,11 @@ fn performed_unary_float(kind: (UnaryFloat, Precision), source: u64) -> u64 {
     match operation {
         UnaryFloat::Negate => held ^ sign,
         UnaryFloat::Magnitude => held & !sign,
+        UnaryFloat::Exponential => wide(
+            ::wasm_direct_core::math::elementary::exponential(
+                f64::from(f32::from_bits(low(source))),
+            ).to_bits(),
+        ),
     }
 }
 

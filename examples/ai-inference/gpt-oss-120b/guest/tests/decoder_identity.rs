@@ -1,10 +1,4 @@
-//! The decoder answers the same bits after the contraction moved.
-//!
-//! Before this crate carried an offload request, every matrix product of the
-//! decoder was a call of `wasm_direct_core::math::linear::project_dynamic`
-//! and the attention scores were an inline dot product. Both are now one
-//! call of `gpt_oss_120b_guest::contraction::contract`, which is the body
-//! the request names.
+//! The decoder preserves the row-major contraction result.
 //!
 //! [`reference`] below is the decoder as it stood before that move, copied
 //! whole and calling `project_dynamic` and the inline dot product. The tests

@@ -25,6 +25,12 @@
 //! stream's work.
 use kernel::prelude::*;
 
+/// Linux 7.0 exports DMA-BUF attachment calls in the `DMA_BUF` namespace.
+/// Emit an allocatable `.modinfo` entry matching `MODULE_IMPORT_NS`.
+core::arch::global_asm!(
+    ".pushsection .modinfo,\"a\"\n.asciz \"import_ns=DMA_BUF\"\n.popsection"
+);
+
 mod admin;
 mod identity;
 mod manage;

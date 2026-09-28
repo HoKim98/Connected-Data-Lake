@@ -21,7 +21,7 @@ workspace = true
 crate-type = ["cdylib", "rlib", "staticlib"]
 
 [features]
-default = ["export", "unwind", "request-npu"]
+default = ["export", "unwind"]
 # Publishes the HTTP record and its route manifest. A reader that links this
 # crate to drive the decoder alone leaves it off, because the record imports
 # the host interface a gateway supplies and nothing else can resolve.
@@ -30,20 +30,9 @@ export = []
 # route in a dedicated fixture image. The production chat route is selected
 # when this feature is absent.
 projection-fixture = ["export"]
-# Enables the compiler checked NPU function marker on four-column scalar
-# contraction tiles. Host placement independently proves every marked body.
-offload-proof = []
-# Records a guest NPU request for the direct 8x16 PolyASM tile callable.
-# The host proves whether the recorded body fits its available device.
-request-npu = []
-# Publishes a record-ABI entry without an HTTP Work manifest. `wasm-direct
-# run --machine rngd --machine-record` selects the same marked tile as the
-# serving guest through this image in an isolated Linux VM.
-machine-fixture = []
 std = ["wasm-direct-core/std"]
 tracing = [
     "dep:tracing",
-    "polyasm/tracing",
     "wasm-direct-core/tracing",
     "wasm-direct-http/tracing",
     "wasm-direct-service-ai-inference-protocol/tracing",
@@ -51,9 +40,6 @@ tracing = [
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-# `polyasm` carries the contraction's untrusted placement request:
-# `property::request_offload` at the call site and `property::arch::Npu` as
-# the requested target.
 polyasm = { workspace = true }
 regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }

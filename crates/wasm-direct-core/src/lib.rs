@@ -26,10 +26,6 @@ either `std` or `sys` leaves both alone"
 #![cfg_attr(all(feature = "nvme", unix), feature(ptr_cast_array))]
 #![cfg_attr(all(feature = "pci", unix), feature(int_from_ascii))]
 #![cfg_attr(feature = "runtime", feature(thread_local))]
-#![cfg_attr(
-    all(not(feature = "std"), not(feature = "sys")),
-    feature(core_intrinsics)
-)]
 #![cfg_attr(feature = "alloc", feature(allocator_api))]
 #![cfg_attr(feature = "alloc", feature(slice_ptr_get))]
 #![cfg_attr(feature = "compiler", feature(sync_unsafe_cell))]
@@ -40,6 +36,8 @@ either `std` or `sys` leaves both alone"
 #![feature(associated_type_defaults)]
 #![feature(async_fn_traits)]
 #![feature(coerce_unsized)]
+#![feature(core_float_math)]
+#![feature(core_intrinsics)]
 #![feature(const_clone)]
 #![feature(const_cmp)]
 #![feature(const_convert)]

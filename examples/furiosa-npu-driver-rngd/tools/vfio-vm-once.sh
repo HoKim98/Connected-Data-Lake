@@ -27,6 +27,7 @@ for sha in "$runner_sha" "$module_sha" "$probe_sha"; do
 done
 [[ ${RNGD_DRIVER_MARKER:-0} == 0 || ${RNGD_DRIVER_MARKER:-0} == 1 ]]
 [[ ${RNGD_DRIVER_BANDWIDTH:-0} == 0 || ${RNGD_DRIVER_BANDWIDTH:-0} == 1 ]]
+[[ ${RNGD_DRIVER_RECOVER:-0} == 0 || ${RNGD_DRIVER_RECOVER:-0} == 1 ]]
 
 exec 9>"/run/lock/polytime-rngd-${bdf:5:2}-vm.lock"
 flock -n 9
@@ -50,6 +51,7 @@ fi
 marker_args=()
 memory_args=()
 bandwidth_args=()
+recover_args=()
 if test "${RNGD_DRIVER_MARKER:-0}" = 1; then
     marker=$work/marker
     test "$(sha256sum "$marker/wasm-direct" | cut -d' ' -f1)" = a4c1ff19232eb39aedd64f51918daecfcad36b26cff1db649ab0e3ddcb51b665
@@ -69,6 +71,12 @@ if test "${RNGD_DRIVER_MARKER:-0}" = 1; then
         --guest-file "$marker/furiosa-opt-firmware.bin:/opt/marker/firmware.bin"
         --guest-command 'set +e; /usr/bin/strace -ff -i -e trace=execve,openat,ioctl,io_uring_setup,io_uring_enter,mmap -o /tmp/driver-marker.trace /usr/bin/wasm-direct run --machine rngd --machine-record 7810 --machine-npu-chip 0 --machine-register r0=0 --machine-register r1=64 --machine-register r2=256 --machine-npu-guest-weights 256 --machine-memory /opt/marker/guest-memory.bin --machine-memory-output /tmp/marker-output.bin --machine-npu-bootloader /opt/marker/bootloader.signed --machine-npu-firmware /opt/marker/firmware.bin /opt/marker/marker.poly; code=$?; if test "$code" -ne 0; then for trace in /tmp/driver-marker.trace.*; do tail -80 "$trace"; done; fi; exit "$code"'
         --guest-command '/bin/busybox dd if=/tmp/marker-output.bin bs=1 skip=64 count=32 2>/dev/null | /bin/busybox cmp - /opt/marker/expected-fp32.bin && printf "CUSTOM_DRIVER_MARKER_EXACT=1\n"'
+    )
+    memory_args=(--guest-memory-mib 8192)
+fi
+if test "${RNGD_DRIVER_RECOVER:-0}" = 1; then
+    recover_args=(
+        --guest-command '/bin/rngd-vm-probe --retire'
     )
     memory_args=(--guest-memory-mib 8192)
 fi
@@ -159,6 +167,7 @@ timeout --signal=TERM --kill-after=5 230 \
     --guest-command 'mkdir -p /tmp; /usr/bin/strace -ff -yy -e trace=openat,readlink,read -o /tmp/smi.trace /usr/bin/furiosa-smi info > /tmp/smi.trace.out 2>&1; grep -E "rngd_mgmt|busname|pci/devices|npu0mgmt" /tmp/smi.trace.* | tail -100; cat /tmp/smi.trace.out' \
     "${marker_args[@]}" \
     "${bandwidth_args[@]}" \
+    "${recover_args[@]}" \
     --guest-command '/bin/rngd-vm-probe --diagnose' \
     vm &
 vm_pid=$!
