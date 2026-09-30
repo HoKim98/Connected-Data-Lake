@@ -33,6 +33,8 @@ pub use greater::{find_scalar_comparison_functions, find_array_comparison_functi
     ScalarComparisonCallable, ArrayComparisonCallable};
 mod reduction;
 pub use reduction::{find_reduction_functions, ReductionCallable};
+mod square_sum;
+pub use square_sum::find_square_sum_functions;
 mod matmul;
 pub use matmul::{find_matmul_functions, MatmulCallable};
 

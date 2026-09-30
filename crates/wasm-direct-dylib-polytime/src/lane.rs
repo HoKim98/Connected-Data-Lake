@@ -108,7 +108,7 @@ impl PolytimeMode {
 }
 
 /// A PolyASM lane, as a host that enters a container asks for it.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
 pub struct PolytimeLaneBuilder {
@@ -126,6 +126,10 @@ pub struct PolytimeLaneBuilder {
         )
     )]
     mode: PolytimeMode,
+
+    /// Compiler, model and resident device configuration for marked calls
+    #[cfg_attr(feature = "clap", arg(long = "polytime-npu-deployment", env = "POLYTIME_NPU_DEPLOYMENT"))]
+    npu_deployment: Option<PathBuf>,
 }
 
 impl Default for PolytimeLaneBuilder {
@@ -134,6 +138,7 @@ impl Default for PolytimeLaneBuilder {
         Self {
             engine: PolytimeEngineBuilder::default(),
             mode: PolytimeMode::default(),
+            npu_deployment: None,
         }
     }
 }
@@ -153,8 +158,11 @@ impl PolytimeLaneBuilder {
         err(Display),
     ))]
     pub fn build(&self) -> Result<PolytimeLane> {
-        let &Self { engine, mode } = self;
-        let engine = engine.build()?;
+        let mode = self.mode;
+        let engine = self.engine.build()?;
+        if self.npu_deployment.is_some() && mode != PolytimeMode::Aot {
+            refuse!(InvalidInput, "NPU deployment requires the AOT lane")
+        }
 
         let images = match mode {
             PolytimeMode::Aot => Some(::tempfile::TempDir::new()?),
@@ -168,6 +176,7 @@ impl PolytimeLaneBuilder {
             engine,
             images,
             mode,
+            npu_deployment: self.npu_deployment.clone(),
         })
     }
 }
@@ -198,6 +207,7 @@ pub struct PolytimeLane {
 
     /// The lane every container of this run is entered on.
     mode: PolytimeMode,
+    npu_deployment: Option<PathBuf>,
 }
 
 impl PolytimeLane {
@@ -223,6 +233,7 @@ impl PolytimeLane {
             engine,
             images: None,
             mode: PolytimeMode::Jit,
+            npu_deployment: None,
         }
     }
 
@@ -262,7 +273,7 @@ impl PolytimeLane {
                 if progress {
                     ::std::eprintln!("Polytime AOT found {} named works", works.len());
                 }
-                let object = self.emit(poly)?;
+                let (object, offloads) = self.emit(poly, &bytes)?;
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
                     ::std::eprintln!("Polytime AOT opens shared object {}", object.display());
                 }
@@ -276,6 +287,7 @@ impl PolytimeLane {
                 (Held::Aot {
                     module,
                     poly: poly.to_owned(),
+                    offloads,
                 }, works)
             }
             PolytimeMode::Jit => {
@@ -311,7 +323,7 @@ impl PolytimeLane {
         skip(self),
         err(Display),
     ))]
-    fn emit(&self, poly: &Path) -> Result<PathBuf> {
+    fn emit(&self, poly: &Path, bytes: &[u8]) -> Result<(PathBuf, Option<Arc<crate::offload::OffloadModule>>)> {
         let Some(images) = self.images.as_ref() else {
             refuse!(
                 Unsupported,
@@ -322,7 +334,34 @@ impl PolytimeLane {
         let nth = self.emitted.fetch_add(1, Ordering::Relaxed);
         let dir = images.path().join(nth.to_string());
         fs::create_dir_all(&dir)?;
-        let object = self::emit_into(&self.engine, poly, &dir)?;
+        let offloads = self.npu_deployment.as_ref().map(|configuration| {
+            crate::offload::open(configuration, bytes, &dir.join("model.fxb"))
+                .map(Arc::new).map_err(|error| refused!(InvalidData, "resident preparation: {error}"))
+        }).transpose()?;
+        let object = if let Some(resident) = &offloads {
+            let object = dir.join("module.so");
+            match self.engine.emitter() {
+                crate::Emitter::MachineHost => crate::emitter::compile_with_offloads(
+                    poly, &object, self.engine.shape(), resident.bindings())?,
+                crate::Emitter::Llvm => {
+                    #[cfg(feature = "llvm")]
+                    {
+                        let bindings = resident.bindings().iter().map(|binding|
+                            ::polytime_llvm_aot::OffloadBinding {
+                                caller_record: binding.caller_record, call_pc: binding.call_pc,
+                                callee_record: binding.callee_record, entry: binding.entry,
+                                context: binding.context,
+                            }).collect::<Vec<_>>();
+                        ::polytime_llvm_aot::compile_with_offloads(
+                            poly, &object, self.engine.shape(), &bindings)?;
+                    }
+                    #[cfg(not(feature = "llvm"))]
+                    { refuse!(Unsupported, "resident LLVM emission requires the llvm build feature") }
+                }
+            }
+            ::std::eprintln!("Polytime prepared {} resident call sites", resident.call_count());
+            object
+        } else { self::emit_into(&self.engine, poly, &dir)? };
 
         #[cfg(feature = "tracing")]
         ::tracing::debug!(
@@ -330,7 +369,7 @@ impl PolytimeLane {
             poly.display(),
             object.display(),
         );
-        Ok(object)
+        Ok((object, offloads))
     }
 }
 
@@ -704,6 +743,7 @@ enum Held {
         /// The container the image was emitted from, which is what every
         /// reservation this lane makes is sized from.
         poly: PathBuf,
+        offloads: Option<Arc<crate::offload::OffloadModule>>,
     },
     /// The container itself, decoded onto this process's own runtime.
     Jit(JitModule),
@@ -786,7 +826,7 @@ impl PolytimeModule {
             )
         };
         let held = match &self.held {
-            Held::Aot { module, poly } => {
+            Held::Aot { module, poly, offloads } => {
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
                     ::std::eprintln!("Polytime AOT gets work {}::{}", symbol.namespace, symbol.name);
                 }
@@ -800,6 +840,7 @@ impl PolytimeModule {
                     poly: poly.clone(),
                     template,
                     manifest: manifest.clone(),
+                    offloads: offloads.clone(),
                 }
             }
             Held::Jit(module) => TemplateHeld::Jit(module.get(*id)?),
@@ -824,6 +865,7 @@ enum TemplateHeld {
         template: NativeWorkTemplate,
         /// The work's declaration read from its container before emission.
         manifest: Vec<u8>,
+        offloads: Option<Arc<crate::offload::OffloadModule>>,
     },
     /// A work of the decoded container.
     Jit(JitTemplate),
@@ -866,7 +908,7 @@ impl PolytimeTemplate {
     /// memory of its own.
     pub fn instantiate(&self) -> Result<PolytimeWork> {
         let held = match &self.held {
-            TemplateHeld::Aot { poly, template, .. } => {
+            TemplateHeld::Aot { poly, template, offloads, .. } => {
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
                     ::std::eprintln!("Polytime AOT instantiates work");
                 }
@@ -881,13 +923,13 @@ impl PolytimeTemplate {
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
                     ::std::eprintln!("Polytime AOT native work allocator returned");
                 }
-                WorkHeld::Aot { work }
+                WorkHeld::Aot { work, offloads: offloads.clone(), memory: reserved }
             }
             TemplateHeld::Jit(template) => {
                 WorkHeld::Jit(template.instantiate()?)
             }
         };
-        Ok(PolytimeWork { held })
+        Ok(PolytimeWork { held, allocations: Vec::new() })
     }
 }
 
@@ -898,6 +940,23 @@ impl PolytimeTemplate {
 /// lane out of every host above.
 pub struct PolytimeWork {
     held: WorkHeld,
+    allocations: Vec<AotAllocation>,
+}
+
+type HeapEntry = unsafe extern "C" fn(*mut [u64; 3]) -> u32;
+
+struct AotAllocation {
+    words: [u64; 3],
+    release: HeapEntry,
+    _module: NativeWorkModule,
+    _memory: Arc<AotMemory>,
+}
+
+impl Drop for AotAllocation {
+    fn drop(&mut self) {
+        // SAFETY: the retained module and mapping own this guest allocation.
+        unsafe { (self.release)(&mut self.words); }
+    }
 }
 
 /// What one lane hands a host to drive.
@@ -905,26 +964,42 @@ enum WorkHeld {
     /// A work of the emitted image.
     Aot {
         work: NativeWork,
+        memory: Arc<AotMemory>,
+        offloads: Option<Arc<crate::offload::OffloadModule>>,
     },
     /// A work of the decoded container.
     Jit(JitWork),
 }
 
 impl PolytimeWork {
-    /// Allocates one uninitialised object of `V` through the in-process lane,
-    /// returning its guest address and host pointer.
-    ///
-    /// What a host that hands a work its request needs: the guest stores the
-    /// first and the host writes through the second. The in-process lane
-    /// reaches the container's own allocator record for it.
-    ///
-    pub fn alloc_uninit<V>(&mut self) -> Result<(u32, *mut V)> {
+    /// Allocates `V` through the image's heap record and returns both addresses.
+    /// The work retains the allocation through its complete lifecycle.
+    pub fn alloc_uninit<V>(&mut self) -> Result<(u64, *mut V)> {
         match &mut self.held {
-            WorkHeld::Aot { .. } => refuse!(
-                Unsupported,
-                "AOT guest storage follows the published work lifecycle"
-            ),
-            WorkHeld::Jit(work) => crate::map_result(work.alloc_uninit::<V>()),
+            WorkHeld::Aot { work, memory, .. } => {
+                // SAFETY: these entries are emitted with the three-word heap ABI.
+                let (allocate, module) = unsafe { work.image_symbol::<HeapEntry>(b"polytime_heap_alloc") }?;
+                let (release, _) = unsafe { work.image_symbol::<HeapEntry>(b"polytime_heap_dealloc") }?;
+                let size = ::core::mem::size_of::<V>() as u64;
+                let align = ::core::mem::align_of::<V>() as u64;
+                let mut words = [size, align, 0];
+                let status = unsafe { allocate(&mut words) };
+                let address = words[0];
+                if status != crate::global::machine_options().status_returned || address == 0 {
+                    refuse!(OutOfMemory, "guest heap allocation status={status} address={address}")
+                }
+                let end = address.checked_add(size).ok_or_else(|| refused!(OutOfMemory, "guest allocation extent"))?;
+                if end > memory.len() as u64 || address % align != 0 {
+                    refuse!(InvalidData, "guest heap allocation extent or alignment")
+                }
+                let pointer = unsafe { memory.base().add(address as usize).cast::<V>() };
+                self.allocations.push(AotAllocation {
+                    words: [address, size, align], release, _module: module, _memory: memory.clone(),
+                });
+                Ok((address, pointer))
+            }
+            WorkHeld::Jit(work) => crate::map_result(work.alloc_uninit::<V>())
+                .map(|(address, pointer)| (u64::from(address), pointer)),
         }
     }
 }

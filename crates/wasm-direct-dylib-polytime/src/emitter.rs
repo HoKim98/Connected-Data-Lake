@@ -28,6 +28,8 @@ use crate::consts::DEFAULT_EMITTER;
 pub enum Emitter {
     /// the host machine's own emission
     MachineHost,
+    /// LLVM 21 ahead-of-time lowering
+    Llvm,
 }
 
 impl Default for Emitter {
@@ -60,6 +62,7 @@ impl Emitter {
     pub const fn name(self) -> &'static str {
         match self {
             Self::MachineHost => "machine-host",
+            Self::Llvm => "llvm",
         }
     }
 }
@@ -243,6 +246,18 @@ fn linked_image(
     ))
 }
 
+pub(crate) fn pointer_width(bytes: &[u8]) -> ::wasm_direct_core::result::Result<::polyasm_format::syscall::PointerWidth> {
+    let container = crate::map_result(::polytime_core::portable::container::decode(bytes))?;
+    let mut sections = container.sections.iter().filter(|section|
+        section.standardized_kind() == ::polyasm_format::SectionKind::PolytimeExecutable);
+    let section = sections.next().ok_or_else(|| refused!(InvalidData, "PolyASM requires an executable section"))?;
+    if sections.next().is_some() { refuse!(InvalidData, "PolyASM requires one executable section") }
+    let image = ::polyasm_format::executable::decode(section)
+        .or_else(|_| ::polyasm_format::executable::decode_compiler_image(section))
+        .map_err(|error| refused!(InvalidData, "PolyASM executable: {error}"))?;
+    image.pointer_width().ok_or_else(|| refused!(InvalidData, "PolyASM requires a pointer width"))
+}
+
 /// Reads one `.poly` file the whole way down to the records a walk directs.
 ///
 /// Four steps and no shortcut, which is the path `polytime-machine-polyasm`'s
@@ -352,6 +367,15 @@ pub(crate) fn compile_shared_object(
     out: &::std::path::Path,
     shape: &::polytime_backend_jit::analysis::ShapeOptions,
 ) -> ::wasm_direct_core::result::Result<()> {
+    compile_with_offloads(poly, out, shape, &[])
+}
+
+pub(crate) fn compile_with_offloads(
+    poly: &::std::path::Path,
+    out: &::std::path::Path,
+    shape: &::polytime_backend_jit::analysis::ShapeOptions,
+    offloads: &[crate::object::OffloadBinding],
+) -> ::wasm_direct_core::result::Result<()> {
     use ::alloc::{vec, vec::Vec};
 
     use ::polytime_backend_aot::{
@@ -378,9 +402,10 @@ pub(crate) fn compile_shared_object(
     };
 
     let bytes = ::std::fs::read(poly)?;
+    let width = self::pointer_width(&bytes)?;
     let linked = self::linked_image(
         &bytes,
-        ::polytime_machine_host::portable::memory::stack_base(),
+        ::polytime_machine_host::portable::memory::stack_base_for(width),
     )?;
     let data_placements = linked.data_placements;
     let pointer_width = linked.pointer_width;
@@ -406,6 +431,8 @@ pub(crate) fn compile_shared_object(
     // The container retains the original relocation ordinals. A decoded
     // linked operand already holds an address and cannot name a data record.
     let bodies = shape_container(&bytes, &options.shape, &mut metrics)?;
+    let function_placements: Vec<_> = bodies.bodies().iter()
+        .map(|body| (body.record, body.pc)).collect();
     let records = bodies.bodies().len();
     let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
     if progress {
@@ -445,6 +472,7 @@ pub(crate) fn compile_shared_object(
     machine.bind_data(NativeDataBindings {
         placements: &data_placements,
     });
+    machine.bind_functions(&function_placements);
 
     let here = usize::from(::polytime_core::consts::DEFAULT_MACHINE);
     // The trial walk, the counting walk and the walk that writes bytes are
@@ -503,6 +531,7 @@ pub(crate) fn compile_shared_object(
         attempt.bind_data(NativeDataBindings {
             placements: &data_placements,
         });
+        attempt.bind_functions(&function_placements);
         let spelling = match shaped {
             Ok(_) => direct(Directing {
                 bodies: &bodies,
@@ -615,7 +644,7 @@ pub(crate) fn compile_shared_object(
         labels.push((body.record, body.pc, label));
     }
 
-    let Some(stack) = ::polytime_machine_host::portable::memory::stack_top()
+    let Some(stack) = ::polytime_machine_host::portable::memory::stack_top_for(pointer_width)
     else {
         refuse!(
             InvalidData,
@@ -634,7 +663,7 @@ pub(crate) fn compile_shared_object(
     #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
     let emitted = {
         if progress { ::std::eprintln!("Polytime AOT writes shared object"); }
-        crate::object::write(
+        crate::object::write_with_offloads(
         crate::object::Image {
             code: emitted_code,
             lifecycle: &lifecycle,
@@ -646,6 +675,7 @@ pub(crate) fn compile_shared_object(
         },
         &labels,
         out,
+        offloads,
     )?
     };
     if progress { ::std::eprintln!("Polytime AOT shared object ready"); }

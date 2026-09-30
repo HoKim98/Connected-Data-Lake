@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 export = []
-unwind = ["wasm-direct-core/unwind", "gpt-oss-120b-guest/unwind"]
+unwind = ["wasm-direct-core/unwind"]
 wide-window = []
 hybrid-functional = []
 diagnostic = []
@@ -30,7 +30,6 @@ fused-rms-qkv = ["bf16-output"]
 
 [dependencies]
 dynmodel = { workspace = true }
-gpt-oss-120b-guest = { path = "../../gpt-oss-120b/guest", default-features = false }
 polyasm = { workspace = true }
 regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }

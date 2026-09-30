@@ -1,0 +1,20 @@
+[package]
+name = "polydoom-rngd-compile"
+description = "RNGD compiler driver: lowers NPU-marked polyasm32 callables of polydoom_guest.poly to AArch64 PE images"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "polydoom_rngd_compile"
+path = "src/lib.rs"
+
+[[bin]]
+name = "polydoom-rngd-compile"
+path = "src/main.rs"
+
+[dependencies]
+polyasm-format = { path = "../../polyasm-format", features = ["std"] }
+polytime-core = { path = "../../polytime-core", features = ["std"] }
+polytime-machine-host = { path = "../../polytime-machine-host", features = ["std"] }

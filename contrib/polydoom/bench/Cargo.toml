@@ -1,0 +1,14 @@
+[package]
+name = "polydoom-bench"
+description = "Native x86_64 polydoom workloads W0/W1/W2 over the guest's mailbox platform"
+publish = false
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "polydoom-bench"
+path = "src/main.rs"
+
+[dependencies]
+polydoom-engine = { path = "../engine" }

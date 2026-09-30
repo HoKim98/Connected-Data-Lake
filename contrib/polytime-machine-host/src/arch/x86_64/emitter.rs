@@ -121,6 +121,7 @@ pub struct Emission<'lent> {
     pub(crate) options: NativeMachineOptions,
     pub(crate) data_placements:
         &'lent [::polytime_core::portable::link::DataPlacement],
+    function_placements: &'lent [(u32, u32)],
 
     /// What this machine can do, as whoever assembled it answers.
     pub(crate) capabilities: Capabilities,
@@ -172,6 +173,11 @@ impl<'lent> Emission<'lent> {
     #[inline]
     pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
         self.data_placements = binding.placements;
+    }
+
+    /// Binds function ordinals to the guest PCs used by indirect calls.
+    pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
+        self.function_placements = placements;
     }
 
     /// Creates this architecture's native machine from one named command.
@@ -234,6 +240,7 @@ impl<'lent> Emission<'lent> {
         };
         Ok(Self {
             data_placements: &[],
+            function_placements: &[],
             packet: None,
             window: None,
             private: crate::private::Layout::default(),
@@ -37450,8 +37457,8 @@ impl Emitter for Emission<'_> {
     /// and a guest that wants only the indivisible read pays for nothing
     /// else.
     ///
-    /// The address is thirty-two bits wide, as every atomic's is, so the base
-    /// is read narrow and the memory base added to it wide.
+    /// The address uses the full guest integer register, so the base
+    /// and linear-memory base are both read at full width.
     #[inline]
     fn emit_AtomicLoadI8(
         &mut self,
@@ -37463,7 +37470,7 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37538,7 +37545,7 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37629,7 +37636,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37723,7 +37730,7 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37802,7 +37809,7 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37890,7 +37897,7 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37963,7 +37970,7 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38062,7 +38069,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38136,7 +38143,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38227,7 +38234,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38323,7 +38330,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38398,7 +38405,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38485,7 +38492,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38560,7 +38567,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38674,7 +38681,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38813,7 +38820,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38974,7 +38981,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39173,7 +39180,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39310,7 +39317,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39481,7 +39488,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39616,7 +39623,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39797,7 +39804,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39905,7 +39912,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40051,7 +40058,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40277,7 +40284,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40378,7 +40385,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40572,7 +40579,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40670,7 +40677,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40877,7 +40884,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40999,7 +41006,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -41144,7 +41151,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -41365,7 +41372,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -41476,7 +41483,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -41670,7 +41677,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -41781,7 +41788,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42000,7 +42007,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42161,7 +42168,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42347,7 +42354,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42572,7 +42579,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42733,7 +42740,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42930,7 +42937,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -43091,7 +43098,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -43300,7 +43307,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -43482,7 +43489,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -43677,7 +43684,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -43918,7 +43925,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -44093,7 +44100,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -44304,7 +44311,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -44479,7 +44486,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -44691,7 +44698,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -44851,7 +44858,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45028,7 +45035,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45251,7 +45258,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45411,7 +45418,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45607,7 +45614,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45768,7 +45775,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45964,7 +45971,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46125,7 +46132,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46301,7 +46308,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46525,7 +46532,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46686,7 +46693,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46883,7 +46890,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47044,7 +47051,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47246,7 +47253,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47352,7 +47359,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47475,7 +47482,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47622,7 +47629,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47714,7 +47721,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47830,7 +47837,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47922,7 +47929,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48060,7 +48067,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48261,7 +48268,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48465,7 +48472,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48711,7 +48718,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48890,7 +48897,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -49105,7 +49112,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -49284,7 +49291,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -49502,7 +49509,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -49691,7 +49698,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -49888,7 +49895,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50134,7 +50141,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50313,7 +50320,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50528,7 +50535,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50707,7 +50714,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50924,7 +50931,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -51113,7 +51120,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -51310,7 +51317,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -51556,7 +51563,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -51735,7 +51742,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -51950,7 +51957,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52129,7 +52136,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52344,7 +52351,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52533,7 +52540,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52730,7 +52737,7 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52976,7 +52983,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -53155,7 +53162,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -53370,7 +53377,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -53549,7 +53556,7 @@ impl Emitter for Emission<'_> {
             operand,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
+            size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -62401,55 +62408,15 @@ impl Emitter for Emission<'_> {
         } = *operands;
         let address = self.data_placements.iter()
             .find(|placement| placement.record.ordinal == target_index)
-            .and_then(|placement| placement.start.address.checked_add(target_offset)
+            .and_then(|placement| placement.start.address.checked_add(u64::from(target_offset))
                 .filter(|address| *address <= placement.end.address))
             .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
-        if self.assembler.integer_constant(
-            Slot {
-                guest: into.register,
-            },
-            i64::from(address),
-        )? {
-            return self.assembler.remember_data_address(
-                Slot {
-                    guest: into.register,
-                },
-                address,
-            );
-        }
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::LoadImmediateIntoRegister.folded(Folded {
-                register: scratch(),
-            }),
-        })?;
-        self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(address.to_le_bytes()),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: into.register,
-            })?,
+        self.emit_Xconst64(&carried::Xconst64 {
+            into,
+            immediate: i64::from_le_bytes(address.to_le_bytes()),
         })?;
         self.assembler.remember_data_address(
-            Slot {
-                guest: into.register,
-            },
+            Slot { guest: into.register },
             address,
         )
     }
@@ -62464,6 +62431,14 @@ impl Emitter for Emission<'_> {
             target_index,
             target_offset,
         } = *operands;
+        if let Some((_, address)) = self.function_placements.iter()
+            .find(|(record, _)| *record == target_index)
+        {
+            return self.emit_Xconst64(&carried::Xconst64 {
+                into,
+                immediate: i64::from(*address) + i64::from(target_offset),
+            });
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),

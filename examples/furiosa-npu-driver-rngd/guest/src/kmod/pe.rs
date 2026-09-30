@@ -90,7 +90,7 @@ struct Pending {
     deadline: u64,
     result: i32,
     bytes: usize,
-    output: [u8; MAX_REPLY_BYTES],
+    output: core::mem::MaybeUninit<[u8; MAX_REPLY_BYTES]>,
     done: AtomicBool,
 }
 
@@ -552,7 +552,8 @@ unsafe fn poll_one(state: &Running, guard: &Guard<'_>) -> Result<bool, i32> {
                 if opcode == 0 && index == 0 && (value as i64) < 0 {
                     result = i32::try_from(value as i64).unwrap_or(IO);
                 }
-                unsafe { (&mut (*pending).output)[index as usize * 8..index as usize * 8 + 8].copy_from_slice(&value.to_le_bytes()) };
+                unsafe { ptr::write_unaligned((*pending).output.as_mut_ptr().cast::<u64>()
+                    .add(index as usize), value.to_le()) };
             }
         }
         fence(Ordering::Release);
@@ -582,9 +583,9 @@ unsafe fn poll_one(state: &Running, guard: &Guard<'_>) -> Result<bool, i32> {
 }
 
 unsafe fn finish_pending(pending: *mut Pending, result: i32, bytes: usize) {
+    let command = unsafe { (*pending).command };
     unsafe { (*pending).result = result; (*pending).bytes = bytes; }
     unsafe { (*pending).done.store(true, Ordering::Release) };
-    let command = unsafe { (*pending).command };
     if !command.is_null() {
         // The callback runs in the submitter's task, where its user buffer
         // remains available to copy before the io_uring CQE is posted.
@@ -764,11 +765,11 @@ unsafe fn enqueue(
     let id = state.next_ipc_id.fetch_add(1, Ordering::AcqRel);
     if id == 0 || id == u32::MAX { return Err(IO); }
     let deadline = unsafe { ktime_get_mono_fast_ns() }.saturating_add(WAIT_NS);
-    let pending = KBox::new(Pending {
+    let pending = KBox::init(init!(Pending {
         id, opcode,
         command, user, capacity, deadline, result: 0, bytes: 0,
-        output: [0u8; MAX_REPLY_BYTES], done: AtomicBool::new(false),
-    }, GFP_KERNEL).map_err(|_| -12)?;
+        output: core::mem::MaybeUninit::uninit(), done: AtomicBool::new(false),
+    }), GFP_KERNEL).map_err(|_| -12)?;
     let guard = take_sq(state.chip, state.pe)?;
     if guard.0.uncertain.load(Ordering::Acquire) & state.mask != 0 { return Err(IO); }
     let slot = &state.pending[id as usize % PENDING_SLOTS];
@@ -793,7 +794,7 @@ unsafe fn enqueue(
         unsafe { drop(KBox::from_raw(raw)) };
         return Err(code);
     }
-    if was_idle {
+    if was_idle && (opcode == 0 || !command.is_null()) {
         unsafe { wake_up_process(state.worker) };
     }
     Ok(raw)
@@ -815,6 +816,49 @@ pub(crate) unsafe fn send_uring_async(
     if command.is_null() || user == 0 || capacity < request.len() { return Err(INVALID); }
     unsafe { enqueue(running, 1, request, command, user, capacity) }?;
     Ok(IO_URING_QUEUED)
+}
+
+/// Completes one framed request with the caller holding the CQ reader guard.
+///
+/// # Safety
+/// The open node retains `running`; `user` spans `capacity` writable bytes.
+pub(crate) unsafe fn send_direct(running: *mut Running, request: &[u8],
+    user: u64, capacity: usize) -> Result<usize, i32>
+{
+    if running.is_null() || user == 0 || capacity < request.len() { return Err(INVALID); }
+    let state = unsafe { &*running };
+    let guard = take_ipc(state.chip, state.pe)?;
+    let raw = unsafe { enqueue(running, 1, request, ptr::null_mut(), user, capacity) }?;
+    let mut timeout_check = unsafe { ktime_get_mono_fast_ns() };
+    let spinning = timeout_check.saturating_add(1_000_000);
+    while !unsafe { (*raw).done.load(Ordering::Acquire) } {
+        match unsafe { poll_one(state, &guard) } {
+            Ok(true) => continue,
+            Ok(false) => {},
+            Err(code) => {
+                let slot = &state.pending[unsafe { (*raw).id } as usize % PENDING_SLOTS];
+                if slot.load(Ordering::Acquire) == raw {
+                    slot.store(ptr::null_mut(), Ordering::Release);
+                    state.outstanding.fetch_sub(1, Ordering::AcqRel);
+                    unsafe { finish_pending(raw, code, 0) };
+                }
+                break;
+            },
+        }
+        let now = unsafe { ktime_get_mono_fast_ns() };
+        if now.wrapping_sub(timeout_check) >= 1_000_000 {
+            unsafe { expire_pending(state) };
+            timeout_check = now;
+        }
+        if now < spinning { core::hint::spin_loop(); }
+        else { unsafe { usleep_range_state(1, 5, 2) }; }
+    }
+    drop(guard);
+    let pending = unsafe { KBox::from_raw(raw) };
+    if pending.result < 0 { return Err(pending.result); }
+    if unsafe { bindings::copy_to_user(ptr::with_exposed_provenance_mut::<c_void>(user as usize),
+        pending.output.as_ptr().cast(), pending.bytes) } != 0 { return Err(-14); }
+    Ok(pending.bytes)
 }
 
 /// Sends one default IPC message and waits while the worker routes replies.

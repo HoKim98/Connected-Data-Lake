@@ -29,6 +29,8 @@ default = ["std"]
 std = [
     "dep:libc",
     "dep:tempfile",
+    "dep:polytime-fxb-compiler",
+    "polytime-machine-npu/std",
     "polyasm/std",
     "polyasm-format/std",
     "polytime-core/std",
@@ -41,6 +43,9 @@ std = [
 ]
 
 clap = ["dep:clap", "polytime/clap", "std", "wasm-direct-core/clap"]
+npu = ["std", "polytime-machine-npu/linux"]
+# `--polytime-emitter llvm` 이 LLVM 21 AOT 방출기를 고른다.
+llvm = ["dep:polytime-llvm-aot"]
 
 
 # The two below name a lane of `polytime` and nothing of this crate.
@@ -98,6 +103,9 @@ polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-host = { workspace = true }
 polytime-machine-wasm = { workspace = true }
+polytime-machine-npu = { workspace = true }
+polytime-fxb-compiler = { path = "../../contrib/polytime-fxb-compiler", optional = true }
+polytime-llvm-aot = { path = "../../contrib/polytime-llvm-aot", optional = true }
 polytime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }

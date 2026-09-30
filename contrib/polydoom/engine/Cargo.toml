@@ -1,0 +1,17 @@
+[package]
+name = "polydoom-engine"
+description = "DOOM engine for polyasm32, vendored from Doom2Rust (GPL-2.0)"
+authors = ["michaelvoelkl@zoho.com"]
+publish = false
+autobins = false
+edition = "2021"
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "polydoom_engine"
+
+[dependencies]
+bitflags = "2"
+# OPL2 (YM3812) FM synthesis for the music: no_std, integer-only, no unsafe.
+oplon = { version = "1.0.0", default-features = false }

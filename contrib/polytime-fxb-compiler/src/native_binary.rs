@@ -81,13 +81,15 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
     let next_batch = a.label();
     let gather_batch = a.label();
     let done = a.label();
-    let (input_width, input_element_bytes) = match format {
-        BinaryFormat::F32 | BinaryFormat::F32ToBf16 => (Width::Word, 4),
+    let input_layout = |right: bool| match format {
         BinaryFormat::Bf16 => (Width::Half, 2),
+        BinaryFormat::F32Bf16ToBf16 if right => (Width::Half, 2),
+        _ => (Width::Word, 4),
     };
     let (output_width, output_element_bytes) = match format {
         BinaryFormat::F32 => (Width::Word, 4),
-        BinaryFormat::Bf16 | BinaryFormat::F32ToBf16 => (Width::Half, 2),
+        BinaryFormat::Bf16 | BinaryFormat::F32ToBf16
+            | BinaryFormat::F32Bf16ToBf16 => (Width::Half, 2),
     };
     a.sub_imm64(31, 31, FRAME_BYTES as u16)?;
     for register in 19..=30_u8 {
@@ -119,10 +121,11 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
     a.load(Width::Dword, 1, 1, 0)?;
     a.store(Width::Dword, 1, 31, 120)?;
     a.mov_imm64(4, BATCH_ELEMENTS)?;
-    a.lsl_imm64(3, 1, if input_element_bytes == 4 { 2 } else { 1 })?;
     a.load(Width::Dword, 2, 31, 112)?;
     for local in [96, 104] {
         if local == 104 && matches!(rhs, RightInput::Scalar(_)) { continue; }
+        a.load(Width::Dword, 3, 31, 120)?;
+        a.lsl_imm64(3, 3, if input_layout(local == 104).1 == 4 { 2 } else { 1 })?;
         let independent = a.label();
         a.load(Width::Dword, 1, 31, local)?;
         a.cmp_reg64(2, 1)?;
@@ -189,6 +192,7 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
     for (local, packet) in [(96, 21), (104, 22)] {
         let scalar = local == 104 && matches!(rhs, RightInput::Scalar(_));
         if scalar { continue; }
+        let (input_width, input_element_bytes) = input_layout(local == 104);
         a.load(Width::Dword, 1, 31, local)?;
         a.mov_reg64(2, packet)?;
         a.load(Width::Dword, 3, 31, 128)?;
@@ -197,7 +201,7 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
         let lane = a.label();
         a.bind(pack)?;
         a.load(input_width, 4, 1, 0)?;
-        if format == BinaryFormat::Bf16 { a.lsl_imm64(4, 4, 16)?; }
+        if input_element_bytes == 2 { a.lsl_imm64(4, 4, 16)?; }
         a.add_imm64(1, 1, input_element_bytes)?;
         a.store(Width::Word, 4, 2, 0)?;
         a.add_imm64(2, 2, 4)?;

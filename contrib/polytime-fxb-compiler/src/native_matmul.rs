@@ -1,18 +1,20 @@
-//! BF16 matrix multiplication with a resident SRAM weight panel.
+//! BF16 matrix multiplication with SRAM K-leaf panels and device FP32 folds.
 
 use crate::{device::{NativeDeviceTask, NativeGroupedBf16Gemv, sram_page_table},
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
         TUC_YIELD_STACK_BYTES}};
 
 mod device;
+mod group_sum;
 
-pub use crate::native_matrix::MatrixOutput;
+pub use crate::native_matrix::{MatrixOutput, ReadOnlyInput};
 
-const FRAME_BYTES: usize = 192;
-pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+const FRAME_BYTES: usize = 224;
+pub const STACK_BYTES: usize = FRAME_BYTES + group_sum::STACK_BYTES + TUC_YIELD_STACK_BYTES;
 const PANEL_ROWS: u64 = NativeGroupedBf16Gemv::OUTPUT_ROWS;
 
-/// Integer-register slots for X[M,K], W[N,K], Y[M,N], M, N, and K.
+/// Integer-register slots for X[M,input_stride], W[N,weight_stride], Y[M,N],
+/// M, N, and K. Optional row strides use BF16 elements and default to K.
 #[derive(Clone, Copy, Debug)]
 pub struct MatmulArguments {
     pub input: u32,
@@ -21,29 +23,35 @@ pub struct MatmulArguments {
     pub rows: u32,
     pub outputs: u32,
     pub columns: u32,
+    pub input_stride: Option<u32>,
+    pub weight_stride: Option<u32>,
 }
 
 /// One input tile, one resident weight panel, and one packet result tile.
 pub fn workspace_bytes(columns: &[u64]) -> Result<u64, String> {
-    columns.iter().copied().filter(|&columns| columns > 0).map(|columns| {
-        Ok(device::Tile::new(columns)?.workspace_bytes())
-    }).collect::<Result<Vec<_>, String>>()?.into_iter().max()
+    columns.iter().copied().filter(|&columns| columns > 0)
+        .flat_map(|columns| device::GROUPS.into_iter().map(move |groups| (columns, groups)))
+        .map(|(columns, groups)| {
+            Ok(device::Tile::new(columns, groups, MatrixOutput::F32)?.workspace_bytes())
+        }).collect::<Result<Vec<_>, String>>()?.into_iter().max()
         .ok_or_else(|| "batched BF16 lowering needs a positive input width".into())
 }
 
 /// X19 carries the guest register file and X20 the guest memory base.
 /// Source input matrices retain their contents throughout the call, and Y
 /// occupies its own allocation. The launch owns the Tensor Unit until return.
-/// Each 128-row weight panel stays in SRAM across all M input vectors.
-pub fn emit_callable(arguments: MatmulArguments, columns: &[u64], workspace: u64)
+/// Each 128-row weight panel supplies all M input vectors in K-leaf order.
+pub fn emit_callable(arguments: MatmulArguments, columns: &[u64], workspace: u64,
+    read_only: &[ReadOnlyInput])
     -> Result<NativeDeviceTask, String>
 {
-    emit_callable_output(arguments, columns, workspace, MatrixOutput::Bf16)
+    emit_callable_output(arguments, columns, workspace, read_only, MatrixOutput::Bf16)
 }
 
 /// Retain FP32 contraction results or round them to BF16 in Commit.
 pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
-    workspace: u64, output: MatrixOutput) -> Result<NativeDeviceTask, String>
+    workspace: u64, read_only: &[ReadOnlyInput], output: MatrixOutput)
+    -> Result<NativeDeviceTask, String>
 {
     let (output_width, output_bytes, output_shift) = match output {
         MatrixOutput::Bf16 => (Width::Half, 2, 1),
@@ -70,6 +78,16 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
         a.store(Width::Dword, 1, 31, local)?;
     }
     a.load(Width::Dword, 1, 19, arguments.columns * 8)?;
+    for (slot, local) in [(arguments.input_stride, 192),
+        (arguments.weight_stride, 200)] {
+        if let Some(slot) = slot {
+            a.load(Width::Dword, 2, 19, slot * 8)?;
+        } else {
+            a.mov_reg64(2, 1)?;
+        }
+        a.lsl_imm64(2, 2, 1)?;
+        a.store(Width::Dword, 2, 31, local)?;
+    }
     let nonempty = a.label();
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Ne, nonempty)?;
@@ -81,20 +99,68 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
     zero_halfwords(&mut a, 2, 3)?;
     a.b(done)?;
     a.bind(nonempty)?;
-    let schedules = columns.iter().copied().filter(|&columns| columns > 0)
+    a.store(Width::Dword, 31, 31, 208)?;
+    let weight_selected = a.label();
+    for input in read_only {
+        let next = a.label();
+        a.load(Width::Dword, 2, 31, 104)?;
+        a.mov_imm64(3, input.invocation_word)?;
+        a.add_reg64(3, 20, 3)?;
+        a.load(Width::Dword, 3, 3, 0)?;
+        a.add_reg64(3, 20, 3)?;
+        a.cmp_reg64(2, 3)?;
+        a.b_cond(Condition::Ne, next)?;
+        a.load(Width::Dword, 3, 31, 128)?;
+        a.load(Width::Dword, 4, 31, 200)?;
+        a.mul_reg64(3, 3, 4)?;
+        a.mov_imm64(4, input.bytes)?;
+        a.cmp_reg64(3, 4)?;
+        a.b_cond(Condition::Hi, next)?;
+        a.mov_imm64(2, 1)?;
+        a.store(Width::Dword, 2, 31, 208)?;
+        a.b(weight_selected)?;
+        a.bind(next)?;
+    }
+    a.bind(weight_selected)?;
+    let dispatch = columns.iter().copied().filter(|&columns| columns > 0)
         .map(|columns| (columns, a.label())).collect::<Vec<_>>();
-    for &(columns, label) in &schedules {
+    let schedules = dispatch.iter().flat_map(|&(columns, _)| {
+        device::GROUPS.into_iter().map(move |groups| (columns, groups))
+    }).map(|(columns, groups)| (columns, groups, a.label())).collect::<Vec<_>>();
+    for &(columns, label) in &dispatch {
         a.mov_imm64(2, columns)?;
         a.cmp_reg64(1, 2)?;
         a.b_cond(Condition::Eq, label)?;
     }
     a.b(failed)?;
-    for (columns, label) in schedules {
+    for (columns, label) in dispatch {
         a.bind(label)?;
-        let tile = device::Tile::new(columns)?;
+        let branch = |groups| schedules.iter()
+            .find(|&&(width, count, _)| width == columns && count == groups)
+            .map(|&(_, _, label)| label).expect("compiled K-group branch");
+        a.load(Width::Dword, 2, 31, 128)?;
+        a.cmp_imm64(2, 1)?;
+        a.b_cond(Condition::Eq, branch(1))?;
+        a.load(Width::Dword, 2, 31, 208)?;
+        a.cmp_imm64(2, 0)?;
+        a.b_cond(Condition::Eq, branch(1))?;
+        a.load(Width::Dword, 2, 31, 200)?;
+        a.mov_imm64(3, columns * 2)?;
+        a.cmp_reg64(2, 3)?;
+        a.b_cond(Condition::Hi, branch(16))?;
+        a.load(Width::Dword, 2, 31, 128)?;
+        a.mov_imm64(3, columns)?;
+        a.cmp_reg64(2, 3)?;
+        a.b_cond(Condition::Hi, branch(4))?;
+        a.b_cond(Condition::Cc, branch(64))?;
+        a.b(branch(8))?;
+    }
+    for (columns, groups, label) in schedules {
+        a.bind(label)?;
+        let tile = device::Tile::new(columns, groups, output)?;
         let geometry = tile.vector;
         for (local, offset) in [(160, 0), (168, tile.input_bytes),
-            (176, tile.input_bytes + geometry.weight_bytes)] {
+            (176, tile.input_bytes + tile.weight_scratch_bytes)] {
             a.mov_imm64(1, workspace + offset)?;
             a.add_reg64(1, 20, 1)?;
             a.store(Width::Dword, 1, 31, local)?;
@@ -130,18 +196,21 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
         a.cmp_reg64(2, 3)?;
         a.csel64(2, 2, 3, Condition::Cc)?;
         a.store(Width::Dword, 2, 31, 152)?;
-        a.mov_imm64(3, geometry.logical_input_bytes)?;
+        a.load(Width::Dword, 3, 31, 200)?;
         a.mul_reg64(1, 1, 3)?;
         a.load(Width::Dword, 3, 31, 104)?;
         a.add_reg64(1, 3, 1)?;
         let packed = a.label();
         let copy_panel = a.label();
         if columns == geometry.padded_columns {
+            a.load(Width::Dword, 3, 31, 200)?;
+            a.mov_imm64(4, geometry.logical_input_bytes)?;
+            a.cmp_reg64(3, 4)?;
+            a.b_cond(Condition::Ne, copy_panel)?;
             let aligned_panel = a.label();
             a.cmp_imm64(2, PANEL_ROWS as u16)?;
-            a.b_cond(Condition::Eq, aligned_panel)?;
-            a.cmp_imm64(2, NativeGroupedBf16Gemv::PHYSICAL_SLICES as u16)?;
-            a.b_cond(Condition::Hi, copy_panel)?;
+            a.b_cond(Condition::Ne, copy_panel)?;
+            a.b(aligned_panel)?;
             a.bind(aligned_panel)?;
             a.mov_imm64(3, 31)?;
             a.and_reg64(3, 1, 3)?;
@@ -170,46 +239,28 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
         a.b_cond(Condition::Eq, copied_rows)?;
         a.mov_reg64(1, 5)?;
         a.mov_reg64(2, 6)?;
-        a.mov_imm64(3, columns)?;
-        copy_halfwords(&mut a, 1, 2, 3)?;
-        a.mov_reg64(5, 1)?;
-        a.mov_imm64(3, geometry.padded_columns - columns)?;
-        zero_halfwords(&mut a, 2, 3)?;
+        pack_k_leaves(&mut a, tile)?;
+        a.load(Width::Dword, 3, 31, 200)?;
+        a.add_reg64(5, 5, 3)?;
         a.mov_reg64(6, 2)?;
         a.sub_imm64(7, 7, 1)?;
         a.b(copy_row)?;
         a.bind(copied_rows)?;
         a.load(Width::Dword, 1, 31, 152)?;
-        let active_rows_ready = a.label();
-        a.cmp_imm64(1, NativeGroupedBf16Gemv::PHYSICAL_SLICES as u16)?;
-        a.b_cond(Condition::Ls, active_rows_ready)?;
         a.mov_imm64(3, PANEL_ROWS)?;
         a.sub_reg64(3, 3, 1)?;
         a.mov_imm64(4, geometry.padded_columns)?;
         a.mul_reg64(3, 3, 4)?;
         a.mov_reg64(2, 6)?;
         zero_halfwords(&mut a, 2, 3)?;
-        a.bind(active_rows_ready)?;
         a.load(Width::Dword, 1, 31, 168)?;
         a.bind(packed)?;
+        a.mov_reg64(21, 1)?;
         a.store(Width::Dword, 1, 26, 16)?;
-        // Each resident panel publishes its active slice and Time dimensions.
-        // The grouped Main schedule retains the common 128-packet output.
-        a.load(Width::Dword, 1, 31, 152)?;
-        a.cmp_imm64(1, NativeGroupedBf16Gemv::PHYSICAL_SLICES as u16)?;
-        a.mov_imm64(2, NativeGroupedBf16Gemv::PHYSICAL_SLICES)?;
-        a.csel64(2, 1, 2, Condition::Ls)?;
-        a.store(Width::Half, 2, 26, 34)?;
-        a.store(Width::Half, 2, 26, 82)?;
-        a.mov_imm64(2, 1)?;
-        a.mov_imm64(3, NativeGroupedBf16Gemv::TIME_GROUPS)?;
-        a.csel64(2, 2, 3, Condition::Ls)?;
-        a.store(Width::Half, 2, 26, 36)?;
-        a.store(Width::Half, 2, 26, 84)?;
         publish_record(&mut a, 26)?;
-        // The panel DMA retires once. Subsequent input iterations only read
-        // the weight region through the main-context contraction stream.
-        submit_weights(&mut a, returned)?;
+        // A whole-K panel remains resident. K leaves reload their own SRAM
+        // panel while the packed HBM weights serve successive input vectors.
+        if tile.groups == 1 { submit_weights(&mut a, returned)?; }
         a.store(Width::Dword, 31, 31, 144)?;
         a.bind(next_input)?;
         a.load(Width::Dword, 1, 31, 144)?;
@@ -221,13 +272,17 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
         a.cmp_reg64(2, 3)?;
         a.csel64(2, 2, 3, Condition::Cc)?;
         a.store(Width::Dword, 2, 31, 184)?;
-        a.mov_imm64(3, geometry.logical_input_bytes)?;
+        a.load(Width::Dword, 3, 31, 192)?;
         a.mul_reg64(1, 1, 3)?;
         a.load(Width::Dword, 3, 31, 96)?;
         a.add_reg64(1, 3, 1)?;
         let copy_input = a.label();
         let input_ready = a.label();
         if geometry.padded_columns == columns {
+            a.load(Width::Dword, 3, 31, 192)?;
+            a.mov_imm64(4, geometry.logical_input_bytes)?;
+            a.cmp_reg64(3, 4)?;
+            a.b_cond(Condition::Ne, copy_input)?;
             a.mov_imm64(3, 31)?;
             a.and_reg64(3, 1, 3)?;
             a.cmp_imm64(3, 0)?;
@@ -255,21 +310,54 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
         a.bind(pack_row)?;
         a.mov_reg64(1, 5)?;
         a.mov_reg64(2, 6)?;
-        a.mov_imm64(3, columns)?;
-        copy_halfwords(&mut a, 1, 2, 3)?;
-        a.mov_reg64(5, 1)?;
-        a.mov_imm64(3, geometry.padded_columns - columns)?;
-        zero_halfwords(&mut a, 2, 3)?;
+        pack_k_leaves(&mut a, tile)?;
+        a.load(Width::Dword, 3, 31, 192)?;
+        a.add_reg64(5, 5, 3)?;
         a.mov_reg64(6, 2)?;
         a.sub_imm64(7, 7, 1)?;
         a.cmp_imm64(7, 0)?;
         a.b_cond(Condition::Ne, pack_row)?;
         a.load(Width::Dword, 1, 31, 160)?;
         a.bind(input_ready)?;
-        a.store(Width::Dword, 1, 25, 16)?;
-        publish_tile(&mut a, geometry)?;
-        a.dsb_sy();
-        submit_input(&mut a, returned)?;
+        if tile.groups > 1 {
+            a.mov_reg64(22, 1)?;
+            a.store(Width::Dword, 31, 31, 216)?;
+            let next_leaf = a.label();
+            a.bind(next_leaf)?;
+            a.load(Width::Dword, 1, 31, 216)?;
+            a.mov_imm64(2, tile.leaf_columns * 2)?;
+            a.mul_reg64(2, 1, 2)?;
+            a.add_reg64(3, 21, 2)?;
+            a.store(Width::Dword, 3, 26, 16)?;
+            a.add_reg64(3, 22, 2)?;
+            a.store(Width::Dword, 3, 25, 16)?;
+            a.mov_imm64(2, geometry.output_packet_bytes)?;
+            a.mul_reg64(1, 1, 2)?;
+            a.load(Width::Dword, 2, 31, 176)?;
+            a.add_reg64(1, 2, 1)?;
+            a.store(Width::Dword, 1, 27, 24)?;
+            publish_record(&mut a, 26)?;
+            publish_record(&mut a, 27)?;
+            publish_tile(&mut a)?;
+            a.dsb_sy();
+            submit_weights(&mut a, returned)?;
+            submit_input(&mut a, tile, returned)?;
+            a.load(Width::Dword, 1, 31, 216)?;
+            a.add_imm64(1, 1, 1)?;
+            a.store(Width::Dword, 1, 31, 216)?;
+            a.cmp_imm64(1, tile.groups)?;
+            a.b_cond(Condition::Cc, next_leaf)?;
+            a.load(Width::Dword, 1, 31, 176)?;
+            a.load(Width::Dword, 2, 31, 168)?;
+            a.mov_imm64(3, geometry.weight_bytes)?;
+            a.add_reg64(2, 2, 3)?;
+            group_sum::emit(&mut a, tile.groups, 1, 2, output, returned)?;
+        } else {
+            a.store(Width::Dword, 1, 25, 16)?;
+            publish_tile(&mut a)?;
+            a.dsb_sy();
+            submit_input(&mut a, tile, returned)?;
+        }
         a.load(Width::Dword, 6, 31, 176)?;
         a.load(Width::Dword, 2, 31, 144)?;
         a.load(Width::Dword, 3, 31, 128)?;
@@ -297,8 +385,7 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
         a.sub_imm64(3, 3, 1)?;
         a.b(next_result)?;
         a.bind(results_done)?;
-        a.mov_imm64(3, geometry.output_packet_bytes)?;
-        a.add_reg64(6, 6, 3)?;
+        a.add_imm64(6, 6, output_bytes)?;
         a.load(Width::Dword, 3, 31, 128)?;
         a.lsl_imm64(3, 3, output_shift)?;
         a.add_reg64(5, 5, 3)?;
@@ -373,7 +460,8 @@ fn submit_weights(a: &mut RngdAssembler, returned: Label) -> Result<(), String> 
     a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(returned))
 }
 
-fn submit_input(a: &mut RngdAssembler, returned: Label) -> Result<(), String> {
+fn submit_input(a: &mut RngdAssembler, tile: device::Tile, returned: Label)
+    -> Result<(), String> {
     a.mov_imm64(24, 0xff_0200_1000_0000)?;
     a.orr_reg64(4, 29, 24)?;
     for index in 0..4_u8 {
@@ -381,7 +469,7 @@ fn submit_input(a: &mut RngdAssembler, returned: Label) -> Result<(), String> {
         a.mov_imm64(24, 0xff_0100_0800_0000 + u64::from(index) * 0x40_0000_0000)?;
         a.orr_reg64(5 + index, 5 + index, 24)?;
     }
-    a.mov_imm64(24, 0xff_1000_2c00_0000)?;
+    a.mov_imm64(24, 0xff_1000_a500_0000)?;
     a.orr_reg64(9, 23, 24)?;
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
     let imm = TucOperand::Immediate;
@@ -427,31 +515,53 @@ fn copy_halfwords(a: &mut RngdAssembler, source: u8, destination: u8, count: u8)
     a.bind(done)
 }
 
-/// Publish the live M extent to each producer and consumer of the tile.
-fn publish_tile(a: &mut RngdAssembler, geometry: NativeGroupedBf16Gemv)
-    -> Result<(), String>
-{
-    a.load(Width::Dword, 1, 31, 184)?;
-    for (register, offsets) in [(25, [40, 88]), (27, [38, 86])] {
-        for offset in offsets { a.store(Width::Half, 1, register, offset)?; }
+/// Pack each logical K leaf at its product-group rounding boundary.
+fn pack_k_leaves(a: &mut RngdAssembler, tile: device::Tile) -> Result<(), String> {
+    for group in 0..u64::from(tile.groups) {
+        let start = group * tile.logical_leaf;
+        let count = tile.vector.input_columns.saturating_sub(start).min(tile.logical_leaf);
+        let physical = NativeGroupedBf16Gemv::BF16_PER_FLIT;
+        let packed = if tile.products_per_root < physical {
+            let blocks = count / tile.products_per_root;
+            if blocks > 0 {
+                a.mov_imm64(8, blocks)?;
+                let next_block = a.label();
+                a.bind(next_block)?;
+                a.mov_imm64(3, tile.products_per_root)?;
+                copy_halfwords(a, 1, 2, 3)?;
+                a.mov_imm64(3, physical - tile.products_per_root)?;
+                zero_halfwords(a, 2, 3)?;
+                a.sub_imm64(8, 8, 1)?;
+                a.cmp_imm64(8, 0)?;
+                a.b_cond(Condition::Ne, next_block)?;
+            }
+            let tail = count % tile.products_per_root;
+            if tail > 0 {
+                a.mov_imm64(3, tail)?;
+                copy_halfwords(a, 1, 2, 3)?;
+                a.mov_imm64(3, physical - tail)?;
+                zero_halfwords(a, 2, 3)?;
+            }
+            count.div_ceil(tile.products_per_root) * physical
+        } else {
+            if count > 0 {
+                a.mov_imm64(3, count)?;
+                copy_halfwords(a, 1, 2, 3)?;
+            }
+            count
+        };
+        let padding = tile.leaf_columns - packed;
+        if padding > 0 {
+            a.mov_imm64(3, padding)?;
+            zero_halfwords(a, 2, 3)?;
+        }
     }
-    for offset in [0x24, 0xa4, 0x112] {
-        a.store(Width::Half, 1, 23, offset)?;
-    }
-    a.mov_imm64(2, u64::from(geometry.reduction_flits) * 2)?;
-    a.mul_reg64(2, 2, 1)?;
-    a.store(Width::Word, 2, 23, 0x50)?;
-    a.store(Width::Half, 2, 28, 0x40)?;
-    a.lsl_imm64(3, 2, 2)?;
-    a.store(Width::Half, 3, 28, 0x10)?;
-    a.store(Width::Half, 3, 28, 0x44)?;
-    a.lsl_imm64(2, 2, 28)?;
-    a.mov_imm64(3, 0x0010_0100_0000_0004)?;
-    a.orr_reg64(2, 2, 3)?;
-    a.store(Width::Dword, 2, 28, 0x80)?;
+    Ok(())
+}
+
+fn publish_tile(a: &mut RngdAssembler) -> Result<(), String> {
     publish_record(a, 25)?;
-    publish_record(a, 27)?;
-    publish_span(a, 23, 352)?;
+    publish_span(a, 23, 1320)?;
     publish_span(a, 28, 256)
 }
 

@@ -150,6 +150,7 @@ fn copy_model_assets(source: &Path, destination: &Path) -> Result<(), String> {
             || name.starts_with("tokenizer") || name.starts_with("chat_template")
             || name.starts_with("vocab") || name == "merges.txt"
             || name == "special_tokens_map.json" || name == "added_tokens.json"
+            || name == "LICENSE" || name == "NOTICE" || name == "USAGE_POLICY"
             || name.ends_with(".tiktoken") || name == "processor_config.json"
             || name == "preprocessor_config.json";
         if !asset { continue; }

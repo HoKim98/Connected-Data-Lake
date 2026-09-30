@@ -181,13 +181,13 @@ pub struct Inventory {
 /// bounded by `MAX_READ_BYTES`, and the decoder borrows these buffers through
 /// [`ExpertAssets::view`] while their owner remains live.
 pub struct ExpertAssets {
-    gate_up_blocks: Vec<u8>,
-    gate_up_scales: Vec<u8>,
-    down_blocks: Vec<u8>,
-    down_scales: Vec<u8>,
-    gate_bias: Vec<f32>,
-    up_bias: Vec<f32>,
-    down_bias: Vec<f32>,
+    pub(crate) gate_up_blocks: Vec<u8>,
+    pub(crate) gate_up_scales: Vec<u8>,
+    pub(crate) down_blocks: Vec<u8>,
+    pub(crate) down_scales: Vec<u8>,
+    pub(crate) gate_bias: Vec<f32>,
+    pub(crate) up_bias: Vec<f32>,
+    pub(crate) down_bias: Vec<f32>,
 }
 
 /// Owned attention and router tensors for one published decoder layer.
@@ -196,19 +196,19 @@ pub struct ExpertAssets {
 /// owner keeps each BF16 matrix in the released byte layout and converts only
 /// the small normalization and bias vectors to f32.
 pub struct LayerAssets {
-    input_norm: Vec<f32>,
-    post_attention_norm: Vec<f32>,
-    query: Vec<u8>,
-    key: Vec<u8>,
-    value: Vec<u8>,
-    output: Vec<u8>,
-    query_bias: Vec<f32>,
-    key_bias: Vec<f32>,
-    value_bias: Vec<f32>,
-    output_bias: Vec<f32>,
-    sinks: Vec<f32>,
-    router: Vec<u8>,
-    router_bias: Vec<f32>,
+    pub(crate) input_norm: Vec<f32>,
+    pub(crate) post_attention_norm: Vec<f32>,
+    pub(crate) query: Vec<u8>,
+    pub(crate) key: Vec<u8>,
+    pub(crate) value: Vec<u8>,
+    pub(crate) output: Vec<u8>,
+    pub(crate) query_bias: Vec<f32>,
+    pub(crate) key_bias: Vec<f32>,
+    pub(crate) value_bias: Vec<f32>,
+    pub(crate) output_bias: Vec<f32>,
+    pub(crate) sinks: Vec<f32>,
+    pub(crate) router: Vec<u8>,
+    pub(crate) router_bias: Vec<f32>,
 }
 
 /// Borrowed view of one checked layer's attention and routing weights.
@@ -314,6 +314,14 @@ impl ExpertAssets {
 }
 
 impl Inventory {
+    /// Releases checkpoint descriptors through the caller's async task.
+    pub async fn close(mut self) -> Result<(), AssetError> {
+        while let Some(file) = self.files.pop() {
+            file.close().await?;
+        }
+        Ok(())
+    }
+
     pub const fn payload_bytes(&self) -> u64 {
         self.payload_bytes
     }

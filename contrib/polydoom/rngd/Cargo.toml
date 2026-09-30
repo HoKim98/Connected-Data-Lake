@@ -1,0 +1,20 @@
+[package]
+name = "polydoom-rngd"
+description = "Runs the NPU-marked entries of polydoom_guest.poly on an emulated or real Furiosa RNGD PE"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "polydoom-rngd"
+path = "src/main.rs"
+
+[features]
+default = ["device"]
+device = ["dep:polydoom-rngd-device"]
+
+[dependencies]
+polydoom-rngd-compile = { path = "../rngd-compile" }
+polydoom-rngd-emulate = { path = "../rngd-emulate" }
+polydoom-rngd-device = { path = "../rngd-device", optional = true }

@@ -1111,6 +1111,11 @@ unsafe fn channel_dmabuf_cmd(device: *mut Device, view: &UringCmdView) -> c_int 
 /// execution pass revalidates every user descriptor immediately before use,
 /// so concurrent user edits cannot make an unchecked DMA address reachable.
 unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
+    let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaScatterIo>()) };
+    unsafe { channel_scatter(device, view.cmd_op, header) }
+}
+
+unsafe fn channel_scatter(device: *mut Device, opcode: u32, header: PdmaScatterIo) -> c_int {
     let remote = unsafe { (*device).role == ROLE_REMOTE_CHANNEL };
     let chip = unsafe { (*device).chip };
     let slot = if remote {
@@ -1119,12 +1124,10 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
         unsafe { (*device).index }.checked_sub(4)
     };
     let Some(channel) = slot.filter(|slot| *slot < 8) else { return OUTSIDE; };
-    let opcode = view.cmd_op;
     if (remote && opcode != 0) || (!remote && opcode > 2) {
         pr_err!("channel: npu{chip} ch{channel} remote={remote} unsupported uring opcode={opcode}\n");
         return -95; // EOPNOTSUPP: DMABUF operations need their own lifetime.
     }
-    let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaScatterIo>()) };
     if header.count == 0 || header.count > u64::from(u32::MAX) || header.desc_addr == 0 {
         return OUTSIDE;
     }
@@ -1137,7 +1140,11 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
         pr_info!("channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} count={} desc={:#x}\n", header.count, header.desc_addr);
     }
     let mut total = 0u64;
+    let batch_candidate = !remote && opcode <= 1 && header.count > 1 && header.count <= 64;
+    let mut batch = [(0u64, 0u64, 0usize); 64];
+    let mut batch_completed = false;
     for pass in 0..2 {
+        if pass == 1 && batch_completed { break; }
         for index in 0..header.count {
             let Some(at) = index.checked_mul(24).and_then(|offset| header.desc_addr.checked_add(offset)) else {
                 return OUTSIDE;
@@ -1171,6 +1178,10 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
                 let Some(next) = total.checked_add(len) else { return -7; };
                 if next >= (1u64 << 32) { return -7; } // E2BIG per PLDA.
                 total = next;
+                if batch_candidate {
+                    let Some(translated) = device_addr.checked_add(PF_HBM_OFFSET) else { return OUTSIDE; };
+                    batch[index as usize] = (if opcode == 0 { dst } else { src }, translated, len as usize);
+                }
                 continue;
             }
             let count = match usize::try_from(len) {
@@ -1210,6 +1221,17 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
                     pr_err!("channel: npu{chip} ch{channel} uring DMA opcode={opcode} returned {code} size={len}\n");
                     return code;
                 }
+            }
+        }
+        if pass == 0 && batch_candidate && total <= 4 * 1024 * 1024 {
+            let direction = if opcode == 0 { 1 } else { 0 };
+            match crate::admin::with_bridge(chip, channel, |bridge| unsafe {
+                bridge.copy_user_batch(channel, direction, &batch[..header.count as usize])
+            }) {
+                Ok(done) if done as u64 == total => batch_completed = true,
+                Ok(_) => return -5,
+                Err(-12) => {},
+                Err(code) => return code,
             }
         }
     }
@@ -1347,6 +1369,38 @@ unsafe extern "C" fn node_ioctl(
         let _gate = lock_device(device);
         if (*device).removed.load(Ordering::Acquire) {
             return long(NO_OPERATION);
+        }
+        if (*device).role == ROLE_ELEMENT && request == 0xc010_4e42 {
+            if (*device).pe.is_null() { return long(NO_OPERATION); }
+            let mut desc = PeIpcDesc { buf: 0, buf_len: 0, in_len: 0, reserved: 0 };
+            if bindings::copy_from_user((&raw mut desc).cast(),
+                ptr::with_exposed_provenance::<c_void>(argument), core::mem::size_of::<PeIpcDesc>()) != 0 {
+                return long(NO_ACCESS);
+            }
+            let input_len = usize::from(desc.in_len);
+            let capacity = usize::from(desc.buf_len);
+            if desc.reserved != 0 || input_len == 0 || input_len > 1000
+                || capacity < input_len || capacity > crate::pe::MAX_REPLY_BYTES { return long(OUTSIDE); }
+            let mut input = [0u8; 1000];
+            if bindings::copy_from_user(input.as_mut_ptr().cast(),
+                ptr::with_exposed_provenance::<c_void>(desc.buf as usize), input_len) != 0 {
+                return long(NO_ACCESS);
+            }
+            return match crate::pe::send_direct((*device).pe, &input[..input_len], desc.buf, capacity) {
+                Ok(bytes) => bytes as c_long, Err(code) => long(code),
+            };
+        }
+        if (*device).role == ROLE_CHANNEL && (request == 0xc010_4e40 || request == 0xc010_4e41) {
+            let mut bytes = [0u8; 16];
+            if bindings::copy_from_user(bytes.as_mut_ptr().cast(),
+                ptr::with_exposed_provenance::<c_void>(argument), bytes.len()) != 0 {
+                return long(NO_ACCESS);
+            }
+            let header = PdmaScatterIo {
+                count: u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8])),
+                desc_addr: u64::from_le_bytes(bytes[8..].try_into().unwrap_or([0; 8])),
+            };
+            return long(channel_scatter(device, (request & 0xff) - 0x40, header));
         }
         let number = rngd_node_control((*device).index, request);
         if number < 0 {

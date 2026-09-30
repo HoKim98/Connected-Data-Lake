@@ -74,12 +74,8 @@ impl RawFunction {
 /// One data record named by the ordinal the image declares it at, and never
 /// by an address.
 ///
-/// This number and a linked address are both spelled `u32`, and one wire
-/// field holds first one and then the other: a `DataAddress` operand carries
-/// the ordinal until the linker resolves the relocation pinned on it, and the
-/// placed address afterwards. A pass that read a linked operand as this type
-/// blamed a record the image never declared, at an ordinal no numbering
-/// reaches. Named, an address cannot arrive where an ordinal belongs.
+/// The wire operand holds this ordinal before placement. The placement table
+/// carries the full guest address at the image's pointer width.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DataOrdinal {
     /// The ordinal, in the image's own data numbering.
@@ -94,7 +90,7 @@ pub struct DataOrdinal {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LinkedAddress {
     /// The address, measured from the start of the guest's data image.
-    pub address: u32,
+    pub address: u64,
 }
 
 /// Where the linker placed one data record.
@@ -383,10 +379,10 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
         let held = match function_starts.get(record).copied().flatten() {
             None => None,
             Some(start) => Some(Reach {
-                end: start
-                    .checked_add(function.code_size())
+                end: u64::from(start)
+                    .checked_add(u64::from(function.code_size()))
                     .ok_or_else(|| overflow(record))?,
-                start,
+                start: u64::from(start),
             }),
         };
         function_reach.push(held);
@@ -404,7 +400,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
             .get(record)
             .copied()
             .ok_or_else(|| invalid(record))?;
-        let end = u32::try_from(object.bytes.len())
+        let end = u64::try_from(object.bytes.len())
             .ok()
             .and_then(|len| start.checked_add(len))
             .ok_or_else(|| overflow(record))?;
@@ -428,10 +424,21 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
     for (record, function) in image.functions().iter().enumerate() {
         if let Some(start) = function_starts.get(record).copied().flatten() {
             let mut code = function.code().to_vec();
+            let mut data_address_frames = Vec::new();
+            let mut frame_start = 0;
+            for instruction in function.instructions() {
+                let operands = instruction.operands();
+                let operand_start = operands.as_ptr().addr() - function.code().as_ptr().addr();
+                if instruction.opcode() == executable::Opcode::DataAddress {
+                    data_address_frames.push((operand_start + 1, frame_start));
+                }
+                frame_start = operand_start + operands.len();
+            }
             relocate(Relocating {
                 addressed: &mut addressed,
-                base: start,
+                base: u64::from(start),
                 bytes: &mut code,
+                data_address_frames: &data_address_frames,
                 data_reach: &data_reach,
                 function_reach: &function_reach,
                 origin: 0,
@@ -483,9 +490,10 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
             addressed: &mut addressed,
             base: start,
             bytes: placed,
+            data_address_frames: &[],
             data_reach: &data_reach,
             function_reach: &function_reach,
-            origin: start,
+            origin: u32::try_from(start).map_err(|_| overflow(record))?,
             pointers: &mut pointers,
             record: record_ordinal(record)?,
             relocations: &object.relocations,
@@ -683,9 +691,10 @@ struct Relocating<'a> {
     /// Every record an address was taken of, appended to as they are found.
     addressed: &'a mut Vec<u32>,
     /// The linked address the carrier's own bytes begin at.
-    base: u32,
+    base: u64,
     /// The carrier's placed bytes, written in place.
     bytes: &'a mut [u8],
+    data_address_frames: &'a [(usize, usize)],
     /// Every address a reference to each data record may form, by ordinal.
     data_reach: &'a [Reach],
     /// Every address a reference to each function record may form, absent
@@ -708,6 +717,7 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
         addressed,
         base,
         bytes,
+        data_address_frames,
         data_reach,
         function_reach,
         origin,
@@ -737,7 +747,8 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                     .copied()
                     .flatten()
                     .ok_or_else(|| invalid(record))?;
-                addressed.push(reach.start);
+                let function_start = u32::try_from(reach.start).map_err(|_| overflow(record))?;
+                addressed.push(function_start);
                 let lands_in_data = match site {
                     RelocationSite::Code => false,
                     RelocationSite::Data => true,
@@ -747,13 +758,12 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                         .ok()
                         .and_then(|offset| origin.checked_add(offset))
                         .ok_or_else(|| overflow(record))?;
-                    pointers.push((place, reach.start));
+                    pointers.push((place, function_start));
                 }
                 Resolved {
                     address: reach
                         .start
-                        .checked_add(relocation.target_offset)
-                        .map(u64::from)
+                        .checked_add(u64::from(relocation.target_offset))
                         .ok_or_else(|| invalid(record))?,
                     reach: Some(reach),
                 }
@@ -767,8 +777,7 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                 Resolved {
                     address: reach
                         .start
-                        .checked_add(relocation.target_offset)
-                        .map(u64::from)
+                        .checked_add(u64::from(relocation.target_offset))
                         .ok_or_else(|| invalid(record))?,
                     reach: Some(reach),
                 }
@@ -789,8 +798,7 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
             }
             RelocationTarget::FunctionOffset => Resolved {
                 address: base
-                    .checked_add(relocation.target_offset)
-                    .map(u64::from)
+                    .checked_add(u64::from(relocation.target_offset))
                     .ok_or_else(|| overflow(record))?,
                 reach: None,
             },
@@ -815,6 +823,22 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                 "a relocation formed an address the record it names does not own",
             );
             return Err(invalid(record));
+        }
+        if target > u64::from(u32::MAX)
+            && site == RelocationSite::Code
+            && relocation.target == RelocationTarget::Data
+            && matches!(relocation.kind, RelocationKind::Absolute32 | RelocationKind::Absolute64)
+        {
+            let frame = data_address_frames.iter()
+                .find_map(|&(at, frame)| (at == offset).then_some(frame))
+                .ok_or_else(|| invalid(record))?;
+            let wide_end = offset.checked_add(8).ok_or_else(|| overflow(record))?;
+            bytes.get_mut(offset..wide_end).ok_or_else(|| invalid(record))?
+                .copy_from_slice(&target.to_le_bytes());
+            bytes.get_mut(frame..frame + 2).ok_or_else(|| invalid(record))?
+                .copy_from_slice(&executable::Opcode::Xconst64.tag().to_le_bytes());
+            previous_end = wide_end;
+            continue;
         }
         match relocation.kind {
             RelocationKind::Absolute32 => {
@@ -852,7 +876,7 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
             }
             RelocationKind::PcRelative32 => {
                 let place = base
-                    .checked_add(relocation.place_offset)
+                    .checked_add(u64::from(relocation.place_offset))
                     .ok_or_else(|| overflow(record))?;
                 let Ok(encoded) = bytes
                     .get(offset..end)
@@ -946,16 +970,16 @@ fn add(displaced: Displaced) -> Option<u64> {
 #[derive(Copy, Clone)]
 struct Reach {
     /// The address one past the record's last placed byte.
-    end: u32,
+    end: u64,
     /// The address the record's first placed byte holds.
-    start: u32,
+    start: u64,
 }
 
 impl Reach {
     /// Answers whether one resolved address is one this record owns.
     #[inline]
     fn holds(&self, address: u64) -> bool {
-        (u64::from(self.start)..=u64::from(self.end)).contains(&address)
+        (self.start..=self.end).contains(&address)
     }
 }
 
@@ -978,7 +1002,7 @@ struct Resolved {
 /// Where every data object of one image is placed, and what of it is
 /// non-writable.
 struct Placement {
-    data_starts: Vec<u32>,
+    data_starts: Vec<u64>,
     data_len: u32,
     protected: Option<Range<usize>>,
 }
@@ -1027,7 +1051,7 @@ fn place_declared(image: &Image) -> Result<Placement> {
         }
         let slot =
             data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
-        *slot = data_len;
+        *slot = u64::from(data_len);
         data_len = data_len
             .checked_add(
                 u32::try_from(data.bytes.len()).map_err(|_| invalid(record))?,
@@ -1158,7 +1182,7 @@ fn place_grouped(image: &Image) -> Result<Placement> {
             }
             let slot =
                 data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
-            *slot = data_len;
+            *slot = u64::from(data_len);
             let len =
                 u32::try_from(bytes.len()).map_err(|_| invalid(record))?;
             data_len =
@@ -1186,7 +1210,7 @@ fn place_grouped(image: &Image) -> Result<Placement> {
         }
         let slot =
             data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
-        *slot = data_len;
+        *slot = u64::from(data_len);
         data_len = data_len
             .checked_add(
                 u32::try_from(data.bytes.len()).map_err(|_| invalid(record))?,
@@ -1281,7 +1305,7 @@ struct HeapBoundaries<'a> {
     data_len: u32,
     /// Where each data record was placed, written in place for the two
     /// boundary records.
-    data_starts: &'a mut [u32],
+    data_starts: &'a mut [u64],
     /// Where the memory the caller lends ends, and nothing where the caller
     /// lends none.
     heap_end: Option<u64>,
@@ -1341,13 +1365,13 @@ fn place_heap_boundaries(boundaries: HeapBoundaries<'_>) -> Result<Vec<usize>> {
         value: data_len.max(NULL_DATA_BYTES),
     })?;
     let heap_end = heap_end
-        .and_then(|end| u32::try_from(end).ok())
-        .filter(|end| *end > heap_base)
+        .filter(|end| *end > u64::from(heap_base))
+        .filter(|end| image.pointer_width() == Some(PointerWidth::Bits64) || *end <= u64::from(u32::MAX))
         .ok_or_else(|| module(ErrorKind::InvalidModule))?;
     let base_slot = data_starts
         .get_mut(base_record)
         .ok_or_else(|| invalid(base_record))?;
-    *base_slot = heap_base;
+    *base_slot = u64::from(heap_base);
     let end_slot = data_starts
         .get_mut(end_record)
         .ok_or_else(|| invalid(end_record))?;

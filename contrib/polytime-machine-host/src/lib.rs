@@ -122,7 +122,7 @@ pub use self::{
     native::{
         NativeDataBindings, NativeEntryStub, NativeIndirectStub,
         NativeMachineInput, NativeMachineOutput, NativeManifestLengthStub,
-        NativeManifestPointerStub, NativeRefusalStub, NativeStub,
+        NativeManifestPointerStub, NativeRecordStub, NativeRefusalStub, NativeStub,
         NativeStubAbi, NativeStubRelocation, NativeStubTarget,
     },
     options::{HostMachineOptions, NativeMachineOptions},

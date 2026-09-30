@@ -33,6 +33,7 @@ gpt-oss 2026.4 는 373 항목(EDF 372 + manifest), 2026.3 은 298 항목(EDF 297
 | `model` | HF config 부분집합 | Qwen2ForCausalLM 14 키 | GptOssForCausalLM 16 키 |
 | `parallel_config` | `{tensor_parallel_size, pipeline_parallel_size}` | 1 / 1 | 32 / 1 |
 | `kernels` | `{역할: [{bucket, file}]}` | 4 역할 23 개 | 6 역할 372 개 |
+| `extras` | JSON object | `{"wtl":false}`로 분리 Q/K/V 선택 | WTL 기본값 true |
 
 `model` 공통 키: `architecture, hub_repo_id, hidden_size, intermediate_size, max_position_embeddings,
 num_attention_heads, num_hidden_layers, num_key_value_heads, rms_norm_eps, sliding_window, vocab_size`.
@@ -49,8 +50,7 @@ bucket 표기
   질의 길이 q = A − K. K = 0 은 prefill, K = A − 1 은 decode, 그 사이 값은 chunked prefill.
 - `{"sampler": {"input_size": N}}`: 샘플 N 개.
 
-`file` 은 ZIP 안 경로다. 이름 규칙: gpt-oss `edfs/<역할>_tw<T>.edf`,
-`edfs/<역할>_b<B>_a<A>_kv<K>.edf`, `edfs/random_sample_sampler<N>.edf`; Qwen 재포장
+`file` 은 ZIP 안 경로다. gpt-oss 이름은 `edfs/<역할>_tw<T>.edf`, `edfs/<역할>_b<B>_a<A>_kv<K>.edf`, `edfs/random_sample_sampler<N>.edf`; Qwen 재포장은
 `edfs/<data_blob 32 hex>.edf`; polytime `edfs/polytime-NNNNN.edf`. 로더는 `file` 문자열로
 EDF 를 찾는다(추정: 이름 규칙은 관례). 같은 바이트의 EDF 가 여러 이름으로 들어간다
 (gpt-oss 2026.4: 참조 372, 고유 내용 236).

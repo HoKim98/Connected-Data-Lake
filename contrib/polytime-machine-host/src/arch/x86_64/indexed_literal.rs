@@ -5,7 +5,7 @@ use super::*;
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct DataLiteral {
     memory: Memory,
-    address: u32,
+    address: u64,
     ended: usize,
     stepped: usize,
 }
@@ -16,7 +16,7 @@ impl Assembler<'_> {
     pub(super) fn remember_data_address(
         &mut self,
         into: Slot,
-        address: u32,
+        address: u64,
     ) -> Result<()> {
         self.data_literal = Some(DataLiteral {
             memory: slot(into)?,
@@ -44,7 +44,7 @@ impl Assembler<'_> {
             return None;
         }
         let displacement =
-            i64::from(literal.address).checked_add(i64::from(displacement))?;
+            i128::from(literal.address).checked_add(i128::from(displacement))?;
         // A positive signed disp32 has the same value in the native SIB
         // address as the original zero-extended linked base plus offset.
         i32::try_from(displacement).ok().filter(|value| *value >= 0)

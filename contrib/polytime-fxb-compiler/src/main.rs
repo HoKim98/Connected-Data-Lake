@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
 use polytime_fxb_compiler::{compile::compile_to_fxb,
+    artifact_export::export_kernelwise_artifact,
     checkpoint::CheckpointCatalog, checkpoint_export::export_checkpoint,
     descriptor::DescriptorLowering, manifest::read_manifest_identity};
 
@@ -31,9 +32,19 @@ fn compile() -> Result<(), String> {
             &std::fs::read(path("--layout")?).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         let empty = serde_json::json!({"transforms": []});
-        let transforms = layout.get("checkpoint").unwrap_or(&empty);
+        let object_mode = layout.get("pe_object_link").is_some();
+        let artifact_mode = layout.pointer("/artifact/template").is_some();
+        let transforms = if object_mode { &empty }
+            else { layout.get("checkpoint").unwrap_or(&empty) };
         let catalog = CheckpointCatalog::discover(path("--model")?)?;
         export_checkpoint(&catalog, path("--model")?, Path::new(directory), transforms)?;
+        if artifact_mode {
+            let layout_directory = path("--layout")?.parent().unwrap_or_else(|| Path::new("."));
+            let exported = export_kernelwise_artifact(&result.bundle, &catalog, &layout,
+                layout_directory, Path::new(directory))?;
+            println!("compiled artifact: {directory}: {} EDFs, {} dense parameters",
+                exported.edf_count, exported.parameter_count);
+        }
         println!("compiled checkpoint: {directory}");
     }
     println!("{}: {} source callables, {} scheduler entries, {} checkpoint tensors",

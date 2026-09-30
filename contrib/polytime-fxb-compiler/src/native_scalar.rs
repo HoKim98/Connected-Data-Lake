@@ -126,7 +126,8 @@ fn load_value(a: &mut RngdAssembler, value: ScalarValue, into: u8)
 }
 
 fn append_operation(a: &mut RngdAssembler, operation: ScalarOperation,
-    successor: Option<UnaryOperation>, returned: Label) -> Result<(), String>
+    successor: Option<UnaryOperation>, returned: Label)
+    -> Result<(), String>
 {
     let (mut configuration, immediate_offset) = match operation {
         ScalarOperation::Sqrt | ScalarOperation::Exp => {
@@ -145,6 +146,7 @@ fn append_operation(a: &mut RngdAssembler, operation: ScalarOperation,
             };
             let config = device_vector::scalar_configuration(operation,
                 BinaryFormat::F32, 0, 32)?;
+            let immediate = (operation.mode_offset() + 8) as u32;
             let [input, _, seed, output] = config.dma;
             let mut dma = [input, seed, output];
             for descriptor in &mut dma {
@@ -153,7 +155,7 @@ fn append_operation(a: &mut RngdAssembler, operation: ScalarOperation,
             }
             (device_vector::NativeFp32UnaryConfiguration {
                 main_sfr: config.main_sfr, dma },
-                Some((operation.mode_offset() + 8) as u32))
+                Some(immediate))
         }
     };
     if let Some(successor) = successor {

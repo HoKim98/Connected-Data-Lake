@@ -458,6 +458,10 @@ impl OfficialTokenizer {
     /// may precede the final message, so channel headers and their other
     /// bodies occupy empty deltas while preserving the generated token count.
     pub fn final_deltas(&self, tokens: &[usize]) -> Option<Vec<String>> {
+        self.channel_deltas(tokens, b"final")
+    }
+
+    pub fn channel_deltas(&self, tokens: &[usize], wanted: &[u8]) -> Option<Vec<String>> {
         #[derive(Clone, Copy)]
         enum Stage {
             Direct,
@@ -466,7 +470,7 @@ impl OfficialTokenizer {
             Final,
         }
 
-        let mut stage = Stage::Direct;
+        let mut stage = if wanted == b"final" { Stage::Direct } else { Stage::Hidden };
         let mut has_channel = false;
         let mut channel = Vec::new();
         let mut held = Vec::new();
@@ -488,7 +492,7 @@ impl OfficialTokenizer {
                 }
                 // <|message|> starts the named channel's body.
                 200_008 => {
-                    stage = if !has_channel || channel.as_slice() == b"final" {
+                    stage = if (!has_channel && wanted == b"final") || channel.as_slice() == wanted {
                         Stage::Final
                     } else {
                         Stage::Hidden

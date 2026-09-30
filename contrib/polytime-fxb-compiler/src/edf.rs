@@ -93,8 +93,10 @@ impl EdfStage {
         let Self {
             role, bucket, edf_path, chip_count, clusters_per_chip, tasks,
             inputs, outputs, io_blocks, weight_block, dram_stack_blocks,
-            sram_stack_size, mut io_block_map, tensor_aliases,
+            sram_stack_size, mut io_block_map, mut tensor_aliases,
         } = self;
+        let mut next_alias = (inputs.len() + outputs.len()) as u64 * 2;
+        for target in tensor_aliases.values() { next_alias = next_alias.max(target + 1); }
         let mut placeholders = BTreeMap::new();
         let mut task_inputs = Vec::with_capacity(inputs.len());
         let mut task_outputs = Vec::with_capacity(outputs.len());
@@ -114,6 +116,10 @@ impl EdfStage {
                 offset: binding.offset,
                 size_in_bytes: binding.size_in_bytes,
             });
+            if mutable && !tensor_aliases.contains_key(&device_index) {
+                tensor_aliases.insert(device_index, next_alias);
+                next_alias += 1;
+            }
             let public_index = match host_transfer {
                 Some(host) => {
                     let public_index = host.tensor_index;
@@ -160,6 +166,21 @@ impl EdfStage {
             task_outputs.push(binding);
             public_outputs.push(public_index);
             output_signatures.push(signature);
+        }
+
+        for (&source, &target) in &tensor_aliases {
+            let placeholder = placeholders.get(&source)
+                .ok_or_else(|| format!("mutable source tensor {source}"))?.clone();
+            let range = io_block_map.get(&source)
+                .ok_or_else(|| format!("mutable source tensor allocation {source}"))?.clone();
+            placeholders.insert(target, placeholder);
+            io_block_map.insert(target, range.clone());
+            task_outputs.push(TaskTensorBinding {
+                tensor_index: target,
+                block_index: range.block_index,
+                offset: range.offset,
+                size_in_bytes: range.size_in_bytes,
+            });
         }
 
         let task = EdfNpuTask {

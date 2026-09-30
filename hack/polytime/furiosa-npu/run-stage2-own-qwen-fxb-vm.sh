@@ -6,6 +6,7 @@ remote=${RNGD_GATEWAY_REMOTE:-furiosa-npu-sandbox}
 source_work=/mnt/build/driver-latency-host68-own-v4a-cdev-qwen-vm
 work=/mnt/build/polytime-stage2-own-qwen-fxb-vm
 source_model=/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct
+artifact_model=${RNGD_ARTIFACT_MODEL:-$source_model}
 model=$work/model-v3
 fxb=$work/model.fxb
 kernel_release=6.8.0-136-generic
@@ -16,6 +17,10 @@ module_source=$work/stage/modules
 card=${RNGD_STAGE2_CARD:-0000:e3:00.0}
 host_npu_id=${RNGD_STAGE2_HOST_NPU_ID:-2}
 host_port=${RNGD_STAGE2_HOST_PORT:-18127}
+engine_mode=${RNGD_STAGE2_ENGINE_MODE:-fxb}
+server_executable=${RNGD_SERVER_EXECUTABLE:-/mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm}
+irqchip=${RNGD_VM_IRQCHIP:-split}
+[[ $engine_mode == fxb || $engine_mode == artifact ]]
 [[ $card =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]]
 [[ $host_npu_id =~ ^[0-9]+$ && $host_port =~ ^[0-9]+$ ]]
 card_slot=${card#*:}
@@ -37,12 +42,13 @@ stage_remote() {
     "$remote:$work/prepare-v3-model-alias.py"
   if [[ -n $compiled_model ]]; then
     rsync -a --delete -- "$compiled_model/" "$remote:$model/"
+    if [[ $engine_mode == artifact ]]; then artifact_model=$model; fi
   else
     ssh -o BatchMode=yes "$remote" \
       "python3 '$work/prepare-v3-model-alias.py' '$source_model' '$model' 'lm_head.weight' 'model.embed_tokens.weight'"
   fi
   ssh -o BatchMode=yes "$remote" \
-    "test -s '$fxb' && sudo -n env RNGD_MODULE_IMAGE='$module_image' RNGD_IPC_TIMEOUT_MS='$ipc_timeout_ms' '$work/run-stage2-own-qwen-fxb-vm.sh' prepare"
+    "test -s '$fxb' && sudo -n env RNGD_MODULE_IMAGE='$module_image' RNGD_IPC_TIMEOUT_MS='$ipc_timeout_ms' RNGD_STAGE2_ENGINE_MODE='$engine_mode' RNGD_ARTIFACT_MODEL='$artifact_model' RNGD_SERVER_EXECUTABLE='$server_executable' '$work/run-stage2-own-qwen-fxb-vm.sh' prepare"
   printf 'STAGE2_QWEN_STAGED remote=%s fxb=%s vm=%s card=%s port=%s\n' \
     "$remote" "$fxb" "$work" "$card" "$host_port"
 }
@@ -63,6 +69,13 @@ prepare() {
   done
   cp "$module_image" "$root/modules/furiosa_rngd.ko"
   printf '%s\n' "$ipc_timeout_ms" >"$root/ipc-timeout-ms"
+  printf '%s\n' "$engine_mode" >"$root/engine-mode"
+  printf '%s\n' "$server_executable" >"$root/server-executable"
+  if [[ $engine_mode == artifact ]]; then
+    printf '%s\n' "$artifact_model" >"$root/serve-model"
+  else
+    printf '%s\n' "$model" >"$root/serve-model"
+  fi
   cat >"$root/init" <<'GUEST_INIT'
 #!/bin/sh
 set -eu
@@ -97,13 +110,22 @@ ip link set lo up
 ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
+engine_mode=$(cat /engine-mode)
+serve_model=$(cat /serve-model)
+server_executable=$(cat /server-executable)
+set --
+if [ "$engine_mode" = fxb ]; then
+  set -- --fxb /mnt/build/polytime-stage2-own-qwen-fxb-vm/model.fxb
+fi
 chroot /hostroot /usr/bin/env \
     HOME=/tmp/home XDG_CACHE_HOME=/tmp/cache HF_HOME=/tmp/hf \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    /mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm serve \
-    /mnt/build/polytime-stage2-own-qwen-fxb-vm/model-v3 \
-    --fxb /mnt/build/polytime-stage2-own-qwen-fxb-vm/model.fxb \
+    RUST_LOG=span=info TUC_PROFILE_LEVEL=info \
+    FURIOSA_TELEMETRY_TARGET=telemetry_core,telemetry_sprinter \
+    FURIOSA_PROFILER_OUTPUT_PATH=/mnt/build/polytime-stage2-own-qwen-fxb-vm/trace/canonical-profile.json \
+    "$server_executable" serve \
+    "$serve_model" "$@" \
     --served-model-name furiosa-ai/Qwen2.5-0.5B-Instruct \
     --host 0.0.0.0 --port 8000 \
     -tp 1 -pp 1 -dp 1 --devices npu:0 \
@@ -187,7 +209,7 @@ serve() {
   local device=/sys/bus/pci/devices/$card group
   [[ -f $kernel_image && -f $work/initramfs.cpio.gz ]]
   [[ -f $model/config.json && -s $fxb ]]
-  [[ -x /mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm ]]
+  [[ -x $server_executable ]]
   [[ $(sha256sum "$module_image" | cut -d ' ' -f 1) == \
      $(sha256sum "$work/root/modules/furiosa_rngd.ko" | cut -d ' ' -f 1) ]]
   [[ $(readlink -f "$device/driver") == "$host_driver" ]]
@@ -211,7 +233,7 @@ serve() {
   [[ $(readlink -f "$device/driver") == "$vfio_driver" && -e /dev/vfio/$group ]]
   printf 'CUSTOM_QWEN_QEMU log=%s\n' "$work/serve.log"
   qemu-system-x86_64 \
-    -machine 'q35,accel=kvm,kernel-irqchip=split' -cpu host -m 16G -smp 16 \
+    -machine "q35,accel=kvm,kernel-irqchip=$irqchip" -cpu host -m 16G -smp 16 \
     -nographic -no-reboot -kernel "$kernel_image" -initrd "$work/initramfs.cpio.gz" \
     -append 'console=ttyS0 panic=-1 rdinit=/init' \
     -virtfs 'local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap,id=hostroot' \
@@ -236,7 +258,7 @@ case ${1:-} in
   launch)
     stage_remote "${2:?Usage: launch LOCAL_FXB}" "${3:-}"
     ssh -o BatchMode=yes "$remote" \
-      "sudo -n env RNGD_STAGE2_CARD='$card' RNGD_STAGE2_HOST_NPU_ID='$host_npu_id' RNGD_STAGE2_HOST_PORT='$host_port' RNGD_MODULE_IMAGE='$module_image' RNGD_IPC_TIMEOUT_MS='$ipc_timeout_ms' '$work/run-stage2-own-qwen-fxb-vm.sh' serve"
+      "sudo -n env RNGD_STAGE2_CARD='$card' RNGD_STAGE2_HOST_NPU_ID='$host_npu_id' RNGD_STAGE2_HOST_PORT='$host_port' RNGD_MODULE_IMAGE='$module_image' RNGD_IPC_TIMEOUT_MS='$ipc_timeout_ms' RNGD_STAGE2_ENGINE_MODE='$engine_mode' RNGD_SERVER_EXECUTABLE='$server_executable' RNGD_VM_IRQCHIP='$irqchip' '$work/run-stage2-own-qwen-fxb-vm.sh' serve"
     ;;
   prepare) [[ $(id -u) == 0 ]]; [[ -s $fxb ]]; prepare ;;
   serve) [[ $(id -u) == 0 ]]; serve ;;

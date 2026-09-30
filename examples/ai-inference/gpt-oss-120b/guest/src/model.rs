@@ -11,7 +11,6 @@
 
 use alloc::vec::Vec;
 
-use polyasm::property::{Accelerator, arch, marker};
 use wasm_direct_core::math::{decoder::Math, elementary::Portable};
 use wasm_direct_service_ai_inference_protocol::response::Finish;
 
@@ -45,7 +44,7 @@ pub fn decode_step<M: Math>(
     state.select_token()
 }
 
-/// The placement request decorates the call value, leaving decode math portable.
+/// Runs the ordinary decoder body for directly borrowed checkpoints.
 #[inline(never)]
 pub fn requested_decode_step<M: Math>(
     math: &mut M,
@@ -53,7 +52,7 @@ pub fn requested_decode_step<M: Math>(
     state: &mut Decode,
     token: usize,
 ) -> Option<usize> {
-    marker::<Accelerator, arch::Npu, _>(decode_step::<M>)(math, model, state, token)
+    decode_step(math, model, state, token)
 }
 
 /// Consumes `prompt` and generates up to `limit` tokens.

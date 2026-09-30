@@ -73,6 +73,7 @@ machine-targets = [
     "dep:polytime-machine-verilog",
     "dep:wgpu",
 ]
+npu = ["dylib-polytime", "wasm-direct-dylib-polytime/npu"]
 polyverse = ["dep:polyverse", "machine-targets", "polyverse/window"]
 runtime-interpreter = ["wasm-direct-dylib-polytime?/runtime-interpreter"]
 runtime-jit = ["wasm-direct-dylib-polytime?/runtime-jit"]
@@ -201,7 +202,9 @@ regex = { workspace = true, optional = true, features = ["std"] }
 tempfile = { workspace = true }
 
 # Polytime
-naga = { version = "29.0.0", optional = true, default-features = false, features = ["wgsl-in"] }
+naga = { version = "29.0.0", optional = true, default-features = false, features = [
+    "wgsl-in",
+] }
 polyasm-format = { workspace = true, optional = true }
 polytime-backend-jit = { workspace = true, optional = true }
 polytime-core = { workspace = true, optional = true }

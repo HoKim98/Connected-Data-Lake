@@ -405,14 +405,10 @@ impl Bodies {
     /// the emitter opened the same bytes, for the same shape of reason as the
     /// envelope above.
     ///
-    /// The end is not this reader's to invent and not the image's to state.
-    /// It belongs to whoever lends the memory, which is the host this run
-    /// stands on, and [`::polytime_core::geometry::stack_base`] is that host
-    /// answering: the lowest guest address the private stack occupies, which
-    /// is where the linear extent ends. Nothing here reads the header's own
-    /// claim about how much memory it wants, and nothing here names a size.
-    /// The emitter that opens the same bytes the other way is handed the same
-    /// call, so the two doors link one image against one boundary.
+    /// The host lends memory according to the executable's pointer width.
+    /// [`::polytime_core::geometry::stack_base_for`] supplies the lowest
+    /// address of that guest's private stack as its heap boundary.
+    /// The emitter and body reader link against this same boundary.
     ///
     /// A host that lends nothing answers nothing, and an image that carries no
     /// boundary record is placed the same either way, so a program with no
@@ -452,16 +448,6 @@ impl Bodies {
                     bail!(InvalidData, "not a polyasm container: {refused}")
                 }
             };
-        let linked = match link::link(link::Linkable {
-            sections: &sections,
-            header,
-            heap_end: ::polytime_core::geometry::stack_base(),
-        }) {
-            Ok(linked) => linked,
-            Err(refused) => {
-                bail!(InvalidData, "the image will not link: {refused}")
-            }
-        };
         let section = sections
             .iter()
             .find(|section| {
@@ -477,6 +463,21 @@ impl Bodies {
                 ::wasm_direct_core::error::ErrorKind::InvalidData,
             )
         })?;
+        let width = original.pointer_width().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidData,
+            )
+        })?;
+        let linked = match link::link(link::Linkable {
+            sections: &sections,
+            header,
+            heap_end: ::polytime_core::geometry::stack_base_for(width),
+        }) {
+            Ok(linked) => linked,
+            Err(refused) => {
+                bail!(InvalidData, "the image will not link: {refused}")
+            }
+        };
         let decoded = match decode::decode(&linked.functions) {
             Ok(decoded) => decoded,
             Err(refused) => {
@@ -533,7 +534,9 @@ impl Bodies {
                 let Some(original_instruction) = originals.next() else {
                     bail!(InvalidData, "original body ends before linked body")
                 };
-                if original_instruction.opcode() != instruction.opcode {
+                let wide_data = original_instruction.opcode() == Opcode::DataAddress
+                    && instruction.opcode == Opcode::Xconst64;
+                if original_instruction.opcode() != instruction.opcode && !wide_data {
                     bail!(InvalidData, "linking changed the instruction opcode")
                 }
                 let mut address_resolved = instruction.opcode == Opcode::Xpcadd;

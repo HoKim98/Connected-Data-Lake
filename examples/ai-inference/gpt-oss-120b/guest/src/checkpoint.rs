@@ -27,12 +27,12 @@ use core::{
 
 use crate::{
     config,
-    consts::SERVED_CONTEXT, decoder::{Layer, Model}, engine::Refusal,
+    consts::SERVED_CONTEXT, decoder::Model, engine::Refusal, stage_model,
     tokenizer::OfficialTokenizer,
 };
 use wasm_direct_core::path::{Path, PathBuf};
-use wasm_direct_core::{fs::{File, FileOptions},
-    math::weights::{BFloat16, Weights}};
+use wasm_direct_core::fs::{File, FileOptions};
+use wasm_direct_core::fd::AsRawFd;
 
 /// Checkpoint location mounted into the Linux VM serving the model.
 pub const CHECKPOINT_PATH: &str = "/mnt/build/models/furiosa-ai/gpt-oss-120b";
@@ -57,8 +57,13 @@ static STREAMED: AtomicPtr<StreamedPlacement> = AtomicPtr::new(ptr::null_mut());
 async fn host_resident_budget() -> Option<u64> {
     let path = PathBuf::try_from("/proc/meminfo").ok()?;
     let file = File::open(&path, FileOptions::default().read_only()).await.ok()?;
-    let text = file.read_to_string().await.ok()?;
+    // Procfs supplies live counters through reads while its stat size is zero.
+    let mut bytes = Vec::with_capacity(8192);
+    let read = wasm_direct_core::builtins::pipe::pread(
+        file.fd.as_raw_fd(), 0, &mut bytes, 8192, false).await;
     file.close().await.ok()?;
+    read.ok()?;
+    let text = core::str::from_utf8(&bytes).ok()?;
     let available_kib = text.lines().find_map(|line| {
         let value = line.strip_prefix("MemAvailable:")?;
         value.split_whitespace().next()?.parse::<u64>().ok()
@@ -67,53 +72,12 @@ async fn host_resident_budget() -> Option<u64> {
 }
 
 fn resident_requirement(payload_bytes: u64) -> Option<u64> {
-    payload_bytes.checked_add(payload_bytes / 8)?
+    // A full BF16 table and its converted owner coexist during table loading.
+    // Expert parameters arrive one expert at a time and use a smaller buffer.
+    let table_bytes = (config::VOCAB as u64).checked_mul(config::WIDTH as u64)?
+        .checked_mul(2)?;
+    payload_bytes.checked_add(table_bytes)?
         .checked_add(1_u64 << 30)
-}
-
-async fn resident_model(inventory: &assets::Inventory)
-    -> Result<Model<'static>,Refusal> {
-    let embedding = Box::leak(inventory
-        .read_full_table("model.embed_tokens.weight").await
-        .map_err(|_|Refusal::CheckpointRejected)?.into_boxed_slice());
-    let head = Box::leak(inventory
-        .read_full_table("lm_head.weight").await
-        .map_err(|_|Refusal::CheckpointRejected)?.into_boxed_slice());
-    let final_norm = Box::leak(inventory.read_final_norm().await
-        .map_err(|_|Refusal::CheckpointRejected)?.into_boxed_slice());
-    let embedding = Weights::new(embedding,BFloat16)
-        .ok_or(Refusal::CheckpointRejected)?;
-    let head = Weights::new(head,BFloat16)
-        .ok_or(Refusal::CheckpointRejected)?;
-    let mut layers = Vec::new();
-    layers.try_reserve_exact(config::LAYERS)
-        .map_err(|_|Refusal::CheckpointRejected)?;
-    for index in 0..config::LAYERS {
-        let owner = Box::leak(Box::new(inventory.read_layer_base(index).await
-            .map_err(|_|Refusal::CheckpointRejected)?));
-        let base = owner.view().ok_or(Refusal::CheckpointRejected)?;
-        let mut experts = Vec::new();
-        experts.try_reserve_exact(config::EXPERTS)
-            .map_err(|_|Refusal::CheckpointRejected)?;
-        for expert in 0..config::EXPERTS {
-            let owner = Box::leak(Box::new(
-                inventory.read_expert(index,expert).await
-                    .map_err(|_|Refusal::CheckpointRejected)?));
-            experts.push(owner.view().ok_or(Refusal::CheckpointRejected)?);
-        }
-        layers.push(Layer {
-            input_norm:base.input_norm,
-            post_attention_norm:base.post_attention_norm,
-            query:base.query,key:base.key,value:base.value,
-            output:base.output,query_bias:base.query_bias,
-            key_bias:base.key_bias,value_bias:base.value_bias,
-            output_bias:base.output_bias,sinks:base.sinks,
-            router:base.router,router_bias:base.router_bias,experts,
-        });
-    }
-    let model = Model { embedding,head,final_norm,layers };
-    model.validate().ok_or(Refusal::CheckpointRejected)?;
-    Ok(model)
 }
 
 pub(crate) fn streamed() -> Option<&'static StreamedPlacement> {
@@ -127,9 +91,14 @@ pub(crate) fn streamed() -> Option<&'static StreamedPlacement> {
 }
 
 /// One placed checkpoint, shared read-only by serving requests.
+pub enum ResidentModel {
+    Portable(Model<'static>),
+    Stages(stage_model::Model),
+}
+
 pub struct Placement {
-    /// The borrowed decoder tensors.
-    pub model: Model<'static>,
+    /// The retained parameter owner consumed by ordinary model functions.
+    pub model: ResidentModel,
     /// The checked official byte-level BPE vocabulary and merge ranks.
     pub tokenizer: OfficialTokenizer,
     /// Tokens one served conversation reaches.
@@ -154,6 +123,10 @@ pub unsafe fn hold(
     tokenizer: OfficialTokenizer,
 ) -> Result<(), Refusal> {
     model.validate().ok_or(Refusal::CheckpointRejected)?;
+    publish(ResidentModel::Portable(model), tokenizer)
+}
+
+fn publish(model: ResidentModel, tokenizer: OfficialTokenizer) -> Result<(), Refusal> {
     let placement = Placement {
         model,
         tokenizer,
@@ -204,9 +177,10 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
     let required = resident_requirement(inventory.payload_bytes())
         .ok_or(Refusal::CheckpointRejected)?;
     if host_resident_budget().await.is_some_and(|budget|budget >= required) {
-        let model = resident_model(&inventory).await?;
-        // The tensor owners above are retained for the process lifetime.
-        unsafe { hold(model,tokenizer)?; }
+        let model = stage_model::Model::load(&inventory).await
+            .map_err(|_| Refusal::CheckpointRejected)?;
+        inventory.close().await.map_err(|_| Refusal::CheckpointRejected)?;
+        publish(ResidentModel::Stages(model), tokenizer)?;
         return Ok(());
     }
     let final_norm = inventory

@@ -1,4 +1,4 @@
-//! Select stable SiLU loops and their FP32 or BF16 input representation.
+//! Select SiLU loops through their exponential, reciprocal, multiply and stores.
 
 use polyasm_format::{
     executable::{Opcode, ScalarType},
@@ -42,6 +42,7 @@ const fn p(opcode: Opcode, registers: &'static [Reg]) -> Pattern {
 }
 
 fn pattern(format: BinaryFormat) -> Vec<Pattern> {
+    if format == BinaryFormat::F32 { return sigmoid_fp32_pattern(); }
     use Label::*;
     use Opcode::*;
     use Reg::*;
@@ -56,7 +57,7 @@ fn pattern(format: BinaryFormat) -> Vec<Pattern> {
             p(Xconst32, &[Shift]).value(16),
             p(Xconst32, &[One]).value(1),
         ]);
-    } else {
+    } else if format == BinaryFormat::F32ToBf16 {
         rows.extend([
             p(Xconst32, &[One]).value(1),
             p(Xconst32, &[Shift]).value(16),
@@ -147,6 +148,91 @@ fn pattern(format: BinaryFormat) -> Vec<Pattern> {
     rows
 }
 
+fn sigmoid_fp32_pattern() -> Vec<Pattern> {
+    use Label::*;
+    use Opcode::*;
+    use Reg::*;
+    vec![
+        p(PushFrameSave, &[]),
+        p(Xmov, &[Pointer, Input]),
+        p(Xmov, &[Destination, Output]),
+        p(Xmov, &[Count, Length]),
+        p(BrIfXeq64I8, &[Count]).aux(0).to(Return),
+        p(Xconst32, &[A]).value(0),
+        p(Xmov, &[Index, A]),
+        p(Jump, &[]).to(Element),
+        p(Xadd64U8, &[Next, Index]).value(1).at(Element),
+        p(XLoad32LeX64, &[A, Pointer, Index]).value(0).aux(2),
+        p(BitcastFloatFromInt32, &[Gate, A]),
+        p(Fneg32, &[Exponential, Gate]),
+        p(Fmov, &[Argument, Exponential]),
+        p(Call1, &[Input]),
+        p(Fmov, &[Exponential, Argument]),
+        p(FConst32, &[Constant]).aux(1.0_f32.to_bits()),
+        p(Fadd32, &[Exponential, Exponential, Constant]),
+        p(FConst32, &[Constant]).aux(1.0_f32.to_bits()),
+        p(Fdiv32, &[Exponential, Constant, Exponential]),
+        p(Xmov, &[Address, Index]),
+        p(Xshl64U6, &[Address, Address]).aux(2),
+        p(Xadd64, &[Bits, Destination, Address]),
+        p(Fmul32, &[Gate, Gate, Exponential]),
+        p(Fstore32LeO64, &[Gate, Bits]).value(0),
+        p(Xeq64, &[Bits, Next, Count]),
+        p(BrIf, &[Bits]).to(Return),
+        p(Xmov, &[Index, Next]),
+        p(Jump, &[]).to(Element),
+        p(PopFrameRestore, &[]).at(Return),
+        p(Ret, &[]),
+    ]
+}
+
+fn sigmoid_bf16_pattern() -> Vec<Pattern> {
+    use Label::*;
+    use Opcode::*;
+    use Reg::*;
+    vec![
+        p(PushFrameSave, &[]),
+        p(Xmov, &[Pointer, Input]),
+        p(Xmov, &[Destination, Output]),
+        p(Xmov, &[Count, Length]),
+        p(Xconst32, &[One]).value(1),
+        p(Xconst32, &[Shift]).value(16),
+        p(BrIfXeq64I8, &[Count]).aux(0).to(Return),
+        p(Xconst32, &[A]).value(0),
+        p(Xmov, &[Index, A]),
+        p(Jump, &[]).to(Element),
+        p(Xadd64U8, &[Next, Index]).value(1).at(Element),
+        p(XLoad32LeX64, &[A, Pointer, Index]).value(0).aux(2),
+        p(BitcastFloatFromInt32, &[Gate, A]),
+        p(Fneg32, &[Exponential, Gate]),
+        p(Fmov, &[Argument, Exponential]),
+        p(Call1, &[Input]),
+        p(Fmov, &[Exponential, Argument]),
+        p(FConst32, &[Constant]).aux(1.0_f32.to_bits()),
+        p(Fadd32, &[Exponential, Exponential, Constant]),
+        p(FConst32, &[Constant]).aux(1.0_f32.to_bits()),
+        p(Fdiv32, &[Exponential, Constant, Exponential]),
+        p(Fmul32, &[Gate, Gate, Exponential]),
+        p(BitcastIntFromFloat32, &[Bits, Gate]),
+        p(Xshr32UU6, &[B, Bits]).aux(16),
+        p(Xband32S8, &[B, B]).value(1),
+        p(Xadd32U32, &[Bits, Bits]).aux(0x7fff),
+        p(Xadd32, &[B, Bits, B]),
+        p(Xshr32UU6, &[B, B]).aux(16),
+        p(Zext16, &[B, B]),
+        p(Xmov, &[Address, Index]),
+        p(Xshl64U6, &[Address, Address]).aux(1),
+        p(Xadd64, &[Bits, Destination, Address]),
+        p(XStore16LeO64, &[B, Bits]).value(0),
+        p(Xeq64, &[Bits, Next, Count]),
+        p(BrIf, &[Bits]).to(Return),
+        p(Xmov, &[Index, Next]),
+        p(Jump, &[]).to(Element),
+        p(PopFrameRestore, &[]).at(Return),
+        p(Ret, &[]),
+    ]
+}
+
 fn select(image: &RuntimeImage, record: u32, exponentials: &[u32],
     rows: &[Pattern], format: BinaryFormat) -> Option<BinaryCallable>
 {
@@ -188,8 +274,12 @@ fn select(image: &RuntimeImage, record: u32, exponentials: &[u32],
     }
     for range in [0..14, 14..18] {
         for index in range.clone() {
+            let unused = |index| rows.iter().all(|row|
+                row.registers.iter().all(|capture| *capture as usize != index));
+            if unused(index) { continue; }
             if registers[index].is_none() { return None; }
             for other in index + 1..range.end {
+                if unused(other) { continue; }
                 let sequential_reuse = format == BinaryFormat::F32ToBf16
                     && index == Reg::A as usize && other == Reg::B as usize;
                 if registers[index] == registers[other] && !sequential_reuse {
@@ -212,15 +302,21 @@ fn select(image: &RuntimeImage, record: u32, exponentials: &[u32],
 }
 
 /// Select SiLU compositions with their ordinary typed exponential leaf and
-/// the final BF16 conversion after the floating-point activation.
+/// the explicit FP32 or BF16 output representation.
 pub fn find_silu_functions(image: &RuntimeImage) -> Vec<BinaryCallable> {
     let exponentials = find_unary_functions(image).into_iter()
         .filter(|function| function.operation == UnaryOperation::Exp)
         .map(|function| function.record).collect::<Vec<_>>();
     let bf16 = pattern(BinaryFormat::Bf16);
     let fp32 = pattern(BinaryFormat::F32ToBf16);
+    let rounded_sigmoid = sigmoid_bf16_pattern();
+    let continuous = pattern(BinaryFormat::F32);
     image.program().records().filter_map(|record|
         select(image, record, &exponentials, &bf16, BinaryFormat::Bf16)
             .or_else(|| select(image, record, &exponentials, &fp32,
-                BinaryFormat::F32ToBf16))).collect()
+                BinaryFormat::F32ToBf16))
+            .or_else(|| select(image, record, &exponentials, &rounded_sigmoid,
+                BinaryFormat::F32ToBf16))
+            .or_else(|| select(image, record, &exponentials, &continuous,
+                BinaryFormat::F32))).collect()
 }

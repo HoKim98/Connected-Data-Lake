@@ -1,0 +1,18 @@
+[package]
+name = "polydoom-rngd-emulate"
+description = "AArch64 Furiosa RNGD PE emulator that runs polytime task code on the host"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "polydoom_rngd_emulate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rngd-emulate"
+path = "src/main.rs"
+
+[dependencies]
+unicorn-engine = { version = "2", default-features = false, features = ["arch_aarch64"] }

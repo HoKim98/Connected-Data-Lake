@@ -134,6 +134,16 @@ pub(crate) struct Placement {
     pub(crate) code_len: u32,
 }
 
+/// One admitted source call and its module-owned resident entry.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct OffloadBinding {
+    pub caller_record: u32,
+    pub call_pc: u32,
+    pub callee_record: u32,
+    pub entry: u64,
+    pub context: u64,
+}
+
 /// Everything one image needs beyond its bytes to become a library.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Image<'image, 'machine> {
@@ -171,6 +181,15 @@ pub(crate) fn write(
     image: Image<'_, '_>,
     names: &[(u32, u32, String)],
     out: &Path,
+) -> Result<Emitted> {
+    write_with_offloads(image, names, out, &[])
+}
+
+pub(crate) fn write_with_offloads(
+    image: Image<'_, '_>,
+    names: &[(u32, u32, String)],
+    out: &Path,
+    offloads: &[OffloadBinding],
 ) -> Result<Emitted> {
     let stub_abi = image.machine.output().stub_abi;
     let mut object = self::target_object();
@@ -481,6 +500,33 @@ pub(crate) fn write(
         flags: SymbolFlags::None,
     });
 
+    let mut accelerator_symbols = Vec::with_capacity(offloads.len());
+    for (ordinal, binding) in offloads.iter().enumerate() {
+        #[cfg(target_arch = "x86_64")]
+        let stub = image.machine.emit_offload_stub(
+            ::polytime_machine_host::native::NativeOffloadStub {
+                entry: binding.entry,
+                context: binding.context,
+            },
+        )?;
+        #[cfg(not(target_arch = "x86_64"))]
+        let stub: NativeStub = {
+            refuse!(Unsupported, "resident accelerator calls require an x86_64 host")
+        };
+        let value = object.append_section_data(text, &stub.code, text_alignment);
+        let symbol = object.add_symbol(Symbol {
+            name: format!("polytime_resident_call_{ordinal}").into_bytes(),
+            value,
+            size: stub.code.len() as u64,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        accelerator_symbols.push(symbol);
+    }
+    let mut connected = alloc::vec![0usize; offloads.len()];
     let mut refused = 0_usize;
     for site in image.pending {
         let Bound {
@@ -582,7 +628,22 @@ pub(crate) fn write(
                 symbol: runtime_work_wake_current,
             },
             Entered::Record(record) => {
-                let symbol = match self::body_of(&bodies, record) {
+                let caller = image.placed.iter().find(|placed| {
+                    let begin = placed.code as usize;
+                    let end = begin + placed.code_len as usize;
+                    (begin..end).contains(&site.transfer.patch)
+                });
+                let accelerated = caller.and_then(|caller| {
+                    offloads.iter().position(|binding| {
+                        binding.caller_record == caller.record
+                            && Some(binding.call_pc) == site.source_pc
+                            && binding.callee_record == record
+                    })
+                }).map(|index| {
+                    connected[index] += 1;
+                    accelerator_symbols[index]
+                });
+                let symbol = match accelerated.or_else(|| self::body_of(&bodies, record)) {
                     Some(symbol) => symbol,
                     None => {
                         refused += 1;
@@ -627,6 +688,12 @@ pub(crate) fn write(
                 addend,
                 false,
             )?,
+        }
+    }
+    for (binding, count) in offloads.iter().zip(connected) {
+        if count != 1 {
+            refuse!(InvalidData, "resident call {}:{} -> {} requires one native entry; emitted {count}",
+                binding.caller_record, binding.call_pc, binding.callee_record)
         }
     }
     for (ordinal, (work, namespace, name)) in works.iter().enumerate() {
@@ -734,6 +801,24 @@ pub(crate) fn write(
                 stub: &stub,
             })?;
         }
+    }
+
+    for (label, record) in [
+        ("polytime_heap_alloc", image.lifecycle.heap_alloc),
+        ("polytime_heap_dealloc", image.lifecycle.heap_dealloc),
+    ] {
+        let stub = image.machine.emit_record_stub(::polytime_machine_host::NativeRecordStub {
+            record, stack_pointer: image.stack,
+        })?;
+        let (_, base) = self::place(TextPlacement {
+            alignment: text_alignment, code: &stub.code, label,
+            object: &mut object, scope: SymbolScope::Dynamic, section: text,
+        });
+        self::patch(StubPatch {
+            base, bodies: &bodies, dispatcher, file, memory, object: &mut object,
+            refusal, relative_relocation_addend: stub_abi.relative_relocation_addend,
+            resolver, section: text, stub: &stub,
+        })?;
     }
 
     let bytes = match object.write() {

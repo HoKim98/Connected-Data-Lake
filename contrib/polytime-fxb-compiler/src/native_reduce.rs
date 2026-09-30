@@ -1,6 +1,6 @@
 //! Callable FP32 array reductions through RNGD tree accumulators.
 
-use crate::{device::NativeDeviceTask, device_reduce,
+use crate::{device::{NativeDeviceTask, sram_page_table}, device_reduce,
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
         TUC_YIELD_STACK_BYTES}};
 
@@ -9,9 +9,9 @@ pub use device_reduce::ReduceOperation;
 const FRAME_BYTES: usize = 128;
 pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 const BATCH_PACKETS: u16 = device_reduce::PACKETS as u16;
-const INPUT_BYTES: u64 = BATCH_PACKETS as u64 * device_reduce::PACKET_ELEMENTS * 4;
+const INPUT_BYTES: u64 = BATCH_PACKETS as u64 * device_reduce::PACKET_ELEMENTS * 8;
 pub const WORKSPACE_BYTES: u64 = INPUT_BYTES + device_reduce::OUTPUT_BYTES;
-const FRESH_ELEMENTS: u64 = BATCH_PACKETS as u64 * device_reduce::PACKET_ELEMENTS - 1;
+const FRESH_ELEMENTS: u64 = BATCH_PACKETS as u64 * device_reduce::PACKET_ELEMENTS;
 
 /// Input and length are guest integer slots; output_float is a byte offset
 /// within the guest FP register bank rooted at X19.
@@ -22,12 +22,26 @@ pub struct ReduceArguments {
     pub output_float: u32,
 }
 
-/// Retain the preceding batch's result as the next packet's first lane.
-/// Integer loads and stores carry FP32 bit patterns between array and packets;
-/// the tree and temporal accumulator perform every numerical reduction.
+/// FP32 sums retain aligned four-value trees and seed the next temporal
+/// accumulator with the preceding batch. Integer transfers retain FP32 bits.
 pub fn emit_callable(operation: ReduceOperation, arguments: ReduceArguments,
     workspace: u64) -> Result<NativeDeviceTask, String>
 {
+    emit_callable_input(operation, arguments, workspace, false)
+}
+
+/// BF16 inputs expand exactly to FP32 before the square and temporal sum.
+pub fn emit_bf16_square_callable(arguments: ReduceArguments, workspace: u64)
+    -> Result<NativeDeviceTask, String>
+{
+    emit_callable_input(ReduceOperation::Sum, arguments, workspace, true)
+}
+
+fn emit_callable_input(operation: ReduceOperation, arguments: ReduceArguments,
+    workspace: u64, square_bf16: bool) -> Result<NativeDeviceTask, String>
+{
+    let single_lane = square_bf16;
+    let carry_word = operation == ReduceOperation::Max;
     let mut a = RngdAssembler::new();
     let returned = a.label();
     let next_batch = a.label();
@@ -55,7 +69,8 @@ pub fn emit_callable(operation: ReduceOperation, arguments: ReduceArguments,
     a.load(Width::Dword, 3, 31, 104)?;
     a.cmp_imm64(3, 0)?;
     a.b_cond(Condition::Eq, done)?;
-    a.mov_imm64(4, FRESH_ELEMENTS)?;
+    a.mov_imm64(4, if single_lane { u64::from(BATCH_PACKETS) }
+        else { FRESH_ELEMENTS - u64::from(carry_word) })?;
     a.cmp_reg64(3, 4)?;
     a.csel64(3, 3, 4, Condition::Cc)?;
     a.store(Width::Dword, 3, 31, 120)?;
@@ -73,22 +88,24 @@ pub fn emit_callable(operation: ReduceOperation, arguments: ReduceArguments,
     for offset in (0..device_reduce::OUTPUT_BYTES as u32).step_by(8) {
         a.store(Width::Dword, 31, 22, offset)?;
     }
-    a.load(Width::Word, 4, 31, 112)?;
-    a.store(Width::Word, 4, 21, 0)?;
+    if carry_word {
+        a.load(Width::Word, 4, 31, 112)?;
+        a.store(Width::Word, 4, 21, 0)?;
+    }
     a.load(Width::Dword, 1, 31, 96)?;
-    a.add_imm64(2, 21, 4)?;
+    a.add_imm64(2, 21, if carry_word { 4 } else { 0 })?;
     let pack = a.label();
     a.bind(pack)?;
-    a.load(Width::Word, 4, 1, 0)?;
-    a.store(Width::Word, 4, 2, 0)?;
-    a.add_imm64(1, 1, 4)?;
-    a.add_imm64(2, 2, 4)?;
+    a.load(if square_bf16 { Width::Half } else { Width::Word }, 4, 1, 0)?;
+    a.store(if square_bf16 { Width::Half } else { Width::Word }, 4, 2, 0)?;
+    a.add_imm64(1, 1, if square_bf16 { 2 } else { 4 })?;
+    a.add_imm64(2, 2, if single_lane { 16 } else { 4 })?;
     a.sub_imm64(3, 3, 1)?;
     a.cmp_imm64(3, 0)?;
     a.b_cond(Condition::Ne, pack)?;
     a.store(Width::Dword, 1, 31, 96)?;
     a.dsb_sy();
-    append_batch(&mut a, operation, returned)?;
+    append_batch(&mut a, operation, returned, square_bf16)?;
     a.dsb_sy();
     a.load(Width::Word, 4, 22, 0)?;
     a.store(Width::Word, 4, 31, 112)?;
@@ -112,17 +129,44 @@ pub fn emit_callable(operation: ReduceOperation, arguments: ReduceArguments,
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }
 
-fn append_batch(a: &mut RngdAssembler, operation: ReduceOperation, returned: Label)
+fn append_batch(a: &mut RngdAssembler, operation: ReduceOperation, returned: Label,
+    square_bf16: bool)
     -> Result<(), String>
 {
-    let configuration = device_reduce::configuration_for_packets(operation, 0,
+    let mut configuration = device_reduce::configuration_for_packets(operation, 0,
         INPUT_BYTES, BATCH_PACKETS)?;
+    if square_bf16 {
+        use crate::isa::FpClusterSource::{Hang, ToClusterIo, ToMul0};
+        // The fetch adapter expands eight BF16 lanes to one FP32 flit.
+        // Lane zero carries the source value and depth zero retains its order.
+        configuration.main_sfr.set_u32(0x0c, 0x0008_0080)?;
+        configuration.main_sfr.set_u8(0x1c, 16)?;
+        configuration.main_sfr.set_i32(0x30, 16)?;
+        configuration.main_sfr.set_u32(0x50, u32::from(BATCH_PACKETS))?;
+        configuration.main_sfr.set_u16(0x54, 4)?;
+        configuration.main_sfr.set_u8(0x3b0, 0x05)?;
+        configuration.main_sfr.set_u8(0x3f3, 1)?;
+        for axis in 0..8 {
+            configuration.main_sfr.set_u16(0x3c0 + axis * 2, match axis {
+                0 => 2, 1 => BATCH_PACKETS, _ => 1,
+            })?;
+            configuration.main_sfr.set_u8(0x3d0 + axis, match axis {
+                0 => 1, 2 => 2, _ => 0,
+            })?;
+        }
+        configuration.dma[0].source_limits[0] = BATCH_PACKETS / 2;
+        configuration.dma[0].destination_limits[0] = BATCH_PACKETS / 2;
+        configuration.main_sfr.set_fp_sources([
+            Hang, Hang, Hang, ToClusterIo, Hang, ToMul0])?;
+        configuration.main_sfr.set_u32(0x380, 0xf0000111)?;
+    }
     let entry = a.label();
     a.b(entry)?;
     let descriptors = configuration.dma.iter()
         .map(|dma| a.append_data_aligned(&dma.encode(), 256))
         .collect::<Result<Vec<_>, _>>()?;
     let main = a.append_data_aligned(configuration.main_sfr.bytes(), 16)?;
+    let pages = a.append_data_aligned(&sram_page_table(), 64)?;
     a.bind(entry)?;
     for ((label, descriptor), (pointer, offset)) in descriptors.into_iter()
         .zip([25, 26, 27]).zip([(21, 16), (22, 16), (22, 24)]) {
@@ -131,6 +175,16 @@ fn append_batch(a: &mut RngdAssembler, operation: ReduceOperation, returned: Lab
         clean_descriptor(a, descriptor)?;
     }
     a.adr(23, main)?;
+    a.adr(29, pages)?;
+    clean_descriptor(a, 29)?;
+    a.mov_imm64(30, 0xff_0200_1000_0000)?;
+    a.orr_reg64(29, 29, 30)?;
+    if operation == ReduceOperation::Sum {
+        a.load(Width::Word, 1, 31, 112)?;
+        a.store(Width::Word, 1, 23, 0x3b8)?;
+        a.add_imm64(24, 23, 0x3b8)?;
+        clean_descriptor(a, 24)?;
+    }
     a.mov_imm64(24, 0xff_1000_a500_0000)?;
     a.orr_reg64(23, 23, 24)?;
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
@@ -142,6 +196,9 @@ fn append_batch(a: &mut RngdAssembler, operation: ReduceOperation, returned: Lab
     let dma_args = |register| [reg(register), imm(0xffff_ffff),
         imm(0xffff_ffff), imm(0xffff_ffff)];
     let commands = [
+        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (TucCommand::registers(4, [0; 4], false)?, [reg(29), imm(0), imm(0), imm(0)]),
+        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
         (dma, dma_args(26)), (wait, empty),
         (dma, dma_args(25)), (wait, empty),
         (TucCommand::registers(4, [0; 4], false)?,

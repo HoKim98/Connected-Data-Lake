@@ -1,6 +1,6 @@
 //! FP32 packets for the RNGD vector arithmetic engine.
 
-use crate::isa::{DirectDmaDescriptor, MainSfrImage};
+use crate::isa::{DirectDmaDescriptor, FpClusterSource, MainSfrImage};
 
 pub const PHYSICAL_SLICES: u64 = 64;
 pub const FP32_LANES_PER_PACKET: u64 = 4;
@@ -37,6 +37,7 @@ pub enum BinaryFormat {
     F32,
     Bf16,
     F32ToBf16,
+    F32Bf16ToBf16,
 }
 
 pub struct NativeBinaryConfiguration {
@@ -83,11 +84,12 @@ pub fn configuration(operation: UnaryOperation, input: u64, output: u64)
     ] {
         main.set_u32(0x230 + offset, route)?;
     }
-    let (route, mode_offset, mode) = match operation {
-        UnaryOperation::Sqrt => (0x200060, 0x360, 2),
-        UnaryOperation::Exp => (0x300600, 0x378, 1),
+    use FpClusterSource::{Hang, ToClusterIo, ToExp, ToFpu};
+    let (sources, mode_offset, mode) = match operation {
+        UnaryOperation::Sqrt => ([Hang, ToClusterIo, Hang, Hang, Hang, ToFpu], 0x360, 2),
+        UnaryOperation::Exp => ([Hang, Hang, ToClusterIo, Hang, Hang, ToExp], 0x378, 1),
     };
-    main.set_u32(0x338, route)?;
+    main.set_fp_sources(sources)?;
     main.set_u32(mode_offset, 0xf0000100 | mode)?;
     let dma = [(input, 0x10000000), (output, 0x10001000),
         (0x10001000, output)].map(|(source_base, destination_base)| {
@@ -129,14 +131,15 @@ pub fn binary_configuration(operation: BinaryOperation, format: BinaryFormat,
     let base = array_configuration(UnaryOperation::Sqrt, lhs, output)?;
     let mut main = base.main_sfr;
     main.set_u32(0x360, 0)?;
-    let (route, mode_offset, mode) = match operation {
-        BinaryOperation::Add => (0x100006, 0x340, 1),
-        BinaryOperation::Mul => (0x406000, 0x380, 1),
-        BinaryOperation::Sub => (0x100006, 0x340, 2),
-        BinaryOperation::Div => (0x200060, 0x360, 1),
-        BinaryOperation::SigmoidMul => (0x402060, 0x380, 1),
+    use FpClusterSource::{Hang, ToClusterIo, ToFma, ToFpu, ToMul0};
+    let (sources, mode_offset, mode) = match operation {
+        BinaryOperation::Add => ([ToClusterIo, Hang, Hang, Hang, Hang, ToFma], 0x340, 1),
+        BinaryOperation::Mul => ([Hang, Hang, Hang, ToClusterIo, Hang, ToMul0], 0x380, 1),
+        BinaryOperation::Sub => ([ToClusterIo, Hang, Hang, Hang, Hang, ToFma], 0x340, 2),
+        BinaryOperation::Div => ([Hang, ToClusterIo, Hang, Hang, Hang, ToFpu], 0x360, 1),
+        BinaryOperation::SigmoidMul => ([Hang, ToClusterIo, Hang, ToFpu, Hang, ToMul0], 0x380, 1),
     };
-    main.set_u32(0x338, route)?;
+    main.set_fp_sources(sources)?;
     // The VRF supplies the right operand through rhs_or_rf. Scalar register
     // predicates remain closed, as in the direct VRF FMA/FPU/Mul pipeline.
     main.set_u32(mode_offset, 0x00010000 | mode)?;
@@ -162,9 +165,16 @@ pub fn binary_configuration(operation: BinaryOperation, format: BinaryFormat,
         main.set_u32(0x360, 0xf0000106)?;
         main.set_u32(0x364, 0)?;
     }
-    if matches!(format, BinaryFormat::Bf16 | BinaryFormat::F32ToBf16) {
-        main.set_u8(0x100, 1)?;
-        main.set_u8(0x10d, 16)?;
+    if matches!(format, BinaryFormat::Bf16 | BinaryFormat::F32ToBf16
+        | BinaryFormat::F32Bf16ToBf16) {
+        if matches!(operation, BinaryOperation::Mul | BinaryOperation::Div) {
+            main.set_u16(0x1c2, 0x16)?;
+            main.set_u8(0x100, 0)?;
+            main.set_u16(0x10c, 0x1010)?;
+        } else {
+            main.set_u8(0x100, 1)?;
+            main.set_u8(0x10d, 16)?;
+        }
     }
 
     // StoVRF uses the eight-flit / sixty-four-row window carried by the

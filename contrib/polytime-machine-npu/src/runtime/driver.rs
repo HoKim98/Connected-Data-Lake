@@ -1,0 +1,636 @@
+//! Linux userspace session for RNGD management, PDMA and PE commands.
+//!
+//! The command layouts follow the authored kernel module's node.rs. A session
+//! retains the PE files, ATU arena and io_uring until its resident tasks close.
+
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::fd::{AsRawFd, RawFd},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use io_uring::{IoUring, opcode, types};
+use super::{pe_bootstrap, wire};
+
+pub const HBM_BASE: u64 = 0xc0_0000_0000;
+pub const PE_MEMORY_BASE: u64 = HBM_BASE + (512 << 20);
+pub const PF_HBM_OFFSET: u64 = 256 << 20;
+pub const HBM_USABLE: u64 = (48 << 30) - (512 << 20);
+pub const MAX_PE_REQUEST: usize = 1000;
+pub const MAX_PE_REPLY: usize = 2032;
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn request(number: u8, size: u16) -> libc::c_ulong {
+    libc::c_ulong::from(0xc000_4e00u32 | (u32::from(size) << 16) | u32::from(number))
+}
+
+fn control(file: &File, number: u8, size: u16, data: *mut libc::c_void) -> io::Result<i32> {
+    // The node handler reads exactly the request's encoded packed extent.
+    let result = unsafe { libc::ioctl(file.as_raw_fd(), request(number, size), data) };
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+}
+
+#[derive(Clone, Debug)]
+pub struct DriverConfig {
+    pub devfs: PathBuf,
+    pub chip: u32,
+    pub pe_mask: u8,
+    pub ring_entries: u32,
+    pub sq_thread_idle: Option<u32>,
+    pub direct_scatter: bool,
+    pub direct_pe: bool,
+    pub cache_programs: bool,
+    /// PF-local HBM base supplied to the management ATU and PDMA commands.
+    pub hbm_base: u64,
+    pub hbm_size: u64,
+}
+
+impl Default for DriverConfig {
+    fn default() -> Self {
+        Self {
+            devfs: PathBuf::from("/dev/rngd"), chip: 0, pe_mask: 0x0f,
+            ring_entries: 1024, sq_thread_idle: Some(1000), direct_scatter: false, direct_pe: false, cache_programs: false,
+            hbm_base: PE_MEMORY_BASE,
+            hbm_size: HBM_USABLE - (PE_MEMORY_BASE - HBM_BASE),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceBuffer {
+    /// Address used by a PE after its ATU window has been programmed.
+    pub address: u64,
+    /// Local channel address; the kernel adds PF_HBM_OFFSET during PDMA.
+    pub dma_address: u64,
+    pub size: u64,
+}
+
+impl DeviceBuffer {
+    pub fn task_offset(self) -> u64 { self.address - HBM_BASE }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DmaTransfer {
+    pub src: u64,
+    pub dst: u64,
+    pub len: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DmaDirection { DeviceToHost, HostToDevice, DeviceToDevice }
+
+impl DmaDirection {
+    fn opcode(self) -> u32 {
+        match self { Self::DeviceToHost => 0, Self::HostToDevice => 1, Self::DeviceToDevice => 2 }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PeerDescriptor {
+    pub file_id: u32,
+    pub npu_id: u32,
+    pub dram_addr: u64,
+    pub dram_size: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdminReply { pub raw: u32, pub data: Vec<u32> }
+
+struct PeGroup { mask: u8, files: Vec<(u8, File)> }
+
+#[derive(Default)]
+struct CommandCache { bytes: usize, frames: BTreeMap<Vec<u8>, u16> }
+
+/// One chip's descriptor ring and resident HBM allocation arena.
+pub struct RngdSession {
+    config: DriverConfig,
+    management: File,
+    channels: Vec<File>,
+    peers: Option<File>,
+    groups: Vec<PeGroup>,
+    ring: IoUring,
+    next_command: u64,
+    arena_cursor: u64,
+    shared_cursor: u64,
+    shared_limit: u64,
+    window_ready: bool,
+    bootstrap_ready: bool,
+    virtual_id: u32,
+    peer_count: u32,
+    pe_timing: Option<(u64, u64, u64)>,
+    task_timings: BTreeMap<u32, (u64, u64, u64)>,
+    dma_totals: [u64; 2],
+    command_cache: BTreeMap<usize, CommandCache>,
+}
+
+impl RngdSession {
+    pub fn open(config: DriverConfig) -> io::Result<Self> {
+        group_names(config.pe_mask)?;
+        if config.chip >= 8 || config.ring_entries == 0 || !config.ring_entries.is_power_of_two()
+            || config.hbm_base < PE_MEMORY_BASE || config.hbm_base % 4096 != 0
+            || config.hbm_size == 0 || config.hbm_size % 4096 != 0
+        { return Err(invalid("RNGD chip, ring and HBM window geometry")); }
+        let dma_base = config.hbm_base;
+        if dma_base.checked_add(config.hbm_size).is_none_or(|end| end > HBM_BASE + HBM_USABLE) {
+            return Err(invalid("RNGD PDMA HBM extent"));
+        }
+        let open = |suffix: &str| OpenOptions::new().read(true).write(true)
+            .open(config.devfs.join(format!("npu{}{suffix}", config.chip)));
+        let management = open("mgmt")?;
+        let channels = (0..8).map(|channel| open(&format!("ch{channel}")))
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut builder = IoUring::builder();
+        if let Some(idle) = config.sq_thread_idle { builder.setup_sqpoll(idle); }
+        let ring = builder.build(config.ring_entries)?;
+        Ok(Self { config, management, channels, peers: None, groups: Vec::new(), ring,
+            next_command: 1, arena_cursor: 0, shared_cursor: 0, shared_limit: 0,
+            window_ready: false, bootstrap_ready: false,
+            virtual_id: 0, peer_count: 1,
+            pe_timing: std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| (0, 0, 0)),
+            task_timings: BTreeMap::new(), dma_totals: [0; 2], command_cache: BTreeMap::new() })
+    }
+
+    pub fn config(&self) -> &DriverConfig { &self.config }
+    pub fn group_count(&self) -> usize { self.groups.len() }
+    pub fn group_mask(&self, group: usize) -> Option<u8> { self.groups.get(group).map(|item| item.mask) }
+
+    /// Management SQE/CQE occupy two 124-byte halves of the ioctl argument.
+    pub fn admin(&self, command: u32, payload: &[u32]) -> io::Result<AdminReply> {
+        if payload.len() > 29 { return Err(invalid("RNGD management payload")); }
+        let mut words = [0u32; 62];
+        words[0] = command; words[1] = u32::try_from(payload.len()).map_err(|_| invalid("admin count"))?;
+        words[2..2 + payload.len()].copy_from_slice(payload);
+        control(&self.management, 2, 248, words.as_mut_ptr().cast())?;
+        let count = usize::try_from(words[32]).map_err(|_| invalid("management reply count"))?;
+        if count > 29 { return Err(invalid("RNGD management reply extent")); }
+        Ok(AdminReply { raw: words[31], data: words[33..33 + count].to_vec() })
+    }
+
+    /// Map the stable arena for all selected PEs before opening their nodes.
+    pub fn configure_window(&mut self) -> io::Result<()> {
+        if !self.groups.is_empty() { return Err(invalid("ATU configuration precedes PE start")); }
+        let mut packed = [0u8; 18];
+        packed[1] = self.config.pe_mask;
+        packed[2..10].copy_from_slice(&self.config.hbm_base.to_le_bytes());
+        packed[10..18].copy_from_slice(&self.config.hbm_size.to_le_bytes());
+        control(&self.management, 3, 18, packed.as_mut_ptr().cast())?;
+        self.window_ready = true;
+        Ok(())
+    }
+
+    /// Upload the session's PE bootstrap image through the firmware ioctl.
+    pub fn upload_bootstrap(&mut self, image: &[u8]) -> io::Result<()> {
+        if image.is_empty() || !self.groups.is_empty() { return Err(invalid("PE bootstrap upload geometry")); }
+        for (mask, _) in group_names(self.config.pe_mask)? {
+            super::management_atu::prepare(self, mask, self.virtual_id)?;
+            let pe = mask.trailing_zeros() as u8;
+            let bound = pe_bootstrap::bind_image(image, self.config.chip, pe,
+                self.virtual_id, self.peer_count, mask)
+                .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+            let size = u32::try_from(bound.len()).map_err(|_| invalid("PE bootstrap image size"))?;
+            let mut packed = [0u8; 16];
+            packed[..4].copy_from_slice(&(u32::from(mask) | 0x8000_0000).to_le_bytes());
+            packed[4..8].copy_from_slice(&size.to_le_bytes());
+            packed[8..].copy_from_slice(&(bound.as_ptr() as u64).to_le_bytes());
+            let copied = control(&self.channels[0], 4, 16, packed.as_mut_ptr().cast())?;
+            if copied as usize != bound.len() { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "PE bootstrap DMA extent")); }
+        }
+        self.bootstrap_ready = true;
+        Ok(())
+    }
+
+    /// Node open registers the CQ and starts the authored PE image through the own driver.
+    pub fn start_pe(&mut self) -> io::Result<()> {
+        if !self.window_ready || !self.bootstrap_ready { return Err(invalid("PE start requires ATU and bootstrap")); }
+        if !self.groups.is_empty() { return Ok(()); }
+        let mut groups = Vec::new();
+        for (mask, name) in group_names(self.config.pe_mask)? {
+            let pe = mask.trailing_zeros() as u8;
+            let file = OpenOptions::new().read(true).write(true).open(self.node_path(&name))?;
+            let caps = control(&file, 0, 0, core::ptr::null_mut())?;
+            if caps & 2 == 0 { return Err(io::Error::new(io::ErrorKind::Unsupported, "PE command capability")); }
+            let files = vec![(pe, file)];
+            groups.push(PeGroup { mask, files });
+        }
+        self.groups = groups;
+        for group in 0..self.groups.len() { self.init_runtime(group, 60_000)?; }
+        Ok(())
+    }
+
+    pub fn stop_pe(&mut self) { self.groups.clear(); }
+
+    /// Peer HBM descriptors carry a 32-bit offset within each remote window.
+    pub fn reserve_shared_arena(&mut self) -> io::Result<()> {
+        if self.peer_count == 1 { return Ok(()); }
+        if self.arena_cursor != 0 || self.config.hbm_base != PE_MEMORY_BASE {
+            return Err(invalid("peer HBM arena requires the common PF-local base before allocation"));
+        }
+        self.shared_limit = self.config.hbm_size.min((1u64 << 32) - (PE_MEMORY_BASE - HBM_BASE));
+        self.arena_cursor = self.shared_limit;
+        Ok(())
+    }
+
+    pub fn allocate_shared(&mut self, bytes: u64, alignment: u64) -> io::Result<DeviceBuffer> {
+        if self.peer_count == 1 { return self.allocate(bytes, alignment); }
+        if bytes == 0 || alignment == 0 || !alignment.is_power_of_two() {
+            return Err(invalid("shared HBM allocation geometry"));
+        }
+        let start = self.shared_cursor.checked_add(alignment - 1)
+            .map(|value| value & !(alignment - 1)).ok_or_else(|| invalid("shared HBM alignment extent"))?;
+        let end = start.checked_add(bytes).ok_or_else(|| invalid("shared HBM allocation extent"))?;
+        if end > self.shared_limit {
+            return Err(io::Error::new(io::ErrorKind::OutOfMemory, "peer HBM window full"));
+        }
+        self.shared_cursor = end;
+        Ok(DeviceBuffer { address: PE_MEMORY_BASE + start,
+            dma_address: self.config.hbm_base + start, size: bytes })
+    }
+
+    pub fn allocate(&mut self, bytes: u64, alignment: u64) -> io::Result<DeviceBuffer> {
+        if bytes == 0 || alignment == 0 || !alignment.is_power_of_two() { return Err(invalid("HBM allocation geometry")); }
+        let start = self.arena_cursor.checked_add(alignment - 1)
+            .map(|value| value & !(alignment - 1)).ok_or_else(|| invalid("HBM alignment extent"))?;
+        let end = start.checked_add(bytes).ok_or_else(|| invalid("HBM allocation extent"))?;
+        if end > self.config.hbm_size { return Err(io::Error::new(io::ErrorKind::OutOfMemory, "HBM resident arena full")); }
+        self.arena_cursor = end;
+        Ok(DeviceBuffer { address: PE_MEMORY_BASE + start,
+            dma_address: self.config.hbm_base + start, size: bytes })
+    }
+
+    pub fn dma_address(&self, address: u64, bytes: u64) -> io::Result<u64> {
+        let offset = address.checked_sub(PE_MEMORY_BASE).ok_or_else(|| invalid("PE HBM address"))?;
+        if offset.checked_add(bytes).is_none_or(|end| end > self.config.hbm_size) { return Err(invalid("PE HBM range")); }
+        Ok(self.config.hbm_base + offset)
+    }
+
+    pub fn upload(&mut self, address: u64, bytes: &[u8]) -> io::Result<()> {
+        for (index, chunk) in bytes.chunks(32 * 1024 * 1024).enumerate() {
+            let offset = (index as u64) * (32 * 1024 * 1024);
+            let target = address.checked_add(offset).ok_or_else(|| invalid("HBM upload address"))?;
+            let transfer = DmaTransfer { src: chunk.as_ptr() as u64,
+                dst: self.dma_address(target, chunk.len() as u64)?, len: chunk.len() as u64 };
+            // The immutable source remains borrowed through its CQE.
+            unsafe { self.scatter(0, DmaDirection::HostToDevice, &[transfer])?; }
+        }
+        Ok(())
+    }
+
+    pub fn download(&mut self, address: u64, bytes: &mut [u8]) -> io::Result<()> {
+        for (index, chunk) in bytes.chunks_mut(32 * 1024 * 1024).enumerate() {
+            let offset = (index as u64) * (32 * 1024 * 1024);
+            let source = address.checked_add(offset).ok_or_else(|| invalid("HBM download address"))?;
+            let transfer = DmaTransfer { src: self.dma_address(source, chunk.len() as u64)?,
+                dst: chunk.as_mut_ptr() as u64, len: chunk.len() as u64 };
+            // The exclusive destination remains borrowed through its CQE.
+            unsafe { self.scatter(0, DmaDirection::DeviceToHost, &[transfer])?; }
+        }
+        Ok(())
+    }
+
+    pub fn upload_file(&mut self, address: u64, path: impl AsRef<Path>,
+        file_offset: u64, len: u64) -> io::Result<()>
+    {
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(file_offset))?;
+        let mut staging = vec![0u8; usize::try_from(len.min(32 * 1024 * 1024))
+            .map_err(|_| invalid("file upload buffer"))?];
+        let mut offset = 0;
+        while offset < len {
+            let count = usize::try_from((len - offset).min(staging.len() as u64))
+                .map_err(|_| invalid("file upload extent"))?;
+            file.read_exact(&mut staging[..count])?;
+            self.upload(address.checked_add(offset).ok_or_else(|| invalid("file upload address"))?, &staging[..count])?;
+            offset += count as u64;
+        }
+        Ok(())
+    }
+
+    /// Transfer addresses are local PDMA addresses returned by dma_address.
+    /// Host pointer ranges remain owned by the caller through the CQE.
+    ///
+    /// # Safety
+    /// Each host source is readable and each destination is exclusively
+    /// writable for its descriptor's length through the complete submission.
+    pub unsafe fn scatter(&mut self, channel: usize, direction: DmaDirection,
+        transfers: &[DmaTransfer]) -> io::Result<()>
+    {
+        if transfers.is_empty() { return Ok(()); }
+        let fd = self.channels.get(channel).ok_or_else(|| invalid("PDMA channel"))?.as_raw_fd();
+        let total = transfers.iter().try_fold(0u64, |total, item| total.checked_add(item.len))
+            .ok_or_else(|| invalid("PDMA total extent"))?;
+        if total >= (1u64 << 32) { return Err(invalid("PDMA request extent")); }
+        if self.pe_timing.is_some() {
+            match direction {
+                DmaDirection::HostToDevice => self.dma_totals[0] += total,
+                DmaDirection::DeviceToHost => self.dma_totals[1] += total,
+                DmaDirection::DeviceToDevice => {},
+            }
+        }
+        let mut header = [0u8; 16];
+        header[..8].copy_from_slice(&(transfers.len() as u64).to_le_bytes());
+        header[8..].copy_from_slice(&(transfers.as_ptr() as u64).to_le_bytes());
+        if self.config.direct_scatter && direction.opcode() <= 1 {
+            return control(&self.channels[channel], 0x40 + direction.opcode() as u8,
+                16, header.as_mut_ptr().cast()).map(|_| ());
+        }
+        self.command(fd, direction.opcode(), header).map(|_| ())
+    }
+
+    /// DMA-BUF descriptors use byte offsets in the exported buffer.
+    pub fn scatter_dmabuf(&mut self, channel: usize, direction: DmaDirection,
+        buffer_fd: RawFd, transfers: &[DmaTransfer]) -> io::Result<()>
+    {
+        if transfers.is_empty() { return Ok(()); }
+        let opcode = match direction { DmaDirection::DeviceToHost => 3,
+            DmaDirection::HostToDevice => 4, DmaDirection::DeviceToDevice => return Err(invalid("DMA-BUF direction")) };
+        let fd = self.channels.get(channel).ok_or_else(|| invalid("PDMA channel"))?.as_raw_fd();
+        let count = u32::try_from(transfers.len()).map_err(|_| invalid("DMA-BUF scatter count"))?;
+        let mut header = [0u8; 16];
+        header[..4].copy_from_slice(&buffer_fd.to_le_bytes());
+        header[4..8].copy_from_slice(&count.to_le_bytes());
+        header[8..].copy_from_slice(&(transfers.as_ptr() as u64).to_le_bytes());
+        self.command(fd, opcode, header).map(|_| ())
+    }
+
+    /// The firmware reply fills the retained user buffer before the CQE.
+    /// Its typed wire decoder determines the meaningful reply extent.
+    pub fn pe_request(&mut self, group: usize, input: &[u8], reply_capacity: usize)
+        -> io::Result<Vec<u8>>
+    {
+        if input.is_empty() || input.len() > MAX_PE_REQUEST || reply_capacity < input.len()
+            || reply_capacity > MAX_PE_REPLY { return Err(invalid("PE request and reply extents")); }
+        let requests = self.groups.get(group).ok_or_else(|| invalid("PE group"))?.files.iter()
+            .map(|(_, file)| (file.as_raw_fd(), input.to_vec())).collect::<Vec<_>>();
+        Ok(self.pe_batch(&requests, reply_capacity)?.remove(0))
+    }
+
+    /// The default IPC lane accepts a small request through write_iter.
+    pub fn pe_write(&mut self, group: usize, input: &[u8]) -> io::Result<()> {
+        if input.is_empty() || input.len() > MAX_PE_REQUEST { return Err(invalid("PE default request extent")); }
+        self.groups.get_mut(group).ok_or_else(|| invalid("PE group"))?.files
+            .first_mut().ok_or_else(|| invalid("physical PE"))?.1.write_all(input)
+    }
+
+    pub fn init_runtime(&mut self, group: usize, timeout_millis: u64) -> io::Result<()> {
+        let requests = self.groups.get(group).ok_or_else(|| invalid("PE group"))?.files.iter()
+            .map(|(pe, file)| (file.as_raw_fd(), wire::init(self.config.chip,
+                u32::from(*pe), self.virtual_id, timeout_millis, self.config.cache_programs))).collect::<Vec<_>>();
+        for reply in self.pe_batch(&requests, 64)? { wire::reply(&reply, wire::INIT, 0)?; }
+        self.command_cache.remove(&group);
+        Ok(())
+    }
+
+    pub fn load_task(&mut self, group: usize, task_id: u32, program_address: u64,
+        program_size: u32, entry_offset: u32) -> io::Result<()>
+    {
+        self.dma_address(program_address, u64::from(program_size))?;
+        let frame = wire::load(task_id, program_address, program_size, entry_offset)?;
+        let requests = self.groups.get(group).ok_or_else(|| invalid("PE group"))?.files.iter()
+            .map(|(_, file)| (file.as_raw_fd(), frame.clone())).collect::<Vec<_>>();
+        for reply in self.pe_batch(&requests, 32)? { wire::reply(&reply, wire::LOAD, task_id)?; }
+        Ok(())
+    }
+
+    pub fn run_task(&mut self, group: usize, task_id: u32, argv: &[u64]) -> io::Result<()> {
+        self.run_tasks(&[(group, task_id, argv)])
+    }
+
+    /// Copy two resident HBM spans through the PE's local DMA controller.
+    pub fn copy_hbm(&mut self, source: u64, destination: u64, bytes: u64) -> io::Result<()> {
+        self.copy_hbm_many(&[(source, destination, bytes)])
+    }
+
+    pub fn copy_hbm_many(&mut self, transfers: &[(u64, u64, u64)]) -> io::Result<()> {
+        for &(source, destination, bytes) in transfers {
+            self.dma_address(source, bytes)?;
+            self.dma_address(destination, bytes)?;
+        }
+        for chunk in transfers.chunks((MAX_PE_REQUEST - wire::HEADER_BYTES) / 24) {
+            let request = wire::copy(chunk);
+            let reply = self.pe_request(0, &request, request.len())?;
+            wire::reply(&reply, wire::COPY, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Every cluster lead receives its Run before any CQE is awaited.
+    pub fn run_tasks(&mut self, tasks: &[(usize, u32, &[u64])]) -> io::Result<()> {
+        self.run_tasks_with_copies(tasks, &[])
+    }
+
+    pub fn run_tasks_with_copies(&mut self, tasks: &[(usize, u32, &[u64])],
+        transfers: &[(u64, u64, u64)]) -> io::Result<()>
+    {
+        for &(source, destination, bytes) in transfers {
+            self.dma_address(source, bytes)?;
+            self.dma_address(destination, bytes)?;
+        }
+        let combined = tasks.len() == 1
+            && self.groups.get(tasks[0].0).is_some_and(|group| group.files.len() == 1)
+            && 24 + tasks[0].2.len() * 8 + transfers.len() * 24 <= MAX_PE_REQUEST;
+        let copies = if combined { transfers } else {
+            self.copy_hbm_many(transfers)?;
+            &[]
+        };
+        let mut requests = Vec::new();
+        let mut owners = Vec::new();
+        let mut capacity = wire::REPLY_BYTES + 16;
+        for &(group, task, argv) in tasks {
+            let mut frame = wire::run_copies(task, argv, copies)?;
+            let cache = self.command_cache.entry(group).or_default();
+            if let Some(&slot) = cache.frames.get(&frame) {
+                frame = wire::run_cached(task, slot);
+            } else if cache.bytes + frame.len() <= wire::COMMAND_CACHE_BYTES {
+                let slot = (cache.bytes / 8 + 1) as u16;
+                cache.bytes += frame.len();
+                cache.frames.insert(frame.clone(), slot);
+                frame[6..8].copy_from_slice(&slot.to_le_bytes());
+            }
+            capacity = capacity.max(frame.len());
+            for (_, file) in &self.groups.get(group).ok_or_else(|| invalid("PE group"))?.files {
+                requests.push((file.as_raw_fd(), frame.clone()));
+                owners.push((task, if copies.is_empty() { wire::RUN } else { wire::RUN_COPIES }));
+            }
+        }
+        let replies = self.pe_batch(&requests, capacity)?;
+        for (reply, (task, operation)) in replies.iter().zip(owners) {
+            wire::reply(reply, operation, task)?;
+            if let Some((calls, copying, running)) = &mut self.pe_timing {
+                *calls += 1;
+                let copy = u64::from_le_bytes(reply[16..24].try_into().unwrap());
+                let run = u64::from_le_bytes(reply[24..32].try_into().unwrap());
+                *copying += copy;
+                *running += run;
+                let task_time = self.task_timings.entry(task).or_default();
+                task_time.0 += 1; task_time.1 += copy; task_time.2 += run;
+                if *calls % 512 == 0 {
+                    eprintln!("Polytime PE timing chip={} calls={} copy_us={} task_us={} h2d_bytes={} d2h_bytes={} hbm_bytes={} task_ticks={:?}",
+                        self.config.chip, calls, *copying / 25, *running / 25,
+                        self.dma_totals[0], self.dma_totals[1], self.arena_cursor, self.task_timings);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn pe_batch(&mut self, requests: &[(RawFd, Vec<u8>)], capacity: usize)
+        -> io::Result<Vec<Vec<u8>>>
+    {
+        if requests.is_empty() { return Ok(Vec::new()); }
+        if capacity > MAX_PE_REPLY || requests.len() as u32 > self.config.ring_entries
+            || requests.iter().any(|(_, frame)| frame.is_empty() || frame.len() > MAX_PE_REQUEST
+                || frame.len() > capacity) { return Err(invalid("PE batch geometry")); }
+        let first_id = self.next_command;
+        self.next_command = first_id.checked_add(requests.len() as u64)
+            .ok_or_else(|| invalid("PE batch command sequence"))?;
+        let mut buffers = requests.iter().map(|(_, input)| {
+            let mut buffer = vec![0; capacity]; buffer[..input.len()].copy_from_slice(input); buffer
+        }).collect::<Vec<_>>();
+        if self.config.direct_pe && requests.len() == 1 {
+            let (fd, input) = &requests[0];
+            let mut header = [0u8; 16];
+            header[..8].copy_from_slice(&(buffers[0].as_mut_ptr() as u64).to_le_bytes());
+            header[8..10].copy_from_slice(&(capacity as u16).to_le_bytes());
+            header[10..12].copy_from_slice(&(input.len() as u16).to_le_bytes());
+            let result = unsafe { libc::ioctl(*fd, request(0x42, 16), header.as_mut_ptr()) };
+            if result < 0 { return Err(io::Error::last_os_error()); }
+            return Ok(buffers);
+        }
+        let entries = requests.iter().zip(&mut buffers).enumerate().map(|(index, ((fd, input), buffer))| {
+            let mut header = [0u8; 16];
+            header[..8].copy_from_slice(&(buffer.as_mut_ptr() as u64).to_le_bytes());
+            header[8..10].copy_from_slice(&(capacity as u16).to_le_bytes());
+            header[10..12].copy_from_slice(&(input.len() as u16).to_le_bytes());
+            opcode::UringCmd16::new(types::Fd(*fd), 0).cmd(header).build()
+                .user_data(first_id + index as u64)
+        }).collect::<Vec<_>>();
+        unsafe { self.ring.submission().push_multiple(&entries) }
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "PE submission queue capacity"))?;
+        let mut remaining = requests.len();
+        let mut complete = vec![false; remaining];
+        let mut error = None;
+        loop {
+            match self.ring.submit() {
+                Ok(_) => break, Err(failure) if failure.kind() == io::ErrorKind::Interrupted => continue,
+                Err(failure) => return Err(failure),
+            }
+        }
+        let spinning = Instant::now() + Duration::from_millis(1);
+        while remaining > 0 {
+            for done in self.ring.completion() {
+                let index = done.user_data().checked_sub(first_id).and_then(|value| usize::try_from(value).ok())
+                    .filter(|index| *index < complete.len()).ok_or_else(|| invalid("PE batch CQE identity"))?;
+                if complete[index] { return Err(invalid("PE batch repeated CQE")); }
+                complete[index] = true; remaining -= 1;
+                if done.result() < 0 && error.is_none() {
+                    error = Some(io::Error::from_raw_os_error(-done.result()));
+                }
+            }
+            if remaining > 0 {
+                if Instant::now() < spinning { core::hint::spin_loop(); }
+                else {
+                    match self.ring.submit_and_wait(1) {
+                        Ok(_) => {}, Err(failure) if failure.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(failure) => return Err(failure),
+                    }
+                }
+            }
+        }
+        if let Some(error) = error { Err(error) } else { Ok(buffers) }
+    }
+
+    pub fn set_peer_group(&mut self, local_file_id: u32, ats: bool,
+        remotes: &mut [PeerDescriptor]) -> io::Result<()>
+    {
+        if remotes.len() > 7 || !self.groups.is_empty() { return Err(invalid("peer group membership")); }
+        if self.peers.is_none() {
+            self.peers = Some(OpenOptions::new().read(true).write(true).open(self.node_path("dmar"))?);
+        }
+        let mut packed = [0u8; 200];
+        packed[..4].copy_from_slice(&local_file_id.to_le_bytes());
+        packed[4..6].copy_from_slice(&u16::from(ats).to_le_bytes());
+        packed[6..8].copy_from_slice(&(remotes.len() as u16).to_le_bytes());
+        for (index, peer) in remotes.iter().enumerate() {
+            let start = 8 + index * 24;
+            packed[start..start + 4].copy_from_slice(&peer.file_id.to_le_bytes());
+            packed[start + 4..start + 8].copy_from_slice(&peer.npu_id.to_le_bytes());
+            packed[start + 8..start + 16].copy_from_slice(&peer.dram_addr.to_le_bytes());
+            packed[start + 16..start + 24].copy_from_slice(&peer.dram_size.to_le_bytes());
+        }
+        control(self.peers.as_ref().unwrap(), 5, 200, packed.as_mut_ptr().cast())?;
+        self.virtual_id = remotes.iter().filter(|peer| peer.file_id < local_file_id).count() as u32;
+        self.peer_count = remotes.len() as u32 + 1;
+        for (index, peer) in remotes.iter_mut().enumerate() {
+            let start = 8 + index * 24;
+            peer.dram_addr = u64::from_le_bytes(packed[start + 8..start + 16].try_into().unwrap());
+            peer.dram_size = u64::from_le_bytes(packed[start + 16..start + 24].try_into().unwrap());
+        }
+        Ok(())
+    }
+
+    fn node_path(&self, suffix: &str) -> PathBuf {
+        self.config.devfs.join(format!("npu{}{suffix}", self.config.chip))
+    }
+
+    fn command(&mut self, fd: RawFd, opcode: u32, header: [u8; 16]) -> io::Result<i32> {
+        let id = self.next_command;
+        self.next_command = self.next_command.checked_add(1).ok_or_else(|| invalid("RNGD command sequence"))?;
+        let entry = opcode::UringCmd16::new(types::Fd(fd), opcode).cmd(header).build().user_data(id);
+        // One mutable session owns the ring and the addressed request buffers.
+        unsafe { self.ring.submission().push(&entry) }
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "RNGD submission queue full"))?;
+        loop {
+            match self.ring.submit() {
+                Ok(_) => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        let spinning = Instant::now() + Duration::from_millis(1);
+        loop {
+            if let Some(done) = self.ring.completion().next() {
+                if done.user_data() != id { return Err(io::Error::new(io::ErrorKind::InvalidData, "RNGD CQE command identity")); }
+                let result = done.result();
+                return if result < 0 { Err(io::Error::from_raw_os_error(-result)) } else { Ok(result) };
+            }
+            if Instant::now() < spinning { core::hint::spin_loop(); }
+            else {
+                match self.ring.submit_and_wait(1) {
+                    Ok(_) => {},
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+}
+
+impl Drop for RngdSession {
+    fn drop(&mut self) {
+        self.groups.clear();
+        if let Some(file) = self.peers.as_ref() {
+            let _ = control(file, 6, 0, core::ptr::null_mut());
+        }
+    }
+}
+
+fn group_names(mask: u8) -> io::Result<Vec<(u8, String)>> {
+    let groups = match mask {
+        0 => return Err(invalid("PE mask")),
+        0x03 => vec![(mask, "pe0-1".to_owned())],
+        0x0f => vec![(mask, "pe0-3".to_owned())],
+        0xf0 => vec![(mask, "pe4-7".to_owned())],
+        0xff => vec![(0x0f, "pe0-3".to_owned()), (0xf0, "pe4-7".to_owned())],
+        value if value.is_power_of_two() => vec![(mask, format!("pe{}", value.trailing_zeros()))],
+        _ => return Err(invalid("PE group node geometry")),
+    };
+    Ok(groups)
+}

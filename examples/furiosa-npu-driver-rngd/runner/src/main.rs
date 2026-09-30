@@ -69,6 +69,8 @@ pub struct Layout {
     pub target: PathBuf,
     /// The kernel release the module is built against.
     pub release: String,
+    /// Selected kernel driver sources, relative to the repository when needed.
+    pub module_source: Option<PathBuf>,
 }
 
 impl Layout {
@@ -84,7 +86,11 @@ impl Layout {
 
     /// The kernel half of the driver, as the repository carries it.
     pub fn kmod(&self) -> PathBuf {
-        self.guest().join("src/kmod")
+        match &self.module_source {
+            Some(path) if path.is_absolute() => path.clone(),
+            Some(path) => self.repository.join(path),
+            None => self.guest().join("src/kmod"),
+        }
     }
 
     /// The directory the unpacked kernel toolchain lands in.
@@ -140,6 +146,10 @@ struct Arguments {
     /// The repository root the sources are read from.
     #[arg(long, global = true, default_value = REPOSITORY)]
     repository: PathBuf,
+
+    /// Selects the maintained kernel driver source directory.
+    #[arg(long, global = true)]
+    module_source: Option<PathBuf>,
 
     /// The directory every generated artifact lands in.
     #[arg(
@@ -280,6 +290,7 @@ fn main() -> ExitCode {
         work: arguments.work_dir.clone(),
         target: arguments.target_dir.clone(),
         release: arguments.kernel_release.clone(),
+        module_source: arguments.module_source.clone(),
     };
     let answer = match arguments.command.unwrap_or(Work::Build) {
         Work::Toolchain => toolchain::prepare(&layout).map(|_| ()),

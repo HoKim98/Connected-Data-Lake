@@ -1,0 +1,33 @@
+[package]
+name = "polydoom-guest"
+description = "DOOM as the wasm-direct work polydoom/play on polyasm32"
+publish = false
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "polydoom_guest"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The works `polydoom/pure-*` (zero host calls) and the station the host
+# fills with the IWAD.
+station = []
+# dlmalloc over a static arena as the global allocator, for the wasm32 lane
+# of a `.poly` container, whose linked heap is one 64 KiB page.
+wasm-arena = ["dep:dlmalloc", "wasm-direct-core/foreign-lang-items"]
+
+[dependencies]
+dlmalloc = { version = "0.2", optional = true, default-features = false }
+polyasm = { path = "../../polyasm" }
+polydoom-engine = { path = "../engine" }
+wasm-direct-core = { path = "../../../crates/wasm-direct-core", features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-socket",
+    "builtins-stdio",
+    "builtins-time",
+    "macros",
+] }

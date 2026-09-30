@@ -2,7 +2,7 @@
 
 use polyasm_format::{executable::{Opcode, OperandLayout, ScalarType}, ir::{Program as _, Site}, operands::OpCode};
 use polytime::RuntimeImage;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use polyasm_format::{
     access::{AddressFamily, Direction, Span},
     bank::{Bank, banks},
@@ -12,6 +12,44 @@ use polyasm_format::{
 use polytime_core::portable::decode::Instruction;
 
 use crate::native_matrix::{MatrixArguments, MatrixOutput};
+
+/// Follow integer parameter subdivisions used by portable tensor loops.
+/// A dimension divided by a constant power of two supplies a smaller
+/// contraction geometry alongside its public tensor dimension.
+pub fn subdivided_widths(image: &RuntimeImage, widths: &[u64],
+    reachable: &[u32]) -> Vec<u64> {
+    let program = image.program();
+    let mut shifts = BTreeSet::new();
+    for record in program.records() {
+        if !reachable.contains(&record) { continue; }
+        let Some(function) = program.function_by_record(record) else { continue };
+        let mut origins = [None; Register::WIDTH];
+        for (slot, parameter) in function.params.iter().enumerate() {
+            if parameter.ty == ScalarType::I64 { origins[slot] = Some(0_u32); }
+        }
+        for index in 0..function.count {
+            let Some(step) = program.at(function.first + index) else { continue };
+            let Written::One(_) = written(step.opcode) else { continue };
+            if banks(step.opcode).slots()[0] != Some(Bank::Integer) { continue; }
+            let Some(destination) = step.regs[0] else { continue };
+            let source = step.regs.get(1).copied().flatten()
+                .and_then(|source| origins[usize::from(source.number())]);
+            let origin = match step.opcode {
+                Opcode::Xmov => source,
+                Opcode::Xshr64UU6 => source.and_then(|shift| shift.checked_add(step.aux))
+                    .filter(|&shift| shift < 64).inspect(|&shift| {
+                        if shift > 0 { shifts.insert(shift); }
+                    }),
+                _ => None,
+            };
+            origins[usize::from(destination.number())] = origin;
+        }
+    }
+    widths.iter().copied().chain(widths.iter().flat_map(|&width|
+        shifts.iter().map(move |&shift| width >> shift)))
+        .filter(|&width| width > 0)
+        .collect::<BTreeSet<_>>().into_iter().collect()
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct MatrixVectorMatch {

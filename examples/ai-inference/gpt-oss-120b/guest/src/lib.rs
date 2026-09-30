@@ -32,6 +32,10 @@ pub mod contraction;
 pub mod decoder;
 pub mod engine;
 pub mod model;
+pub mod stage_model;
+mod harmony;
+#[path = "../../serving/src/model.rs"]
+mod stage_functions;
 #[cfg(feature = "projection-fixture")]
 pub mod projection;
 pub mod tokenizer;
@@ -196,12 +200,18 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     for byte in random {
         write!(&mut id, "{byte:02x}").map_err(|_| ErrorKind::OutOfMemory)?;
     }
+    let tokenizer = checkpoint::held().map(|placement| &placement.tokenizer)
+        .or_else(|| checkpoint::streamed().map(|placement| &placement.tokenizer))
+        .ok_or(ErrorKind::InvalidData)?;
+    let reasoning_deltas = tokenizer.channel_deltas(&output.token_ids, b"analysis")
+        .ok_or(ErrorKind::InvalidData)?;
     if request.stream == Some(true) {
         let mut events = Vec::new();
         let mut deltas = Vec::new();
         deltas.push(Delta::Role);
-        for delta in &output.deltas {
-            deltas.push(Delta::Content(delta));
+        for (content, reasoning) in output.deltas.iter().zip(&reasoning_deltas) {
+            if !reasoning.is_empty() { deltas.push(Delta::Reasoning(reasoning)); }
+            if !content.is_empty() { deltas.push(Delta::Content(content)); }
         }
         deltas.push(Delta::Finish(output.finish));
         for delta in deltas {
@@ -227,6 +237,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             .send_stream(wasm_direct_core::futures::stream::iter(events))
             .await;
     }
+    let reasoning = reasoning_deltas.concat();
     let mut body = String::new();
     Completion {
         id: &id,
@@ -237,11 +248,16 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         prompt_tokens: output.prompt_tokens,
         completion_tokens: output.completion_tokens,
     }
-    .write_json_with_ids_and_cache(
+    .write_json_with_reasoning(
         &mut body,
         request.return_token_ids.then_some(output.token_ids.as_slice()),
         request.return_token_ids.then_some(output.prompt_token_ids.as_slice()),
         Some(output.cached_prompt_tokens),
+        Some(&reasoning),
+        request.logprobs.then_some(output.samples.as_slice()),
+        |token| checkpoint::held().map(|placement| &placement.tokenizer)
+            .or_else(|| checkpoint::streamed().map(|placement| &placement.tokenizer))?
+            .piece_bytes(token),
     )
     .map_err(|_| ErrorKind::OutOfMemory)?;
     let mut response = handle.ok().await?;

@@ -1,6 +1,8 @@
 //! Chat-completion JSON written directly into caller-provided storage.
 
 use crate::consts::*;
+use crate::sampling::Sample;
+use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +77,34 @@ impl Completion<'_> {
         prompt_token_ids: Option<&[usize]>,
         cached_prompt_tokens: Option<usize>,
     ) -> fmt::Result {
+        self.write_json_with_sampling(output, token_ids, prompt_token_ids,
+            cached_prompt_tokens, None, |_| None)
+    }
+
+    pub fn write_json_with_sampling(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+        cached_prompt_tokens: Option<usize>,
+        samples: Option<&[Sample]>,
+        piece: impl Fn(usize) -> Option<Vec<u8>>,
+    ) -> fmt::Result {
+        self.write_json_with_reasoning(output, token_ids, prompt_token_ids,
+            cached_prompt_tokens, None, samples, piece)
+    }
+
+    /// Writes separated assistant reasoning and final text when requested.
+    pub fn write_json_with_reasoning(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+        cached_prompt_tokens: Option<usize>,
+        reasoning: Option<&str>,
+        samples: Option<&[Sample]>,
+        piece: impl Fn(usize) -> Option<Vec<u8>>,
+    ) -> fmt::Result {
         let total = self
             .prompt_tokens
             .checked_add(self.completion_tokens)
@@ -92,12 +122,37 @@ impl Completion<'_> {
             .write_str(",\"choices\":[{\"index\":0,\"message\":{\"role\":")?;
         text(output, ROLE_ASSISTANT)?;
         output.write_str(",\"content\":")?;
-        text(output, self.content)?;
+        if reasoning.is_some() && self.content.is_empty() {
+            output.write_str(VALUE_NULL)?;
+        } else {
+            text(output, self.content)?;
+        }
+        if let Some(reasoning) = reasoning {
+            output.write_str(",\"reasoning\":")?;
+            if reasoning.is_empty() { output.write_str(VALUE_NULL)?; }
+            else { text(output, reasoning)?; }
+            output.write_str(",\"tool_calls\":[]")?;
+        }
         output.write_str("},\"finish_reason\":")?;
         text(output, self.finish.name())?;
         if let Some(ids) = token_ids {
             output.write_str(",\"token_ids\":")?;
             write_ids(output, ids)?;
+        }
+        if let Some(samples) = samples {
+            output.write_str(",\"logprobs\":{\"content\":[")?;
+            for (index, sample) in samples.iter().enumerate() {
+                if index != 0 { output.write_char(',')?; }
+                write_probability(output, sample.token, sample.logprob, &piece)?;
+                output.write_str(",\"top_logprobs\":[")?;
+                for (index, &(token, probability)) in sample.top.iter().enumerate() {
+                    if index != 0 { output.write_char(',')?; }
+                    write_probability(output, token, probability, &piece)?;
+                    output.write_char('}')?;
+                }
+                output.write_str("]}")?;
+            }
+            output.write_str("]}")?;
         }
         output.write_str("}]")?;
         if let Some(ids) = prompt_token_ids {
@@ -114,6 +169,24 @@ impl Completion<'_> {
         }
         output.write_str("}}")
     }
+}
+
+fn write_probability(
+    output: &mut impl Write,
+    token: usize,
+    logprob: f32,
+    piece: &impl Fn(usize) -> Option<Vec<u8>>,
+) -> fmt::Result {
+    let bytes = piece(token).ok_or(fmt::Error)?;
+    output.write_str("{\"token\":")?;
+    text(output, &String::from_utf8_lossy(&bytes))?;
+    let probability = if logprob.is_finite() { f64::from(logprob) } else { -9999.0 };
+    write!(output, ",\"logprob\":{probability},\"bytes\":[")?;
+    for (index, byte) in bytes.iter().enumerate() {
+        if index != 0 { output.write_char(',')?; }
+        write!(output, "{byte}")?;
+    }
+    output.write_char(']')
 }
 
 fn write_ids(output: &mut impl Write, ids: &[usize]) -> fmt::Result {

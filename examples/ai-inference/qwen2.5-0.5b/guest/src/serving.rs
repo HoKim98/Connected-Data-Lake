@@ -47,6 +47,21 @@ pub unsafe fn add_bf16(lhs: *const u16, rhs: *const u16, output: *mut u16,
     }
 }
 
+/// Adds FP32 values to BF16 values and rounds the final sum to BF16.
+///
+/// # Safety
+/// All pointers cover `length` elements. Output may equal the BF16 input and
+/// occupies storage disjoint from the FP32 input.
+#[inline(never)]
+pub unsafe fn add_f32_bf16_to_bf16(lhs: *const f32, rhs: *const u16,
+    output: *mut u16, length: usize) {
+    unsafe {
+        for element in 0..length {
+            bf16_write(output, element, *lhs.add(element) + bf16_read(rhs, element));
+        }
+    }
+}
+
 /// Multiplies BF16 arrays with FP32 arithmetic and round-to-nearest-even output.
 ///
 /// # Safety
@@ -57,6 +72,22 @@ pub unsafe fn mul_bf16(lhs: *const u16, rhs: *const u16, output: *mut u16,
     unsafe {
         for element in 0..length {
             bf16_write(output, element, bf16_read(lhs, element) * bf16_read(rhs, element));
+        }
+    }
+}
+
+/// Multiplies FP32 values by BF16 values and rounds the final product to BF16.
+///
+/// # Safety
+/// All pointers cover `length` elements. Output may equal the BF16 input and
+/// occupies storage disjoint from the FP32 input.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub unsafe fn mul_f32_bf16_to_bf16(lhs: *const f32, rhs: *const u16,
+    output: *mut u16, length: usize) {
+    unsafe {
+        for element in 0..length {
+            bf16_write(output, element, *lhs.add(element) * bf16_read(rhs, element));
         }
     }
 }
@@ -97,7 +128,7 @@ pub unsafe fn silu_bf16(input: *const u16, output: *mut u16, length: usize) {
     }
 }
 
-/// Applies the stable FP32 SiLU expression and stores BF16 results.
+/// Applies FP32 sigmoid followed by multiplication and stores BF16 results.
 ///
 /// # Safety
 /// Input covers `length` FP32 elements and output covers `length` BF16
@@ -109,13 +140,24 @@ pub unsafe fn silu_f32_to_bf16(input: *const f32, output: *mut u16,
     unsafe {
         for element in 0..length {
             let gate = *input.add(element);
-            let exponential = Portable.exp(-gate.abs());
-            let value = if gate >= 0.0 {
-                gate / (1.0 + exponential)
-            } else {
-                gate * exponential / (1.0 + exponential)
-            };
-            bf16_write(output, element, value);
+            let sigmoid = 1.0 / (1.0 + Portable.exp(-gate));
+            bf16_write(output, element, sigmoid * gate);
+        }
+    }
+}
+
+/// Applies the stable FP32 SiLU expression and stores FP32 results.
+///
+/// # Safety
+/// Each pointer covers `length` FP32 elements. Output may equal input.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub unsafe fn silu_f32(input: *const f32, output: *mut f32, length: usize) {
+    unsafe {
+        for element in 0..length {
+            let gate = *input.add(element);
+            let sigmoid = 1.0 / (1.0 + Portable.exp(-gate));
+            *output.add(element) = sigmoid * gate;
         }
     }
 }
@@ -182,12 +224,60 @@ pub fn reciprocal_sqrt(value: f32, divisor: f32, offset: f32) -> f32 {
     1.0 / wasm_direct_core::math::elementary::sqrt(value / divisor + offset)
 }
 
-unsafe fn normalize(input: *const u16, weight: *const u16, output: *mut u16,
-    width: usize, epsilon: f32) {
+/// Adds squared BF16 values in FP32 source order.
+///
+/// # Safety
+/// Input covers `length` BF16 elements.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub unsafe fn square_sum(input: *const u16, length: usize) -> f32 {
+    unsafe {
+        let mut sum = 0.0_f32;
+        for index in 0..length {
+            let value = bf16_read(input, index);
+            sum += value * value;
+        }
+        sum
+    }
+}
+
+/// Divides one FP32 value before adding its FP32 offset.
+#[inline(never)]
+pub fn mean_offset(value: f32, divisor: f32, offset: f32) -> f32 {
+    value / divisor + offset
+}
+
+/// Adds an FP32 offset after the ordered square sum and division.
+///
+/// # Safety
+/// Input covers `length` BF16 elements.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub unsafe fn partial_square_mean(input: *const u16, length: usize,
+    divisor: f32, offset: f32) -> f32 {
+    unsafe {
+        mean_offset(square_sum(input, length), divisor, offset)
+    }
+}
+
+/// Returns the reciprocal root-mean-square with an FP32 additive offset.
+///
+/// # Safety
+/// Input covers `width` BF16 elements and `width` is positive.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub unsafe fn rms_inverse(input: *const u16, width: usize, epsilon: f32) -> f32 {
     unsafe {
         let mut sum = 0.0_f32;
         project_f32(input, input, core::ptr::null(), &mut sum, 1, width);
-        let inverse = reciprocal_sqrt(sum, width as f32, epsilon);
+        reciprocal_sqrt(sum, width as f32, epsilon)
+    }
+}
+
+unsafe fn normalize(input: *const u16, weight: *const u16, output: *mut u16,
+    width: usize, epsilon: f32) {
+    unsafe {
+        let inverse = rms_inverse(input, width, epsilon);
         let mut scaled = [0.0_f32; 256];
         let mut gamma = [0.0_f32; 256];
         let mut offset = 0;
@@ -270,15 +360,44 @@ pub unsafe fn matmul_f32(input: *const u16, weights: *const u16, output: *mut f3
     }
 }
 
-unsafe fn project_batch(input: *const u16, weights: *const u16, bias: *const u16,
-    output: *mut u16, rows: usize, outputs: usize, columns: usize) {
+/// Contracts the leading columns of BF16 rows with independent storage strides.
+///
+/// # Safety
+/// Input and weight row strides cover `columns` elements. Output covers
+/// [rows, outputs] FP32 elements and occupies its own storage.
+#[inline(never)]
+pub unsafe fn matmul_strided_f32(input: *const u16, weights: *const u16,
+    output: *mut f32, rows: usize, outputs: usize, columns: usize,
+    input_stride: usize, weight_stride: usize) {
     unsafe {
-        if bias.is_null() {
-            matmul_bf16(input, weights, output, rows, outputs, columns);
-        } else {
-            for row in 0..rows {
-                project(input.add(row * columns), weights, bias,
-                    output.add(row * outputs), outputs, columns);
+        for row in 0..rows {
+            for channel in 0..outputs {
+                let mut sum = 0.0_f32;
+                for column in 0..columns {
+                    sum += bf16_read(weights, channel * weight_stride + column)
+                        * bf16_read(input, row * input_stride + column);
+                }
+                *output.add(row * outputs + channel) = sum;
+            }
+        }
+    }
+}
+
+unsafe fn project_batch(input: *const u16, weights: *const u16, bias: *const u16,
+    output: *mut u16, projection: *mut f32, rows: usize, outputs: usize,
+    columns: usize, input_stride: usize, weight_stride: usize) {
+    unsafe {
+        matmul_strided_f32(input, weights, projection, rows, outputs, columns,
+            input_stride, weight_stride);
+        for row in 0..rows {
+            for channel in 0..outputs {
+                let offset = if bias.is_null() {
+                    if weight_stride > columns {
+                        bf16_read(weights, channel * weight_stride + columns)
+                    } else { 0.0 }
+                } else { bf16_read(bias, channel) };
+                bf16_write(output, row * outputs + channel,
+                    *projection.add(row * outputs + channel) + offset);
             }
         }
     }
@@ -353,6 +472,7 @@ unsafe fn pre_attention(hidden: *const u16, norm_weight: *const u16,
     v_weight: *const u16, v_bias: *const u16, rope: *const u16,
     positions: *const i32, scatter: *const i32, k_cache: *mut u16, v_cache: *mut u16,
     query: *mut u16, normalized: *mut u16, key: *mut u16, value: *mut u16,
+    projection: *mut f32,
     hidden_width: usize, query_heads: usize, kv_heads: usize, head_width: usize,
     epsilon: f32, cache_block_size: usize, projection_columns: usize, tokens: usize) {
     unsafe {
@@ -370,9 +490,12 @@ unsafe fn pre_attention(hidden: *const u16, norm_weight: *const u16,
                 for column in 0..projection_columns { *row.add(column) = 0; }
             }
         }
-        project_batch(normalized, q_weight, q_bias, query, tokens, query_width, projection_columns);
-        project_batch(normalized, k_weight, k_bias, key, tokens, kv_width, projection_columns);
-        project_batch(normalized, v_weight, v_bias, value, tokens, kv_width, projection_columns);
+        project_batch(normalized, q_weight, q_bias, query, projection, tokens,
+            query_width, hidden_width, projection_columns, projection_columns);
+        project_batch(normalized, k_weight, k_bias, key, projection, tokens,
+            kv_width, hidden_width, projection_columns, projection_columns);
+        project_batch(normalized, v_weight, v_bias, value, projection, tokens,
+            kv_width, hidden_width, projection_columns, projection_columns);
         for token in 0..tokens {
             let query_row = query.add(token * query_width);
             let key_row = key.add(token * kv_width);
@@ -404,20 +527,22 @@ unsafe fn post_attention(weighted_v: *const u16, hidden: *const u16,
     hidden_width: usize, intermediate: usize, query_width: usize, epsilon: f32,
     tokens: usize) {
     unsafe {
-        matmul_bf16(weighted_v, o_weight, residual, tokens, hidden_width, query_width);
-        add_bf16(residual, hidden, residual, tokens * hidden_width);
+        let projection = activated.add(tokens * intermediate).cast::<f32>();
+        matmul_f32(weighted_v, o_weight, projection, tokens, hidden_width, query_width);
+        add_f32_bf16_to_bf16(projection, hidden, residual, tokens * hidden_width);
         for token in 0..tokens {
             normalize(residual.add(token * hidden_width), post_norm,
                 normalized.add(token * hidden_width), hidden_width, epsilon);
         }
-        let up_values = activated.add(tokens * intermediate);
-        matmul_f32(normalized, gate_weight, activated.cast::<f32>(),
+        matmul_bf16(normalized, up_weight, activated,
             tokens, intermediate, hidden_width);
-        silu_f32_to_bf16(activated.cast::<f32>(), activated, tokens * intermediate);
-        matmul_bf16(normalized, up_weight, up_values, tokens, intermediate, hidden_width);
-        mul_bf16(activated, up_values, activated, tokens * intermediate);
-        matmul_bf16(activated, down_weight, output, tokens, hidden_width, intermediate);
-        add_bf16(output, residual, output, tokens * hidden_width);
+        matmul_f32(normalized, gate_weight, projection,
+            tokens, intermediate, hidden_width);
+        let gate_activation = projection.cast::<u16>();
+        silu_f32_to_bf16(projection, gate_activation, tokens * intermediate);
+        mul_bf16(gate_activation, activated, activated, tokens * intermediate);
+        matmul_f32(activated, down_weight, projection, tokens, hidden_width, intermediate);
+        add_f32_bf16_to_bf16(projection, residual, output, tokens * hidden_width);
     }
 }
 
@@ -425,6 +550,33 @@ fn active_prefix(scatter: &[i32]) -> usize {
     let mut end = scatter.len();
     while end > 0 && scatter[end - 1] < 0 { end -= 1; }
     end
+}
+
+unsafe fn distinct_row_prefix(left: *const u16, left_width: usize,
+    right: *const u16, right_width: usize, rows: usize) -> usize {
+    unsafe {
+        let mut end = rows;
+        while end > 1 {
+            let candidate = end - 2;
+            let representative = rows - 1;
+            let mut column = 0;
+            while column < left_width {
+                if *left.add(candidate * left_width + column)
+                    != *left.add(representative * left_width + column) { break; }
+                column += 1;
+            }
+            if column < left_width { break; }
+            column = 0;
+            while column < right_width {
+                if *right.add(candidate * right_width + column)
+                    != *right.add(representative * right_width + column) { break; }
+                column += 1;
+            }
+            if column < right_width { break; }
+            end -= 1;
+        }
+        end
+    }
 }
 
 /// Embedding, input normalization, Q/K/V projections, RoPE, and cache writes.
@@ -439,6 +591,7 @@ fn active_prefix(scatter: &[i32]) -> usize {
 /// 17 key[tokens, kv_heads * head_width], 18 value with the key shape, all BF16.
 /// Dimensions/scalars: 19 tokens, 20 hidden, 21 query_heads, 22 kv_heads,
 /// 23 head_width, 24 epsilon f32 bits, 25 cache_block_size, 26 projection_columns.
+/// Word 27 supplies FP32 projection[tokens, max(query_width, kv_width)].
 /// The normalized workspace covers projection_columns elements. An extra column
 /// represents the homogeneous coordinate for an affine weight matrix.
 /// Cache shape: [cache_blocks, cache_block_size, kv_heads, head_width].
@@ -482,6 +635,7 @@ pub fn first_tokenwise(words: *const u64) {
             address(words, 4), address(words, 5), address(words, 6), address(words, 7),
             address(words, 8), positions, scatter, address(words, 11), address(words, 12),
             query, address(words, 16), address(words, 17), address(words, 18),
+            address(words, 27),
             hidden_width, query_heads, kv_heads, head_width, epsilon, block_size,
             word(words, 26) as usize, active_tokens);
     }
@@ -499,12 +653,14 @@ pub fn first_tokenwise(words: *const u64) {
 /// Outputs: 19 query_flat, 20 hidden_states_out.
 /// BF16 workspace addresses: 21 residual[tokens, hidden],
 /// 22 normalized[tokens, projection_columns],
-/// 23 activated storage: FP32 gate[tokens, intermediate], then forward
-/// compression to BF16 activated gate followed by BF16 up values,
+/// 23 activated storage: BF16 up[tokens, intermediate] followed by
+/// FP32 projection[tokens, max(intermediate, hidden)] reused for gate SiLU
+/// and output/down projection,
 /// 24 key[tokens, kv_heads * head_width], 25 value with the key shape.
 /// Dimensions/scalars: 26 tokens, 27 hidden, 28 intermediate, 29 query_heads,
 /// 30 kv_heads, 31 head_width, 32 epsilon f32 bits, 33 cache_block_size,
 /// 34 projection_columns. The normalized workspace covers projection_columns.
+/// Word 35 supplies FP32 projection[tokens, max(query_width, kv_width)].
 ///
 /// # Safety
 /// The caller supplies live addresses with storage for the documented shapes.
@@ -545,6 +701,7 @@ pub fn mid_tokenwise(words: *const u64) {
             address(words, 9), address(words, 10), address(words, 11), address(words, 12),
             address(words, 13), positions, scatter, address(words, 16), address(words, 17),
             query, address(words, 22), address(words, 24), address(words, 25),
+            address(words, 35),
             hidden_width, query_heads, kv_heads, head_width, epsilon, block_size,
             word(words, 34) as usize, active_tokens);
     }
@@ -557,11 +714,13 @@ pub fn mid_tokenwise(words: *const u64) {
 /// 6 mlp_down_weight, 7 final_norm_weight, 8 lm_head_weight.
 /// Output: 9 logits[tokens, vocabulary] BF16.
 /// BF16 workspace addresses: 10 hidden[tokens, hidden],
-/// 11 normalized[tokens, hidden], 12 activated storage for FP32 gate
-/// [tokens, intermediate], then BF16 activated gate followed by BF16 up
-/// values, 13 residual[tokens, hidden].
+/// 11 normalized[tokens, hidden], 12 activated storage for BF16 up
+/// [tokens, intermediate] followed by FP32 projection[tokens,max(intermediate,hidden)]
+/// reused for FP32 gate SiLU, 13 residual[tokens, hidden].
 /// Dimensions/scalars: 14 tokens, 15 hidden, 16 intermediate, 17 query_width,
 /// 18 vocabulary, 19 epsilon f32 bits.
+/// Bit-identical trailing input pairs share one computed output row. Copying
+/// its BF16 bits retains signed zeros and the results of NaN and infinity operands.
 ///
 /// # Safety
 /// The caller supplies live addresses with storage for the documented shapes.
@@ -574,18 +733,27 @@ pub fn last_tokenwise(words: *const u64) {
         let query_width = word(words, 17) as usize;
         let vocabulary = word(words, 18) as usize;
         let epsilon = f32::from_bits(word(words, 19) as u32);
+        let weighted_v = address::<u16>(words, 0);
+        let input_hidden = address::<u16>(words, 1);
+        let computed_tokens = distinct_row_prefix(weighted_v, query_width,
+            input_hidden, hidden_width, tokens);
         let hidden = address::<u16>(words, 10);
         let normalized = address::<u16>(words, 11);
-        post_attention(address(words, 0), address(words, 1),
+        post_attention(weighted_v, input_hidden,
             address(words, 2), address(words, 3), address(words, 4), address(words, 5),
             address(words, 6), hidden, address(words, 13), normalized,
-            address(words, 12), hidden_width, intermediate, query_width, epsilon, tokens);
-        for token in 0..tokens {
+            address(words, 12), hidden_width, intermediate, query_width, epsilon, computed_tokens);
+        for token in 0..computed_tokens {
             normalize(hidden.add(token * hidden_width), address(words, 7),
                 normalized.add(token * hidden_width), hidden_width, epsilon);
         }
-        matmul_bf16(normalized, address(words, 8), address(words, 9),
-            tokens, vocabulary, hidden_width);
+        let logits = address::<u16>(words, 9);
+        matmul_bf16(normalized, address(words, 8), logits,
+            computed_tokens, vocabulary, hidden_width);
+        for token in computed_tokens..tokens {
+            core::ptr::copy_nonoverlapping(logits.add((computed_tokens - 1) * vocabulary),
+                logits.add(token * vocabulary), vocabulary);
+        }
     }
 }
 
@@ -613,115 +781,14 @@ pub fn last_tokenwise(words: *const u64) {
 #[unsafe(no_mangle)]
 pub fn full_attention(words: *const u64) {
     unsafe {
-        let query = address::<u16>(words, 0);
-        let gather = address::<i32>(words, 1);
-        let key = address::<u16>(words, 2);
-        let value = address::<u16>(words, 3);
-        let mask = address::<u8>(words, 4);
-        let output = address::<u16>(words, 5);
-        let scores = address::<f32>(words, 6);
-        let batch = word(words, 7) as usize;
         let attention_size = word(words, 8) as usize;
         let query_size = attention_size - word(words, 9) as usize;
-        let query_heads = word(words, 10) as usize;
-        let kv_heads = word(words, 11) as usize;
-        let head_width = word(words, 12) as usize;
-        let scale = f32::from_bits(word(words, 13) as u32);
-        let block_size = word(words, 14) as usize;
-        let head_group = query_heads / kv_heads;
-        let group_elements = head_group * attention_size;
-        let workspace = scores.cast::<u8>();
-        let key_offset = (group_elements * 4 + 63) & !63;
-        let value_offset = (key_offset + attention_size * head_width * 2 + 63) & !63;
-        let probability_offset = (value_offset + attention_size * head_width * 2 + 63) & !63;
-        let packed_keys = workspace.add(key_offset).cast::<u16>();
-        let packed_values = workspace.add(value_offset).cast::<u16>();
-        let probabilities = workspace.add(probability_offset).cast::<u16>();
-        let score_mask_offset = (probability_offset + group_elements * 2 + 63) & !63;
-        let score_mask = workspace.add(score_mask_offset);
-        for batch_index in 0..batch {
-            for token in 0..query_size {
-                let token_row = batch_index * query_size + token;
-                let mut has_key = false;
-                for sequence in 0..attention_size {
-                    if *mask.add(token_row * attention_size + sequence) != 0
-                        && *gather.add(batch_index * attention_size + sequence) >= 0 {
-                        has_key = true;
-                        break;
-                    }
-                }
-                if !has_key {
-                    let row = output.add(token_row * query_heads * head_width);
-                    for element in 0..query_heads * head_width { *row.add(element) = 0; }
-                    continue;
-                }
-                for kv_head in 0..kv_heads {
-                    for sequence in 0..attention_size {
-                        let slot = *gather.add(batch_index * attention_size + sequence);
-                        let enabled = *mask.add(token_row * attention_size + sequence) != 0;
-                        let valid = enabled && slot >= 0;
-                        for group_head in 0..head_group {
-                            *score_mask.add(group_head * attention_size + sequence) = valid as u8;
-                        }
-                        if valid {
-                            let slot = slot as usize;
-                            let block = slot / block_size;
-                            let in_block = slot % block_size;
-                            let cache_offset = ((block * block_size + in_block) * kv_heads
-                                + kv_head) * head_width;
-                            for column in 0..head_width {
-                                *packed_keys.add(sequence * head_width + column) =
-                                    *key.add(cache_offset + column);
-                                *packed_values.add(column * attention_size + sequence) =
-                                    *value.add(cache_offset + column);
-                            }
-                        } else {
-                            for column in 0..head_width {
-                                *packed_keys.add(sequence * head_width + column) = 0;
-                                *packed_values.add(column * attention_size + sequence) = 0;
-                            }
-                        }
-                    }
-                    let query_offset = (token_row * query_heads + kv_head * head_group) * head_width;
-                    matmul_f32(query.add(query_offset), packed_keys, scores,
-                        head_group, attention_size, head_width);
-                    scale_f32(scores, scores, scale, group_elements);
-                    // Store scaled scores at their BF16 tensor boundary.
-                    divide_f32_to_bf16(scores, probabilities, 1.0, group_elements);
-                    for element in 0..group_elements {
-                        *scores.add(element) = bf16_read(probabilities, element);
-                    }
-                    for group_head in 0..head_group {
-                        let row_scores = scores.add(group_head * attention_size);
-                        let row_mask = score_mask.add(group_head * attention_size);
-                        for sequence in 0..attention_size {
-                            if *row_mask.add(sequence) == 0 {
-                                *row_scores.add(sequence) = f32::NEG_INFINITY;
-                            }
-                        }
-                        let maximum = max_values(core::slice::from_raw_parts(row_scores, attention_size));
-                        if greater_f32(maximum, f32::NEG_INFINITY) {
-                            subtract_f32(row_scores, row_scores, maximum, attention_size);
-                        }
-                    }
-                    exp_values(core::slice::from_raw_parts_mut(scores, group_elements));
-                    for group_head in 0..head_group {
-                        let row_scores = scores.add(group_head * attention_size);
-                        let row_probabilities = probabilities.add(group_head * attention_size);
-                        let denominator = sum_values(core::slice::from_raw_parts(row_scores, attention_size));
-                        if greater_f32(denominator, 0.0) {
-                            divide_f32_to_bf16(row_scores, row_probabilities, denominator, attention_size);
-                        } else {
-                            for sequence in 0..attention_size {
-                                *row_probabilities.add(sequence) = 0;
-                            }
-                        }
-                    }
-                    matmul_bf16(probabilities, packed_values, output.add(query_offset),
-                        head_group, head_width, attention_size);
-                }
-            }
-        }
+        attention_separate(address(words, 0), core::ptr::null(), core::ptr::null(),
+            address(words, 1), address(words, 1), address(words, 2), address(words, 3),
+            address(words, 4), address(words, 5), address(words, 6),
+            word(words, 7) as usize, query_size, attention_size, attention_size,
+            word(words, 10) as usize, word(words, 11) as usize, word(words, 12) as usize,
+            f32::from_bits(word(words, 13) as u32));
     }
 }
 
@@ -776,5 +843,342 @@ pub fn greedy_sample(words: *const u64) {
             let best = first_argmax(core::slice::from_raw_parts(logits.add(row), vocabulary));
             *output.add(sample) = best as i32;
         }
+    }
+}
+
+unsafe fn project_with_bias(input: *const u16, weights: *const u16,
+    bias: *const u16, output: *mut u16, projected: *mut f32,
+    tokens: usize, outputs: usize, columns: usize) {
+    unsafe {
+        matmul_f32(input, weights, projected, tokens, outputs, columns);
+        for token in 0..tokens {
+            for channel in 0..outputs {
+                let offset = if bias.is_null() { 0.0 } else { bf16_read(bias, channel) };
+                bf16_write(output, token * outputs + channel,
+                    *projected.add(token * outputs + channel) + offset);
+            }
+        }
+    }
+}
+
+unsafe fn pre_attention_separate(hidden: *const u16, norm_weight: *const u16,
+    q_weight: *const u16, q_bias: *const u16, k_weight: *const u16,
+    k_bias: *const u16, v_weight: *const u16, v_bias: *const u16,
+    rope: *const u16, positions: *const i32, query: *mut u16,
+    key: *mut u16, value: *mut u16, normalized: *mut u16,
+    projected: *mut f32, tokens: usize, hidden_width: usize,
+    query_heads: usize, kv_heads: usize, head_width: usize, epsilon: f32) {
+    unsafe {
+        for token in 0..tokens {
+            normalize(hidden.add(token * hidden_width), norm_weight,
+                normalized.add(token * hidden_width), hidden_width, epsilon);
+        }
+        let query_width = query_heads * head_width;
+        let kv_width = kv_heads * head_width;
+        project_with_bias(normalized, q_weight, q_bias, query, projected,
+            tokens, query_width, hidden_width);
+        project_with_bias(normalized, k_weight, k_bias, key, projected,
+            tokens, kv_width, hidden_width);
+        project_with_bias(normalized, v_weight, v_bias, value, projected,
+            tokens, kv_width, hidden_width);
+        for token in 0..tokens {
+            let position = *positions.add(token) as usize;
+            rotate(query.add(token * query_width), rope, position,
+                query_heads, head_width);
+            rotate(key.add(token * kv_width), rope, position, kv_heads, head_width);
+        }
+    }
+}
+
+/// Decoder input stage with separate query, key, value, and hidden outputs.
+///
+/// Inputs 0..8: embedding, ids, input gamma, Q weight, Q bias, K weight,
+/// V weight, rotary coefficients, positions. Outputs 9..12: Q, K, V, hidden.
+/// Words 13/14 supply constant K/V bias tensors. Workspaces 15/16 contain
+/// BF16 normalized[tokens,hidden] and FP32 projected[tokens,max(Q,KV)].
+/// Words 17..22: tokens, hidden, query heads, KV heads, head width, epsilon bits.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+#[unsafe(no_mangle)]
+pub fn first_tokenwise_separate(words: *const u64) {
+    unsafe {
+        let tokens = word(words, 17) as usize;
+        let hidden_width = word(words, 18) as usize;
+        let embedding = address::<u16>(words, 0);
+        let ids = address::<i32>(words, 1);
+        let hidden = address::<u16>(words, 12);
+        for token in 0..tokens {
+            let row = *ids.add(token) as usize * hidden_width;
+            core::ptr::copy_nonoverlapping(embedding.add(row),
+                hidden.add(token * hidden_width), hidden_width);
+        }
+        pre_attention_separate(hidden, address(words, 2), address(words, 3),
+            address(words, 4), address(words, 5), address(words, 13),
+            address(words, 6), address(words, 14), address(words, 7),
+            address(words, 8), address(words, 9), address(words, 10),
+            address(words, 11), address(words, 15), address(words, 16),
+            tokens, hidden_width, word(words, 19) as usize,
+            word(words, 20) as usize, word(words, 21) as usize,
+            f32::from_bits(word(words, 22) as u32));
+    }
+}
+
+/// Decoder middle stage with separate query, key, value, and hidden outputs.
+///
+/// Inputs 0..15: weighted V, O weight, hidden, post gamma, gate, up, down,
+/// input gamma, Q weight, Q bias, K weight, K bias, V weight, V bias,
+/// rotary coefficients, positions. Outputs 16..19: Q, K, V, hidden.
+/// Workspaces 20..23: residual BF16[tokens,hidden], normalized with the same
+/// shape, activated 2*tokens*intermediate + 4*tokens*max(intermediate,hidden)
+/// bytes, projected FP32[tokens,max(Q,KV)].
+/// Words 24..30: tokens, hidden, intermediate, query heads, KV heads,
+/// head width, epsilon bits.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+#[unsafe(no_mangle)]
+pub fn mid_tokenwise_separate(words: *const u64) {
+    unsafe {
+        let tokens = word(words, 24) as usize;
+        let hidden_width = word(words, 25) as usize;
+        let intermediate = word(words, 26) as usize;
+        let query_heads = word(words, 27) as usize;
+        let kv_heads = word(words, 28) as usize;
+        let head_width = word(words, 29) as usize;
+        let epsilon = f32::from_bits(word(words, 30) as u32);
+        let hidden = address::<u16>(words, 19);
+        post_attention(address(words, 0), address(words, 2),
+            address(words, 1), address(words, 3), address(words, 5),
+            address(words, 4), address(words, 6), hidden, address(words, 20),
+            address(words, 21), address(words, 22), hidden_width, intermediate,
+            query_heads * head_width, epsilon, tokens);
+        pre_attention_separate(hidden, address(words, 7), address(words, 8),
+            address(words, 9), address(words, 10), address(words, 11),
+            address(words, 12), address(words, 13), address(words, 14),
+            address(words, 15), address(words, 16), address(words, 17),
+            address(words, 18), address(words, 21), address(words, 23),
+            tokens, hidden_width, query_heads, kv_heads, head_width, epsilon);
+    }
+}
+
+/// Final decoder stage with weighted V, O weight, hidden, post gamma,
+/// gate, up, down, final gamma, and vocabulary weights in words 0..8.
+/// Output 9, workspaces 10..13, and dimensions 14..19 follow last_tokenwise.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+#[unsafe(no_mangle)]
+pub fn last_tokenwise_separate(words: *const u64) {
+    unsafe {
+        let mut args = [0_u64; 20];
+        for index in 0..20 { args[index] = word(words, index); }
+        args[1] = word(words, 2);
+        args[2] = word(words, 1);
+        args[4] = word(words, 5);
+        args[5] = word(words, 4);
+        last_tokenwise(args.as_ptr());
+    }
+}
+
+unsafe fn attention_separate(query: *const u16, current_key: *const u16,
+    current_value: *const u16, k_gather: *const i32, v_gather: *const i32,
+    k_cache: *const u16, v_cache: *const u16, mask: *const u8,
+    output: *mut u16, workspace: *mut u8, batch: usize, query_size: usize,
+    attention_size: usize, prefix: usize, query_heads: usize, kv_heads: usize, head_width: usize,
+    scale: f32) {
+    unsafe {
+        let head_group = query_heads / kv_heads;
+        let group_elements = head_group * attention_size;
+        let scores = workspace.cast::<f32>();
+        let key_offset = (group_elements * 4 + 63) & !63;
+        let value_offset = (key_offset + attention_size * head_width * 2 + 63) & !63;
+        let probability_offset = (value_offset + attention_size * head_width * 2 + 63) & !63;
+        let packed_keys = workspace.add(key_offset).cast::<u16>();
+        let packed_values = workspace.add(value_offset).cast::<u16>();
+        let probabilities = workspace.add(probability_offset).cast::<u16>();
+        let score_mask_offset = (probability_offset + group_elements * 2 + 63) & !63;
+        let score_mask = workspace.add(score_mask_offset);
+        for batch_index in 0..batch {
+            for kv_head in 0..kv_heads {
+                for sequence in 0..attention_size {
+                    let (key_row, value_row) = if sequence < prefix {
+                        let index = batch_index * prefix + sequence;
+                        let key_slot = *k_gather.add(index);
+                        let value_slot = *v_gather.add(index);
+                        let key_row = if key_slot >= 0 {
+                            k_cache.add((key_slot as usize * kv_heads + kv_head) * head_width)
+                        } else { core::ptr::null() };
+                        let value_row = if value_slot >= 0 {
+                            v_cache.add((value_slot as usize * kv_heads + kv_head) * head_width)
+                        } else { core::ptr::null() };
+                        (key_row, value_row)
+                    } else {
+                        let token = batch_index * query_size + sequence - prefix;
+                        (current_key.add((token * kv_heads + kv_head) * head_width),
+                            current_value.add((token * kv_heads + kv_head) * head_width))
+                    };
+                    for column in 0..head_width {
+                        *packed_keys.add(sequence * head_width + column) =
+                            if key_row.is_null() { 0 } else { *key_row.add(column) };
+                        *packed_values.add(column * attention_size + sequence) =
+                            if value_row.is_null() { 0 } else { *value_row.add(column) };
+                    }
+                }
+                let mut uniform_row: *mut u16 = core::ptr::null_mut();
+                for token in 0..query_size {
+                    let token_row = batch_index * query_size + token;
+                    let query_offset = (token_row * query_heads + kv_head * head_group) * head_width;
+                    let mut has_key = false;
+                    for sequence in 0..attention_size {
+                        let available = sequence >= prefix ||
+                            (*k_gather.add(batch_index * prefix + sequence) >= 0 &&
+                                *v_gather.add(batch_index * prefix + sequence) >= 0);
+                        if available && *mask.add(token_row * attention_size + sequence) != 0 {
+                            has_key = true;
+                            break;
+                        }
+                    }
+                    if !has_key {
+                        if uniform_row.is_null() {
+                            for sequence in 0..attention_size { *scores.add(sequence) = 1.0; }
+                            divide_f32_to_bf16(scores, probabilities,
+                                attention_size as f32, attention_size);
+                            uniform_row = output.add(query_offset);
+                            matmul_bf16(probabilities, packed_values, uniform_row,
+                                1, head_width, attention_size);
+                        }
+                        for group_head in 0..head_group {
+                            let row = output.add(query_offset + group_head * head_width);
+                            if row != uniform_row {
+                                core::ptr::copy_nonoverlapping(uniform_row, row, head_width);
+                            }
+                        }
+                        continue;
+                    }
+                    matmul_f32(query.add(query_offset), packed_keys, scores,
+                        head_group, attention_size, head_width);
+                    scale_f32(scores, scores, scale, group_elements);
+                    divide_f32_to_bf16(scores, probabilities, 1.0, group_elements);
+                    for group_head in 0..head_group {
+                        for sequence in 0..attention_size {
+                            let available = sequence >= prefix ||
+                                (*k_gather.add(batch_index * prefix + sequence) >= 0 &&
+                                    *v_gather.add(batch_index * prefix + sequence) >= 0);
+                            let enabled = *mask.add(token_row * attention_size + sequence) != 0;
+                            let element = group_head * attention_size + sequence;
+                            *score_mask.add(element) = (available && enabled) as u8;
+                            *scores.add(element) = bf16_read(probabilities, element);
+                        }
+                        let row_scores = scores.add(group_head * attention_size);
+                        let row_mask = score_mask.add(group_head * attention_size);
+                        for sequence in 0..attention_size {
+                            if *row_mask.add(sequence) == 0 {
+                                *row_scores.add(sequence) = f32::from_bits(0xff7f0000);
+                            }
+                        }
+                        let maximum = max_values(core::slice::from_raw_parts(row_scores, attention_size));
+                        if greater_f32(maximum, f32::NEG_INFINITY) {
+                            subtract_f32(row_scores, row_scores, maximum, attention_size);
+                        }
+                    }
+                    exp_values(core::slice::from_raw_parts_mut(scores, group_elements));
+                    for group_head in 0..head_group {
+                        let row_scores = scores.add(group_head * attention_size);
+                        let row_probabilities = probabilities.add(group_head * attention_size);
+                        let denominator = sum_values(core::slice::from_raw_parts(row_scores, attention_size));
+                        if greater_f32(denominator, 0.0) {
+                            divide_f32_to_bf16(row_scores, row_probabilities, denominator, attention_size);
+                        } else {
+                            for sequence in 0..attention_size {
+                                *row_probabilities.add(sequence) = 0;
+                            }
+                        }
+                    }
+                    matmul_bf16(probabilities, packed_values, output.add(query_offset),
+                        head_group, head_width, attention_size);
+                }
+            }
+        }
+    }
+}
+
+unsafe fn scatter_key_value(key: *const u16, value: *const u16,
+    k_scatter: *const i32, v_scatter: *const i32, k_cache: *mut u16,
+    v_cache: *mut u16, tokens: usize, kv_width: usize, block_size: usize) {
+    unsafe {
+        for token in 0..tokens {
+            let key_slot = *k_scatter.add(token);
+            let value_slot = *v_scatter.add(token);
+            if key_slot >= 0 {
+                let slot = key_slot as usize;
+                let offset = (slot / block_size * block_size + slot % block_size) * kv_width;
+                core::ptr::copy_nonoverlapping(key.add(token * kv_width),
+                    k_cache.add(offset), kv_width);
+            }
+            if value_slot >= 0 {
+                let slot = value_slot as usize;
+                let offset = (slot / block_size * block_size + slot % block_size) * kv_width;
+                core::ptr::copy_nonoverlapping(value.add(token * kv_width),
+                    v_cache.add(offset), kv_width);
+            }
+        }
+    }
+}
+
+/// Prefill attention over separate current key/value tensors and cache writes.
+///
+/// Inputs 0..7: Q, K, V, K scatter, K cache, V scatter, V cache, Bool mask.
+/// Output 8 is weighted V; workspace 9 uses the full_attention byte layout.
+/// Words 10..16: batch, query size, query heads, KV heads, head width,
+/// attention scale bits, cache block size. Attention size equals query size.
+///
+/// # Safety
+/// The caller supplies live extents, separate outputs, and cache destinations.
+#[unsafe(no_mangle)]
+pub fn prefill_attention(words: *const u64) {
+    unsafe {
+        let batch = word(words, 10) as usize;
+        let query_size = word(words, 11) as usize;
+        let query_heads = word(words, 12) as usize;
+        let kv_heads = word(words, 13) as usize;
+        let head_width = word(words, 14) as usize;
+        attention_separate(address(words, 0), address(words, 1), address(words, 2),
+            core::ptr::null(), core::ptr::null(), address(words, 4), address(words, 6),
+            address(words, 7), address(words, 8), address(words, 9), batch, query_size,
+            query_size, 0, query_heads, kv_heads, head_width,
+            f32::from_bits(word(words, 15) as u32));
+        scatter_key_value(address(words, 1), address(words, 2),
+            address(words, 3), address(words, 5), address(words, 4), address(words, 6),
+            batch * query_size, kv_heads * head_width, word(words, 16) as usize);
+    }
+}
+
+/// Decode attention appends current K/V after independent gathered cache prefixes.
+///
+/// Inputs 0..9: Q, K, V, K gather, K cache, V gather, V cache,
+/// K scatter, V scatter, Bool mask. Output 10 is weighted V; workspace 11
+/// uses the full_attention byte layout. Words 12..18: batch, attention size,
+/// query heads, KV heads, head width, attention scale bits, cache block size.
+/// Query size is1; each gather covers [batch, attention_size-1].
+///
+/// # Safety
+/// The caller supplies live extents, separate outputs, and cache destinations.
+#[unsafe(no_mangle)]
+pub fn decode_attention(words: *const u64) {
+    unsafe {
+        let batch = word(words, 12) as usize;
+        let attention_size = word(words, 13) as usize;
+        let query_heads = word(words, 14) as usize;
+        let kv_heads = word(words, 15) as usize;
+        let head_width = word(words, 16) as usize;
+        attention_separate(address(words, 0), address(words, 1), address(words, 2),
+            address(words, 3), address(words, 5), address(words, 4), address(words, 6),
+            address(words, 9), address(words, 10), address(words, 11), batch, 1,
+            attention_size, attention_size - 1, query_heads, kv_heads, head_width,
+            f32::from_bits(word(words, 17) as u32));
+        scatter_key_value(address(words, 1), address(words, 2),
+            address(words, 7), address(words, 8), address(words, 4), address(words, 6),
+            batch, kv_heads * head_width, word(words, 18) as usize);
     }
 }

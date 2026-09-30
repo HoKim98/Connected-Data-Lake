@@ -17,6 +17,7 @@ pub struct ManifestIdentity {
     pub compiler_revision: String,
     pub hub_repo_id: String,
     pub parallel_config: ParallelConfig,
+    pub extras: BTreeMap<String, JsonValue>,
 }
 
 /// Read serving-loader identity from an explicit deployment description.
@@ -55,6 +56,11 @@ pub fn read_manifest_identity(path: impl AsRef<Path>)
             .filter(|value|*value>0)
             .ok_or_else(||format!("loader identity requires positive {key}"))
     };
+    let extras = object.get("extras").and_then(serde_json::Value::as_object)
+        .map(|values| values.iter().map(|(name,value)|
+            Ok((name.clone(),json_value(value,0)?)))
+            .collect::<Result<BTreeMap<_,_>,String>>())
+        .transpose()?.unwrap_or_default();
     Ok(ManifestIdentity {
         uuid:string("uuid")?,created_at:string("created_at")?,
         engine_version:FxbVersion {
@@ -67,6 +73,7 @@ pub fn read_manifest_identity(path: impl AsRef<Path>)
             tensor_parallel_size:parallel_size("tensor_parallel_size")?,
             pipeline_parallel_size:parallel_size("pipeline_parallel_size")?,
         },
+        extras,
     })
 }
 
@@ -117,11 +124,12 @@ pub fn plan_manifest(
         created_at: identity.created_at.clone(),
         furiosa_llm: identity.engine_version.clone(),
         furiosa_compiler: FxbVersion {
-            version: format!("polytime-fxb/{}",env!("CARGO_PKG_VERSION")),
+            version: env!("CARGO_PKG_VERSION").into(),
             revision: identity.compiler_revision.clone(),
         },
         model,
         parallel_config: identity.parallel_config.clone(),
+        extras: identity.extras.clone(),
         kernels,
     };
     manifest.to_json_bytes()
@@ -216,4 +224,3 @@ fn json_value(value: &serde_json::Value, depth: usize) -> Result<JsonValue, Stri
             .collect::<Result<BTreeMap<_, _>, String>>()?),
     })
 }
-

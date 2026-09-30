@@ -44,12 +44,13 @@ fn pattern(operation: Opcode, format: BinaryFormat) -> Vec<Pattern> {
     use Label::*;
     use Opcode::*;
     use Reg::*;
+    let load = if format == BinaryFormat::F32Bf16ToBf16 { B } else { A };
     let mut rows = vec![
         p(Xconst32, &[Shift]).value(16),
         p(Xconst32, &[One]).value(1),
         p(BrIfXeq64I8, &[Length]).aux(0).to(Return),
-        p(Xconst32, &[A]).value(0),
-        p(Xmov, &[Index, A]),
+        p(Xconst32, &[load]).value(0),
+        p(Xmov, &[Index, load]),
         p(Jump, &[]).to(Element),
         p(Xadd64U8, &[Next, Index]).value(1).at(Element),
     ];
@@ -66,11 +67,22 @@ fn pattern(operation: Opcode, format: BinaryFormat) -> Vec<Pattern> {
         ]);
     } else {
         rows.extend([
-            p(XLoad32LeX64, &[A, Lhs, Index]).value(0).aux(2),
-            p(BitcastFloatFromInt32, &[Fa, A]),
-            p(XLoad32LeX64, &[B, Rhs, Index]).value(0).aux(2),
-            p(BitcastFloatFromInt32, &[Fb, B]),
+            p(XLoad32LeX64, &[load, Lhs, Index]).value(0).aux(2),
+            p(BitcastFloatFromInt32, &[Fa, load]),
         ]);
+        if format == BinaryFormat::F32Bf16ToBf16 {
+            rows.extend([
+                p(XLoad16LeU32X64, &[B, Rhs, Index]).value(0).aux(1),
+                p(Zext16, &[B, B]),
+                p(Xshl32U6, &[B, B]).aux(16),
+                p(BitcastFloatFromInt32, &[Fb, B]),
+            ]);
+        } else {
+            rows.extend([
+                p(XLoad32LeX64, &[B, Rhs, Index]).value(0).aux(2),
+                p(BitcastFloatFromInt32, &[Fb, B]),
+            ]);
+        }
     }
     rows.extend([
         p(operation, &[Fa, Fa, Fb]),
@@ -205,7 +217,8 @@ fn select(image: &RuntimeImage, record: u32, operation: BinaryOperation,
 
 /// Select ordinary binary loops with FP32 or BF16 inputs and BF16 RNE output.
 pub fn find_binary_functions(image: &RuntimeImage) -> Vec<BinaryCallable> {
-    let mut patterns = [BinaryFormat::Bf16, BinaryFormat::F32ToBf16].into_iter()
+    let mut patterns = [BinaryFormat::Bf16, BinaryFormat::F32ToBf16,
+        BinaryFormat::F32Bf16ToBf16].into_iter()
         .flat_map(|format| [
             (BinaryOperation::Add, pattern(Opcode::Fadd32, format), format),
             (BinaryOperation::Mul, pattern(Opcode::Fmul32, format), format),

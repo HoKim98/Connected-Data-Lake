@@ -5,6 +5,8 @@ pub mod arch;
 pub mod error;
 pub mod model_binary;
 pub mod pci;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub mod runtime;
 #[cfg(feature = "std")]
 pub use arch::furiosa::device;
 pub use arch::{Architecture, FuriosaArchitecture, WarboyConfig};

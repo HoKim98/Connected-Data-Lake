@@ -18,10 +18,11 @@ enum Reg {
     A, B, C, D, OnlyOne, Even, Row, Channel, InputRow, WeightRow, Column,
     Counter, Tail, NextChannel, NextRow, Stack,
     Fa, Fb, Fc, Accumulator, Prefix, Before, Result,
+    InputStride, WeightStride,
 }
 
 #[derive(Clone, Copy)]
-enum Slot { Frame, Odd, OutputRow, Floating }
+enum Slot { Frame, Odd, OutputRow, Floating, OnlyOne, Even, NextRow }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Label {
@@ -86,7 +87,36 @@ fn dot(rows: &mut Vec<Pattern>, index: Reg, tail: bool, weight_first: bool) {
     ]);
 }
 
-fn pattern(output: MatrixOutput) -> Vec<Pattern> {
+fn strided_tail(rows: &mut Vec<Pattern>) {
+    use Opcode::*;
+    use Reg::*;
+    rows.extend([
+        p(Xmov, &[A, Tail]).at(Label::Tail),
+        p(Xshl64U6, &[A, A]).aux(1),
+        p(Xadd64, &[B, WeightRow, A]),
+        p(XLoad16LeU32O64, &[B, B]).value(0),
+        p(Zext16, &[B, B]),
+        p(Xshl32U6, &[B, B]).aux(16),
+        p(BitcastFloatFromInt32, &[Fb, B]),
+        p(Xmov, &[D, Tail]),
+        p(Xshl64U6, &[D, D]).aux(1),
+        p(Xadd64, &[A, InputRow, D]),
+        p(XLoad16LeU32O64, &[A, A]).value(0),
+        p(Zext16, &[A, A]),
+        p(Xshl32U6, &[A, A]).aux(16),
+        p(BitcastFloatFromInt32, &[Fa, A]),
+        p(Fmul32, &[Fb, Fb, Fa]),
+        p(Fadd32, &[Fb, Before, Fb]),
+        p(BitcastIntFromFloat64, &[B, Fb]),
+        p(XStore64LeO64, &[B, Stack]).slot(Slot::Floating),
+        p(XLoad64LeO64, &[A, Stack]).slot(Slot::Floating),
+        p(BitcastFloatFromInt64, &[Fa, A]),
+        p(Fmov, &[Result, Fa]),
+        p(Jump, &[]).to(Label::Store),
+    ]);
+}
+
+fn pattern(output: MatrixOutput, strided: bool) -> Vec<Pattern> {
     use Opcode::*;
     use Reg::*;
     let mut rows = vec![
@@ -95,9 +125,9 @@ fn pattern(output: MatrixOutput) -> Vec<Pattern> {
         p(Xconst32, &[Zero]).value(0),
         p(Xconst32, &[One]).value(1),
         p(Xconst32, &[Two]).value(2),
-        p(Xeq64, &[B, Rows, Zero]),
+        p(Xeq64, if strided { &[C, Rows, Zero] } else { &[B, Rows, Zero] }),
         p(Xeq64, &[A, Outputs, Zero]),
-        p(XBor32, &[A, B, A]),
+        p(XBor32, if strided { &[A, C, A] } else { &[A, B, A] }),
         p(BrIf, &[A]).to(Label::Return),
         p(Jump, &[]).to(Label::ColumnsGuard),
         p(BrIfXeq64I8, &[Columns]).aux(0).at(Label::ColumnsGuard).to(Label::ZeroColumns),
@@ -107,13 +137,27 @@ fn pattern(output: MatrixOutput) -> Vec<Pattern> {
         p(MemorySet, &[Output, Zero, A]),
         p(Jump, &[]).to(Label::Return),
         p(Xband64S8, &[A, Columns]).value(1).at(Label::Setup),
-        p(Xeq64, &[OnlyOne, Columns, One]),
-        p(Xband64S8, &[Even, Columns]).value(-2),
+    ];
+    if strided {
+        rows.extend([
+            p(Xeq64, &[C, Columns, One]),
+            p(XStore8O64, &[C, Stack]).slot(Slot::OnlyOne),
+            p(Xband64S8, &[B, Columns]).value(-2),
+            p(XStore64LeO64, &[B, Stack]).slot(Slot::Even),
+        ]);
+    } else {
+        rows.extend([
+            p(Xeq64, &[OnlyOne, Columns, One]),
+            p(Xband64S8, &[Even, Columns]).value(-2),
+        ]);
+    }
+    rows.extend([
         p(Xeq64, &[A, A, Zero]),
         p(XStore8O64, &[A, Stack]).slot(Slot::Odd),
         p(Xmov, &[Row, Zero]),
         p(Jump, &[]).to(Label::Row),
-        p(XMul64, &[A, Row, Columns]).at(Label::Row),
+        p(XMul64, if strided { &[A, Row, InputStride] }
+            else { &[A, Row, Columns] }).at(Label::Row),
         p(Xmov, &[B, A]),
         p(Xshl64U6, &[B, B]).aux(1),
         p(Xadd64, &[InputRow, Input, B]),
@@ -124,11 +168,19 @@ fn pattern(output: MatrixOutput) -> Vec<Pattern> {
         p(XStore64LeO64, &[A, Stack]).slot(Slot::OutputRow),
         p(Xmov, &[Channel, Zero]),
         p(Jump, &[]).to(Label::Channel),
-        p(XMul64, &[A, Channel, Columns]).at(Label::Channel),
+        p(XMul64, if strided { &[A, Channel, WeightStride] }
+            else { &[A, Channel, Columns] }).at(Label::Channel),
         p(Xmov, &[C, A]),
         p(Xshl64U6, &[C, C]).aux(1),
         p(Xadd64, &[WeightRow, Weights, C]),
-        p(BrIf, &[OnlyOne]).to(Label::Single),
+    ]);
+    if strided {
+        rows.extend([
+            p(XLoad8U32O64, &[C, Stack]).slot(Slot::OnlyOne),
+            p(BrIf, &[C]).to(Label::Single),
+        ]);
+    } else { rows.push(p(BrIf, &[OnlyOne]).to(Label::Single)); }
+    rows.extend([
         p(Xmov, &[Column, Zero]),
         p(FConst32, &[Fc]).aux(0),
         p(Fmov, &[Accumulator, Fc]),
@@ -141,45 +193,64 @@ fn pattern(output: MatrixOutput) -> Vec<Pattern> {
         p(Fmov, &[Before, Fc]),
         p(Jump, &[]).to(Label::TailGuard),
         p(Xbor64S8, &[C, Column]).value(1).at(Label::Pair),
-    ];
+    ]);
     dot(&mut rows, Column, false, output == MatrixOutput::F32);
     rows.push(p(Xadd64U8, &[Column, Column]).value(2));
     dot(&mut rows, C, false, output == MatrixOutput::F32);
+    if strided {
+        rows.extend([
+            p(Xadd64U8, &[Even, Counter]).value(2),
+            p(XLoad64LeO64, &[A, Stack]).slot(Slot::Even),
+            p(Xeq64, &[B, Even, A]),
+            p(BrIf, &[B]).to(Label::PairDone),
+            p(Xmov, &[Counter, Even]),
+            p(Jump, &[]).to(Label::Pair),
+        ]);
+    } else {
+        rows.extend([
+            p(Xadd64U8, &[Counter, Counter]).value(2),
+            p(Xeq64, &[A, Counter, Even]),
+            p(BrIf, &[A]).to(Label::PairDone),
+            p(Jump, &[]).to(Label::Pair),
+        ]);
+    }
     rows.extend([
-        p(Xadd64U8, &[Counter, Counter]).value(2),
-        p(Xeq64, &[A, Counter, Even]),
-        p(BrIf, &[A]).to(Label::PairDone),
-        p(Jump, &[]).to(Label::Pair),
         p(Fmov, &[Prefix, Accumulator]).at(Label::PairDone),
         p(Xmov, &[Tail, Column]),
         p(Fmov, &[Before, Accumulator]),
         p(Jump, &[]).to(Label::TailGuard),
-        p(XLoad8U32O64, &[A, Stack]).slot(Slot::Odd).at(Label::TailGuard),
-        p(BrIf, &[A]).to(Label::Prefix),
+        p(XLoad8U32O64, if strided { &[B, Stack] } else { &[A, Stack] })
+            .slot(Slot::Odd).at(Label::TailGuard),
+        p(BrIf, if strided { &[B] } else { &[A] }).to(Label::Prefix),
         p(Jump, &[]).to(Label::Tail),
         p(Fmov, &[Result, Prefix]).at(Label::Prefix),
         p(Jump, &[]).to(Label::Store),
     ]);
-    dot(&mut rows, Tail, true, output == MatrixOutput::F32);
-    rows.extend([
-        p(BitcastIntFromFloat64, &[A, Fa]),
-        p(XStore64LeO64, &[A, Stack]).slot(Slot::Floating),
-        p(XLoad64LeO64, &[B, Stack]).slot(Slot::Floating),
-        p(BitcastFloatFromInt64, &[Fb, B]),
-        p(Fmov, &[Result, Fb]),
-        p(Jump, &[]).to(Label::Store),
-        p(Xadd64U8, &[NextChannel, Channel]).value(1).at(Label::Store),
-    ]);
+    if strided { strided_tail(&mut rows); }
+    else {
+        dot(&mut rows, Tail, true, output == MatrixOutput::F32);
+        rows.extend([
+            p(BitcastIntFromFloat64, &[A, Fa]),
+            p(XStore64LeO64, &[A, Stack]).slot(Slot::Floating),
+            p(XLoad64LeO64, &[B, Stack]).slot(Slot::Floating),
+            p(BitcastFloatFromInt64, &[Fb, B]),
+            p(Fmov, &[Result, Fb]),
+            p(Jump, &[]).to(Label::Store),
+        ]);
+    }
+    rows.push(p(Xadd64U8, &[NextChannel, Channel]).value(1).at(Label::Store));
     let completed = if output == MatrixOutput::F32 {
         rows.extend([
-            p(XLoad64LeO64, &[A, Stack]).slot(Slot::OutputRow),
+            p(XLoad64LeO64, if strided { &[B, Stack] } else { &[A, Stack] })
+                .slot(Slot::OutputRow),
             p(Xmov, &[D, Channel]),
             p(Xshl64U6, &[D, D]).aux(2),
-            p(Xadd64, &[B, A, D]),
-            p(Fstore32LeO64, &[Result, B]).value(0),
-            p(Xeq64, &[B, NextChannel, Outputs]),
+            p(Xadd64, if strided { &[A, B, D] } else { &[B, A, D] }),
+            p(Fstore32LeO64, if strided { &[Result, A] } else { &[Result, B] }).value(0),
+            p(Xeq64, if strided { &[A, NextChannel, Outputs] }
+                else { &[B, NextChannel, Outputs] }),
         ]);
-        B
+        if strided { A } else { B }
     } else {
         rows.extend([
         p(BitcastIntFromFloat32, &[A, Result]),
@@ -198,15 +269,31 @@ fn pattern(output: MatrixOutput) -> Vec<Pattern> {
         ]);
         D
     };
-    let branch: &'static [Reg] = if output == MatrixOutput::F32 { &[B] } else { &[D] };
+    let branch: &'static [Reg] = if strided { &[A] }
+        else if output == MatrixOutput::F32 { &[B] } else { &[D] };
     rows.extend([
         p(BrIf, branch).to(Label::ChannelDone),
         p(Xmov, &[Channel, NextChannel]),
         p(Jump, &[]).to(Label::Channel),
+    ]);
+    if strided {
+        rows.extend([
+            p(Xadd64U8, &[A, Row]).value(1).at(Label::ChannelDone),
+            p(XStore64LeO64, &[A, Stack]).slot(Slot::NextRow),
+            p(Xeq64, &[B, A, Rows]),
+            p(BrIf, &[B]).to(Label::Return),
+            p(XLoad64LeO64, &[B, Stack]).slot(Slot::NextRow),
+            p(Xmov, &[Row, B]),
+        ]);
+    } else {
+        rows.extend([
         p(Xadd64U8, &[NextRow, Row]).value(1).at(Label::ChannelDone),
         p(Xeq64, match completed { B => &[B, NextRow, Rows], _ => &[D, NextRow, Rows] }),
         p(BrIf, branch).to(Label::Return),
         p(Xmov, &[Row, NextRow]),
+        ]);
+    }
+    rows.extend([
         p(Jump, &[]).to(Label::Row),
         p(PopFrameRestore, &[]).slot(Slot::Frame).at(Label::Return),
         p(Ret, &[]),
@@ -214,16 +301,17 @@ fn pattern(output: MatrixOutput) -> Vec<Pattern> {
     rows
 }
 
-fn select(image: &RuntimeImage, record: u32, rows: &[Pattern], output: MatrixOutput)
+fn select(image: &RuntimeImage, record: u32, rows: &[Pattern], output: MatrixOutput,
+    strided: bool)
     -> Option<MatmulCallable> {
     let program = image.program();
     let function = program.function_by_record(record)?;
-    if function.params.len() != 6 || !function.returns.is_empty()
+    if function.params.len() != if strided { 8 } else { 6 } || !function.returns.is_empty()
         || function.params.iter().any(|parameter| parameter.ty != ScalarType::I64)
         || function.count as usize != rows.len() { return None; }
-    let mut registers = [None; 33];
+    let mut registers = [None; 35];
     registers[Reg::Stack as usize] = Some(STACK_POINTER.number());
-    let mut slots = [None; 4];
+    let mut slots = [None; 7];
     let mut saved = None;
     for (index, row) in rows.iter().enumerate() {
         let step = program.at(function.first + index as u32)?;
@@ -255,14 +343,25 @@ fn select(image: &RuntimeImage, record: u32, rows: &[Pattern], output: MatrixOut
     }
     for range in [0..26, 26..33] {
         for index in range.clone() {
+            if strided && registers[index].is_none() { continue; }
             if registers[index].is_none()
                 || registers[index + 1..range.end].contains(&registers[index]) {
                 return None;
             }
         }
     }
-    for index in 1..slots.len() {
-        if slots[index].is_none() || slots[index + 1..].contains(&slots[index]) {
+    if strided {
+        for index in 33..35 {
+            if registers[index].is_none()
+                || registers[..26].contains(&registers[index])
+                || registers[index + 1..35].contains(&registers[index]) {
+                return None;
+            }
+        }
+    }
+    let slot_count = if strided { 7 } else { 4 };
+    for index in 1..slot_count {
+        if slots[index].is_none() || slots[index + 1..slot_count].contains(&slots[index]) {
             return None;
         }
     }
@@ -272,13 +371,17 @@ fn select(image: &RuntimeImage, record: u32, rows: &[Pattern], output: MatrixOut
         input: argument(Reg::Input)?, weights: argument(Reg::Weights)?,
         output: argument(Reg::Output)?, rows: argument(Reg::Rows)?,
         outputs: argument(Reg::Outputs)?, columns: argument(Reg::Columns)?,
+        input_stride: if strided { Some(argument(Reg::InputStride)?) } else { None },
+        weight_stride: if strided { Some(argument(Reg::WeightStride)?) } else { None },
     } })
 }
 
 /// Bind ordinary matrix loops to the target's shared-weight batch callable.
 pub fn find_matmul_functions(image: &RuntimeImage) -> Vec<MatmulCallable> {
-    let patterns = [MatrixOutput::Bf16, MatrixOutput::F32]
-        .map(|output| (output, pattern(output)));
+    let patterns = [(MatrixOutput::Bf16, false), (MatrixOutput::F32, false),
+        (MatrixOutput::F32, true)].map(|(output, strided)|
+            (output, strided, pattern(output, strided)));
     image.program().records().filter_map(|record| patterns.iter()
-        .find_map(|(output, rows)| select(image, record, rows, *output))).collect()
+        .find_map(|(output, strided, rows)|
+            select(image, record, rows, *output, *strided))).collect()
 }

@@ -1027,6 +1027,19 @@ impl DirectDmaDescriptor {
     }
 }
 
+/// A three-bit source selector in the FP cluster route word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FpClusterSource {
+    Hang = 0,
+    ToFma = 1,
+    ToFpu = 2,
+    ToExp = 3,
+    ToMul0 = 4,
+    ToMul1 = 5,
+    ToClusterIo = 6,
+}
+
 /// The 1320-byte main SFR image used by a TUC Execute command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MainSfrImage {
@@ -1035,6 +1048,16 @@ pub struct MainSfrImage {
 
 impl MainSfrImage {
     pub fn zeroed() -> Self { Self { bytes: [0; 1320] } }
+
+    /// Connect FMA, FPU, Exp, Mul0, Mul1, and cluster IO in that order.
+    pub fn set_fp_sources(&mut self, sources: [FpClusterSource; 6])
+        -> Result<(), String> {
+        let mut packed = 0_u32;
+        for (index, source) in sources.into_iter().enumerate() {
+            packed |= (source as u32) << (index * 4);
+        }
+        self.set_u32(0x338, packed)
+    }
 
     pub fn set_u8(&mut self, offset: usize, value: u8) -> Result<(), String> {
         let slot = self.bytes.get_mut(offset)

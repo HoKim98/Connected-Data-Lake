@@ -611,6 +611,17 @@ mod tests {
     }
 }
 
+/// The least span one guest reservation covers, from its base.
+///
+/// An emitted lane may form a 32-bit guest address as a 64-bit sum of
+/// zero-extended 32-bit values, a stepped induction value and a signed 32-bit
+/// displacement. Every such sum that differs from the wrapped 32-bit address
+/// lies at or above 2^32, and the lane keeps these sums below 2^36. A
+/// reservation of 2^36 bytes holds all of them, and the part past the
+/// committed window stays unreadable and unwritable, so each such access
+/// faults.
+const GUARDED_SPAN: u64 = 1 << 36;
+
 /// One reservation of the guest's memory, and the address it publishes.
 ///
 /// A mapping and the address a guest reads are one state machine with two
@@ -636,7 +647,11 @@ impl GuestMapping {
     /// and a caller that named the place would be insisting on a number
     /// nothing guarantees is free.
     pub fn map(len: usize) -> Result<Self> {
-        let reserved = self::reserve(len)?;
+        // The reservation reaches `GUARDED_SPAN` bytes past the base, so every
+        // address a 32-bit guest forms beyond its window lands in PROT_NONE
+        // pages and faults.
+        let span = usize::try_from(GUARDED_SPAN).map_or(len, |span| len.max(span));
+        let reserved = self::reserve(span)?;
         // Dense guest heaps can span thousands of base pages. Let Linux
         // back suitable ranges with transparent huge pages to reduce address
         // translation misses. This advisory call neither commits pages nor

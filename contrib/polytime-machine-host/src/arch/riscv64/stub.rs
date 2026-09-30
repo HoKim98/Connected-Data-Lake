@@ -665,6 +665,116 @@ impl Emission<'_> {
 
     /// Emits one externally visible lifecycle entry.
     #[inline]
+    /// Enters the image's heap records through their ordinary integer ABI.
+    pub fn emit_record_stub(&self, command: crate::native::NativeRecordStub) -> Result<NativeStub> {
+        let crate::native::NativeRecordStub { record, stack_pointer } = command;
+        let word = i32::try_from(word_bytes())
+            .map_err(|_| error!(InvalidData, "an RV64 word is too wide"))?;
+        let mut stub = StubEmission::default();
+
+        stub.addi(IntegerImmediate {
+            destination: Register::Sp,
+            source: Register::Sp,
+            immediate: -64,
+        })?;
+        for (source, offset) in [
+            (Register::Ra, 56),
+            (Register::S0, 48),
+            (Register::S1, 40),
+            (Register::S2, 32),
+            (Register::S3, 24),
+            (Register::S4, 16),
+        ] {
+            stub.store_doubleword(IntegerStore {
+                source,
+                base: Register::Sp,
+                offset,
+            })?;
+        }
+        stub.addi(IntegerImmediate {
+            destination: Register::S3,
+            source: Register::A0,
+            immediate: 0,
+        })?;
+
+        stub.resolve_thread_local(StubAddress {
+            destination: Register::S2,
+            target: NativeStubTarget::LinearMemoryBase,
+        })?;
+        stub.load_doubleword(IntegerLoad {
+            destination: Register::S2,
+            base: Register::S2,
+            offset: 0,
+        })?;
+        stub.resolve_thread_local(StubAddress {
+            destination: Register::S1,
+            target: NativeStubTarget::IntegerRegisterFile,
+        })?;
+        stub.address(StubAddress {
+            destination: Register::T0,
+            target: NativeStubTarget::IndirectDispatcher,
+        })?;
+        let dispatch_offset =
+            u64::from(self.options.indirect_dispatch_slot)
+                .checked_mul(u64::try_from(word_bytes()).map_err(|_| {
+                    error!(InvalidData, "an RV64 word is too wide")
+                })?)
+                .ok_or_else(|| {
+                    error!(InvalidData, "the indirect dispatch slot wraps")
+                })?;
+        stub.immediate(StubImmediate {
+            destination: Register::T1,
+            value: dispatch_offset,
+        })?;
+        stub.add(IntegerRegisters {
+            destination: Register::T1,
+            lhs: Register::S1,
+            rhs: Register::T1,
+        });
+        stub.store_doubleword(IntegerStore {
+            source: Register::T0,
+            base: Register::T1,
+            offset: 0,
+        })?;
+        stub.immediate(StubImmediate {
+            destination: Register::T0,
+            value: stack_pointer,
+        })?;
+        stub.store_doubleword(IntegerStore {
+            source: Register::T0,
+            base: Register::S1,
+            offset: i32::from(GuestRegister::R30.number()) * word,
+        })?;
+
+        for index in 0..3_i32 {
+            stub.load_doubleword(IntegerLoad { destination: Register::T0, base: Register::S3, offset: index * word })?;
+            stub.store_doubleword(IntegerStore { source: Register::T0, base: Register::S1, offset: index * word })?;
+        }
+        stub.local_call(NativeStubTarget::Record(record))?;
+        stub.load_doubleword(IntegerLoad { destination: Register::T0, base: Register::S1, offset: 0 })?;
+        stub.store_doubleword(IntegerStore { source: Register::T0, base: Register::S3, offset: 0 })?;
+        for (destination, offset) in [
+            (Register::S4, 16),
+            (Register::S3, 24),
+            (Register::S2, 32),
+            (Register::S1, 40),
+            (Register::S0, 48),
+            (Register::Ra, 56),
+        ] {
+            stub.load_doubleword(IntegerLoad {
+                destination,
+                base: Register::Sp,
+                offset,
+            })?;
+        }
+        stub.addi(IntegerImmediate {
+            destination: Register::Sp,
+            source: Register::Sp,
+            immediate: 64,
+        })?;
+        stub.returns();
+        Ok(stub.finish())
+    }
     pub fn emit_entry_stub(
         &self,
         command: NativeEntryStub,

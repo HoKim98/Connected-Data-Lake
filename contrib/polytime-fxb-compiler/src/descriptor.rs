@@ -1,7 +1,8 @@
 //! Compile marked source functions using a serving deployment's tensor ABI.
 
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
 
+use polyasm_format::ir::Program as _;
 use polytime_machine_host::raw::{self, Aarch64Replacement};
 
 use polytime_machine_npu::model_binary::{
@@ -18,29 +19,71 @@ use crate::{
     edf::{ClusterTask, EdfStage, HostTransfer, InputPort, TensorPort},
     isa::RngdAssembler,
     manifest::{SchedulerVariant, plan_manifest},
-    matrix_idiom::find_matrix_vectors,
-    native_codegen::{NativeCallable, compile_marked, find_argmax_functions, find_array_functions, find_binary_functions, find_matmul_functions,
-        find_pairwise_functions, find_reduction_functions, find_scalar_array_functions, find_scalar_expression_functions,
+    matrix_idiom::{find_matrix_vectors, subdivided_widths},
+    native_codegen::{NativeCallable, find_argmax_functions, find_array_functions, find_binary_functions, find_matmul_functions,
+        find_pairwise_functions, find_reduction_functions, find_square_sum_functions,
+        find_scalar_array_functions, find_scalar_expression_functions,
         find_scalar_comparison_functions, find_array_comparison_functions,
         find_silu_functions, find_unary_functions},
     native_argmax, native_binary, native_compare, native_matrix, native_matmul, native_pairwise, native_reduce, native_scalar, native_vector,
     native_task::{InvocationValue, NativeTaskLayout, emit_callable},
+    target_contract::{TargetPort, read_edf},
 };
 
 /// Model-independent deployment ABI. Function names and argument placement
 /// enter through this description, while executable semantics come from PolyASM.
 pub struct DescriptorLowering {
     deployment: Value,
+    directory: PathBuf,
+    source_library: Option<polytime::RuntimeImage>,
 }
 
 impl DescriptorLowering {
     pub fn read(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let deployment = serde_json::from_slice(&bytes)
+        let mut deployment: Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self { deployment })
+        let directory = path.parent().unwrap_or_else(|| Path::new("."));
+        let source_library = if let Some(options) = deployment.get("pe_object_link") {
+            let library_path = directory.join(text(options, "source_polyasm")?);
+            let bytes = fs::read(&library_path)
+                .map_err(|error| format!("{}: {error}", library_path.display()))?;
+            Some(crate::decode_image(&bytes)?)
+        } else { None };
+        if let Some(stages) = deployment.get_mut("stages").and_then(Value::as_array_mut) {
+            for stage in stages {
+                let Some(contract_file) = stage.get("target_contract")
+                    .and_then(Value::as_str).map(str::to_owned) else { continue };
+                let contract = read_edf(directory.join(contract_file))?;
+                for (field, ports) in [("inputs", &contract.inputs), ("outputs", &contract.outputs)] {
+                    let values = stage.get_mut(field).and_then(Value::as_array_mut)
+                        .ok_or_else(|| format!("target contract stage requires {field}"))?;
+                    for value in values {
+                        let Some(index) = value.get("contract_port").and_then(Value::as_u64) else { continue };
+                        let port = ports.get(index as usize)
+                            .ok_or_else(|| format!("target contract {field} port {index}"))?;
+                        let overrides = value.as_object().cloned()
+                            .ok_or("target contract port requires an object")?;
+                        *value = target_port_value(port);
+                        let object = value.as_object_mut().unwrap();
+                        object.extend(overrides);
+                        object.remove("contract_port");
+                        object.entry("object_port").or_insert(Value::from(index));
+                    }
+                }
+            }
+        }
+        Ok(Self { deployment, directory: directory.to_path_buf(), source_library })
     }
+}
+
+fn target_port_value(port: &TargetPort) -> Value {
+    serde_json::json!({
+        "name": port.name,
+        "dtype": port.element_type,
+        "shape": port.logical_shape,
+    })
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -57,7 +100,7 @@ fn integer(value: &Value) -> Result<u64, String> {
     value.as_u64().ok_or_else(|| format!("deployment integer: {value}"))
 }
 
-fn json(value: &Value) -> Result<JsonValue, String> {
+pub(crate) fn json(value: &Value) -> Result<JsonValue, String> {
     Ok(match value {
         Value::Null => JsonValue::Null,
         Value::Bool(v) => JsonValue::Bool(*v),
@@ -136,13 +179,24 @@ impl DeviceLowering for DescriptorLowering {
             role: text(stage, "role")?.into(),
             bucket: json(stage.get("bucket").ok_or("deployment stage bucket")?)?,
         })).collect::<Result<Vec<_>, String>>()?;
-        let manifest = plan_manifest(input.model_directory, &variants, identity)?;
-        let callables = compile_marked(input.image, input.polyasm_bytes)?;
+        let mut manifest = plan_manifest(input.model_directory, &variants, identity)?;
+        let native_entries = stages.iter().filter(|stage| stage.get("pe_object").is_none())
+            .map(|stage| text(stage, "entry"))
+            .collect::<Result<BTreeSet<_>, String>>()?;
+        let callables = input.source.roots().iter().filter(|root|
+            input.image.record_name(root.root_record)
+                .is_some_and(|name| native_entries.contains(name)))
+            .map(|root| Ok(NativeCallable { root_record: root.root_record,
+                image: raw::aarch64_with_replacements(input.polyasm_bytes,
+                    root.root_record, &[], raw::Aarch64GuestStack::Caller)
+                    .map_err(|error| format!("device callable {} emission: {error:?}", root.root_record))?,
+            })).collect::<Result<Vec<_>, String>>()?;
         let matrix_functions = find_matrix_vectors(input.image);
         let matmul_functions = find_matmul_functions(input.image);
         let unary_functions = find_unary_functions(input.image);
         let array_functions = find_array_functions(input.image);
-        let reduction_functions = find_reduction_functions(input.image);
+        let mut reduction_functions = find_reduction_functions(input.image);
+        reduction_functions.extend(find_square_sum_functions(input.image));
         let mut binary_functions = find_binary_functions(input.image);
         binary_functions.extend(find_silu_functions(input.image));
         let scalar_array_functions = find_scalar_array_functions(input.image);
@@ -156,7 +210,17 @@ impl DeviceLowering for DescriptorLowering {
         let clusters = self.deployment.get("clusters_per_chip")
             .and_then(Value::as_u64).unwrap_or(2) as u32;
         let mut result = Vec::with_capacity(stages.len());
+        let mut object_bindings = Vec::new();
+        let mut native_bindings = Vec::new();
         for (ordinal, (stage, variant)) in stages.iter().zip(&manifest.variants).enumerate() {
+            if stage.get("pe_object").is_some() {
+                let (compiled, binding) = crate::pe_object::lower_stage(&input,
+                    &self.deployment, &self.directory, stage, variant, ordinal,
+                    self.source_library.as_ref().ok_or("licensed stage requires an ordinary source library")?)?;
+                result.push(compiled);
+                object_bindings.push(binding);
+                continue;
+            }
             let entry = text(stage, "entry")?;
             let baseline = callables.iter().find(|callable|
                 input.image.record_name(callable.root_record) == Some(entry))
@@ -198,6 +262,9 @@ impl DeviceLowering for DescriptorLowering {
             let closure = input.source.roots().iter()
                 .find(|root| root.root_record == baseline.root_record)
                 .ok_or("source callable closure")?;
+            let widths = subdivided_widths(input.image, &widths, &closure.reachable_records)
+                .into_iter().filter(|&width| NativeGroupedBf16Gemv::new(width).is_ok())
+                .collect::<Vec<_>>();
             let matrix_tasks = matrix_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
@@ -214,7 +281,7 @@ impl DeviceLowering for DescriptorLowering {
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
                     native_matmul::emit_callable_output(function.arguments, &widths,
-                        matmul_offset, function.output)?)))
+                        matmul_offset, &read_only, function.output)?)))
                 .collect::<Result<Vec<_>, String>>()?;
             let matmul_bytes = if matmul_tasks.is_empty() { 0 }
                 else { native_matmul::workspace_bytes(&widths)? };
@@ -275,8 +342,13 @@ impl DeviceLowering for DescriptorLowering {
             let reduction_tasks = reduction_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
-                    native_reduce::emit_callable(function.operation, function.arguments,
-                        reduction_offset)?)))
+                    if function.square_bf16 {
+                        native_reduce::emit_bf16_square_callable(function.arguments,
+                            reduction_offset)?
+                    } else {
+                        native_reduce::emit_callable(function.operation, function.arguments,
+                            reduction_offset)?
+                    })))
                 .collect::<Result<Vec<_>, String>>()?;
             let reduction_bytes = if reduction_tasks.is_empty() { 0 }
                 else { native_reduce::WORKSPACE_BYTES };
@@ -348,7 +420,22 @@ impl DeviceLowering for DescriptorLowering {
                 eprintln!("{}: {} Tensor/vector array comparisons", variant.edf_path,
                     array_comparison_tasks.len());
             }
-            let memory_bytes = (array_comparison_offset + array_comparison_bytes).next_multiple_of(256);
+            let mut memory_bytes = (array_comparison_offset + array_comparison_bytes).next_multiple_of(256);
+            let mut constant_offsets = BTreeMap::new();
+            let mut constant_data = Vec::new();
+            for value in argument_values {
+                let Some(name) = value.get("constant_tensor").and_then(Value::as_str) else { continue };
+                if constant_offsets.contains_key(name) { continue; }
+                let tensor = input.checkpoint.get(name)
+                    .ok_or_else(|| format!("source constant tensor {name}"))?;
+                let mut data = Vec::with_capacity(usize::try_from(tensor.byte_len)
+                    .map_err(|_| format!("source constant tensor {name} exceeds host width"))?);
+                tensor.copy_elements(0, tensor.element_count()?, &mut data)?;
+                constant_offsets.insert(name.to_owned(), memory_bytes);
+                constant_data.push((memory_bytes, data));
+                memory_bytes = memory_bytes.checked_add(tensor.byte_len)
+                    .ok_or("source constant arena overflows")?.next_multiple_of(256);
+            }
             let lowered;
             let callable = if matrix_tasks.is_empty() && matmul_tasks.is_empty() && unary_tasks.is_empty()
                 && array_tasks.is_empty() && binary_tasks.is_empty()
@@ -442,6 +529,11 @@ impl DeviceLowering for DescriptorLowering {
             }
             let arguments = argument_values.iter().map(|value| {
                 if let Some(v) = value.as_u64() { return Ok(InvocationValue::Immediate(v)); }
+                if let Some(name) = value.get("constant_tensor").and_then(Value::as_str) {
+                    let offset = constant_offsets.get(name)
+                        .ok_or_else(|| format!("source constant tensor {name}"))?;
+                    return Ok(InvocationValue::Immediate(*offset));
+                }
                 if let Some(v) = value.get("input") {
                     let mut slice = slices.get(integer(v)? as usize).copied()
                         .ok_or("argument input index")?;
@@ -498,6 +590,10 @@ impl DeviceLowering for DescriptorLowering {
             let mut initial_memory = callable.image.data.clone();
             initial_memory.resize(usize::try_from(memory_bytes)
                 .map_err(|_| "model linear-memory allocation exceeds host width")?, 0);
+            for (offset, data) in constant_data {
+                let start = offset as usize;
+                initial_memory[start..start + data.len()].copy_from_slice(&data);
+            }
             let edf = EdfStage {
                 role: variant.scheduler.role.clone(), bucket: variant.scheduler.bucket.clone(),
                 edf_path: variant.edf_path.clone(), chip_count: 1, clusters_per_chip: clusters,
@@ -515,6 +611,22 @@ impl DeviceLowering for DescriptorLowering {
             };
             let cbor = input.scratch_directory.join(format!("polytime-{ordinal:05}.edf.cbor"));
             result.push(edf.write_file(cbor)?);
+            let source_function = input.image.program().function_by_record(baseline.root_record)
+                .ok_or("native source function")?;
+            native_bindings.push(serde_json::json!({"entry": entry,
+                "record": baseline.root_record, "source_parameters": source_function.params.len(),
+                "source_steps": source_function.count, "source_closure": closure.reachable_records,
+                "arguments": argument_values, "inputs": input_values, "outputs": output_values,
+                "argmax_records": argmax_tasks.iter().map(|(record, _)| *record).collect::<Vec<_>>(),
+                "edf": variant.edf_path}));
+        }
+        if self.deployment.get("pe_object_link").is_some() {
+            manifest.manifest.extras.insert("polytime_pe_object_link".into(),
+                json(&Value::Array(object_bindings))?);
+        }
+        if !native_bindings.is_empty() {
+            manifest.manifest.extras.insert("polytime_native_lowering".into(),
+                json(&Value::Array(native_bindings))?);
         }
         Ok(LoweredModel { manifest: manifest.manifest, stages: result })
     }

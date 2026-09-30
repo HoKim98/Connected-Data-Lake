@@ -1,9 +1,0 @@
-{
-  "scope": "Previously generated native output retrieved after the reference initialization failure; no new model execution",
-  "original_whole_run": "rngd-complete-acceptance-run-1.json",
-  "native_case": "model:polytime-synthetic/mistral-h32-l2",
-  "native_manifest": "receipts-244/model-244.json",
-  "native_source_directory": "/tmp/polytime-acceptance-1126049-1790037099004889842",
-  "reference_passed": false,
-  "whole_verdict_changed": false
-}

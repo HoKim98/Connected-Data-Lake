@@ -599,6 +599,82 @@ impl Bridge {
         Ok(true)
     }
 
+    /// Starts one PLDA chain for a bounded set of (user, device, length) spans.
+    pub(crate) unsafe fn copy_user_batch(&self, channel: usize, direction: u32,
+        spans: &[(u64, u64, usize)]) -> Result<usize, i32>
+    {
+        if channel >= 8 || direction > 1 || spans.len() > 64 { return Err(-22); }
+        let mut payload = 0usize;
+        let mut total = 0usize;
+        let mut count = 0usize;
+        for &(user, device, length) in spans {
+            if length == 0 { continue; }
+            if user.checked_add(length as u64).is_none() || device < 0xc0_0000_0000
+                || device.checked_add(length as u64).is_none_or(|end| end > 0xcc_0000_0000) {
+                return Err(-22);
+            }
+            total = total.checked_add(length).ok_or(-7)?;
+            if total > USER_BOUNCE_CHUNK { return Err(-7); }
+            payload = payload.checked_add((length + 31) & !31).ok_or(-7)?;
+            count += 1;
+        }
+        if count == 0 { return Ok(0); }
+        let required = payload.checked_add(count * 32).ok_or(-7)?;
+        let cache = unsafe { &mut *self.bounce[channel].get() };
+        let data = if cache.as_ref().is_some_and(|stored| stored.size >= required) {
+            cache.take().ok_or(-5)?
+        } else {
+            let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
+            unsafe { Coherent::allocate(dev, required) }?
+        };
+        let descriptor_bus = data.bus + payload as u64;
+        let mut offset = 0usize;
+        let mut index = 0usize;
+        for &(user, device, length) in spans {
+            if length == 0 { continue; }
+            let address = unsafe { data.address.cast::<u8>().add(offset) };
+            if direction == 0 && unsafe { bindings::copy_from_user(address.cast(),
+                ptr::with_exposed_provenance::<c_void>(user as usize), length) } != 0 {
+                return Err(-14);
+            }
+            let next = if index + 1 == count { 0 } else { descriptor_bus + ((index + 1) * 32) as u64 };
+            let described = unsafe { rngd_transfer_describe(channel, direction,
+                data.bus + offset as u64, device, length as u32, next,
+                data.address.cast::<u8>().add(payload + index * 32), 32) };
+            if described != 32 { return Err(if described < 0 { described } else { -22 }); }
+            offset += (length + 31) & !31;
+            index += 1;
+        }
+        if let Err(code) = unsafe { self.start(channel, direction, descriptor_bus, total as u32) } {
+            if unsafe { self.quiesce(channel) }.is_err() {
+                core::mem::forget(data);
+                return Err(-117);
+            }
+            return Err(code);
+        }
+        let outcome = unsafe { self.wait_complete_n_spin(channel, count, DIRECT_DMA_SPIN_NS) };
+        if outcome.is_err() {
+            if unsafe { self.quiesce(channel) }.is_err() {
+                core::mem::forget(data);
+                return Err(-117);
+            }
+            outcome?;
+        }
+        if direction == 1 {
+            offset = 0;
+            for &(user, _, length) in spans {
+                if length == 0 { continue; }
+                let address = unsafe { data.address.cast::<u8>().add(offset) };
+                if unsafe { bindings::copy_to_user(
+                    ptr::with_exposed_provenance_mut::<c_void>(user as usize),
+                    address.cast(), length) } != 0 { return Err(-14); }
+                offset += (length + 31) & !31;
+            }
+        }
+        *cache = Some(data);
+        Ok(total)
+    }
+
     /// Copies one userspace region through direct SG DMA or a coherent buffer.
     ///
     /// `admin::with_bridge` owns one channel lease and a PCI removal barrier.

@@ -3,8 +3,6 @@
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{ptr, sync::atomic::{AtomicPtr, AtomicU8, Ordering}};
 use dynmodel::{index::Index, safetensors::Safetensors};
-#[cfg(not(any(feature = "wide-window", feature = "hybrid-functional")))]
-use gpt_oss_120b_guest::contraction::{contracted, project};
 #[cfg(feature = "wide-window")]
 use crate::wide::project;
 #[cfg(feature = "hybrid-functional")]
@@ -12,6 +10,9 @@ use crate::hybrid::project;
 use wasm_direct_core::{fs::{File, FileOptions}, math::{attention::{Bfloat16, KeyValue, SplitKvCache}, decoder::Math, elementary::Portable, neural::silu, transformer::rms_norm, weights::{Dtype, Weights}}, path::PathBuf};
 
 use crate::tokenizer::OfficialTokenizer;
+
+#[path = "stage_model.rs"]
+mod stages;
 
 const DIRECTORY: &str = "/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct";
 const WEIGHTS_FILE: &str = "params-Qwen2.5-0.5B-Instruct-qwen2-24L-W16A16KV16-shard_size=5000000000-468ddb3c2472c3443ecb71e0f86cd692c5ac3b1ba5fed525c8585fa6004f8db1.safetensors/model.safetensors";
@@ -32,6 +33,32 @@ const EPSILON: f32 = 1e-6;
 type TensorIndex = Index<'static, 300, 4>;
 type Weight = Weights<'static, Dtype>;
 type Cache = SplitKvCache<K_HEADS, HEAD, Bfloat16, Vec<[[Bfloat16; HEAD]; K_HEADS]>>;
+
+fn contracted(weights: &[f32], inputs: &[f32], output: &mut [f32]) -> Option<()> {
+    let columns = inputs.len();
+    if weights.len() != output.len().checked_mul(columns)? { return None; }
+    for (row, result) in output.iter_mut().enumerate() {
+        for (column, &value) in inputs.iter().enumerate() {
+            *result += weights[row * columns + column] * value;
+        }
+    }
+    Some(())
+}
+
+#[cfg(not(any(feature = "wide-window", feature = "hybrid-functional")))]
+fn project(weights: &Weight, input: &[f32], bias: Option<&[f32]>,
+    output: &mut [f32]) -> Option<()> {
+    if weights.len() != output.len().checked_mul(input.len())?
+        || bias.is_some_and(|values| values.len() != output.len()) { return None; }
+    for (row, result) in output.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for (column, &value) in input.iter().enumerate() {
+            sum += weights.get(row * input.len() + column)? * value;
+        }
+        *result = sum + bias.map_or(0.0, |values| values[row]);
+    }
+    Some(())
+}
 
 fn bf16_activation(values: &mut [f32]) -> Option<()> {
     for value in values {
@@ -387,6 +414,7 @@ pub struct Decode {
     caches: Vec<Cache>,
     scratch: Box<TokenScratch>,
     logits: Vec<f32>,
+    stages: stages::StageState,
 }
 
 struct TokenScratch {
@@ -443,12 +471,14 @@ impl Decode {
             caches,
             scratch: Box::new(TokenScratch::new()),
             logits: vec![0.0; VOCAB],
+            stages: stages::StageState::new(capacity)?,
         })
     }
 
     #[cfg(feature = "repeat-prefix-cache")]
     pub fn copy_prefix(&self, capacity: usize) -> Option<Self> {
         let mut copied = Self::new(capacity)?;
+        copied.stages = self.stages.copy_prefix(capacity)?;
         for (destination, source) in copied.caches.iter_mut().zip(&self.caches) {
             if source.len() > capacity { return None; }
             for (keys, values) in source.keys().iter().zip(source.values()) {
@@ -461,16 +491,7 @@ impl Decode {
     /// Runs the same portable model through independently callable tensor
     /// stages. The compiler can place each call using its source effects.
     fn forward_logits(&mut self, model: &Model, token: usize) -> Option<()> {
-        self.first_tokenwise(model, token)?;
-        for layer_index in 0..LAYERS {
-            self.attention_stage(layer_index)?;
-            if layer_index + 1 == LAYERS {
-                self.last_tokenwise(model, layer_index)?;
-            } else {
-                self.middle_tokenwise(model, layer_index)?;
-            }
-        }
-        Some(())
+        self.stages.forward_logits(model, token)
     }
 
     #[inline(never)]
@@ -524,13 +545,12 @@ impl Decode {
 
     /// Portable token selection runs after the model function returns.
     pub fn select_token(&self) -> Option<usize> {
-        let mut next = 0;
-        let mut largest = f32::NEG_INFINITY;
-        for (index, &value) in self.logits[..OfficialTokenizer::token_count()].iter().enumerate() {
-            if !value.is_finite() { return None; }
-            if value > largest { largest = value; next = index; }
-        }
-        Some(next)
+        self.stages.select_token()
+    }
+
+    pub fn sample(&self, selected: usize, count: usize)
+        -> Option<wasm_direct_service_ai_inference_protocol::sampling::Sample> {
+        self.stages.sample(selected, count)
     }
 
     pub fn step(&mut self, model: &Model, token: usize, emit: bool) -> Option<Option<usize>> {
@@ -538,40 +558,14 @@ impl Decode {
             self.forward_logits(model, token)?;
             return self.select_token().map(Some);
         }
-        if token >= OfficialTokenizer::token_count() { return None; }
-        let mut hidden = [0.0; WIDTH];
-        model.embedding.decode_range(token * WIDTH, &mut hidden)?;
-        for layer_index in 0..LAYERS {
-            let layer = model.layers.get(layer_index)?;
-            let cache = self.caches.get_mut(layer_index)?;
-            layer.forward(&mut hidden, cache, layer_index, None)?;
-        }
+        self.forward_logits(model, token)?;
         Some(None)
     }
 
     /// Advances a prompt by layer, keeping each bounded token window ready
     /// for a matrix batch while retaining the causal KV order within a layer.
     pub fn prefill(&mut self, model: &Model, tokens: &[usize]) -> Option<()> {
-        for window in tokens.chunks(32) {
-            let mut hidden = Vec::with_capacity(window.len());
-            for &token in window {
-                if token >= OfficialTokenizer::token_count() { return None; }
-                let mut state = [0.0; WIDTH];
-                model.embedding.decode_range(token * WIDTH, &mut state)?;
-                hidden.push(state);
-            }
-            for layer_index in 0..LAYERS {
-                let layer = model.layers.get(layer_index)?;
-                let cache = self.caches.get_mut(layer_index)?;
-                #[cfg(all(feature = "fused-projections", feature = "bf16-output", not(feature = "fused-gate-only")))]
-                layer.batch_forward(&mut hidden, cache)?;
-                #[cfg(not(all(feature = "fused-projections", feature = "bf16-output", not(feature = "fused-gate-only"))))]
-                for state in hidden.iter_mut() {
-                    layer.forward(state, cache, layer_index, None)?;
-                }
-            }
-        }
-        Some(())
+        self.stages.prefill(model, tokens)
     }
 }
 

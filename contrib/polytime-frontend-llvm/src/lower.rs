@@ -5317,6 +5317,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(spread) = self.spread_fields(parameter.get_type()) else {
                 bail!(Unsupported, "a parameter has no PolyASM registers");
             };
+            if let Some(class) = self.classed(parameter.get_type()) {
+                self.classes.insert(key_basic(parameter), class);
+            }
             fields.push((key_basic(parameter), spread));
         }
         let total: usize = fields.iter().map(|(_, held)| held.len()).sum();
@@ -6634,6 +6637,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let name = pointer.get_name().to_string_lossy().into_owned();
         if packet::recognizes(&name)
+            || crate::is_transparent(&name)
+            || crate::names_memory_copy(&name)
+            || crate::names_memory_move(&name)
+            || crate::names_memory_set(&name)
+            || crate::names_memory_compare(&name)
+            || name.starts_with(crate::consts::INTRINSIC_PREFIX)
             || self.environment.callees.contains_key(&name)
         {
             return true;
@@ -12089,6 +12098,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Some((register, _, _)) => self.holding(&[base, register]),
         };
         let destination = self.define(instruction, order)?;
+        self.guard(&[destination]);
         if self.element_pointer32(instruction, base, destination, held)? {
             self.unhold(owed);
             self.discard(temporary);
@@ -12457,6 +12467,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let left = self.operand(instruction, 0, &mut temporary)?;
         let right = self.operand(instruction, 1, &mut temporary)?;
+        let bits = declared_bits(instruction.get_type().try_into().ok());
+        let operation = instruction.get_opcode();
+        let signed = matches!(operation, InstructionOpcode::AShr
+            | InstructionOpcode::SDiv | InstructionOpcode::SRem);
+        let divides = matches!(operation, InstructionOpcode::SDiv | InstructionOpcode::SRem
+            | InstructionOpcode::UDiv | InstructionOpcode::URem);
+        let sensitive = signed || divides || operation == InstructionOpcode::LShr;
+        let owed = self.holding(&[left, right]);
+        let left = if sensitive {
+            self.arithmetic_operand(left, bits, signed, &mut temporary)?
+        } else { left };
+        let right = if divides {
+            self.arithmetic_operand(right, bits, signed, &mut temporary)?
+        } else { right };
+        self.unhold(owed);
         let wide = self.width(instruction.get_type().try_into().ok())? > 32;
         let opcode = match (instruction.get_opcode(), wide) {
             (InstructionOpcode::Add, false) => Opcode::Xadd32,
@@ -12979,17 +13004,59 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (Some(value), None) if commutes => (right, value),
             _ => return Ok(false),
         };
+        let bits = declared_bits(instruction.get_type().try_into().ok());
+        let constant = match bits {
+            Some(bits) if bits < u32::BITS && matches!(opcode,
+                InstructionOpcode::And | InstructionOpcode::Or | InstructionOpcode::Xor) =>
+            {
+                constant & ((1_i64 << bits) - 1)
+            }
+            _ => constant,
+        };
         let wide = self.width(instruction.get_type().try_into().ok())? > 32;
         let Some(form) = immediate(opcode, wide, constant) else {
             return Ok(false);
         };
         let mut temporary = Vec::new();
         let source = self.value(varying, &mut temporary)?;
+        let source = if matches!(opcode, InstructionOpcode::AShr | InstructionOpcode::LShr) {
+            self.arithmetic_operand(source, bits, opcode == InstructionOpcode::AShr, &mut temporary)?
+        } else { source };
         let destination = self.define(instruction, order)?;
         self.immediate_step(form, destination, source)?;
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(true)
+    }
+
+    /// Seats a narrow integer's sign or zero bits before word arithmetic.
+    fn arithmetic_operand(&mut self, source: Register, bits: Option<u32>,
+        signed: bool, temporary: &mut Vec<Register>) -> Result<Register>
+    {
+        let Some(bits) = bits.filter(|bits| *bits > 0 && *bits < 32) else {
+            return Ok(source);
+        };
+        let owed = self.holding(&[source]);
+        let widened = self.take()?;
+        self.unhold(owed);
+        temporary.push(widened);
+        let amount = (32 - bits) as u8;
+        Emitter::emit(&mut self.body, &OpCode::Xshl32U6(operands::Xshl32U6 {
+            into: Banked { register: widened, file: IntegerFile },
+            from: Banked { register: source, file: IntegerFile }, by: amount,
+        }))?;
+        if signed {
+            Emitter::emit(&mut self.body, &OpCode::Xshr32SU6(operands::Xshr32SU6 {
+                into: Banked { register: widened, file: IntegerFile },
+                from: Banked { register: widened, file: IntegerFile }, by: amount,
+            }))?;
+        } else {
+            Emitter::emit(&mut self.body, &OpCode::Xshr32UU6(operands::Xshr32UU6 {
+                into: Banked { register: widened, file: IntegerFile },
+                from: Banked { register: widened, file: IntegerFile }, by: amount,
+            }))?;
+        }
+        Ok(widened)
     }
 
     /// Emits one instruction carrying its constant operand inside itself.
@@ -29440,7 +29507,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let mut temporary = Vec::new();
         let destination = self.operand(instruction, 0, &mut temporary)?;
+        let held_operands = self.holding(&[destination]);
         let source = self.operand(instruction, 1, &mut temporary)?;
+        self.guard(&[source]);
         let count = instruction
             .basic_operand(2)
             .and_then(|operand| operand.value())
@@ -29497,6 +29566,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
             }
         }
+        self.unhold(held_operands);
         if instruction.get_type().is_void_type() {
             self.discard(temporary);
             self.expire(instruction, order);
@@ -29523,7 +29593,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let mut temporary = Vec::new();
         let destination = self.operand(instruction, 0, &mut temporary)?;
+        let held_operands = self.holding(&[destination]);
         let source = self.operand(instruction, 1, &mut temporary)?;
+        self.guard(&[source]);
         let count = self.operand(instruction, 2, &mut temporary)?;
         Emitter::emit(
             &mut self.body,
@@ -29542,6 +29614,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
             }),
         )?;
+        self.unhold(held_operands);
         if instruction.get_type().is_void_type() {
             self.discard(temporary);
             self.expire(instruction, order);
@@ -29571,7 +29644,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let mut temporary = Vec::new();
         let destination = self.operand(instruction, 0, &mut temporary)?;
+        let held_operands = self.holding(&[destination]);
         let fill = self.operand(instruction, 1, &mut temporary)?;
+        self.guard(&[fill]);
         let count = self.operand(instruction, 2, &mut temporary)?;
         Emitter::emit(
             &mut self.body,
@@ -29590,6 +29665,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
             }),
         )?;
+        self.unhold(held_operands);
         if instruction.get_type().is_void_type() {
             self.discard(temporary);
             self.expire(instruction, order);
@@ -29603,15 +29679,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Selects [`Opcode::MemoryCompare`], the one memory row that writes a
-    /// register.
-    ///
-    /// [`Self::define`] retires this instruction's operands before the step
-    /// reading them exists, so the answer register may be handed the register
-    /// one of the runs still stands in. That is why the three are held across
-    /// the definition here and nowhere else: the three rows that answer
-    /// nothing reach no definition at all, so nothing stands between their
-    /// operands and the step that reads them.
+    /// Selects [`Opcode::MemoryCompare`] with all inputs held through
+    /// operand materialization and answer allocation. Each later operand
+    /// may require a register and spill another live value.
     #[inline]
     fn memory_compare(
         &mut self,
@@ -29620,9 +29690,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let mut temporary = Vec::new();
         let left = self.operand(instruction, 0, &mut temporary)?;
+        let guarded = self.holding(&[left]);
         let right = self.operand(instruction, 1, &mut temporary)?;
+        self.guard(&[right]);
         let count = self.operand(instruction, 2, &mut temporary)?;
-        let guarded = self.holding(&[left, right, count]);
+        self.guard(&[count]);
         let answered = self.define(instruction, order)?;
         self.unhold(guarded);
         Emitter::emit(
@@ -34007,6 +34079,108 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::wide_funnel`] beside this spells the same intrinsic over a
     /// pair and agreed at all forty of its arguments, so the two arrangements
     /// were never one reading: one body had it and its neighbour did not.
+    /// Loads a signed table displacement and adds the table's base address.
+    fn load_relative(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let address_width = self.pointer_address_width(address::Operand {
+            instruction,
+            index: 0,
+        })?;
+        let Some(BasicValueEnum::IntValue(offset)) = instruction
+            .basic_operand(1)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a relative load requires an integer offset");
+        };
+        let offset_bits = offset.get_type().get_bit_width();
+        if offset_bits > 64 {
+            bail!(Unsupported, "a relative offset exceeds one register");
+        }
+        let mut temporary = Vec::new();
+        let base = self.operand(instruction, 0, &mut temporary)?;
+        let held_base = self.holding(&[base]);
+        let mut index = self.operand(instruction, 1, &mut temporary)?;
+        let held_index = self.holding(&[index]);
+        if matches!(address_width, address::Width::SixtyFour)
+            && offset_bits < 64
+        {
+            let widened = self.take()?;
+            temporary.push(widened);
+            let amount = (64 - offset_bits) as u8;
+            Emitter::emit(&mut self.body, &OpCode::Xshl64U6(
+                operands::Xshl64U6 {
+                    into: Banked { register: widened, file: IntegerFile },
+                    from: Banked { register: index, file: IntegerFile },
+                    by: amount,
+                },
+            ))?;
+            Emitter::emit(&mut self.body, &OpCode::Xshr64SU6(
+                operands::Xshr64SU6 {
+                    into: Banked { register: widened, file: IntegerFile },
+                    from: Banked { register: widened, file: IntegerFile },
+                    by: amount,
+                },
+            ))?;
+            index = widened;
+        }
+        let relative = self.take()?;
+        temporary.push(relative);
+        let value = Banked { register: relative, file: IntegerFile };
+        let base_value = Banked { register: base, file: IntegerFile };
+        let index_value = Banked { register: index, file: IntegerFile };
+        match address_width {
+            address::Width::ThirtyTwo => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad32LeX32(operands::XLoad32LeX32 {
+                    value, base: base_value, index: index_value,
+                    scale: 0, displacement: 0,
+                }),
+            ),
+            address::Width::SixtyFour => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad32LeX64(operands::XLoad32LeX64 {
+                    value, base: base_value, index: index_value,
+                    scale: 0, displacement: 0,
+                }),
+            ),
+        }?;
+        let destination = self.define(instruction, order)?;
+        let into = Banked { register: destination, file: IntegerFile };
+        match address_width {
+            address::Width::ThirtyTwo => Emitter::emit(
+                &mut self.body,
+                &OpCode::Xadd32(operands::Xadd32 {
+                    into, lhs: base_value, rhs: value,
+                }),
+            ),
+            address::Width::SixtyFour => {
+                Emitter::emit(&mut self.body, &OpCode::Xshl64U6(
+                    operands::Xshl64U6 {
+                        into: value, from: value, by: 32,
+                    },
+                ))?;
+                Emitter::emit(&mut self.body, &OpCode::Xshr64SU6(
+                    operands::Xshr64SU6 {
+                        into: value, from: value, by: 32,
+                    },
+                ))?;
+                Emitter::emit(&mut self.body,
+                    &OpCode::Xadd64(operands::Xadd64 {
+                        into, lhs: base_value, rhs: value,
+                    }),
+                )
+            }
+        }?;
+        self.unhold(held_index);
+        self.unhold(held_base);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
     fn intrinsic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -34016,6 +34190,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let head = name.trim_start_matches("llvm.");
         let stem = head.split('.').next().unwrap_or(head);
         match stem {
+            "load" if head.starts_with("load.relative.") => {
+                self.load_relative(instruction, order)?;
+                Ok(true)
+            }
             "exp" => {
                 if !intrinsic_rows::scalar_exp(instruction) {
                     return Ok(false);
@@ -34085,6 +34263,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let mut temporary = Vec::new();
                 let left = self.operand(instruction, 0, &mut temporary)?;
                 let right = self.operand(instruction, 1, &mut temporary)?;
+                let owed = self.holding(&[left, right]);
+                let bits = declared_bits(answering);
+                let left = self.arithmetic_operand(left, bits, signed, &mut temporary)?;
+                let right = self.arithmetic_operand(right, bits, signed, &mut temporary)?;
+                self.unhold(owed);
                 let answer = self.take()?;
                 match compare {
                     Opcode::FCopySign32 => Emitter::emit(
@@ -40862,6 +41045,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let wide = self.width(tested)? > 32;
+        let condition = match declared_bits(tested) {
+            Some(bits) if bits < 32 => {
+                let owed = self.holding(&[condition]);
+                let narrowed = self.take()?;
+                self.unhold(owed);
+                temporary.push(narrowed);
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xband32S32(operands::Xband32S32 {
+                        into: Banked { register: narrowed, file: IntegerFile },
+                        from: Banked { register: condition, file: IntegerFile },
+                        immediate: (1_u32 << bits) - 1,
+                    }),
+                )?;
+                narrowed
+            }
+            _ => condition,
+        };
         let Some(default) = instruction
             .basic_operand(1)
             .and_then(|operand| operand.block())

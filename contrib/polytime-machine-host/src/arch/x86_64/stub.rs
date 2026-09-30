@@ -244,6 +244,17 @@ impl StubEmission {
         self.code.extend_from_slice(&value.to_le_bytes());
     }
 
+    fn place_word(&mut self, destination: Register, value: u64) {
+        self.prefix(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: destination.extended(),
+        });
+        self.code.push(Primary::LoadImmediateIntoRegister.folded(Folded { register: destination }));
+        self.code.extend_from_slice(&value.to_le_bytes());
+    }
+
     #[inline]
     fn load_guest_register(&mut self, loaded: GuestRegisterLoad) {
         let GuestRegisterLoad {
@@ -782,6 +793,30 @@ impl StubEmission {
 }
 
 impl Emission<'_> {
+    /// Keep the guest bases across a host C call and return its native status.
+    pub fn emit_offload_stub(
+        &self,
+        command: crate::native::NativeOffloadStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.push(register_file());
+        stub.push(linear_memory());
+        stub.push(Register::R11);
+        for (destination, value) in [
+            (Register::Rdx, command.context),
+            (scratch(), command.entry),
+        ] {
+            stub.place_word(destination, value);
+        }
+        // The indirect call consumes the function address in RAX.
+        stub.code.extend_from_slice(&[0xff, 0xd0]);
+        stub.pop(Register::R11);
+        stub.pop(linear_memory());
+        stub.pop(register_file());
+        stub.answer();
+        Ok(stub.finish())
+    }
+
     /// Emits the native body to which every unavailable record is bound.
     #[inline]
     pub fn emit_refusal_stub(
@@ -944,6 +979,62 @@ impl Emission<'_> {
         Ok(stub.finish())
     }
 
+    /// Enters the image's heap records through their ordinary integer ABI.
+    pub fn emit_record_stub(&self, command: crate::native::NativeRecordStub) -> Result<NativeStub> {
+        let crate::native::NativeRecordStub { record, stack_pointer } = command;
+        let saved_argument = Register::Rbx;
+        let saved_scratch = Register::R13;
+        let mut stub = StubEmission::default();
+        stub.push(saved_argument);
+        stub.push(saved_scratch);
+        stub.push(guest_frame());
+        stub.copy(RegisterCopy {
+            destination: saved_argument,
+            source: register_file(),
+        });
+        stub.resolve_thread_local(NativeStubTarget::LinearMemoryBase);
+        stub.copy(RegisterCopy {
+            destination: saved_scratch,
+            source: scratch(),
+        });
+        stub.resolve_thread_local(NativeStubTarget::IntegerRegisterFile);
+        stub.copy(RegisterCopy {
+            destination: register_file(),
+            source: scratch(),
+        });
+        stub.read_through(RegisterCopy {
+            destination: linear_memory(),
+            source: saved_scratch,
+        });
+        stub.address_symbol(SymbolAddress {
+            destination: scratch(),
+            target: NativeStubTarget::IndirectDispatcher,
+        });
+        stub.store_file_slot(FileSlotStore {
+            slot: self.options.indirect_dispatch_slot,
+            source: scratch(),
+        })?;
+        stub.place_word(scratch(), stack_pointer);
+        stub.store_guest_register(GuestRegisterStore {
+            destination: GuestRegister::R30,
+            source: scratch(),
+        });
+        for (index, destination) in [GuestRegister::R0, GuestRegister::R1, GuestRegister::R2].into_iter().enumerate() {
+            stub.load_field(RegisterFieldLoad {
+                base: saved_argument, destination: scratch(),
+                displacement: (index * 8) as i8, size: OperandSize::Quadword,
+            });
+            stub.store_guest_register(GuestRegisterStore { destination, source: scratch() });
+        }
+        stub.enter_record(record);
+        stub.load_guest_register(GuestRegisterLoad { destination: saved_scratch, source: GuestRegister::R0 });
+        stub.store_field(RegisterFieldStore { base: saved_argument, displacement: 0, source: saved_scratch });
+        stub.pop(guest_frame());
+        stub.pop(saved_scratch);
+        stub.pop(saved_argument);
+        stub.answer();
+        Ok(stub.finish())
+    }
     /// Emits one native guest-work lifecycle entry point.
     #[inline]
     pub fn emit_entry_stub(
@@ -957,12 +1048,9 @@ impl Emission<'_> {
             role,
             stack_pointer,
         } = command;
-        let stack_pointer = u32::try_from(stack_pointer).map_err(|_| {
-            error!(
-                InvalidData,
-                "the guest stack pointer exceeds its address width"
-            )
-        })?;
+        if pointer_width == PointerWidth::Bits32 && stack_pointer > u64::from(u32::MAX) {
+            return Err(error!(InvalidData, "the guest stack pointer exceeds its address width"));
+        }
         let layout_bytes = u32::try_from(
             ::polytime_core::consts::guest_layout_bytes(pointer_width),
         )
@@ -1021,10 +1109,7 @@ impl Emission<'_> {
             slot: self.options.indirect_dispatch_slot,
             source: scratch(),
         })?;
-        stub.place(RegisterImmediate {
-            destination: scratch(),
-            value: stack_pointer,
-        });
+        stub.place_word(scratch(), stack_pointer);
         stub.store_guest_register(GuestRegisterStore {
             destination: GuestRegister::R30,
             source: scratch(),

@@ -545,17 +545,16 @@ fn transfer_checked(chip: u32, pe: usize, words: &[u64; 3]) -> i64 {
     {
         return i64::from(EINVAL);
     }
-    // Vendor pe_pdma.c:155-159 passes desc->src unchanged without an ATU,
-    // or applies the ATU base after subtracting the PE HBM base and the
-    // 512 MiB firmware reservation. BAR4's 256 MiB offset applies only to
-    // peer resource mapping and must not be added to this PLDA source.
+    // PE window translation produces a PF-local HBM address. The PLDA
+    // source adds the same reserved region used by local user transfers.
     let inward = if base == 0 {
         Some(source)
     } else {
         source.checked_sub(PE_BASE + (512u64 << 20))
             .and_then(|offset| base.checked_add(offset))
     };
-    let Some(inward) = inward else { return i64::from(EINVAL); };
+    let Some(inward) = inward.and_then(|address| address.checked_add(HBM_OFFSET))
+    else { return i64::from(EINVAL); };
     if inward < PE_BASE || inward.checked_add(size).is_none_or(|end| end > PE_BASE + (48u64 << 30)) {
         return i64::from(EINVAL);
     }

@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod model;
+mod serving;
 #[cfg(any(feature = "wide-window", feature = "hybrid-functional"))]
 pub mod wide;
 #[cfg(feature = "hybrid-functional")]
@@ -19,7 +20,6 @@ use alloc::boxed::Box;
 use core::fmt::Write;
 #[cfg(feature = "repeat-prefix-cache")]
 use core::{ptr, sync::atomic::{AtomicPtr, Ordering}};
-use polyasm::property::{Accelerator, arch, marker};
 use wasm_direct_core::{builtins::clock, error::ErrorKind, result::Result};
 #[cfg(feature = "export")]
 use wasm_direct_core::export;
@@ -90,9 +90,11 @@ fn prepared_decode(
         return Some(decode);
     }
     #[cfg(not(feature = "repeat-prefix-cache"))]
-    let _ = tokens;
+    let _ = prefix;
+    #[cfg(feature = "repeat-prefix-cache")]
+    let _ = prefix;
     let mut decode = model::Decode::new(capacity)?;
-    decode.prefill(model, prefix)?;
+    decode.prefill(model, tokens)?;
     #[cfg(feature = "repeat-prefix-cache")]
     publish_prefix(tokens, &decode, capacity)?;
     Some(decode)
@@ -105,7 +107,7 @@ fn requested_decode_step(
     state: &mut model::Decode,
     token: usize,
 ) -> Option<usize> {
-    marker::<Accelerator, arch::Npu, _>(model::decode_step)(model, state, token)
+    model::decode_step(model, state, token)
 }
 
 #[cfg(feature = "single-token-probe")]
@@ -217,6 +219,7 @@ struct Output {
     deltas: Vec<String>,
     prompt_ids: Vec<usize>,
     generated_ids: Vec<usize>,
+    samples: Vec<wasm_direct_service_ai_inference_protocol::sampling::Sample>,
     prompt_tokens: usize,
     completion_tokens: usize,
     finish: Finish,
@@ -325,16 +328,19 @@ fn infer(request: &Chat<'_, MESSAGES>, model: &model::Model, _body: &[u8]) -> Op
             content: String::new(), deltas: Vec::new(), prompt_tokens: tokens.len(),
             completion_tokens: 0, finish: Finish::Length,
             prompt_ids: tokens, generated_ids: Vec::new(),
+            samples: Vec::new(),
         });
     }
     let (last, prefix) = tokens.split_last()?;
     let mut decode = prepared_decode(model, &tokens, prefix, capacity)?;
     let mut token = *last;
     let mut produced = Vec::new();
+    let mut samples = Vec::new();
     let mut finish = Finish::Length;
     while produced.len() < limit {
         let next = requested_decode_step(model, &mut decode, token)?;
         if tokenizer::OfficialTokenizer::is_stop(next) { finish = Finish::Stop; break; }
+        if request.logprobs { samples.push(decode.sample(next, request.top_logprobs)?); }
         produced.push(next);
         token = next;
     }
@@ -343,6 +349,7 @@ fn infer(request: &Chat<'_, MESSAGES>, model: &model::Model, _body: &[u8]) -> Op
         content: deltas.concat(), deltas, prompt_tokens: tokens.len(),
         completion_tokens: produced.len(), finish,
         prompt_ids: tokens, generated_ids: produced,
+        samples,
     })
 }
 
@@ -456,7 +463,11 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     for byte in random { write!(&mut id, "{byte:02x}").map_err(|_| ErrorKind::OutOfMemory)?; }
     let mut answer = String::new();
     Completion { id: &id, created, model: MODEL, content: &output.content, finish: output.finish, prompt_tokens: output.prompt_tokens, completion_tokens: output.completion_tokens }
-        .write_json_with_ids(&mut answer, Some(&output.generated_ids), Some(&output.prompt_ids))
+        .write_json_with_sampling(&mut answer,
+            request.return_token_ids.then_some(output.generated_ids.as_slice()),
+            request.return_token_ids.then_some(output.prompt_ids.as_slice()),
+            None, request.logprobs.then_some(output.samples.as_slice()),
+            |token| model.tokenizer.piece_bytes(token))
         .map_err(|_| ErrorKind::OutOfMemory)?;
     let mut response = handle.ok().await?;
     response.append_header("Content-Type", "application/json");

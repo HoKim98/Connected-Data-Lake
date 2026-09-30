@@ -14,6 +14,7 @@ pub struct ReductionCallable {
     pub record: u32,
     pub operation: ReduceOperation,
     pub arguments: ReduceArguments,
+    pub square_bf16: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -201,7 +202,7 @@ fn select(image: &RuntimeImage, record: u32, operation: ReduceOperation,
         .filter(|&slot| usize::from(slot) < function.params.len()).map(u32::from);
     let result = registers[Reg::Result as usize]?;
     if result != 0 { return None; }
-    Some(ReductionCallable { record, operation, arguments: ReduceArguments {
+    Some(ReductionCallable { record, operation, square_bf16: false, arguments: ReduceArguments {
         input: argument(Reg::Pointer)?, length: argument(Reg::Length)?,
         output_float: (Region::Floating.offset()
             + usize::from(result) * (Region::Floating.bytes() / Register::WIDTH)) as u32,

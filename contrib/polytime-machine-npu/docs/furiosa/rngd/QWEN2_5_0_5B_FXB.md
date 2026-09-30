@@ -175,25 +175,15 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
             entry.write(data)
 ```
 
-인자 `… f625b7bb-7cf9-40c0-9140-3377bf32d4cf 2026-09-27T11:49:19.352160Z 2026.4.0b7 cc3d23f` 로 만든
-파일은 `/mnt/build/claude-npu/official-v3/official-repack.fxb` 와 kernels, model, EDF 바이트가 같다.
-서빙(러너 `/mnt/build/claude-npu/runner/run-claude-qwen-v3-vm.sh`): 모델 디렉터리에
-`prepare-v3-model-alias.py <src> <dst> lm_head.weight model.embed_tokens.weight` 로 임베딩 별칭을 더한 뒤
-`furiosa-llm serve <dst> --fxb model.fxb --served-model-name furiosa-ai/Qwen2.5-0.5B-Instruct
--tp 1 -pp 1 -dp 1 --devices npu:0 --no-enable-jit-compilation`.
+## 8. 목표17 적용 결과와 공식 로더
 
-## 8. polytime 자체 FXB 와의 차이
+현재 제품: `/mnt/build/polytime-goal2-resume-qwen/model.fxb`, 10,906,877 B, EDF23개.
+자체 컴파일러가 일반 Rust 함수5개와291개 텐서를 분석하고 Apache-2.0 PE 객체를 연결한다.
+생성 EDF의 역할, 버킷, 공개 포트와 K/V 배치는 위 공식 레거시 구조를 유지한다.
+자체 FXB의 EDF를 레거시 로더 구조로 내보낸 디렉터리는 같은 경로의 `model/`이다.
+이 디렉터리의 `binary_bundle.zip`은10,844,867 B, `artifact.json`은1,195,086 B이다.
+Qwen의 공식 배포 형식에 맞춰 다음 명령으로 해당 EDF를 적재한다.
 
-자체: `/mnt/build/polytime-npu-work/qwen-serving-aligned/qwen.fxb` (EDF 16, `polytime-000NN.edf`).
-
-| 항목 | 공식 레거시 | 자체 FXB |
-|---|---|---|
-| 역할 | first, mid, last, full_attention | 같은 넷 + argmax |
-| tokenwise T | 128, 1024–4096 | 1, 64, 128 |
-| attention | b1 prefill, b128 decode | b1 a64/a128, kv 0 과 A − 1 |
-| first 출력 | attn_Q, attn_K, attn_V, hidden_states | query_flat, hidden_states (K/V 는 k_cache/v_cache mutable 입력에 기록) |
-| K/V 캐시 | attention 입력 [A+100, 1, 2, 64], `copies` 2 쌍 | tokenwise mutable 입력 [8192, 1, 2, 64], `copies` {} |
-| L0 K/V bias | weight_block FP32 상수 | 입력 `attn_K_proj_bias`, `attn_V_proj_bias` |
-| placeholder | UnlabeledShape, 이름 호스트·장치 | TaggedShape, 이름 장치 쪽 |
-| backtraces | Task 1 항목 | 빈 목록 |
-| sram_stack_size | 1.8–29.5 MB | 0 |
+```sh
+furiosa-llm serve /mnt/build/polytime-goal2-resume-qwen/model --served-model-name furiosa-ai/Qwen2.5-0.5B-Instruct -tp 1 -pp 1 -dp 1 --devices npu:0 --no-enable-jit-compilation
+```

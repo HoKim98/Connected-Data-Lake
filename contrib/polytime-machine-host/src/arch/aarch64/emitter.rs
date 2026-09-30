@@ -12561,7 +12561,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12590,7 +12590,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12619,7 +12619,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12653,7 +12653,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12682,7 +12682,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12716,7 +12716,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12745,7 +12745,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12779,7 +12779,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12808,7 +12808,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12837,7 +12837,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12871,7 +12871,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12900,7 +12900,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12934,7 +12934,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12963,7 +12963,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -12998,7 +12998,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13062,7 +13062,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13126,7 +13126,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13200,7 +13200,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13263,7 +13263,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13336,7 +13336,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13399,7 +13399,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13472,7 +13472,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13517,7 +13517,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13562,7 +13562,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13617,7 +13617,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13662,7 +13662,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13717,7 +13717,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13762,7 +13762,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13817,7 +13817,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13862,7 +13862,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13907,7 +13907,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -13962,7 +13962,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14007,7 +14007,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14062,7 +14062,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14107,7 +14107,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14162,7 +14162,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14207,7 +14207,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14252,7 +14252,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14307,7 +14307,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14352,7 +14352,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14407,7 +14407,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14452,7 +14452,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14507,7 +14507,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14553,7 +14553,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14599,7 +14599,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14655,7 +14655,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14701,7 +14701,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14757,7 +14757,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14803,7 +14803,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14859,7 +14859,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14904,7 +14904,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -14949,7 +14949,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15004,7 +15004,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15049,7 +15049,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15104,7 +15104,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15149,7 +15149,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15204,7 +15204,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15249,7 +15249,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15294,7 +15294,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15349,7 +15349,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15394,7 +15394,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15449,7 +15449,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15494,7 +15494,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15549,7 +15549,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15594,7 +15594,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15639,7 +15639,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15694,7 +15694,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15739,7 +15739,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15794,7 +15794,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15839,7 +15839,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15894,7 +15894,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -15948,7 +15948,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16002,7 +16002,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16066,7 +16066,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16118,7 +16118,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16180,7 +16180,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16232,7 +16232,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16294,7 +16294,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16348,7 +16348,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16402,7 +16402,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16466,7 +16466,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16518,7 +16518,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16580,7 +16580,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16632,7 +16632,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16694,7 +16694,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16747,7 +16747,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16800,7 +16800,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16863,7 +16863,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16915,7 +16915,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -16977,7 +16977,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17029,7 +17029,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17091,7 +17091,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17144,7 +17144,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17197,7 +17197,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17260,7 +17260,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17312,7 +17312,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17374,7 +17374,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -17426,7 +17426,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
@@ -22680,7 +22680,7 @@ impl Emitter for Emission<'_> {
         } = *operands;
         let address = self.data_placements.iter()
             .find(|placement| placement.record.ordinal == target_index)
-            .and_then(|placement| placement.start.address.checked_add(target_offset)
+            .and_then(|placement| placement.start.address.checked_add(u64::from(target_offset))
                 .filter(|address| *address <= placement.end.address))
             .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
         self.assembler.immediate(Immediate {

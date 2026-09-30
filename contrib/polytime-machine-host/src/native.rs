@@ -158,6 +158,13 @@ pub struct NativeStub {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeRefusalStub {}
 
+/// A resident accelerator call reached through the ordinary record ABI.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeOffloadStub {
+    pub entry: u64,
+    pub context: u64,
+}
+
 /// The command that emits the indirect-call dispatcher.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeIndirectStub {
@@ -174,6 +181,13 @@ pub struct NativeManifestPointerStub {}
 pub struct NativeManifestLengthStub {
     /// The number of manifest bytes returned by the reader.
     pub byte_length: u32,
+}
+
+/// Calls one guest record with three host-supplied integer words.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeRecordStub {
+    pub record: u32,
+    pub stack_pointer: u64,
 }
 
 /// The command that emits one guest-work lifecycle entry point.

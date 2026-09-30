@@ -32,7 +32,7 @@ mod lower;
 pub mod options;
 pub mod work;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ::inkwell::{
     OptimizationLevel,
@@ -241,10 +241,14 @@ impl LlvmFrontend {
         let pointer_width = pointer_width(&layout)?;
         let aliased = resolve_aliases(module);
         name_anonymous(module);
+        let reachable = reachable_symbols(module, &self.options, &aliased)?;
         let mut globals = HashMap::new();
         let mut names = Vec::new();
         for global in module.get_globals() {
             let name = global.get_name().to_string_lossy().into_owned();
+            if reachable.as_ref().is_some_and(|held| !held.contains(&name)) {
+                continue;
+            }
             if global.get_initializer().is_none()
                 && !is_heap_boundary(name.as_str())
             {
@@ -272,6 +276,9 @@ impl LlvmFrontend {
         let mut imported = Vec::new();
         for function in module.get_functions() {
             let llvm = function.get_name().to_string_lossy().into_owned();
+            if reachable.as_ref().is_some_and(|held| !held.contains(&llvm)) {
+                continue;
+            }
             let record = llvm.clone();
             if function.count_basic_blocks() != 0 {
                 bodies.insert(record.clone(), llvm);
@@ -285,7 +292,7 @@ impl LlvmFrontend {
                 || names_memory_set(llvm.as_str())
                 || names_memory_compare(llvm.as_str())
                 || llvm.starts_with("llvm.")
-                || !is_named(module, &llvm)
+                || (reachable.is_none() && !is_named(module, &llvm))
             {
                 continue;
             }
@@ -294,6 +301,9 @@ impl LlvmFrontend {
         }
         for (alias, aliasee) in &aliased {
             let record = alias.clone();
+            if reachable.as_ref().is_some_and(|held| !held.contains(&record)) {
+                continue;
+            }
             if bodies.contains_key(&record) {
                 continue;
             }
@@ -431,7 +441,9 @@ impl LlvmFrontend {
                     };
                     let (params, returns) =
                         match work::contract(name.as_str(), &self.options) {
-                            Some(contract) => contract.signature(),
+                            Some(contract) => {
+                                contract.signature_at(pointer_width)
+                            }
                             None => signature(function, &layout)
                                 .unwrap_or_else(|_| (Vec::new(), Vec::new())),
                         };
@@ -832,6 +844,139 @@ fn select<'ctx>(
     }
 }
 
+/// Selects the closed executable graph rooted in its entry and published works.
+///
+/// Libraries retain their complete symbol set. An entry-bearing image also
+/// retains function addresses carried through globals, aliases, and constants,
+/// so indirect calls keep the same tables as their source program.
+fn reachable_symbols(
+    module: &Module<'_>,
+    options: &LlvmFrontendOptions,
+    aliased: &HashMap<String, String>,
+) -> Result<Option<HashSet<String>>> {
+    use ::inkwell::values::AsValueRef;
+    use ::llvm_sys::LLVMValueKind;
+    use ::llvm_sys::core::{
+        LLVMAliasGetAliasee, LLVMGetFirstBasicBlock, LLVMGetFirstGlobalAlias,
+        LLVMGetFirstInstruction, LLVMGetInitializer, LLVMGetNextBasicBlock,
+        LLVMGetNextGlobalAlias, LLVMGetNextInstruction, LLVMGetNumOperands,
+        LLVMGetOperand, LLVMGetValueKind,
+    };
+
+    if options.entry.is_empty() {
+        return Ok(None);
+    }
+    let mut entries = Vec::new();
+    for function in module.get_functions() {
+        if function.count_basic_blocks() == 0 {
+            continue;
+        }
+        entries.push(function.get_name().to_string_lossy().into_owned());
+    }
+    entries.extend(aliased.keys().cloned());
+    let selected = if entries.contains(&options.entry) {
+        Some(options.entry.clone())
+    } else {
+        let matching: Vec<_> = entries
+            .into_iter()
+            .filter(|name| name.ends_with(&options.entry))
+            .collect();
+        if matching.len() > 1 {
+            bail!(
+                InvalidInput,
+                "entry selector {} names multiple defined records",
+                options.entry
+            );
+        }
+        matching.into_iter().next()
+    };
+    let published = module.get_functions().any(|function| {
+        let name = function.get_name().to_string_lossy();
+        function.count_basic_blocks() != 0
+            && name.starts_with(&options.guest_prefix)
+            && work::contract(&name, options).is_some()
+    }) || aliased.keys().any(|name| {
+        name.starts_with(&options.guest_prefix)
+            && work::contract(name, options).is_some()
+    });
+    if selected.is_none() && !published {
+        return Ok(None);
+    }
+    let mut pending = Vec::new();
+    for function in module.get_functions() {
+        let name = function.get_name().to_string_lossy();
+        if selected.as_deref() == Some(name.as_ref())
+            || work::contract(&name, options).is_some()
+        {
+            pending.push(function.as_value_ref());
+        }
+    }
+    for global in module.get_globals() {
+        let name = global.get_name().to_string_lossy();
+        if (name.starts_with(&options.guest_prefix)
+            && name.ends_with(consts::MANIFEST_KIND))
+            || name == "llvm.used"
+            || name == "llvm.compiler.used"
+        {
+            pending.push(global.as_value_ref());
+        }
+    }
+    let mut symbols = HashSet::new();
+    let mut visited = HashSet::new();
+    // SAFETY: the module owns every graph node and operand for this traversal.
+    unsafe {
+        let mut alias = LLVMGetFirstGlobalAlias(module.as_mut_ptr());
+        while !alias.is_null() {
+            let name = printed_name(alias);
+            if selected.as_deref() == Some(name.as_str())
+                || work::contract(&name, options).is_some()
+            {
+                pending.push(alias);
+            }
+            alias = LLVMGetNextGlobalAlias(alias);
+        }
+        while let Some(value) = pending.pop() {
+            if value.is_null() || !visited.insert(value as usize) {
+                continue;
+            }
+            match LLVMGetValueKind(value) {
+                LLVMValueKind::LLVMFunctionValueKind => {
+                    symbols.insert(printed_name(value));
+                    let mut block = LLVMGetFirstBasicBlock(value);
+                    while !block.is_null() {
+                        let mut instruction = LLVMGetFirstInstruction(block);
+                        while !instruction.is_null() {
+                            pending.push(instruction);
+                            instruction = LLVMGetNextInstruction(instruction);
+                        }
+                        block = LLVMGetNextBasicBlock(block);
+                    }
+                }
+                LLVMValueKind::LLVMGlobalVariableValueKind => {
+                    symbols.insert(printed_name(value));
+                    pending.push(LLVMGetInitializer(value));
+                }
+                LLVMValueKind::LLVMGlobalAliasValueKind => {
+                    symbols.insert(printed_name(value));
+                    pending.push(LLVMAliasGetAliasee(value));
+                }
+                LLVMValueKind::LLVMInstructionValueKind
+                | LLVMValueKind::LLVMConstantExprValueKind
+                | LLVMValueKind::LLVMConstantArrayValueKind
+                | LLVMValueKind::LLVMConstantStructValueKind
+                | LLVMValueKind::LLVMConstantVectorValueKind
+                | LLVMValueKind::LLVMBlockAddressValueKind => {
+                    for operand in 0..LLVMGetNumOperands(value) {
+                        pending.push(LLVMGetOperand(value, operand as u32));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(Some(symbols))
+}
+
 /// Whether any body in the module still names one declaration.
 ///
 /// LLVM keeps a declaration alive after the last call to it is gone; a
@@ -1090,6 +1235,9 @@ pub fn is_open_coded(name: &str) -> bool {
         return false;
     };
     if head.starts_with("usub.sat") || head.starts_with("uadd.sat") {
+        return true;
+    }
+    if head.starts_with("load.relative.") {
         return true;
     }
     let stem = head.split('.').next().unwrap_or(head);

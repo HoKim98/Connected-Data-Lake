@@ -7,36 +7,53 @@ source_work=/mnt/build/driver-latency-v4-gpt-vm
 work=/mnt/build/polytime-stage2-own-gpt-fxb-vm
 model=/mnt/build/models/furiosa-ai/gpt-oss-120b
 fxb=$work/model.fxb
-kernel=$work/vmlinuz-7.0.0-30-generic
+kernel_release=${RNGD_KERNEL_RELEASE:-7.0.0-30-generic}
+kernel=${RNGD_KERNEL_IMAGE:-$work/vmlinuz-$kernel_release}
 initramfs=$work/initramfs.cpio.gz
 cards=(0000:9d:00.0 0000:9e:00.0 0000:e3:00.0 0000:e4:00.0)
 host_driver=/sys/bus/pci/drivers/furiosa_rngd
 vfio_driver=/sys/bus/pci/drivers/vfio-pci
-model_disk=${RNGD_MODEL_DISK:-/mnt/build/custom-gpt-oss-vm/model.ext4}
+model_disk=${RNGD_MODEL_DISK-/mnt/build/custom-gpt-oss-vm/model.ext4}
 module_image=${RNGD_MODULE_IMAGE:-$work/stage/furiosa_rngd.ko}
+module_source=${RNGD_MODULE_SOURCE:-$work/stage/modules}
+server_executable=${RNGD_SERVER_EXECUTABLE:-/mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm}
+irqchip=${RNGD_VM_IRQCHIP:-split}
+bandwidth_before_serve=${RNGD_BANDWIDTH_BEFORE_SERVE:-0}
 trace_serve=${RNGD_SERVE_TRACE:-0}
 serve_cpus=${RNGD_SERVE_CPUS:-64}
+printf -v remote_options '%q ' \
+  "RNGD_MODEL_DISK=$model_disk" "RNGD_KERNEL_RELEASE=$kernel_release" \
+  "RNGD_KERNEL_IMAGE=$kernel" "RNGD_MODULE_IMAGE=$module_image" \
+  "RNGD_MODULE_SOURCE=$module_source" "RNGD_SERVER_EXECUTABLE=$server_executable" \
+  "RNGD_VM_IRQCHIP=$irqchip" "RNGD_BANDWIDTH_BEFORE_SERVE=$bandwidth_before_serve" \
+  "RNGD_SERVE_CPUS=$serve_cpus" "RNGD_SERVE_TRACE=$trace_serve"
 
 serving_mode() {
   [[ $1 == serve || $1 == serve-latest ]]
 }
 
 card_mode() {
-  [[ $1 == driver || $1 == bandwidth || $1 == recover ]] || serving_mode "$1"
+  [[ $1 == driver || $1 == bandwidth || $1 == recover || $1 == runtime ]] || serving_mode "$1"
+}
+
+full_model_mode() {
+  [[ $1 == runtime ]] || serving_mode "$1"
 }
 
 stage_remote() {
   local local_fxb=${1:?Usage: stage LOCAL_FXB}
-  local remote_model_disk
+  local remote_model_disk remote_kernel remote_kernel_source
   printf -v remote_model_disk '%q' "$model_disk"
+  printf -v remote_kernel '%q' "$kernel"
+  printf -v remote_kernel_source '%q' "$source_work/vmlinuz-$kernel_release"
   [[ -s $local_fxb ]]
   ssh -o BatchMode=yes "$remote" \
-    "test -s $remote_model_disk && mkdir -p '$work/stage/modules' '$work/trace' && cp -a '$source_work/stage/.' '$work/stage/' && cp '$source_work/vmlinuz-7.0.0-30-generic' '$work/' && test -f '$model/config.json'"
+    "{ test -z $remote_model_disk || test -s $remote_model_disk; } && mkdir -p '$work/stage/modules' '$work/trace' && cp -a '$source_work/stage/.' '$work/stage/' && { test -f $remote_kernel || cp $remote_kernel_source $remote_kernel; } && test -f '$model/config.json'"
   scp -q -- "$local_fxb" "$remote:$fxb"
   scp -q -- "$0" "$remote:$work/run-stage2-own-gpt-fxb-vm.sh"
   scp -q -- "$(dirname -- "$0")/bench-official-driver-105.py" "$remote:$work/bench.py"
   ssh -o BatchMode=yes "$remote" \
-    "test -s '$fxb' && sudo -n '$work/run-stage2-own-gpt-fxb-vm.sh' prepare"
+    "test -s '$fxb' && sudo -n env $remote_options '$work/run-stage2-own-gpt-fxb-vm.sh' prepare"
   printf 'STAGE2_GPT_STAGED remote=%s fxb=%s vm=%s port=18126\n' "$remote" "$fxb" "$work"
 }
 
@@ -44,17 +61,19 @@ prepare() {
   local root=$work/root module
   mkdir -p "$work" "$root/bin" "$root/modules" "$root/proc" \
     "$root/sys" "$root/dev" "$root/tmp" "$root/run" "$root/hostroot" \
-    "$root/trace" "$work/trace"
+    "$root/trace" "$root/lib/firmware" "$work/trace"
   cp /usr/bin/busybox "$root/bin/busybox"
   for command in sh mount insmod mkdir cat grep ip chroot poweroff sleep; do
     ln -sfn busybox "$root/bin/$command"
   done
   : >"$root/modules.list"
   for module in netfs 9pnet 9pnet_virtio 9p; do
-    cp "$work/stage/modules/$module.ko" "$root/modules/$module.ko"
+    cp "$module_source/$module.ko" "$root/modules/$module.ko"
     printf '/modules/%s.ko\n' "$module" >>"$root/modules.list"
   done
   cp "$module_image" "$root/modules/furiosa_rngd.ko"
+  printf '%s\n' "$kernel_release" >"$root/kernel-release"
+  printf '%s\n' "$server_executable" >"$root/server-executable"
   cat >"$root/init" <<'GUEST_INIT'
 #!/bin/sh
 set -eu
@@ -98,8 +117,9 @@ if grep -q official_smoke=1 /proc/cmdline; then
   echo trace-share-ready >/trace/smoke-proof
   chroot /hostroot /bin/bash -lc \
     'test "$(cat /mnt/build/polytime-stage2-own-gpt-fxb-vm/trace/smoke-proof)" = trace-share-ready && echo OFFICIAL_VM_TRACE_SHARE_READY'
+  test "$(uname -r)" = "$(cat /kernel-release)"
   chroot /hostroot /bin/bash -lc \
-    'test "$(uname -r)" = 7.0.0-30-generic && test -f /mnt/build/prepare-official-gpt-oss-120b.sh && echo OFFICIAL_VM_SMOKE_PASSED'
+    'test -f /mnt/build/prepare-official-gpt-oss-120b.sh && echo OFFICIAL_VM_SMOKE_PASSED'
   chroot /hostroot /usr/bin/env TIKTOKEN_RS_CACHE_DIR=/tmp/tiktoken-rs-cache \
     /mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/python -c \
     'from openai_harmony import HarmonyEncodingName, load_harmony_encoding; load_harmony_encoding(HarmonyEncodingName.HARMONY_GPT_OSS); print("OFFICIAL_VM_HARMONY_CACHE_READY")'
@@ -140,8 +160,9 @@ if grep -q official_recover=1 /proc/cmdline; then
   echo OFFICIAL_VM_PE_RECOVERY_COMPLETE
   poweroff -f
 fi
+mount --bind /hostroot/lib/firmware /lib/firmware
 insmod /modules/furiosa_rngd.ko
-test "$(uname -r)" = 7.0.0-30-generic
+test "$(uname -r)" = "$(cat /kernel-release)"
 for n in 0 1 2 3; do
   test -c "/dev/rngd/npu${n}mgmt"
   test -c "/dev/rngd/npu${n}pe0-3"
@@ -149,6 +170,13 @@ for n in 0 1 2 3; do
 done
 echo CUSTOM_DRIVER_FOUR_CARDS_BOUND
 echo OFFICIAL_VM_DRIVER_READY
+if grep -q polytime_runtime=1 /proc/cmdline; then
+  echo POLYTIME_RUNTIME_READY
+  until [ -e /trace/runtime-stop ]; do
+    sleep 5
+  done
+  poweroff -f
+fi
 if grep -q official_bandwidth_before_serve=1 /proc/cmdline; then
   chroot /hostroot /mnt/build/polytime-stage2-own-gpt-fxb-vm/stage/rngd-vm-bandwidth
   echo CUSTOM_DRIVER_BANDWIDTH_BEFORE_SERVE=1
@@ -164,12 +192,13 @@ fi
 if grep -q official_driver_smoke=1 /proc/cmdline; then
   poweroff -f
 fi
+server_executable=$(cat /server-executable)
 chroot /hostroot /usr/bin/env \
     HOME=/tmp/home XDG_CACHE_HOME=/tmp/cache HF_HOME=/tmp/hf \
     TIKTOKEN_RS_CACHE_DIR=/tmp/tiktoken-rs-cache \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    /mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm serve \
+    "$server_executable" serve \
     /mnt/build/models/furiosa-ai/gpt-oss-120b \
     --fxb /mnt/build/polytime-stage2-own-gpt-fxb-vm/model.fxb \
     --served-model-name furiosa-ai/gpt-oss-120b \
@@ -226,7 +255,7 @@ check_cards() {
   [[ -f $module_image && -f $work/root/modules/furiosa_rngd.ko ]]
   [[ $(sha256sum "$module_image" | cut -d ' ' -f 1) == \
      $(sha256sum "$work/root/modules/furiosa_rngd.ko" | cut -d ' ' -f 1) ]]
-  [[ $(modinfo -F vermagic "$work/stage/furiosa_rngd.ko") == 7.0.0-30-generic* ]]
+  [[ $(modinfo -F vermagic "$module_image") == "$kernel_release "* ]]
   [[ -f $initramfs ]] || prepare
   for card in "${cards[@]}"; do
     device=/sys/bus/pci/devices/$card
@@ -245,7 +274,7 @@ check_cards() {
   fi
   if serving_mode "$mode"; then
     [[ -f $model/config.json && -s $fxb ]]
-    [[ -x /mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm ]]
+    [[ -x $server_executable ]]
     if [[ -n $model_disk ]]; then
       [[ -f $model_disk && ! -L $model_disk ]]
     fi
@@ -298,8 +327,12 @@ restore() {
 }
 
 run_vm() {
-  local mode=$1 card index fd group device
-  if serving_mode "$mode"; then
+  local mode=$1 card index fd group device runtime_arg=
+  if [[ $mode == runtime ]]; then
+    runtime_arg=polytime_runtime=1
+    rm -f "$work/trace/runtime-stop"
+  fi
+  if full_model_mode "$mode"; then
     [[ $serve_cpus =~ ^[0-9]+$ ]]
     (( serve_cpus >= 16 && serve_cpus <= $(nproc) ))
   fi
@@ -332,11 +365,11 @@ run_vm() {
     [[ -f $initramfs ]] || prepare
   fi
   local -a args=(
-    -machine 'q35,accel=kvm,kernel-irqchip=split' -cpu host
-    -m "$(case $mode in serve|serve-latest) echo 104G ;; driver|bandwidth) echo 16G ;; recover|smoke|ssh-smoke) echo 2048 ;; esac)"
-    -smp "$(serving_mode "$mode" && echo "$serve_cpus" || echo 2)"
+    -machine "q35,accel=kvm,kernel-irqchip=$irqchip" -cpu host
+    -m "$(case $mode in serve|serve-latest|runtime) echo 104G ;; driver|bandwidth) echo 16G ;; recover|smoke|ssh-smoke) echo 2048 ;; esac)"
+    -smp "$(full_model_mode "$mode" && echo "$serve_cpus" || echo 2)"
     -nographic -no-reboot -kernel "$kernel" -initrd "$initramfs"
-    -append "console=ttyS0 panic=-1 rdinit=/init $([[ $mode == smoke ]] && echo official_smoke=1) $([[ $mode == ssh-smoke ]] && echo official_ssh_smoke=1) $([[ $mode == driver ]] && echo official_driver_smoke=1) $([[ $mode == bandwidth ]] && echo official_bandwidth=1) $([[ $mode == recover ]] && echo 'official_recover=1 intel_iommu=on') $([[ $mode == serve-latest ]] && echo official_latest=1) $(serving_mode "$mode" && echo official_bandwidth_before_serve=1) $([[ -n $model_disk ]] && echo official_model_disk=1) $([[ $trace_serve == 1 ]] && echo official_serve_trace=1)"
+    -append "console=ttyS0 panic=-1 rdinit=/init $runtime_arg $([[ $mode == smoke ]] && echo official_smoke=1) $([[ $mode == ssh-smoke ]] && echo official_ssh_smoke=1) $([[ $mode == driver ]] && echo official_driver_smoke=1) $([[ $mode == bandwidth ]] && echo official_bandwidth=1) $([[ $mode == recover ]] && echo 'official_recover=1 intel_iommu=on') $([[ $mode == serve-latest ]] && echo official_latest=1) $([[ $bandwidth_before_serve == 1 ]] && serving_mode "$mode" && echo official_bandwidth_before_serve=1) $([[ -n $model_disk ]] && echo official_model_disk=1) $([[ $trace_serve == 1 ]] && echo official_serve_trace=1)"
     -virtfs 'local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap,id=hostroot'
     -virtfs "local,path=$work/trace,mount_tag=trace,security_model=none,id=trace"
     -netdev 'user,id=net0,hostfwd=tcp:127.0.0.1:18126-:8000,hostfwd=tcp:127.0.0.1:2296-:22'
@@ -412,9 +445,8 @@ case ${1:-} in
   stage) stage_remote "${2:?Usage: stage LOCAL_FXB}" ;;
   launch)
     stage_remote "${2:?Usage: launch LOCAL_FXB}"
-    printf -v remote_model_disk '%q' "$model_disk"
     ssh -o BatchMode=yes "$remote" \
-      "test -s $remote_model_disk && sudo -n env RNGD_MODEL_DISK=$remote_model_disk '$work/run-stage2-own-gpt-fxb-vm.sh' serve"
+      "sudo -n env $remote_options '$work/run-stage2-own-gpt-fxb-vm.sh' serve"
     ;;
   prepare) [[ $(id -u) == 0 ]]; [[ -s $fxb ]]; prepare ;;
   smoke) run_vm smoke ;;
@@ -422,6 +454,7 @@ case ${1:-} in
   driver) run_vm driver ;;
   recover) run_vm recover ;;
   serve) [[ $(id -u) == 0 ]]; run_vm serve ;;
+  runtime) [[ $(id -u) == 0 ]]; run_vm runtime ;;
   bandwidth) run_vm bandwidth ;;
   *) printf 'Usage: %s stage|launch LOCAL_FXB | prepare | serve\n' "$0" >&2; exit 2 ;;
 esac

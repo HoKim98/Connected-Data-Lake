@@ -52,6 +52,7 @@ pub struct Emission<'lent> {
     pub(crate) options: NativeMachineOptions,
     pub(crate) data_placements:
         &'lent [::polytime_core::portable::link::DataPlacement],
+    function_placements: &'lent [(u32, u32)],
     capabilities: Capabilities,
     linear: &'lent mut [u8],
     file: &'lent mut [u64],
@@ -69,6 +70,11 @@ impl<'lent> Emission<'lent> {
     #[inline]
     pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
         self.data_placements = binding.placements;
+    }
+
+    /// Binds function ordinals to the guest PCs used by indirect calls.
+    pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
+        self.function_placements = placements;
     }
 
     /// Creates one RV64GC native machine from named borrowed storage.
@@ -96,6 +102,7 @@ impl<'lent> Emission<'lent> {
             })?;
         Ok(Self {
             data_placements: &[],
+            function_placements: &[],
             private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
@@ -17324,7 +17331,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17367,7 +17374,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17410,7 +17417,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17498,7 +17505,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17541,7 +17548,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17669,7 +17676,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17712,7 +17719,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17920,7 +17927,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17963,7 +17970,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18006,7 +18013,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18094,7 +18101,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18137,7 +18144,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18265,7 +18272,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18308,7 +18315,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18517,7 +18524,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18676,7 +18683,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18871,7 +18878,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19166,7 +19173,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19296,7 +19303,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19606,7 +19613,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19696,7 +19703,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20126,7 +20133,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20265,7 +20272,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20435,7 +20442,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20705,7 +20712,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20810,7 +20817,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21095,7 +21102,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21170,7 +21177,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21585,7 +21592,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21724,7 +21731,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21894,7 +21901,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22164,7 +22171,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22269,7 +22276,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22554,7 +22561,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22629,7 +22636,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23044,7 +23051,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23183,7 +23190,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23353,7 +23360,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23623,7 +23630,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23728,7 +23735,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24013,7 +24020,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24088,7 +24095,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24503,7 +24510,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24647,7 +24654,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24822,7 +24829,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25097,7 +25104,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25207,7 +25214,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25497,7 +25504,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25577,7 +25584,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25997,7 +26004,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26136,7 +26143,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26306,7 +26313,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26576,7 +26583,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26681,7 +26688,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26966,7 +26973,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27041,7 +27048,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27456,7 +27463,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27595,7 +27602,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27765,7 +27772,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28035,7 +28042,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28140,7 +28147,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28425,7 +28432,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28500,7 +28507,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28915,7 +28922,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29054,7 +29061,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29224,7 +29231,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29494,7 +29501,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29599,7 +29606,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29884,7 +29891,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29959,7 +29966,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30374,7 +30381,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30569,7 +30576,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30795,7 +30802,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31121,7 +31128,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31282,7 +31289,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31623,7 +31630,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31734,7 +31741,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32185,7 +32192,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32380,7 +32387,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32606,7 +32613,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32932,7 +32939,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33093,7 +33100,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33434,7 +33441,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33545,7 +33552,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33996,7 +34003,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34171,7 +34178,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34377,7 +34384,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34683,7 +34690,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34824,7 +34831,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35145,7 +35152,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35256,7 +35263,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35707,7 +35714,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35882,7 +35889,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36088,7 +36095,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36394,7 +36401,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36535,7 +36542,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36856,7 +36863,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36967,7 +36974,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: base.register,
-            width: Width::Word,
+            width: Width::Doubleword,
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -43112,7 +43119,7 @@ impl Emitter for Emission<'_> {
         } = *operands;
         let address = self.data_placements.iter()
             .find(|placement| placement.record.ordinal == target_index)
-            .and_then(|placement| placement.start.address.checked_add(target_offset)
+            .and_then(|placement| placement.start.address.checked_add(u64::from(target_offset))
                 .filter(|address| *address <= placement.end.address))
             .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
         self.assembler.immediate(Immediate {
@@ -43136,6 +43143,19 @@ impl Emitter for Emission<'_> {
             target_index,
             target_offset,
         } = *operands;
+        if let Some((_, address)) = self.function_placements.iter()
+            .find(|(record, _)| *record == target_index)
+        {
+            self.assembler.immediate(Immediate {
+                destination: scratch(),
+                value: u64::from(*address) + u64::from(target_offset),
+            })?;
+            return self.assembler.store_guest(GuestStore {
+                destination: into.register,
+                source: scratch(),
+                width: Width::Doubleword,
+            });
+        }
         let transfer = self.assembler.pending_address(scratch())?;
         let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {

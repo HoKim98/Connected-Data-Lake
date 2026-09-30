@@ -191,6 +191,7 @@ mod tests {
             work: work.clone(),
             target: work.join("target"),
             release: String::new(),
+            module_source: None,
         };
         assert!(recorded_run(&layout, &module, &log));
         std::fs::write(&module, b"second build").expect("replacement module");

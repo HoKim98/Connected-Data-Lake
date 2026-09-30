@@ -3,6 +3,7 @@
 pub mod bundle;
 pub mod checkpoint;
 pub mod checkpoint_export;
+pub mod artifact_export;
 pub mod compile;
 pub mod descriptor;
 pub mod device;
@@ -29,6 +30,8 @@ pub mod native_vector;
 pub mod serve_abi;
 pub mod source;
 pub mod task;
+pub mod target_contract;
+pub mod pe_object;
 
 use polytime::RuntimeImage;
 

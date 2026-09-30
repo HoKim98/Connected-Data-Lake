@@ -19,7 +19,7 @@ use wasm_direct_service_ai_inference_protocol::{
     response::Finish,
 };
 
-use crate::{checkpoint, consts::*, model};
+use crate::{checkpoint, consts::*, model, stage_model};
 
 /// Why one request produced no completion.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -119,6 +119,7 @@ pub struct Output {
     pub finish: Finish,
     /// Exact generated IDs, including Harmony control and hidden-channel IDs.
     pub token_ids: Vec<usize>,
+    pub samples: Vec<wasm_direct_service_ai_inference_protocol::sampling::Sample>,
 }
 
 pub fn conversation(
@@ -126,12 +127,7 @@ pub fn conversation(
     unix_seconds: u64,
 ) -> core::result::Result<String, Refusal> {
     let mut prompt = String::new();
-    // A benchmark image may pin the observed server prompt day so a stored
-    // native request keeps identical token IDs across a UTC date boundary.
-    // Production images retain the request's live UTC day.
-    let days = option_env!("GPTOSS_PROMPT_UNIX_DAY")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(unix_seconds / 86_400);
+    let days = unix_seconds / 86_400;
     let (year, month, day) = civil_from_unix_days(days);
     prompt.push_str("<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n");
     prompt.push_str("Knowledge cutoff: 2024-06\nCurrent date: ");
@@ -237,17 +233,19 @@ pub fn infer(
             completion_tokens: 0,
             finish: Finish::Length,
             token_ids: Vec::new(),
+            samples: Vec::new(),
         });
     }
-    let mut math = Portable;
-    let (produced, finish) = model::generate(
-        &mut math,
-        &placement.model,
-        &tokens,
-        limit,
-        placement.context,
-    )
-    .ok_or(Refusal::DecodeRefused)?;
+    let (produced, finish, samples, cached_prompt_tokens) = match &placement.model {
+        checkpoint::ResidentModel::Stages(model) =>
+            stage_model::generate(model, &tokens, limit, placement.context,
+                request.logprobs.then_some(request.top_logprobs)),
+        checkpoint::ResidentModel::Portable(model) => {
+            let mut math = Portable;
+            model::generate(&mut math, model, &tokens, limit, placement.context)
+                .map(|(tokens, finish)| (tokens, finish, Vec::new(), 0))
+        }
+    }.ok_or(Refusal::DecodeRefused)?;
     let deltas = placement
         .tokenizer
         .final_deltas(&produced)
@@ -255,12 +253,13 @@ pub fn infer(
     Ok(Output {
         content: deltas.concat(),
         prompt_tokens: tokens.len(),
-        cached_prompt_tokens: 0,
+        cached_prompt_tokens,
         prompt_token_ids: tokens,
         completion_tokens: produced.len(),
         deltas,
         finish,
         token_ids: produced,
+        samples,
     })
 }
 
@@ -288,6 +287,7 @@ pub async fn infer_streamed(
             prompt_tokens: tokens.len(), cached_prompt_tokens: 0,
             prompt_token_ids: tokens, completion_tokens: 0,
             finish: Finish::Length, token_ids: Vec::new(),
+            samples: Vec::new(),
         });
     }
     let mut math = Portable;
@@ -301,5 +301,6 @@ pub async fn infer_streamed(
         content: deltas.concat(), prompt_tokens: tokens.len(),
         cached_prompt_tokens: 0, prompt_token_ids: tokens,
         completion_tokens: produced.len(), deltas, finish, token_ids: produced,
+        samples: Vec::new(),
     })
 }

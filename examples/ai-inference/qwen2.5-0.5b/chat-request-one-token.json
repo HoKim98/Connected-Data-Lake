@@ -1,1 +1,0 @@
-{"model":"furiosa-ai/Qwen2.5-0.5B-Instruct","messages":[{"role":"system","content":""},{"role":"user","content":"Hi"}],"max_tokens":1,"temperature":0,"stream":false,"return_token_ids":true}

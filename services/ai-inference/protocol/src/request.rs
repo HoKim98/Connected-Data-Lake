@@ -70,6 +70,8 @@ pub struct Chat<'a, const MESSAGES: usize> {
     pub stream: Option<bool>,
     pub reasoning_effort: Option<Text<'a>>,
     pub return_token_ids: bool,
+    pub logprobs: bool,
+    pub top_logprobs: usize,
 }
 
 impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
@@ -95,7 +97,9 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
         let mut stream = None;
         let mut reasoning_effort = None;
         let mut temperature_seen = false;
-        let mut return_token_ids_seen = false;
+        let mut return_token_ids = None;
+        let mut logprobs = None;
+        let mut top_logprobs = None;
         loop {
             let key = cursor.text()?;
             cursor.require(':')?;
@@ -142,19 +146,19 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
                     return None;
                 }
                 reasoning_effort = Some(value);
-            } else if gpt_oss && key.is(TEMPERATURE) && !temperature_seen {
-                if !cursor.literal("0") && !cursor.literal("0.0") {
+            } else if key.is(TEMPERATURE) && !temperature_seen {
+                if !cursor.literal("0.0") && !cursor.literal("0") {
                     return None;
                 }
                 temperature_seen = true;
-            } else if gpt_oss
-                && key.is("return_token_ids")
-                && !return_token_ids_seen
-            {
-                if !cursor.literal(VALUE_TRUE) {
-                    return None;
-                }
-                return_token_ids_seen = true;
+            } else if key.is("return_token_ids") && return_token_ids.is_none() {
+                return_token_ids = Some(boolean(&mut cursor)?);
+            } else if key.is("logprobs") && logprobs.is_none() {
+                logprobs = Some(boolean(&mut cursor)?);
+            } else if key.is("top_logprobs") && top_logprobs.is_none() {
+                let count = cursor.integer()?;
+                if count > 20 { return None; }
+                top_logprobs = Some(count);
             } else {
                 return None;
             }
@@ -169,9 +173,17 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
             max_tokens: max_tokens.flatten(),
             stream: stream.flatten(),
             reasoning_effort,
-            return_token_ids: return_token_ids_seen,
+            return_token_ids: return_token_ids.unwrap_or(false),
+            logprobs: logprobs.unwrap_or(false),
+            top_logprobs: top_logprobs.unwrap_or(0),
         })
     }
+}
+
+fn boolean(cursor: &mut Cursor<'_>) -> Option<bool> {
+    if cursor.literal(VALUE_TRUE) { Some(true) }
+    else if cursor.literal(VALUE_FALSE) { Some(false) }
+    else { None }
 }
 
 #[cfg(test)]

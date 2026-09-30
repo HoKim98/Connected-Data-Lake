@@ -62,6 +62,13 @@ pub fn build(layout: &Layout) -> Outcome<PathBuf> {
         }
         copy_file(&from, &module.join(source))?;
     }
+    for entry in std::fs::read_dir(&kmod)
+        .map_err(|error| Refusal::new(format!("{}: {error}", kmod.display())))? {
+        let entry = entry.map_err(|error| Refusal::new(error.to_string()))?;
+        if entry.path().extension().is_some_and(|extension| extension == "rs") {
+            copy_file(&entry.path(), &module.join(entry.file_name()))?;
+        }
+    }
     copy_file(&kmod.join("bar_dmabuf.c"), &module.join("bar_dmabuf.c"))?;
     copy_file(&kmod.join("pdma_user.c"), &module.join("pdma_user.c"))?;
     let object = layout.archive_object();

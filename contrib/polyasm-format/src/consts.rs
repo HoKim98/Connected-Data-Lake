@@ -37,14 +37,9 @@ pub const ALWAYS_CAPABILITY_MASK: u32 = u32::from(u16::MAX);
 /// at another.
 pub const ALWAYS_SCOPE_SIZE: usize = 16;
 
-/// How many bytes wide the address an atomic instruction forms is.
-///
-/// Four. An atomic carries a base register and a signed thirty-two-bit
-/// displacement, which is the same shape the `O32` family forms, so it is
-/// classified as that family at this width. There is no sixty-four-bit atomic
-/// run: the atomics are numbered before the wide addressing families
-/// exists, and adding one is adding opcodes rather than reinterpreting these.
-pub const ATOMIC_ADDRESS_BYTES: u8 = 4;
+/// Atomic addresses retain the complete integer register and add a signed
+/// thirty-two-bit displacement. Narrow guest pointers arrive zero-extended.
+pub const ATOMIC_ADDRESS_BYTES: u8 = 8;
 
 /// The number of width-and-byte-order spellings each atomic operation has.
 ///

@@ -399,6 +399,19 @@ impl NativeWork {
             self.state = GuestPoll::Pending
         }
     }
+
+    /// Loads an image entry and retains its library owner.
+    ///
+    /// # Safety
+    /// `T` must match the emitted symbol's ABI.
+    pub unsafe fn image_symbol<T: Copy>(
+        &self,
+        name: &[u8],
+    ) -> Result<(T, NativeWorkModule)> {
+        let symbol = unsafe { self.module.lib.get::<T>(name) }
+            .map_err(|error| error!(InvalidData, "image entry: {error}"))?;
+        Ok((*symbol, self.module.clone()))
+    }
 }
 
 impl GuestWorkHandle for NativeWork {

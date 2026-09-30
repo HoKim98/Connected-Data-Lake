@@ -1,0 +1,14 @@
+[package]
+name = "polydoom-rngd-device"
+description = "Real RNGD PE backend for polydoom over the repo's own furiosa_rngd driver"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "polydoom_rngd_device"
+path = "src/lib.rs"
+
+[dependencies]
+polytime-machine-npu = { path = "../../polytime-machine-npu", features = ["linux"] }

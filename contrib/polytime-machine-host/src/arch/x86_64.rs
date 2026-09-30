@@ -5344,11 +5344,23 @@ impl Assembler<'_> {
     /// would buy a load a landing for nothing. `Dlmalloc::malloc` grew six
     /// hundred and twenty-one instructions and `free` two hundred and seven
     /// when this dropped everything.
+    ///
+    /// **A seat whose home is [`Home::Register`] is marked fresh here.** Its
+    /// register holds the value on every road into a landing: a branch
+    /// settles it as `Leaving::Landing` and leaves it standing, and a call
+    /// hands it back fresh through [`Self::returns`]. The straight line in
+    /// front of a landing often ends at a return or a stop, and that leaving
+    /// marks every seat stale on its way out, so the landing states the
+    /// freshness itself. `core::char::methods::to_digit` is that shape: the
+    /// digit sits in the seat of guest register one, the landing that returns
+    /// `Some` follows the return of the `None` road, and `PopFrame`'s
+    /// [`Self::freshen`] read the caller's radix back over the digit, so
+    /// `"83".parse::<u32>()` answered 110 and `"0"` answered 10.
     #[inline]
     pub(crate) fn lands(&mut self) {
         for seat in self.housed.iter_mut().flatten() {
             match seat.home {
-                Home::Register => (),
+                Home::Register => seat.freshness = Freshness::Fresh,
                 Home::CellAlone | Home::CellMirrored => match seat.written {
                     Written::Never => (),
                     Written::Maybe => seat.freshness = Freshness::Stale,

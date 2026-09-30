@@ -155,6 +155,7 @@ pub struct FxbManifest {
     pub model: BTreeMap<String, JsonValue>,
     pub parallel_config: ParallelConfig,
     pub kernels: BTreeMap<String, Vec<KernelVariant>>,
+    pub extras: BTreeMap<String, JsonValue>,
 }
 
 impl FxbManifest {
@@ -194,7 +195,9 @@ impl FxbManifest {
             }
             output.push(b']');
         }
-        output.extend_from_slice(b"}}");
+        output.extend_from_slice(b"},\"extras\":");
+        JsonValue::Object(self.extras.clone()).append_json(&mut output)?;
+        output.push(b'}');
         Ok(output)
     }
 }
@@ -1000,6 +1003,26 @@ pub fn write_fxb_file_streaming(
     file.flush().map_err(ModelBinaryError::Io)
 }
 
+/// Stream EDF members for an artifact directory's binary bundle.
+#[cfg(feature = "std")]
+pub fn write_edf_bundle_file_streaming(
+    path: impl AsRef<std::path::Path>,
+    created_at: &str,
+    edfs: &[EdfArchiveSource],
+) -> Result<()> {
+    use std::io::Write;
+
+    let file = std::fs::File::create(path).map_err(ModelBinaryError::Io)?;
+    let mut file = std::io::BufWriter::new(file);
+    let (dos_time, dos_date) = dos_timestamp(created_at)?;
+    let mut entries = Vec::with_capacity(edfs.len());
+    let mut offset = 0_u64;
+    let mut emit = |chunk: &[u8]| file.write_all(chunk).map_err(ModelBinaryError::Io);
+    write_edf_entries(edfs, &mut emit, &mut entries, &mut offset, dos_time, dos_date)?;
+    finish_archive(&mut emit, entries, offset, dos_time, dos_date)?;
+    file.flush().map_err(ModelBinaryError::Io)
+}
+
 #[derive(Debug)]
 struct ZipEntry {
     name: String,
@@ -1130,6 +1153,23 @@ fn write_archive_sources(
     let (dos_time, dos_date) = dos_timestamp(&manifest.created_at)?;
     let mut entries = Vec::with_capacity(edfs.len().saturating_add(1));
     let mut offset = 0_u64;
+    write_edf_entries(edfs, emit, &mut entries, &mut offset, dos_time, dos_date)?;
+    write_entry(
+        emit, &mut entries, &mut offset, "manifest.json", &[&manifest_json],
+        dos_time, dos_date,
+    )?;
+    finish_archive(emit, entries, offset, dos_time, dos_date)
+}
+
+#[cfg(feature = "std")]
+fn write_edf_entries(
+    edfs: &[EdfArchiveSource],
+    emit: &mut impl FnMut(&[u8]) -> Result<()>,
+    entries: &mut Vec<ZipEntry>,
+    offset: &mut u64,
+    dos_time: u16,
+    dos_date: u16,
+) -> Result<()> {
     for edf in edfs {
         match edf {
             EdfArchiveSource::Inline(image) => {
@@ -1137,20 +1177,16 @@ fn write_archive_sources(
                     .map_err(|_| ModelBinaryError::Limit("EDF payload exceeds u64"))?;
                 let frame = length.to_le_bytes();
                 write_entry(
-                    emit, &mut entries, &mut offset, &image.path,
+                    emit, entries, offset, &image.path,
                     &[&frame, &image.cbor_payload, &EDF_PADDING], dos_time, dos_date,
                 )?;
             }
             EdfArchiveSource::File(image) => {
-                write_entry_file(emit, &mut entries, &mut offset, image, dos_time, dos_date)?;
+                write_entry_file(emit, entries, offset, image, dos_time, dos_date)?;
             }
         }
     }
-    write_entry(
-        emit, &mut entries, &mut offset, "manifest.json", &[&manifest_json],
-        dos_time, dos_date,
-    )?;
-    finish_archive(emit, entries, offset, dos_time, dos_date)
+    Ok(())
 }
 
 fn write_entry(

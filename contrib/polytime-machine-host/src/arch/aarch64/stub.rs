@@ -314,6 +314,63 @@ impl Emission<'_> {
 
     /// Emits one externally visible lifecycle entry.
     #[inline]
+    /// Enters the image's heap records through their ordinary integer ABI.
+    pub fn emit_record_stub(&self, command: crate::native::NativeRecordStub) -> Result<NativeStub> {
+        let crate::native::NativeRecordStub { record, stack_pointer } = command;
+        let mut stub = StubEmission::default();
+        stub.word(0xa9bd_53f3);
+        stub.word(0xa901_5bf5);
+        stub.word(0xf900_13fe);
+        stub.word(0xaa00_03f6);
+        stub.resolve_thread_local(StubAddress {
+            destination: Register::X20,
+            target: NativeStubTarget::LinearMemoryBase,
+        });
+        stub.word(0xf940_0294);
+        stub.resolve_thread_local(StubAddress {
+            destination: Register::X19,
+            target: NativeStubTarget::IntegerRegisterFile,
+        });
+        stub.address(StubAddress {
+            destination: Register::X9,
+            target: NativeStubTarget::IndirectDispatcher,
+        });
+        stub.immediate(Immediate {
+            destination: Register::X10,
+            value: u64::from(self.options.indirect_dispatch_slot) << 3,
+        });
+        stub.word(
+            0x8b00_0000
+                | (Register::X10.bits() << 16)
+                | (Register::X19.bits() << 5)
+                | Register::X10.bits(),
+        );
+        stub.word(
+            0xf900_0000 | (Register::X10.bits() << 5) | Register::X9.bits(),
+        );
+        stub.immediate(Immediate {
+            destination: Register::X9,
+            value: stack_pointer,
+        });
+        stub.word(
+            0xf900_0000
+                | (u32::from(GuestRegister::R30.number()) << 10)
+                | (Register::X19.bits() << 5)
+                | Register::X9.bits(),
+        );
+        for index in 0..3_u32 {
+            stub.word(0xf940_0000 | (index << 10) | (Register::X22.bits() << 5) | Register::X9.bits());
+            stub.word(0xf900_0000 | (index << 10) | (Register::X19.bits() << 5) | Register::X9.bits());
+        }
+        stub.call(NativeStubTarget::Record(record));
+        stub.word(0xf940_0000 | (Register::X19.bits() << 5) | Register::X9.bits());
+        stub.word(0xf900_0000 | (Register::X22.bits() << 5) | Register::X9.bits());
+        stub.word(0xf940_13fe);
+        stub.word(0xa941_5bf5);
+        stub.word(0xa8c3_53f3);
+        stub.returns();
+        Ok(stub.finish())
+    }
     pub fn emit_entry_stub(
         &self,
         command: NativeEntryStub,

@@ -47,7 +47,15 @@ pub enum Contract {
 impl Contract {
     /// Answers the exact signature the linker checks this record against.
     pub fn signature(self) -> (Vec<AbiParam>, Vec<AbiParam>) {
-        let word = AbiParam::normal(ScalarType::I32);
+        self.signature_at(::polyasm_format::syscall::PointerWidth::Bits32)
+    }
+
+    /// Builds the lifecycle ABI at the module's declared address width.
+    pub fn signature_at(
+        self,
+        width: ::polyasm_format::syscall::PointerWidth,
+    ) -> (Vec<AbiParam>, Vec<AbiParam>) {
+        let word = width.address();
         let outcome = AbiParam {
             extension: Extension::Unsigned,
             purpose: Purpose::Normal,

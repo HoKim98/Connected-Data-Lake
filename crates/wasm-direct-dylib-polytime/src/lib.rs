@@ -111,6 +111,8 @@ mod global;
 #[cfg(feature = "std")]
 mod lane;
 mod object;
+#[cfg(feature = "std")]
+mod offload;
 mod publish;
 mod symbol;
 #[cfg(feature = "std")]
@@ -203,6 +205,19 @@ pub fn compile_shared_object(
         Emitter::MachineHost => {
             self::emitter::compile_shared_object(poly, out, shape)
         }
+        Emitter::Llvm => {
+            #[cfg(feature = "llvm")]
+            {
+                ::polytime_llvm_aot::compile_shared_object(poly, out, shape)
+            }
+            #[cfg(not(feature = "llvm"))]
+            {
+                refuse!(
+                    Unsupported,
+                    "this build carries the machine-host emitter alone"
+                )
+            }
+        }
     }
 }
 
@@ -249,7 +264,8 @@ pub fn reserve_aot_guest_memory(
     let bytes_read = fs::read(poly)?;
     let container =
         map_result(::polytime_core::portable::container::decode(&bytes_read))?;
-    let stack = ::polytime_machine_host::portable::memory::stack_top();
+    let width = self::emitter::pointer_width(&bytes_read)?;
+    let stack = ::polytime_machine_host::portable::memory::stack_top_for(width);
     let Some(bytes) = stack
         .map(|stack| container.header.memory_bytes.max(stack))
         .and_then(Primitive::try_to_usize)
@@ -293,7 +309,7 @@ pub fn reserve_aot_guest_memory(
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
     let artifact = map_result(runtime.image(
         &bytes_read,
-        ::polytime_machine_host::portable::memory::stack_base(),
+        ::polytime_machine_host::portable::memory::stack_base_for(width),
     ))?;
     let image = artifact.data();
     if progress { ::std::eprintln!("Polytime AOT reserve copies {} bytes", image.len()); }

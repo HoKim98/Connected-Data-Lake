@@ -180,6 +180,7 @@ impl EngineSet {
                         work.typed().ok()?;
                     let (virt, phy) =
                         work.alloc_uninit::<LazyHttpHandle<$arch>>().ok()?;
+                    let virt = <$arch>::try_from(virt).ok()?;
                     // SAFETY: initialize the allocated handle before cloning
                     // reads its buffer state.
                     unsafe { phy.write(LazyHttpHandle::default()) };
@@ -189,7 +190,7 @@ impl EngineSet {
                             phy.as_mut_unchecked().clone_from(&mut handle)
                         };
                         // SAFETY: the closure retains the work for this call.
-                        unsafe { erase_lifetime(work(<$arch>::from(virt))) }
+                        unsafe { erase_lifetime(work(virt)) }
                     }
                 }};
             }
