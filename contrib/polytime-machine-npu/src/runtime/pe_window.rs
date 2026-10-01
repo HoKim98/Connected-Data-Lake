@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-use super::{driver::RngdSession, pe_bootstrap::BOOT_REPORT, sfr::ManagementBus};
+use super::{driver::RngdSession, pe_bootstrap::{BOOT_REPORT, TUC_RING_REPORT}, sfr::ManagementBus};
 
 const PE_STRIDE: u64 = 0x2000_0000;
 const SPM_BYTES: u64 = 0x38_0000;
@@ -123,12 +123,37 @@ impl PeWindow {
             Ok(u64::from(ipc.load32(at)?) | (u64::from(ipc.load32(at + 4)?) << 32))
         };
         let (esr, far, stage, elr) = (word(0)?, word(1)?, word(2)?, word(3)?);
+        let (tuc_head, tuc_tail, tuc_control, tuc_fusion) = (word(4)?, word(5)?, word(6)?, word(7)?);
         let bus = ManagementBus::new(session);
         let first = bus.read32(bus.spm(pe)?)?;
         let doorbell = self.map(base + (PEC_DOORBELL & !(PAGE - 1)), PAGE)?;
         let tail = doorbell.load32((PEC_DOORBELL & (PAGE - 1)) + 4 * u64::from(queue))?;
         let head = doorbell.load32((PEC_DOORBELL & (PAGE - 1)) + 0x100 + 4 * u64::from(queue))?;
-        Ok(format!("pe{pe} stage={stage:#x} esr={esr:#x} far={far:#x} elr={elr:#x} spm0={first:#010x} sq_head={head} sq_tail={tail}"))
+        let mut pending = String::new();
+        if tuc_head != tuc_tail {
+            let ring = self.map(base + (TUC_RING_REPORT & !(PAGE - 1)), PAGE)?;
+            let cell = TUC_RING_REPORT & (PAGE - 1);
+            for (name, at) in [("events_head", 0x300u64), ("events_tail", 0x308), ("pec_c30", 0x310),
+                ("pec_c34", 0x318), ("pec_c38", 0x320), ("pec_c10", 0x328)] {
+                pending.push_str(&format!(" {name}={:#x}", ring.load32(cell + at)?));
+            }
+            let mut slot = tuc_head.wrapping_sub(12) & 63;
+            while slot != (tuc_tail & 63) && pending.len() < 4000 {
+                let command = ring.load32(cell + 4 * slot)?;
+                let operand = |index: u64| -> io::Result<u64> {
+                    let at = cell + 0x100 + 8 * (index & 63);
+                    Ok(u64::from(ring.load32(at)?) | (u64::from(ring.load32(at + 4)?) << 32))
+                };
+                let opcode = command >> 25;
+                pending.push_str(&format!(" [{slot}:{command:#010x} op{opcode} {:#x} {:#x} {:#x} {:#x}]",
+                    operand(u64::from((command >> 19) & 63))?, operand(u64::from((command >> 13) & 63))?,
+                    operand(u64::from((command >> 7) & 63))?, operand(u64::from((command >> 1) & 63))?));
+                slot = (slot + 1) & 63;
+            }
+        }
+        Ok(format!("pe{pe} stage={stage:#x} esr={esr:#x} far={far:#x} elr={elr:#x} spm0={first:#010x} \
+            sq_head={head} sq_tail={tail} tuc_head={tuc_head:#x} tuc_tail={tuc_tail:#x} \
+            tuc0={tuc_control:#x} tuc8={tuc_fusion:#x}{pending}"))
     }
 
     /// A load from the PE's PEC doorbell completes after every earlier posted store.

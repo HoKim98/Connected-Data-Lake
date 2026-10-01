@@ -104,6 +104,11 @@ pub const LINKER_ENVIRONMENT: &str = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LIN
 pub const LINKER_ENVIRONMENT: &str =
     "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER";
 
+/// The status a resident offload entry answers when the call stays with its
+/// source body: the call site then enters the callee record as an ordinary
+/// call, so a call the runtime declines runs on the CPU.
+pub const OFFLOAD_DECLINED: u64 = 0x4445_434c;
+
 /// One admitted source call site and its resident execution entry.
 ///
 /// The call at `call_pc` of `caller_record` into `callee_record` enters

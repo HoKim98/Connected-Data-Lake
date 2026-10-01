@@ -94,6 +94,15 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.b(clear)?;
     a.bind(cleared)?;
 
+    // The invocation words go to linear memory and to an SCM copy below the
+    // register file. The callable receives the copy's guest address, linear
+    // base + offset with 64-bit wrap, so its word reads take the Normal WB
+    // mapping at SCM latency.
+    let words_bytes = (layout.arguments.len() as u64 * 8).next_multiple_of(64);
+    a.mov_imm64(4, words_bytes)?;
+    a.sub_reg64(4, 0, 4)?;
+    a.add_imm64(31, 4, 0)?;
+    a.mov_reg64(5, 4)?;
     a.mov_imm64(2, layout.invocation_offset)?;
     a.add_reg64(2, 1, 2)?;
     for value in &layout.arguments {
@@ -110,8 +119,10 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
         }
         a.store(Width::Dword, 3, 2, 0)?;
         a.add_imm64(2, 2, 8)?;
+        a.store(Width::Dword, 3, 5, 0)?;
+        a.add_imm64(5, 5, 8)?;
     }
-    a.mov_imm64(3, layout.invocation_offset)?;
+    a.sub_reg64(3, 4, 1)?;
     a.store(Width::Dword, 3, 0, Region::Integer.offset() as u32)?;
 
     // Statically sized call chains grow below the source-register frame
@@ -121,13 +132,13 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     let seated = a.label();
     if let Some(bytes) = image.native_stack_bytes {
         a.mov_imm64(10, bytes as u64)?;
-        a.cmp_reg64(0, 10)?;
+        a.cmp_reg64(4, 10)?;
         a.b_cond(Condition::Cc, hbm_stack)?;
-        a.sub_reg64(9, 0, 10)?;
+        a.sub_reg64(9, 4, 10)?;
         a.mov_imm64(10, SCM_STACK_FLOOR)?;
         a.cmp_reg64(9, 10)?;
         a.b_cond(Condition::Cc, hbm_stack)?;
-        a.mov_reg64(9, 0)?;
+        a.mov_reg64(9, 4)?;
         a.b(seated)?;
     }
     a.bind(hbm_stack)?;

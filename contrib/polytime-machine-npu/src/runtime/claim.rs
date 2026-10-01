@@ -401,9 +401,14 @@ fn locate_module() -> io::Result<PathBuf> {
 }
 
 /// Ok(true) when this call loaded the module, Ok(false) when another loader won.
+///
+/// A resident EDF task holds its PE for as long as its bucket's work takes:
+/// the long-context attention buckets run for minutes on the PE cores, so
+/// the module's per-request deadline is one hour.
 fn load_module(path: &Path) -> io::Result<bool> {
     let file = File::open(path).map_err(annotate(path))?;
-    let result = unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), c"".as_ptr(), 0) };
+    let result = unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(),
+        c"ipc_timeout_ms=3600000".as_ptr(), 0) };
     if result == 0 { return Ok(true); }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::EEXIST) { Ok(false) }

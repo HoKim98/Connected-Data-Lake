@@ -1,6 +1,6 @@
 # PE task 진입과 고정 callback 슬롯
 
-`runtime/pe_bootstrap.rs::install_callbacks`는 PE-local `0xfff80..0xffff8`에 runtime pointer와 ID를 쓴다. 원형 SDK3 PEOS의 task object `+32/+40`은 private argv pointer와 `operand_count:u16`을 보관한다. PEOS `0x24df4..0x24f14`는 `X0=[object+32], X1=operand_count, X2=0`을 설정하고 `0x68` stack 전환에 진입한다. 원형 task SP는 `0x360000`이다. 자체 PTN0 Run은 `X0=INPUT+24`, `X1=[INPUT+16]`의 word count, `X2=0`, `X16=entry`로 `BLR X16`을 실행하며 stack은 `0xe8000`을 사용한다. `Stream::Launch`의 `operand_count` 명칭은 SDK3 ELF `0x6a30`, u16 reader는 `0x6a58`에 있다.
+`runtime/pe_bootstrap.rs::install_callbacks`는 PE-local `0xfff80..0xffff8`에 runtime pointer와 ID를 쓴다. 원형 SDK3 PEOS의 task object `+32/+40`은 private argv pointer와 `operand_count:u16`을 보관한다. PEOS `0x24df4..0x24f14`는 `X0=[object+32], X1=operand_count, X2=0`을 설정하고 `0x68` stack 전환에 진입한다. 원형 task SP는 `0x360000`이다. 자체 PTN0 Run은 `X0=INPUT+24`, `X1=[INPUT+16]`의 word count, `X2=0`, `X16=entry`로 `BLR X16`을 실행하며 stack도 `0x360000`(`TASK_STACK`)이다. Native task frame은 SCM task window에 놓여 LOADSFR 주소가 SCM을 가리키고, 그 위 `[0x360000,0x380000)`은 program cache 확장이다. `Stream::Launch`의 `operand_count` 명칭은 SDK3 ELF `0x6a30`, u16 reader는 `0x6a58`에 있다.
 
 | PE 주소 | 자체 image 게시값 | 원형 task 연결 |
 |---|---|---|

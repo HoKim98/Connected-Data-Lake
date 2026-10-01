@@ -28,7 +28,7 @@ EDF의 시작은 `[u64 LE CBOR 길이][CBOR payload]`이고 binary arena가 payl
 
 공개 포트 밖의 상수는 `{"constant_tensor":"model.layers.0.self_attn.k_proj.bias"}`처럼 checkpoint 이름으로 지정한다. `CheckpointCatalog`는 safetensors tensor의 dtype·shape·file span을 제공한다. 같은 이름은 하나의 linear-memory offset을 공유한다. 상수 arena 시작 주소는 source memory와 scratch 끝의 256-byte 정렬값이다.
 
-EDF `copies`는 device tensor ID의 갱신 alias를, `nodes[].Copy`는 전송 동작을 나타낸다. Qwen decode의 갱신 관계는 `437→497`, `554→588`이고 각 쌍은 같은 block·offset·size를 사용한다. K/V 갱신은 private task output이며 공개 output은 weighted V다. `updated_tensor_index=copies[device_tensor_index]`는 입력의 mutable 속성과 갱신 tensor를 결합한다. EDF writer는 갱신 placeholder·private task output·alias map을 같은 allocation에 둔다.
+EDF `copies`는 device tensor ID의 갱신 alias를, `nodes[].Copy`는 전송 동작을 나타낸다. Qwen decode의 갱신 관계는 `437→497`, `554→588`이고 각 쌍은 같은 block·offset·size를 사용한다. 공식 decode EDF의 task output은 weighted V 하나이고 갱신 id 497·588은 `io_block_map`에만 있다. `updated_tensor_index=copies[device_tensor_index]`는 입력의 mutable 속성과 갱신 tensor를 결합한다. 자체 EDF writer(`polytime-fxb-compiler/src/edf.rs`)도 갱신 id를 입력과 같은 block 구간으로 `io_block_map`에만 둔다.
 
 ## 원본 모델 좌표
 

@@ -5,15 +5,39 @@ use polytime_fxb_compiler::{compile::compile_to_fxb,
     checkpoint::CheckpointCatalog, checkpoint_export::export_checkpoint,
     descriptor::DescriptorLowering, manifest::read_manifest_identity};
 
+const USAGE: &str = "usage: polytime-fxb compile --polyasm MODEL.poly --model MODEL_DIRECTORY --layout DEPLOYMENT.json --loader-identity LOADER.json --output MODEL.fxb [--export-model DIRECTORY]\n       polytime-fxb derive --polyasm MODEL.poly --layout DEPLOYMENT.json";
+
+/// Write the kernelwise layout the image's NPU hints and the model files its
+/// constants name derive, the one `wasm-direct gateway` lowers.
+fn derive(options: &BTreeMap<String, String>) -> Result<(), String> {
+    let path = |key: &str| options.get(key).map(|v| Path::new(v))
+        .ok_or_else(|| format!("missing {key}"));
+    let source_path = path("--polyasm")?;
+    let source = std::fs::read(source_path)
+        .map_err(|e| format!("{}: {e}", source_path.display()))?;
+    let image = polytime_fxb_compiler::decode_image(&source)?;
+    let plan = polytime_fxb_compiler::source::SourcePlan::discover(&image)?;
+    let deployment = polytime_fxb_compiler::hinted::HintedDeployment::derive(&image, &plan)?;
+    let bytes = serde_json::to_vec_pretty(&deployment.layout).map_err(|e| e.to_string())?;
+    std::fs::write(path("--layout")?, bytes).map_err(|e| e.to_string())?;
+    println!("{}: {} roles from {}", path("--layout")?.display(), deployment.roles.len(),
+        deployment.model_directory.display());
+    Ok(())
+}
+
 fn compile() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("compile") {
-        return Err("usage: polytime-fxb compile --polyasm MODEL.poly --model MODEL_DIRECTORY --layout DEPLOYMENT.json --loader-identity LOADER.json --output MODEL.fxb [--export-model DIRECTORY]".into());
+    let command = args.next();
+    if !matches!(command.as_deref(), Some("compile" | "derive")) {
+        return Err(USAGE.into());
     }
     let mut options = BTreeMap::new();
     while let Some(key) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {key}"))?;
         options.insert(key, value);
+    }
+    if command.as_deref() == Some("derive") {
+        return derive(&options);
     }
     let path = |key: &str| options.get(key).map(|v| Path::new(v))
         .ok_or_else(|| format!("missing {key}"));

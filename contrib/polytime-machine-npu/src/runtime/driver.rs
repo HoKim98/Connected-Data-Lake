@@ -507,12 +507,17 @@ impl RngdSession {
             capacity = capacity.max(frame.len());
             for (_, file) in &self.groups.get(group).ok_or_else(|| invalid("PE group"))?.files {
                 requests.push((file.as_raw_fd(), frame.clone()));
-                owners.push((task, if copies.is_empty() { wire::RUN } else { wire::RUN_COPIES }));
+                owners.push((group, task, if copies.is_empty() { wire::RUN } else { wire::RUN_COPIES }));
             }
         }
         let replies = self.pe_batch(&requests, capacity)?;
-        for (reply, (task, operation)) in replies.iter().zip(owners) {
-            wire::reply(reply, operation, task)?;
+        for (reply, (group, task, operation)) in replies.iter().zip(owners) {
+            if let Err(error) = wire::reply(reply, operation, task) {
+                let report = self.group_mask(group).map(|mask| self.boot_report(mask)
+                    .map_or_else(|failure| failure.to_string(), |rows| rows.join("; ")))
+                    .unwrap_or_default();
+                return Err(io::Error::new(error.kind(), format!("{error}; PE report: {report}")));
+            }
             if let Some((calls, copying, running)) = &mut self.pe_timing {
                 *calls += 1;
                 let copy = u64::from_le_bytes(reply[16..24].try_into().unwrap());

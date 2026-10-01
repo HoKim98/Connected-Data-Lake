@@ -126,7 +126,9 @@ const PES: u32 = 144;
 const REGION: u32 = 152;
 const SL_IN: [u32; 2] = [160, 192];
 const SL_OUT: u32 = 224;
-const LOCALS: u32 = 256;
+/// Slices of each PE in the pass: 64, or one per unit of a short array.
+const PASS_SLICES: u32 = 256;
+const LOCALS: u32 = 272;
 // Region offsets (256-byte aligned region).
 const R_IN: [u64; 2] = [0, 1024];
 const R_OUT: u64 = 2048;
@@ -380,9 +382,9 @@ fn clean(a: &mut RngdAssembler, address: u8, bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Write one run descriptor at X22 over 64 slices: X1 source, X2
-/// destination, X3 source slice stride, X4 destination slice stride, X5
-/// 256-byte fragments per slice. Uses X6, X7.
+/// Write one run descriptor at X22 over the pass's slices (frame word
+/// PASS_SLICES): X1 source, X2 destination, X3 source slice stride, X4
+/// destination slice stride, X5 256-byte fragments per slice. Uses X6, X7.
 fn run_descriptor(a: &mut RngdAssembler) -> Result<(), String> {
     for offset in (0..256).step_by(8) {
         a.store(Width::Dword, 31, 22, offset)?;
@@ -390,7 +392,7 @@ fn run_descriptor(a: &mut RngdAssembler) -> Result<(), String> {
     a.store(Width::Dword, 1, 22, 0x10)?;
     a.store(Width::Dword, 2, 22, 0x18)?;
     a.mov_imm64(6, 1)?;
-    a.mov_imm64(7, SLICES)?;
+    a.load(Width::Dword, 7, 31, PASS_SLICES)?;
     for base in [0x20_u32, 0x50] {
         for axis in 0..8 {
             let register = match axis { 1 => 5, 2 => 7, _ => 6 };
@@ -531,11 +533,14 @@ pub fn emit(stream: Stream, arguments: StreamArguments, pes: usize)
     a.b_cond(Condition::Ne, copy)?;
 
     a.bind(next_pass)?;
-    // Units left; a pass spans every PE's 64 slices, or the lead's alone.
+    // Units left; a pass spans every PE's 64 slices, the lead's alone, or
+    // one lead slice per unit when fewer than 64 units remain.
     a.load(Width::Dword, 1, 31, LEFT)?;
     a.lsr_imm64(1, 1, stream.unit_shift())?;
     let lead_only = a.label();
     let sized = a.label();
+    let short = a.label();
+    let counted = a.label();
     if pes > 1 {
         a.mov_imm64(2, SLICES * pes as u64)?;
         a.cmp_reg64(1, 2)?;
@@ -545,14 +550,23 @@ pub fn emit(stream: Stream, arguments: StreamArguments, pes: usize)
         a.b(sized)?;
     }
     a.bind(lead_only)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, tail)?;
     a.cmp_imm64(1, SLICES as u16)?;
-    a.b_cond(Condition::Cc, tail)?;
+    a.b_cond(Condition::Cc, short)?;
     a.lsr_imm64(3, 1, 6)?;
     a.mov_imm64(4, 1)?;
     a.bind(sized)?;
     a.mov_imm64(2, stream.max_units())?;
     a.cmp_reg64(3, 2)?;
     a.csel64(3, 3, 2, Condition::Cc)?;
+    a.mov_imm64(1, SLICES)?;
+    a.b(counted)?;
+    a.bind(short)?;
+    a.mov_imm64(3, 1)?;
+    a.mov_imm64(4, 1)?;
+    a.bind(counted)?;
+    a.store(Width::Dword, 1, 31, PASS_SLICES)?;
     a.store(Width::Dword, 3, 31, UNITS)?;
     a.store(Width::Dword, 4, 31, PES)?;
     for index in 0..stream.main_count() {
@@ -658,11 +672,13 @@ pub fn emit(stream: Stream, arguments: StreamArguments, pes: usize)
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
     a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
-    // Advance by the pass: PEs · 64 slices · units · 128 elements.
+    // Advance by the pass: PEs · slices · units · 128 elements.
     a.load(Width::Dword, 1, 31, UNITS)?;
     a.load(Width::Dword, 2, 31, PES)?;
     a.mul_reg64(1, 1, 2)?;
-    a.lsl_imm64(1, 1, 6 + stream.unit_shift())?;
+    a.load(Width::Dword, 2, 31, PASS_SLICES)?;
+    a.mul_reg64(1, 1, 2)?;
+    a.lsl_imm64(1, 1, stream.unit_shift())?;
     a.load(Width::Dword, 2, 31, LEFT)?;
     a.sub_reg64(2, 2, 1)?;
     a.store(Width::Dword, 2, 31, LEFT)?;
@@ -753,6 +769,9 @@ const N_MAINS: u64 = 1024;
 const N_PATTERNS: u64 = 5120;
 /// Rows per batch: one row per slice of the lead PE.
 const NORM_GROUP: u64 = 32;
+/// Calls of at most this many rows run the core body: about 4 µs per row
+/// against a slice batch of about 12 µs plus 1.6 µs per row.
+const CORE_NORM_ROWS: u64 = 4;
 const N_REGION_BYTES: u32 = 5120 + NORM_GROUP as u32 * 256;
 const N_FRAME: u32 = LOCALS + 256 + N_REGION_BYTES;
 const DC_CVAC: u32 = 0xd50b_7a20;
@@ -849,8 +868,9 @@ pub fn emit_rms_norm(arguments: crate::native_core::NormArguments)
     }
     a.load(Width::Dword, 4, 19, arguments.rows * 8)?;
     a.load(Width::Dword, 5, 19, arguments.width * 8)?;
-    a.cmp_imm64(4, 0)?;
-    a.b_cond(Condition::Eq, core_entry)?;
+    // A few rows finish sooner on the core than through the slice batch.
+    a.cmp_imm64(4, CORE_NORM_ROWS as u16)?;
+    a.b_cond(Condition::Ls, core_entry)?;
     a.cmp_imm64(5, 0)?;
     a.b_cond(Condition::Eq, core_entry)?;
     a.mov_imm64(6, 127)?;

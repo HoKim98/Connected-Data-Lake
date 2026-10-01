@@ -1484,6 +1484,14 @@ impl Lowering<'_> {
     }
 
     fn observe_guest_access(&self, fx: &mut Fx<'_>, pointer: &str, bytes: &str) {
+        self.observe_guest_range(fx, pointer, bytes, false);
+    }
+
+    /// The host access gate for `bytes` at `pointer`. A `whole_write` range
+    /// is written in full before anything reads it, so the gate passes
+    /// `bytes` with bit 63 set and the runtime drops the device bytes it
+    /// covers in place of bringing them back.
+    fn observe_guest_range(&self, fx: &mut Fx<'_>, pointer: &str, bytes: &str, whole_write: bool) {
         let Some(binding) = self.offloads.first().filter(|binding| binding.host_access_entry != 0) else {
             return;
         };
@@ -1530,7 +1538,10 @@ impl Lowering<'_> {
         fx.label = call;
         let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_entry));
         let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
-        let status = fx.op(format_args!("call i64 {entry}(ptr {context}, i64 {address}, i64 {bytes})"));
+        let extent = if whole_write {
+            fx.op(format_args!("or i64 {bytes}, -9223372036854775808"))
+        } else { bytes.to_string() };
+        let status = fx.op(format_args!("call i64 {entry}(ptr {context}, i64 {address}, i64 {extent})"));
         let failed = fx.op(format_args!("icmp ne i64 {status}, 0"));
         fx.kind(6);
         fx.trap_if(&failed, "1");
@@ -2226,11 +2237,13 @@ impl Lowering<'_> {
                 let count = fx.rx(Self::register(step, 2)?);
                 let to = fx.memory_pointer(index, 0, &destination);
                 let from = fx.memory_pointer(index, 1, &source);
-                if fx.redirect(index, 0) == Redirect::Guest {
-                    self.observe_guest_access(fx, &to, &count);
-                }
+                // The source comes back first: a move may read bytes the
+                // destination write then replaces.
                 if fx.redirect(index, 1) == Redirect::Guest {
                     self.observe_guest_access(fx, &from, &count);
+                }
+                if fx.redirect(index, 0) == Redirect::Guest {
+                    self.observe_guest_range(fx, &to, &count, true);
                 }
                 let intrinsic = if opcode == Opcode::MemoryCopy {
                     "llvm.memcpy.p0.p0.i64"
@@ -2265,7 +2278,7 @@ impl Lowering<'_> {
                 let count = fx.rx(Self::register(step, 2)?);
                 let to = fx.memory_pointer(index, 0, &destination);
                 if fx.redirect(index, 0) == Redirect::Guest {
-                    self.observe_guest_access(fx, &to, &count);
+                    self.observe_guest_range(fx, &to, &count, true);
                 }
                 let byte = fx.op(format_args!("trunc i64 {fill} to i8"));
                 fx.line(format_args!(
@@ -2880,26 +2893,48 @@ impl Lowering<'_> {
 
     /// 호출 한 개. `pc` 는 간접 호출의 대상 카운터다.
     fn call(&self, fx: &mut Fx<'_>, callee: Callee, pc: Option<String>) {
+        // A resident entry answers the call, or declines it and the site
+        // enters the callee as an ordinary call: both paths join below, and
+        // the flow analysis reads the site as the ordinary call it may be.
+        let mut joined = None;
         if let Callee::Body(index) = callee
+            && !fx.recording
             && let Some(binding) = self.offloads.iter().find(|binding|
                 (binding.caller_record, binding.call_pc) == fx.site
                     && binding.callee_record == self.image.bodies.bodies()[index].record)
         {
             let argument = fx.rx(0);
-            if fx.recording { fx.wx(0, "0"); return; }
             fx.host_file = true;
             fx.line(format_args!("  store i64 {argument}, ptr %hf, align 8"));
             let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.entry));
             let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
             let status = fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context})"));
+            let declined = fx.op(format_args!("icmp eq i64 {status}, {}",
+                ::polytime_machine_host::library::OFFLOAD_DECLINED));
+            let (source, resident, join) = (fx.split(), fx.split(), fx.split());
+            fx.line(format_args!("  br i1 {declined}, label %{source}, label %{resident}"));
+            fx.line(format_args!("{resident}:"));
+            fx.label = resident;
             let failed = fx.op(format_args!("icmp ne i64 {status}, {}", self.returned));
             let status = fx.op(format_args!("trunc i64 {status} to i32"));
             fx.kind(6);
             fx.trap_if(&failed, if self.sharp { "1" } else { &status });
             let answer = fx.op(format_args!("load i64, ptr %hf, align 8"));
             fx.wx(0, &answer);
-            return;
+            fx.line(format_args!("  br label %{join}"));
+            fx.line(format_args!("{source}:"));
+            fx.label = source;
+            joined = Some(join);
         }
+        self.ordinary_call(fx, callee, pc);
+        if let Some(join) = joined {
+            fx.line(format_args!("  br label %{join}"));
+            fx.line(format_args!("{join}:"));
+            fx.label = join;
+        }
+    }
+
+    fn ordinary_call(&self, fx: &mut Fx<'_>, callee: Callee, pc: Option<String>) {
         if fx.recording {
             fx.events.push(Event::Call(callee));
             return;

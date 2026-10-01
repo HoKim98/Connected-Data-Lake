@@ -45,11 +45,13 @@ GEP는 `base+index×stride+displacement`다. LLVM 자료 배치가 구조체 fie
 
 `module.rs`의 `polytime_heap_alloc/polytime_heap_dealloc`은 일반 heap lifecycle의 C ABI `unsafe extern "C" fn(*mut [u64;3])->u32`를 쓴다. 할당 word는 `[size,alignment,0]`, 해제 word는 `[address,size,alignment]`다. 할당 결과 word0은 guest 주소이고 native 결과는 상태다. `PolytimeWork::alloc_uninit`은 guest 주소를 `memory.base+address`에 연결한다. `AotAllocation`은 주소·크기·정렬·module·mapping을 소유한다.
 
-NPU offload binding의 정확한 키는 `(caller_record,call_pc,callee_record)`다. AOT entry는 `entry(file,memory,context)`이며 file word0은 guest word 배열 주소, memory는 guest base, context는 module 소유 호출 문맥이다. 이 ABI는 [GATEWAY_RESIDENT.md](GATEWAY_RESIDENT.md)의 stage·bucket 배치에 연결된다.
+NPU offload binding의 정확한 키는 `(caller_record,call_pc,callee_record)`다. AOT entry는 `entry(file,memory,context)`이며 file word0은 guest word 배열 주소, memory는 guest base, context는 module 소유 호출 문맥이다. Entry 상태 `polytime_machine_host::library::OFFLOAD_DECLINED`는 장치 작업 전의 거절이고, 호출 위치는 같은 callee record를 일반 호출로 실행한다. AOT flow 분석은 binding 호출 위치를 일반 호출로 기록한다. Host 접근 게이트 `observe_guest_range`는 `MemorySet`과 `MemoryCopy/MemoryMove` 목적지 범위의 길이에 bit 63을 세워 전체 쓰기를 알리고(원본 범위가 먼저), runtime은 그 범위가 덮는 장치 행을 내려받지 않고 해당 tensor 기록을 무효화한다(`offload.rs::overwrite`). 이 ABI는 [GATEWAY_RESIDENT.md](GATEWAY_RESIDENT.md)의 stage·bucket 배치에 연결된다.
 
 ## Frame-save 약속
 
 `lower.rs::Registers`는 함수가 쓰는 R16..R31을 `PushFrameSave` 약속 mask로 모은다. `hand()`가 넘긴 register는 `unfiled` bit로 남고, 같은 번호를 float 값이 filing해도 integer 약속에 들어간다(`handed_bank`). frame 주소처럼 integer 값이 filing 없이 받은 register도 callee가 저장·복원한다. 원시 AArch64 lowering에서 호출자의 row stride 같은 값이 이 약속으로 보존된다.
+
+Frame-save word는 integer file만 지정하므로 호출을 건너 읽히는 floating·vector 값은 정의 지점의 frame slot에 놓인다(`seat_across`, plan의 `unsaved_across`, calling body의 floating 매개변수). 호출을 건너는 aggregate field는 bank 좌석을 받고, floating field가 있거나 bank가 소진되면 전체가 frame slot에 놓인다(`define_spread`, `strew_at_definition`). AOT는 R0..R15와 모든 floating register를 호출의 답 집합으로 다룬다(`flow.rs::ANSWER_MASK`).
 
 ```sh
 rg -n 'flatten|place_registers|declared_mask|arithmetic_operand|element_pointer' contrib/polytime-frontend-llvm/src contrib/polytime-llvm-aot/src

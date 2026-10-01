@@ -374,6 +374,11 @@ pub struct PortContract {
     pub split_last_axis: bool,
     /// Input ordinal of the index tensor naming the rows a call writes.
     pub written_rows: Option<usize>,
+    /// Attention mask: bucket padding preserves a row's result only when
+    /// the row enables a position that holds a key at both extents, the
+    /// current position of a split row or any position of a whole row. A
+    /// call with another row runs its source body.
+    pub keyed_rows: bool,
 }
 
 /// Actual port shapes of one call and the cached length its bucket names.
@@ -453,6 +458,8 @@ fn port_contract(port: &KernelPort, inputs: &[KernelPort], tokenwise: bool) -> P
     };
     let split_last_axis = matches!(&port.source,
         PortSource::Runtime { origin, .. } if *origin == "attention_masks_mask");
+    let keyed_rows = matches!(&port.source,
+        PortSource::Runtime { origin, .. } if *origin == "attention_masks_mask");
     let written_rows = match &port.source {
         PortSource::Runtime { origin: "kv_caches", indices, .. } if port.mutable =>
             inputs.iter().position(|other| matches!(&other.source, PortSource::Runtime {
@@ -460,7 +467,29 @@ fn port_contract(port: &KernelPort, inputs: &[KernelPort], tokenwise: bool) -> P
                     && written == indices)),
         _ => None,
     };
-    PortContract { fill, residency, split_last_axis, written_rows }
+    PortContract { fill, residency, split_last_axis, written_rows, keyed_rows }
+}
+
+/// Range conditions of the I32 index inputs of one stage: token ids within
+/// the embedding rows, positions within the rotary table rows, cache block
+/// mappings within the cache rows or -1. A call outside them runs its
+/// source body.
+fn index_conditions(inputs: &[KernelPort]) -> Value {
+    let named = |name: &str| inputs.iter().position(|port| port.name == name);
+    let cache = inputs.iter().position(|port| port.mutable
+        && matches!(&port.source, PortSource::Runtime { origin: "kv_caches", .. }));
+    let conditions = inputs.iter().enumerate().filter_map(|(index, port)| {
+        let PortSource::Runtime { origin, .. } = &port.source else { return None };
+        let (upper, negative) = match *origin {
+            "input_ids" => (named("embedding_table")?, false),
+            "position_ids" => (named("rope_table")?, false),
+            origin if origin.ends_with("block_mapping") => (cache?, true),
+            _ => return None,
+        };
+        Some(json!({"indices": {"input": index, "upper": {"input_dim": [upper, 0]},
+            "allow_negative_one": negative}}))
+    }).collect::<Vec<_>>();
+    Value::Array(conditions)
 }
 
 /// Deployment of every hinted callee of one image.
@@ -563,7 +592,10 @@ impl HintedDeployment {
         }
         let mut role_templates = serde_json::Map::new();
         for hinted in &roles {
+            let stage = plan.stages.iter().find(|stage| stage.role == hinted.role)
+                .ok_or_else(|| format!("kernelwise plan omits role {}", hinted.role.key()))?;
             role_templates.insert(hinted.role.key().into(), json!({
+                "source_conditions": index_conditions(&stage.inputs),
                 "entry": {"callee": hinted.callee},
                 "arguments": hinted.contract.words.iter().map(|word| word.json(&symbols))
                     .collect::<Result<Vec<_>, _>>()?,

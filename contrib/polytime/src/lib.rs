@@ -514,6 +514,15 @@ impl RuntimeImage {
         self.header.memory_bytes
     }
 
+    /// Answers the width every guest address of this image is spelled at.
+    ///
+    /// The guest heap grows from the placed data up to the stack window this
+    /// width selects, so a caller bounding the heap reads both from here.
+    #[inline]
+    pub fn pointer_width(&self) -> ::polyasm_format::syscall::PointerWidth {
+        self.linked.pointer_width
+    }
+
     /// Answers every byte range of the image a store may not write.
     ///
     /// Borrowed from the linker's answer, which is the only place that knows:

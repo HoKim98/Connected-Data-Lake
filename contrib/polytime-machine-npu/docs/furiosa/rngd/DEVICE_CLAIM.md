@@ -4,11 +4,11 @@
 
 | 함수 상태 | claim 동작 |
 |---|---|
-| 자체 모듈이 serve, PE cluster 비점유 | 재사용; `pe_occupancy`의 빈 cluster로 mask 선택 |
+| 자체 모듈 serve, cluster 비점유 | 재사용; `pe_occupancy`의 빈 cluster로 mask 선택 |
 | driver 없음 | sysfs `reset`, PLDA 정지 확인·HOST W1C |
 | vfio-pci, group 닫힘 | unbind, `driver_override` 비움, 같은 reset |
 
-Cluster는 물리 PE 4개(`0x0f`, `0xf0`)다. 자체 모듈 적재 전 reset만 수행한다. 적재는 `drivers_autoprobe=0` → `finit_module` → 원래 값 복원 → 선택 함수의 `drivers/furiosa_rngd/bind` 순서다. 관리 node의 `busname`이 chip 번호를, `device_state=0`이 준비 완료를 준다.
+Cluster는 물리 PE 4개(`0x0f`, `0xf0`)다. 적재 순서: `drivers_autoprobe=0` → `finit_module`(`ipc_timeout_ms=3600000`, 긴 attention bucket의 IPC 기한) → 값 복원 → `drivers/furiosa_rngd/bind`. 관리 node의 `busname`이 chip 번호, `device_state=0`이 준비 완료다. 관리 명령 전 `management_atu.rs::execute`가 남은 CQ completion을 소비한다.
 
 모듈 파일은 실행 파일 옆, 이어서 `/lib/modules/<release>`의 `furiosa_rngd.ko`이고 `.modinfo`의 `author=Connected Data Lake`·`vermagic`이 선택 조건이다. 적재된 `furiosa_rngd`에 `parameters/io_metrics`가 있으면 자체 모듈이다.
 
@@ -27,7 +27,7 @@ Cluster는 물리 PE 4개(`0x0f`, `0xf0`)다. 자체 모듈 적재 전 reset만 
 | NEC mode-1 bit | 관리 명령 101 u32 update |
 | core reset | `native_boot::prepare`의 `hold`와 core `+4` clear, `start`의 release |
 
-BAR2의 PE 자원 경로는 kmod가 SQ용으로 mmap하는 IPC·PEC 구간이다. 제어 word 값은 [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md)에 있다. PE image는 IPC `0x40ffc0`에 ESR·FAR·boot stage(시작 `0x10`, EL3 1, EL1 2, MMU 3, sibling 4, lead 5, event loop 6)·ELR u64를 쓰고, `RngdSession::boot_report`가 이 값과 SQ head/tail, 관리 mapping의 SPM 첫 word를 읽는다.
+BAR2의 PE 자원 경로는 kmod가 SQ용으로 mmap하는 IPC·PEC 구간이다. 제어 word 값은 [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md)에 있다. PE image는 IPC `0x40ffc0`에 ESR·FAR·boot stage(시작 `0x10`, EL3 1, EL1 2, MMU 3, sibling 4, lead 5, event loop 6)·ELR u64를 쓴다. 실패한 명령의 reply는 `+32..+56`에 TUC command head·tail, TUC `+0`·`+8`을 남기고, `0x40_f800`(`TUC_RING_REPORT`)에 TUC cell 0x300 B·TUC `+0x50/+0x58`·PEC `0x800c10/30/34/38`을 복사한다. `RngdSession::boot_report`가 이 값과 마지막 TUC 명령을 해독하고 `run_tasks` 오류가 이를 덧붙인다.
 
 ```sh
 polytime-npu-claim --chips 1 --clusters 1 --hold-ms 0

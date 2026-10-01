@@ -32,7 +32,7 @@ use crate::{
 const TRAPPED: u64 = 1;
 const SAVED: u32 = 96;
 const LOCALS: u32 = 160;
-const VECTORS: u32 = 576;
+const VECTORS: u32 = 608;
 const EM: u32 = VECTORS;
 const PM: u32 = VECTORS + 32;
 const LANES: u32 = VECTORS + 64;
@@ -75,7 +75,7 @@ enum Local {
     Memo, List, Scores, Pairs, BatchIndex, Token, KvIndex, TokenRow, Enabled, Masked,
     PairCount, KeyGatherRow, ValueGatherRow, CurrentKeyRow, CurrentValueRow,
     QueryRow, OutputRow, KvOffset, PhaseStart, KeyWindow, WindowEnd, MaskRow, QueryBase,
-    MaskFirst, MaskEnd, QueryFirst, QueryEnd,
+    MaskFirst, MaskEnd, QueryFirst, QueryEnd, Staging, StagingEnd, CacheStage,
 }
 
 /// Counters of the body's phases when `POLYTIME_ATTENTION_PHASES` names
@@ -387,9 +387,13 @@ fn arguments(a: &mut RngdAssembler, trap: Label) -> Result<(), String> {
     a.add_imm64(16, 31, 0)?;
     a.mov_imm64(17, u64::from(WORK))?;
     a.add_reg64(16, 16, 17)?;
+    a.add_imm64(13, 16, 0)?;
+    a.mov_imm64(17, u64::from(LOCAL_WORK))?;
+    a.add_reg64(17, 16, 17)?;
     a.b(work_ready)?;
     a.bind(source_work)?;
     get(a, 16, Workspace)?;
+    a.mov_imm64(13, 0)?;
     a.bind(work_ready)?;
     put(a, 16, Memo)?;
     a.add_reg64(16, 16, 15)?;
@@ -399,6 +403,18 @@ fn arguments(a: &mut RngdAssembler, trap: Label) -> Result<(), String> {
     put(a, 16, Scores)?;
     a.add_reg64(16, 16, 14)?;
     put(a, 16, Pairs)?;
+    // The SCM work area past the pairs stages gather rows and cache rows.
+    let (unstaged, staging_ready) = (a.label(), a.label());
+    branch_zero(a, 13, unstaged)?;
+    a.lsl_imm64(14, 9, 4)?;
+    a.add_reg64(13, 16, 14)?;
+    align(a, 13, 8)?;
+    put(a, 17, StagingEnd)?;
+    a.b(staging_ready)?;
+    a.bind(unstaged)?;
+    put_zero(a, StagingEnd)?;
+    a.bind(staging_ready)?;
+    put(a, 13, Staging)?;
 
     a.mov_imm64(13, 0xffff_ffff)?;
     for lane in 0..8_u64 {
@@ -1238,6 +1254,7 @@ fn emit_attention() -> Result<NativeDeviceTask, String> {
         put(a, 15, row)?;
     }
     phase_start(a)?;
+    stage_gathers(a, copy)?;
     stage_windows(a, copy)?;
     phase_stop(a, 10)?;
     put_zero(a, Token)?;
@@ -1254,6 +1271,7 @@ fn emit_attention() -> Result<NativeDeviceTask, String> {
     stage_rows(a, copy)?;
     phase_stop(a, 8)?;
     scan(a)?;
+    stage_cache(a, copy)?;
     phase_stop(a, 9)?;
     put_zero(a, KvIndex)?;
     a.bind(heads)?;
@@ -1306,6 +1324,126 @@ fn emit_attention() -> Result<NativeDeviceTask, String> {
     leave(a, FRAME, true)?;
     crate::native_core::append_copy(a, copy)?;
     Ok(NativeDeviceTask { bytes: assembler.finish()?, required_load_alignment: 256 })
+}
+
+/// Copy the batch's key and value gather rows into the SCM staging area
+/// when they fit: each row moves as its 32-byte aligned superset with one
+/// copy and its row local names the copy. `CacheStage` follows the copies,
+/// or holds 0 without a staging area. Uses X9..X17.
+fn stage_gathers(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
+    use Local::*;
+    let done = a.label();
+    get(a, 16, Staging)?;
+    branch_zero(a, 16, done)?;
+    get(a, 13, Prefix)?;
+    branch_zero(a, 13, done)?;
+    a.lsl_imm64(13, 13, 2)?;
+    get(a, 17, StagingEnd)?;
+    for row in [KeyGatherRow, ValueGatherRow] {
+        get(a, 10, row)?;
+        a.mov_imm64(14, 31)?;
+        a.and_reg64(14, 10, 14)?;
+        a.sub_reg64(10, 10, 14)?;
+        a.add_reg64(11, 14, 13)?;
+        align(a, 11, 5)?;
+        a.add_reg64(15, 16, 11)?;
+        a.cmp_reg64(15, 17)?;
+        a.b_cond(Condition::Hi, done)?;
+        a.add_reg64(12, 16, 14)?;
+        put(a, 12, row)?;
+        a.mov_reg64(9, 16)?;
+        crate::native_core::call_copy(a, copy)?;
+        a.mov_reg64(16, 15)?;
+    }
+    a.bind(done)?;
+    put(a, 16, CacheStage)
+}
+
+/// Copy the cache rows of the listed positions below `Prefix` into SCM when
+/// the span of their key rows and the span of their value rows fit after
+/// the staged gathers: one copy moves each span's 32-byte aligned superset,
+/// and the list entries name the copies. Uses X0..X17.
+fn stage_cache(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
+    use Local::*;
+    let done = a.label();
+    get(a, 16, CacheStage)?;
+    branch_zero(a, 16, done)?;
+    get(a, 1, Enabled)?;
+    branch_zero(a, 1, done)?;
+    get(a, 0, List)?;
+    get(a, 2, Prefix)?;
+    a.mov_imm64(3, u64::MAX)?;
+    a.mov_imm64(4, 0)?;
+    a.mov_imm64(5, u64::MAX)?;
+    a.mov_imm64(6, 0)?;
+    let (bounds, bounded) = (a.label(), a.label());
+    a.bind(bounds)?;
+    a.load(Width::Dword, 7, 0, 0)?;
+    a.cmp_reg64(7, 2)?;
+    a.b_cond(Condition::Cs, bounded)?;
+    a.load(Width::Dword, 7, 0, 8)?;
+    a.cmp_reg64(7, 3)?;
+    a.csel64(3, 7, 3, Condition::Cc)?;
+    a.cmp_reg64(7, 4)?;
+    a.csel64(4, 7, 4, Condition::Hi)?;
+    a.load(Width::Dword, 8, 0, 16)?;
+    a.cmp_reg64(8, 5)?;
+    a.csel64(5, 8, 5, Condition::Cc)?;
+    a.cmp_reg64(8, 6)?;
+    a.csel64(6, 8, 6, Condition::Hi)?;
+    a.bind(bounded)?;
+    a.add_imm64(0, 0, 32)?;
+    count_down(a, 1, bounds)?;
+    branch_zero(a, 4, done)?;
+    get(a, 13, RowBytes)?;
+    get(a, 17, StagingEnd)?;
+    // X14/X15: key and value offsets below 32-byte alignment; X11/X6: the
+    // aligned span lengths; X10/X8: the aligned span starts.
+    a.mov_imm64(12, 31)?;
+    a.and_reg64(14, 3, 12)?;
+    a.sub_reg64(10, 3, 14)?;
+    a.sub_reg64(11, 4, 3)?;
+    a.add_reg64(11, 11, 13)?;
+    a.add_reg64(11, 11, 14)?;
+    align(a, 11, 5)?;
+    a.and_reg64(15, 5, 12)?;
+    a.sub_reg64(8, 5, 15)?;
+    a.sub_reg64(6, 6, 5)?;
+    a.add_reg64(6, 6, 13)?;
+    a.add_reg64(6, 6, 15)?;
+    align(a, 6, 5)?;
+    a.add_reg64(7, 16, 11)?;
+    a.add_reg64(12, 7, 6)?;
+    a.cmp_reg64(12, 17)?;
+    a.b_cond(Condition::Hi, done)?;
+    // X3/X5: the distance from each cache row to its copy.
+    a.add_reg64(9, 16, 14)?;
+    a.sub_reg64(3, 9, 3)?;
+    a.add_reg64(9, 7, 15)?;
+    a.sub_reg64(5, 9, 5)?;
+    a.mov_reg64(9, 16)?;
+    crate::native_core::call_copy(a, copy)?;
+    a.mov_reg64(9, 7)?;
+    a.mov_reg64(10, 8)?;
+    a.mov_reg64(11, 6)?;
+    crate::native_core::call_copy(a, copy)?;
+    get(a, 0, List)?;
+    get(a, 1, Enabled)?;
+    let (rename, renamed) = (a.label(), a.label());
+    a.bind(rename)?;
+    a.load(Width::Dword, 7, 0, 0)?;
+    a.cmp_reg64(7, 2)?;
+    a.b_cond(Condition::Cs, renamed)?;
+    a.load(Width::Dword, 7, 0, 8)?;
+    a.add_reg64(7, 7, 3)?;
+    a.store(Width::Dword, 7, 0, 8)?;
+    a.load(Width::Dword, 8, 0, 16)?;
+    a.add_reg64(8, 8, 5)?;
+    a.store(Width::Dword, 8, 0, 16)?;
+    a.bind(renamed)?;
+    a.add_imm64(0, 0, 32)?;
+    count_down(a, 1, rename)?;
+    a.bind(done)
 }
 
 /// Copy X11 bytes from X10 to X9 when both addresses are 32-byte aligned,

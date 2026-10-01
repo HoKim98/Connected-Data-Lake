@@ -34,7 +34,10 @@ use crate::{
 /// Lead-PE counters of profiled stages in the IPC queues 32..63, which the
 /// host reads through its PE window: 1 KiB per EDF ordinal, 62 pairs each.
 const PROFILE_BASE: u64 = 0x40_8000;
-const PROFILE_STRIDE: u64 = 1024;
+/// Profile pairs per EDF: the stage, up to 30 bodies and the bulk copies.
+const PROFILE_STRIDE: u64 = 512;
+/// Stage pairs end where the device-body phase counters begin.
+const PROFILE_END: u64 = 0x40_e000;
 /// Phase counters shared by every profiled stage's matrix bodies (queue 56).
 const PROFILE_PHASES: u64 = 0x40_e000;
 
@@ -488,7 +491,7 @@ impl DeviceLowering for DescriptorLowering {
             }
             let record = entries[ordinal].ok_or("native stage entry")?;
             let profile_base = profile.then_some(PROFILE_BASE + PROFILE_STRIDE * ordinal as u64)
-                .filter(|base| base + PROFILE_STRIDE <= 0x41_0000);
+                .filter(|base| base + PROFILE_STRIDE <= PROFILE_END);
             if let Some(base) = profile_base {
                 eprintln!("{}: profile slot {:#x} stage", variant.edf_path, base - PROFILE_BASE);
             }
@@ -873,8 +876,8 @@ impl DeviceLowering for DescriptorLowering {
                             base + 16 * (slot as u64 + 1) - PROFILE_BASE);
                     }
                 }
-                if profile_base.is_some() && replacements.len() > 61 {
-                    return Err(format!("{}: profile holds 61 bodies", variant.edf_path));
+                if profile_base.is_some() && replacements.len() > 30 {
+                    return Err(format!("{}: profile holds 30 bodies", variant.edf_path));
                 }
                 let wrapped = profile_base.map(|base| replacements.iter().enumerate()
                     .map(|(slot, replacement)| crate::native_task::profiled_body(replacement.text,
@@ -893,8 +896,9 @@ impl DeviceLowering for DescriptorLowering {
                 let bulk_copy = match profile_base {
                     Some(base) => {
                         eprintln!("{}: profile slot {:#x} bulk_copy", variant.edf_path,
-                            base + 16 * 63 - PROFILE_BASE);
-                        crate::native_task::profiled_service(&bulk_copy, 64, base + 16 * 63)
+                            base + PROFILE_STRIDE - 16 - PROFILE_BASE);
+                        crate::native_task::profiled_service(&bulk_copy, 64,
+                            base + PROFILE_STRIDE - 16)
                     }
                     None => bulk_copy,
                 };

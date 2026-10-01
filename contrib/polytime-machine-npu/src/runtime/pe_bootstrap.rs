@@ -13,8 +13,13 @@ const STATE: u64 = 0x2b_0000;
 const TASKS: u64 = 0x2c_0000;
 const STACK: u64 = 0x2f_0000;
 const PROGRAM_CACHE: u64 = 0x10_0000;
-const PROGRAM_CACHE_EXTRA: u64 = 0x30_0000;
+/// Task images past the first cache region live above the task stack window.
+const PROGRAM_CACHE_EXTRA: u64 = 0x36_0000;
 const PROGRAM_CACHE_LIMIT: u64 = 0x38_0000;
+/// The task stack pointer at entry: the serving firmware's task ABI, whose
+/// Normal write-back window `[0x314000, 0x360000)` holds compiled frames and
+/// the SPM images their tensor-unit commands load.
+const TASK_STACK: u64 = 0x36_0000;
 const CACHED_TASKS: u64 = TASKS + 0x1_0000;
 const COMMAND_CACHE: u64 = INPUT - wire::COMMAND_CACHE_BYTES as u64;
 const CQ: u64 = 0x50_0020_0000;
@@ -30,6 +35,9 @@ const SLICES: u64 = 0x0e00_0000;
 const SLICE_CONTROL: u64 = 0x0eff_0000;
 /// Boot stage and exception words in the PE's IPC tail, readable through BAR2.
 pub const BOOT_REPORT: u64 = 0x40_ffc0;
+/// TUC command cells (64 u32) then operand cells (64 u64) of the last
+/// failed command, in the lead PE's IPC range.
+pub const TUC_RING_REPORT: u64 = 0x40_f800;
 const EVENTS: u64 = TUC + 0x50;
 
 /// Emit the host-independent image; each cluster lead receives its bound queue ID.
@@ -254,6 +262,24 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.ldr(22, 21, 4, 2); a.ldr(23, 21, 8, 4);
     a.label("bad_task"); a.mov(0, (-22i64) as u64);
     a.label("reply");
+    // A failed command leaves the tensor-unit queue words in the boot report.
+    a.cbz(0, "reply_frame");
+    a.mov(8, TUC); a.mov(10, BOOT_REPORT);
+    for (from, into) in [(0x20u32, 32u32), (0x28, 40), (0, 48), (8, 56)] {
+        a.ldr(9, 8, from, 8); a.str(9, 10, into, 8);
+    }
+    // The command and operand cells follow at TUC_RING_REPORT.
+    a.addi(8, 8, 0x100); a.mov(10, TUC_RING_REPORT); a.mov(11, 0x300);
+    a.label("report_ring");
+    a.ldr(9, 8, 0, 8); a.str(9, 10, 0, 8); a.addi(8, 8, 8); a.addi(10, 10, 8);
+    a.subi(11, 11, 8); a.cbnz(11, "report_ring");
+    // Then the TUC event ring indices and the PEC interrupt words.
+    for (from, into) in [(TUC + 0x50, 0x300u32), (TUC + 0x58, 0x308), (0x80_0c30, 0x310),
+        (0x80_0c34, 0x318), (0x80_0c38, 0x320), (0x80_0c10, 0x328)] {
+        a.mov(8, from); a.ldr(9, 8, 0, 4); a.mov(10, TUC_RING_REPORT); a.str(9, 10, into, 8);
+    }
+    a.dsb();
+    a.label("reply_frame");
     a.mov(1, INPUT + 0x800); a.mov(8, u64::from(wire::MAGIC)); a.str(8, 1, 0, 4);
     a.str(22, 1, 4, 2); a.str(31, 1, 6, 2); a.str(23, 1, 8, 4); a.str(0, 1, 12, 4);
     a.mov(8, 0xff00_ffff_ffff_ffff); a.and(0, 19, 8); a.mov(8, 2u64 << 48);
@@ -371,7 +397,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(8, STATE); a.word(0x9100_03e9); a.str(9, 8, 0, 8);
     a.mov(9, 1); a.str(9, 8, 8, 8);
     a.word(0xd51b_441f); a.word(0xd51b_443f);
-    a.mov(8, 0xe8000); a.word(0x9100_011f);
+    a.mov(8, TASK_STACK); a.word(0x9100_011f);
     a.word(0xd503_41ff); a.blr(16); a.b("task_exit"); // DAIFClr F
     a.label("yield_task");
     a.cmpi(0, 0x200); a.cond(0, "yield_tuc");

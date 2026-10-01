@@ -178,7 +178,26 @@ const FOLD_OFFSET: u32 = 872;
 /// Nonzero: the stationary body writes Y rows this many bytes apart.
 const Y_PITCH: u32 = 880;
 const FOLD_ROWS: u32 = 888;
-const SCALAR_BYTES: u32 = 896;
+/// The stationary weight transfer that a panel started for a later panel:
+/// its first weight row address (0: none), buffer (0 or 1) and row bytes.
+const WEIGHT_PENDING: u32 = 896;
+const WEIGHT_SET: u32 = 904;
+const WEIGHT_ROWB: u32 = 912;
+/// Split-K driver: the next part's weight base and stationary block (0 for
+/// the last part).
+const PART_NEXT_W: u32 = 920;
+const PART_NEXT_BLOCK: u32 = 928;
+/// Stationary panel words: the next transfer's rows, channels per PE, row
+/// bytes and fragment; this panel's first row, buffer, own and next flags.
+const NEXT_SRC: u32 = 936;
+const NEXT_N: u32 = 944;
+const NEXT_ROWB: u32 = 952;
+const NEXT_FRAG: u32 = 960;
+const CUR_SRC: u32 = 968;
+const CUR_SET: u32 = 976;
+const PANEL_OWN: u32 = 984;
+const PANEL_NEXT: u32 = 992;
+const SCALAR_BYTES: u32 = 1024;
 
 // Region offsets from the 256-byte aligned base above the scalar words.
 const DESC_W: u64 = 0;
@@ -312,6 +331,8 @@ pub fn emit_callable_planned(arguments: MatmulArguments, columns: &[u64],
     }
     a.store(Width::Dword, 31, 31, SPLIT_RETURN)?;
     a.store(Width::Dword, 31, 31, Y_PITCH)?;
+    a.store(Width::Dword, 31, 31, WEIGHT_PENDING)?;
+    a.store(Width::Dword, 31, 31, PART_NEXT_BLOCK)?;
     for (slot, local) in [(arguments.input, X_BASE), (arguments.weights, W_BASE),
         (arguments.output, Y_BASE)] {
         a.load(Width::Dword, 1, 19, slot * 8)?;
@@ -566,6 +587,16 @@ fn submit(a: &mut RngdAssembler, commands: &[(TucCommand, [TucOperand; 4])],
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
     a.dsb_sy();
     a.submit_tuc_batch_with_completion(commands, 11, [12, 13, 14, 15], Some(returned))
+}
+
+/// [`submit`] that returns once the commands are posted; the next
+/// submission waits for them to leave the queue.
+fn submit_posted(a: &mut RngdAssembler, commands: &[(TucCommand, [TucOperand; 4])],
+    returned: Label) -> Result<(), String> {
+    sfr_operands(a)?;
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_timeout(commands, 11, [12, 13, 14, 15], Some(returned))
 }
 
 /// X3: the TRF image chunk of the second input buffer; X2: the Main image of

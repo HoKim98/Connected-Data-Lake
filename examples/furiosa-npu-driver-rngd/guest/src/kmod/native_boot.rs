@@ -291,10 +291,15 @@ fn release(chip: u32, pe: &Control) -> Result<(), i32> {
 }
 
 /// Registers remain owned by the same selected group as its PE node.
+///
+/// The group's lead is the lowest physical PE, and it enables its tensor
+/// unit for the whole fused group as it starts. Its siblings publish their
+/// own fused-group words as their first steps, so they leave reset first and
+/// the lead last.
 pub(crate) fn start(chip: u32, mask: u32) -> Result<(), i32> {
     if mask == 0 || mask & !0xff != 0 { return Err(INVALID); }
     let map = layout(chip)?;
-    for physical in 0..8 {
+    for physical in (0..8).rev() {
         if mask & (1 << physical) != 0 {
             let selected = control(chip, map, physical)?;
             release(chip, &selected)?;

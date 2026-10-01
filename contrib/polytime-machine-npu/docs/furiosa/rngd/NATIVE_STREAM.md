@@ -18,7 +18,7 @@
 
 ## 하드웨어 결과
 
-본문 하나씩을 고정 VM의 npu:0:0-3에서 실행해 CPU 값과 비교한 표는 [VECTOR_STREAM_FIELDS.md](VECTOR_STREAM_FIELDS.md)에 있다: `mul_bf16`·`add_f32_bf16_to_bf16`은 bit 단위로 같고 core 본문보다 27배 빠르다. `rms_norm_rows`는 bit 단위로 같고 1.9배 빠르다. `softmax_rows`(49 token)는 bit 단위로 같고 549.7 → 377.5 µs다. 128원소 unit으로 나누어지지 않는 나머지와 PE-local 배열은 `native_core` 본문이 계산한다. `rms_norm_rows`의 vector 경로는 PE-local row(staging window)와 256B 정렬 operand를 받는다. attention softmax는 `native_softmax.rs`의 vector 경로가 같은 교대·reduction 기법을 쓴다.
+본문 하나씩을 고정 VM의 npu:0:0-3에서 실행해 CPU 값과 비교한 표는 [VECTOR_STREAM_FIELDS.md](VECTOR_STREAM_FIELDS.md)에 있다: `mul_bf16`·`add_f32_bf16_to_bf16`·`rms_norm_rows`·`softmax_rows`는 bit 단위로 같고 core 본문보다 27·27·1.9·1.5배 빠르다. 128원소 unit으로 나누어지지 않는 나머지와 PE-local 배열은 `native_core` 본문이 계산한다. 64 unit보다 짧은 배열은 lead slice 하나에 unit 하나씩 싣는다(`PASS_SLICES`, T=1 SiLU 54.7 → 4.2 µs). `rms_norm_rows`는 PE-local row group을 받는다: core 제곱합이 HBM row를 load당 300 ns로 읽어 49 row에 49.6 ms가 든다. attention softmax는 `native_softmax.rs`의 vector 경로가 같은 교대·reduction 기법을 쓴다.
 
 Stall 기록: batch가 멈추면 본문이 TUC command head·tail을 `0x40ffe0`에 남기고 status 37로 돌아온다.
 

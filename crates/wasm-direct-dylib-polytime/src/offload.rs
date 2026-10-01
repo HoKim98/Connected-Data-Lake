@@ -193,6 +193,26 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
         self.can_defer_output(stage, port)
     }
 
+    fn can_reuse_mutable_input(&self, stage: usize, port: usize, identity: u64) -> bool {
+        self.can_reuse_mutable_input(stage, port, identity)
+    }
+
+    fn invalidate(&mut self, identity: u64) {
+        polytime_machine_npu::runtime::resident::ResidentProgram::invalidate(self, identity)
+    }
+
+    fn input_layouts_agree(&self, stage: usize, port: usize, other_stage: usize,
+        other_port: usize) -> bool
+    {
+        self.input_layouts_agree(stage, port, other_stage, other_port)
+    }
+
+    fn download_input_range(&mut self, stage: usize, port: usize, identity: u64,
+        bytes: &mut [u8], offset: u64, length: u64) -> Result<(), String>
+    {
+        self.download_input_range(stage, port, identity, bytes, offset, length)
+    }
+
     fn output_shares_input_block(&self, stage: usize, port: usize) -> bool {
         self.output_shares_input_block(stage, port)
     }
@@ -245,6 +265,16 @@ pub(crate) trait ResidentExecution: Send {
     fn can_reuse_device_input(&self, _stage: usize, _port: usize, _identity: u64,
         _active_bytes: u64) -> bool { false }
     fn can_defer_output(&self, _stage: usize, _port: usize) -> bool { false }
+    fn can_reuse_mutable_input(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
+    /// The device copy of `identity` stops matching the guest bytes.
+    fn invalidate(&mut self, _identity: u64) {}
+    fn input_layouts_agree(&self, _stage: usize, _port: usize, _other_stage: usize,
+        _other_port: usize) -> bool { false }
+    fn download_input_range(&mut self, _stage: usize, _port: usize, _identity: u64,
+        _bytes: &mut [u8], _offset: u64, _length: u64) -> Result<(), String>
+    {
+        Err("resident executor holds no mutable input rows".into())
+    }
     fn output_shares_input_block(&self, _stage: usize, _port: usize) -> bool { true }
     fn holds_output(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
     /// Drop the host records of the tensor identities `released` selects.
@@ -262,9 +292,14 @@ struct Execution {
     page_counts: Mutex<PageMaps>,
     page_pointer: AtomicPtr<AtomicU32>,
     page_count: AtomicUsize,
+    /// Guest offset where the heap ends and the stack window begins: device
+    /// bytes below it reach the guest through the host access gate only.
+    heap_end: u64,
     lazy: bool,
 }
 
+/// Guest bytes a device call wrote and the guest has not read back yet: an
+/// output port, or rows of a mutable input the call wrote in place.
 #[derive(Clone, Copy)]
 struct DirtyOutput {
     stage: usize,
@@ -274,6 +309,9 @@ struct DirtyOutput {
     row_bytes: usize,
     address: u64,
     bytes: usize,
+    /// Rows of mutable input `port`, held in the device allocation of the
+    /// tensor at `port_base` that `stage`'s layout names.
+    input: bool,
 }
 
 #[derive(Default)]
@@ -323,6 +361,37 @@ impl Execution {
         }
     }
 
+    /// Device bytes the guest is about to write in full stay on the device
+    /// unread: their dirty records go, and their tensors' host records stop
+    /// standing for the device. Records the range covers in part come back.
+    fn overwrite(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution,
+        address: u64, bytes: usize) -> Result<(), String>
+    {
+        let end = address.saturating_add(bytes as u64);
+        let mut index = 0;
+        let mut replaced = Vec::new();
+        while index < dirty.len() {
+            let held = dirty[index];
+            let stop = held.address.saturating_add(held.bytes as u64);
+            if address <= held.address && stop <= end {
+                self.change_pages(held, false);
+                dirty.swap_remove(index);
+                replaced.push(held.port_base);
+            } else { index += 1; }
+        }
+        replaced.sort_unstable();
+        replaced.dedup();
+        for identity in replaced {
+            // The tensor's other device-held pieces come back while its
+            // allocation still stands for them; then the allocation stops.
+            while let Some(piece) = dirty.iter().find(|held| held.port_base == identity).copied() {
+                self.materialize(dirty, resident, piece.address, piece.bytes)?;
+            }
+            resident.invalidate(identity);
+        }
+        self.materialize(dirty, resident, address, bytes)
+    }
+
     fn materialize(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution,
         address: u64, bytes: usize) -> Result<(), String>
     {
@@ -353,9 +422,14 @@ impl Execution {
             let length = finish.checked_sub(begin).ok_or("resident output extent")?;
             let host = unsafe { std::slice::from_raw_parts_mut(output.port_base as *mut u8,
                 output.port_bytes) };
-            let mut span = OutputTensor { ordinal: output.port,
-                identity: output.port_base, bytes: host };
-            resident.download_output_range(output.stage, &mut span, offset, length)?;
+            if output.input {
+                resident.download_input_range(output.stage, output.port, output.port_base, host,
+                    offset, length)?;
+            } else {
+                let mut span = OutputTensor { ordinal: output.port,
+                    identity: output.port_base, bytes: host };
+                resident.download_output_range(output.stage, &mut span, offset, length)?;
+            }
             self.change_pages(output, false);
             dirty.swap_remove(index);
             if output.address < begin {
@@ -385,6 +459,12 @@ unsafe extern "C" fn resident_host_access(context: *const CallContext,
         let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
         if dirty.is_empty() { return Ok::<(), String>(()); }
         let mut resident = execution.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+        // Bit 63 marks a range the guest writes in full before reading it;
+        // u64::MAX names the whole guest memory.
+        if bytes != u64::MAX && bytes >> 63 == 1 {
+            let length = usize::try_from(bytes & !(1 << 63)).unwrap_or(usize::MAX);
+            return execution.overwrite(&mut dirty, &mut **resident, address, length);
+        }
         execution.materialize(&mut dirty, &mut **resident, address,
             usize::try_from(bytes).unwrap_or(usize::MAX))
     }));
@@ -425,11 +505,16 @@ impl OffloadModule {
     pub fn new(prepared: PreparedOffloads, calls: BTreeMap<String, CallAbi>,
         resident: Box<dyn ResidentExecution>, lazy: bool) -> Result<Self, String>
     {
+        // The linker grows the heap up to the stack base of the image's
+        // pointer width; an image without a stack window ends at its
+        // declared memory.
+        let heap_end = polytime_core::geometry::stack_base_for(prepared.image.pointer_width())
+            .unwrap_or_else(|| prepared.image.memory_bytes());
         let execution = Arc::new(Execution { prepared, calls, resident: Mutex::new(resident),
             scratch: Mutex::new(BTreeMap::new()), dirty: Mutex::new(Vec::new()),
             guest_base: AtomicU64::new(0), guest_bytes: AtomicUsize::new(0),
             page_counts: Mutex::new(PageMaps::default()), page_pointer: AtomicPtr::new(core::ptr::null_mut()),
-            page_count: AtomicUsize::new(0), lazy });
+            page_count: AtomicUsize::new(0), heap_end, lazy });
         let mut contexts = Vec::new();
         let mut bindings = Vec::new();
         for call in &execution.prepared.calls {
@@ -516,6 +601,8 @@ struct Port {
     mutable_prefix: bool,
     leading_bytes: usize,
     index_base: i32,
+    /// Attention mask whose rows must each enable a keyed position.
+    keyed_rows: bool,
 }
 
 fn count(shape: &[usize]) -> Result<usize, String> {
@@ -580,7 +667,8 @@ fn ports(stage: &PreparedStage, abi: &CallAbi, call: &polytime_fxb_compiler::hin
         let mutable_prefix = (device_writable || actual != dimensions)
             && actual.get(1..) == dimensions.get(1..) && padding == 0 && split.is_none() && !repeat;
         Ok(Port { word, dimensions, actual, element_bytes, residency,
-            device_writable, padding, split, repeat, mutable_prefix, leading_bytes: 0, index_base: 0 })
+            device_writable, padding, split, repeat, mutable_prefix, leading_bytes: 0, index_base: 0,
+            keyed_rows: !output && contract.keyed_rows })
     }).collect()
 }
 
@@ -710,6 +798,29 @@ unsafe fn source_conditions(stage: &PreparedStage, words: &[u64], inputs: &[Port
     Ok(())
 }
 
+/// Every row of an attention mask enables a position that holds a key at the
+/// actual and at the compiled extent: a current position of a split row, any
+/// position of a whole row. Bucket padding preserves the row's result then.
+unsafe fn keyed_rows(words: &[u64], inputs: &[Port], memory: *mut u8, capacity: usize)
+    -> Result<(), String>
+{
+    for (ordinal, port) in inputs.iter().enumerate().filter(|(_, port)| port.keyed_rows) {
+        let width = *port.actual.last().ok_or("attention mask requires an axis")?;
+        let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("mask byte extent")?;
+        if width == 0 || bytes == 0 { continue; }
+        let offset = span(words[port.word], bytes, capacity)?;
+        let mask = unsafe { std::slice::from_raw_parts(memory.add(offset), bytes) };
+        let first = port.split.map_or(0, |(head, _)| head.min(width));
+        let row_bytes = width * port.element_bytes;
+        for (row, line) in mask.chunks_exact(row_bytes).enumerate() {
+            if line[first * port.element_bytes..].iter().all(|&byte| byte == 0) {
+                return Err(format!("attention mask input {ordinal} row {row} enables no keyed position"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn copy_tensor(source: &[u8], destination: &mut [u8], port: &Port,
     to_bucket: bool) -> Result<(), String>
 {
@@ -759,8 +870,12 @@ fn copy_tensor(source: &[u8], destination: &mut [u8], port: &Port,
     Ok(())
 }
 
+/// How one guest call ended: on the device, or declined to its source body
+/// before any device work, with the reason.
+pub(crate) enum Outcome { Executed, Declined(String) }
+
 unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
-    capacity: usize) -> Result<(), String>
+    capacity: usize) -> Result<Outcome, String>
 {
     let execution = &context.execution;
     if execution.lazy { execution.establish_guest_memory(memory, capacity)?; }
@@ -787,7 +902,12 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
                 let abi = execution.calls.get(&stage.entry)
                     .ok_or_else(|| format!("resident entry {} requires its call contract", stage.entry))?;
                 if !scalar_compatible(stage, &words, abi) { continue; }
-                if actual.is_none() { actual = Some(abi.actual_ports(&words)?); }
+                if actual.is_none() {
+                    match abi.actual_ports(&words) {
+                        Ok(ports) => actual = Some(ports),
+                        Err(reason) => return Ok(Outcome::Declined(reason)),
+                    }
+                }
                 let Some(call) = actual.as_ref() else { continue; };
                 let (Ok(inputs), Ok(outputs)) = (ports(stage, abi, call, false), ports(stage, abi, call, true))
                     else { continue; };
@@ -798,7 +918,9 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
                     selected = Some((cost, CallPlan { ordinal, inputs, outputs }));
                 }
             }
-            let (_, plan) = selected.ok_or("source arguments require a matching EDF bucket")?;
+            let Some((_, plan)) = selected else {
+                return Ok(Outcome::Declined("source arguments match no compiled EDF bucket".into()));
+            };
             let plan = Arc::new(plan);
             if plans.len() >= 256 { plans.pop_first(); }
             plans.insert(key, Arc::clone(&plan));
@@ -834,6 +956,17 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             } else if port.actual == port.dimensions { bytes }
             else { count(&port.dimensions)?.checked_mul(port.element_bytes).ok_or("input bucket extent")? };
             let identity = address;
+            // Rows an earlier call wrote into this mutable input stay in its
+            // device allocation; the call reads them there.
+            if port.device_writable && !needs_host && dirty.iter().filter(|held| {
+                    let end = address.saturating_add(bytes as u64);
+                    address < held.address.saturating_add(held.bytes as u64) && held.address < end
+                }).all(|held| held.input && held.port_base == address
+                    && resident.input_layouts_agree(held.stage, held.port, ordinal, index))
+                && resident.can_reuse_mutable_input(ordinal, index, identity) {
+                device_inputs[index] = true;
+                continue;
+            }
             let same_output = dirty.iter().any(|output|
                 output.address == address && output.bytes >= bytes);
             if !needs_host && !port.device_writable && same_output && resident.can_reuse_device_input(
@@ -851,9 +984,11 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             let offset = span(words[output.word], bytes, capacity)?;
             let address = memory as u64 + offset as u64;
             let end = address.checked_add(bytes as u64).ok_or("output address extent")?;
+            // Held outputs keep their own tensor allocations; only bytes this
+            // output overlaps in part come back first.
             let preserved = dirty.iter().copied().filter(|held| {
                 let held_end = held.address.saturating_add(held.bytes as u64);
-                (held.stage == ordinal || (address < held_end && held.address < end))
+                address < held_end && held.address < end
                     && !(address <= held.address && held_end <= end)
             }).collect::<Vec<_>>();
             for held in preserved {
@@ -861,8 +996,13 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             }
         }
     }
-    unsafe { source_conditions(&execution.prepared.stages[ordinal], &words, &inputs,
-        &outputs, memory, capacity)?; }
+    if let Err(reason) = unsafe { source_conditions(&execution.prepared.stages[ordinal], &words,
+        &inputs, &outputs, memory, capacity) } {
+        return Ok(Outcome::Declined(reason));
+    }
+    if let Err(reason) = unsafe { keyed_rows(&words, inputs, memory, capacity) } {
+        return Ok(Outcome::Declined(reason));
+    }
     let mut changed = BTreeMap::new();
     if let Some(abi) = execution.calls.get(&execution.prepared.stages[ordinal].entry) {
         let written = abi.inputs.iter().enumerate()
@@ -977,6 +1117,7 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
         .filter(|(_, (port, _))| port.device_writable)
         .map(|(index, (_, source))| (index, source.as_mut_slice())).collect::<Vec<_>>();
     let mut deferred = vec![false; outputs.len()];
+    let mut deferred_inputs = vec![false; inputs.len()];
     if execution.lazy {
         for (index, (port, output)) in outputs.iter().zip(&output_spans).enumerate() {
             let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("output byte extent")?;
@@ -999,7 +1140,7 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
                 let at = (memory as u64).saturating_add(words[port.word]);
                 address < at.saturating_add(size as u64) && at < stop
             });
-            let heap_end = (memory as u64).saturating_add(execution.prepared.image.memory_bytes());
+            let heap_end = (memory as u64).saturating_add(execution.heap_end);
             deferred[index] = execution.prepared.stages[ordinal].guarded_outputs
                 .get(index).copied().unwrap_or(false)
                 && output.bytes.len() == bytes && stop <= heap_end && !alias
@@ -1009,6 +1150,21 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
         for (index, output) in output_spans.iter().enumerate() {
             deferred[index] &= resident.holds_output(ordinal, index, output.identity);
         }
+        // Rows a call writes into a mutable input stay in its device
+        // allocation until the guest reads them or another layout needs them.
+        for (index, port) in inputs.iter().enumerate() {
+            if !port.device_writable { continue; }
+            let identity = (memory as u64).wrapping_add(words[port.word]);
+            let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("mutable input extent")?;
+            let heap_end = (memory as u64).saturating_add(execution.heap_end);
+            deferred_inputs[index] = port.mutable_prefix && port.leading_bytes == 0
+                && identity.saturating_add(bytes as u64) <= heap_end
+                && resident.can_reuse_mutable_input(ordinal, index, identity);
+            if device_inputs[index] && !deferred_inputs[index] {
+                return Err("device-resident mutable input requires its device allocation".into());
+            }
+        }
+        mutable_spans.retain(|(index, _)| !deferred_inputs[*index]);
         let mut eager_spans = output_spans.iter_mut().enumerate()
             .filter(|(index, _)| !deferred[*index])
             .map(|(_, output)| OutputTensor {
@@ -1041,9 +1197,36 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             let offset = span(words[port.word], bytes, capacity)?;
             let address = (memory as u64).checked_add(offset as u64).ok_or("output address extent")?;
             let output = DirtyOutput { stage: ordinal, port: index,
-                port_base: address, port_bytes: bytes, row_bytes, address, bytes };
+                port_base: address, port_bytes: bytes, row_bytes, address, bytes, input: false };
             execution.change_pages(output, true);
             dirty.push(output);
+        }
+        for (index, port) in inputs.iter().enumerate() {
+            if !deferred_inputs[index] { continue; }
+            let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("mutable input extent")?;
+            let row_bytes = count(port.actual.get(1..).unwrap_or(&[]))?.checked_mul(port.element_bytes)
+                .ok_or("mutable row extent")?.max(1);
+            let offset = span(words[port.word], bytes, capacity)?;
+            let base = (memory as u64).checked_add(offset as u64).ok_or("mutable input address")?;
+            let ranges = changed.get(&index).cloned().unwrap_or_else(|| vec![(0, bytes as u64)]);
+            for (start, length) in ranges {
+                let end = start.checked_add(length).ok_or("mutable row range")?.min(bytes as u64);
+                if start >= end { continue; }
+                let (address, stop) = (base + start, base + end);
+                let mut held = 0;
+                while held < dirty.len() {
+                    let previous = dirty[held];
+                    let previous_stop = previous.address.saturating_add(previous.bytes as u64);
+                    if address <= previous.address && previous_stop <= stop {
+                        execution.change_pages(previous, false);
+                        dirty.swap_remove(held);
+                    } else { held += 1; }
+                }
+                let rows = DirtyOutput { stage: ordinal, port: index, port_base: base,
+                    port_bytes: bytes, row_bytes, address, bytes: (end - start) as usize, input: true };
+                execution.change_pages(rows, true);
+                dirty.push(rows);
+            }
         }
     } else {
         resident.invoke_and_download(ordinal, &input_spans, &mut output_spans, &mut mutable_spans, &changed)?;
@@ -1051,8 +1234,8 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
     drop(input_spans);
     drop(input_storage);
     drop(mutable_spans);
-    for (port, source) in inputs.iter().zip(&scratch.mutables) {
-        if port.device_writable {
+    for ((port, source), &deferred) in inputs.iter().zip(&scratch.mutables).zip(&deferred_inputs) {
+        if port.device_writable && !deferred {
             let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("mutable input exceeds host width")?;
             let offset = span(words[port.word], bytes, capacity)?;
             let destination = unsafe { std::slice::from_raw_parts_mut(memory.add(offset), bytes) };
@@ -1069,8 +1252,11 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
         else { copy_tensor(&source, destination, port, false)?; }
     }
     unsafe { *file = 0; }
-    Ok(())
+    Ok(Outcome::Executed)
 }
+
+/// Calls the runtime declined to their source bodies.
+static DECLINED: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "C" fn resident_call(file: *mut u64, memory: *mut u8, context: *const CallContext) -> u64 {
     let options = crate::global::machine_options();
@@ -1080,7 +1266,15 @@ unsafe extern "C" fn resident_call(file: *mut u64, memory: *mut u8, context: *co
         execute(&*context, file, memory, capacity)
     }));
     match result {
-        Ok(Ok(())) => u64::from(options.status_returned),
+        Ok(Ok(Outcome::Executed)) => u64::from(options.status_returned),
+        Ok(Ok(Outcome::Declined(reason))) => {
+            let declined = DECLINED.fetch_add(1, Ordering::Relaxed);
+            if declined.is_power_of_two() || declined == 0 {
+                std::eprintln!("Polytime resident call runs its source body ({} declined): {reason}",
+                    declined + 1);
+            }
+            polytime_machine_host::library::OFFLOAD_DECLINED
+        }
         Ok(Err(error)) => {
             std::eprintln!("Polytime resident call: {error}");
             u64::from(options.status_trapped)

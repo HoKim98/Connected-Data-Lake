@@ -1,29 +1,29 @@
 # 자체 EDF Qwen 서빙
 
-native layout 컴파일은 자체 EDF 25개와 `artifact.json`을 만든다. `furiosa-llm serve <artifact> --devices npu:0:0-3 --no-enable-jit-compilation`이 자체 모듈 위에서 이를 적재하고 HTTP 200으로 응답한다. prefill 첫 토큰은 공식 Qwen과 같은 id 16(`1`)이고 top-5 후보 순서도 같다. logprob은 `1` −0.5547(공식 −0.7453), `Here` −1.4302(공식 −1.3708)이다.
+native layout 컴파일은 자체 EDF 33개와 `artifact.json`을 만든다. `furiosa-llm serve <artifact> --devices npu:0:0-3 --no-enable-jit-compilation`이 자체 모듈 위에서 이를 적재한다. 48 token prompt → 16 token 생성의 token id는 공식 Qwen과 같다(`1, 2, 3, 4, 5, 6`). 고정 VM 요청 지연은 자체 281.4 ms, 공식 166.7 ms, 비 1.689 [1.641, 1.739]다. PE trace로 prefill 66 ms(공식 20.4), decode step 13.4 ms(공식 8.3)이고 step 사이 host 간격은 두 arm 모두 0.7 ms다.
 
 | 항목 | 계약 |
 |---|---|
 | tied embedding | export checkpoint가 `lm_head.weight`와 `model.embed_tokens.weight`를 함께 싣는다 |
+| decode bucket | layout T에 1을 두어 sequence 하나의 decode step이 B=1 attention·T=1 stage로 돈다([KERNELWISE_SERVE.md](KERNELWISE_SERVE.md)) |
 | PE 실행 제한 | 모듈 인자 `ipc_timeout_ms` → IPC `Inst::Init` leaf 끝 u64 초 |
-| `--fxb` 경로 | `npu_module.rs:129`가 9입력 first EDF의 포트 10을 요구한다 |
-| profile | layout `profile: true` → stage·body·bulk copy CNTVCT 합이 lead PE IPC queue `0x408000..0x410000`에 쌓이고, 모듈 인자 `pe_profile`이 BAR2로 읽는다. probe pair 16은 MIDR·ISAR1이다 |
-| dense prefill | prefill word 17 = dense workspace byte, layout `contraction_widths` = K·V 행 수([DENSE_PREFILL.md](DENSE_PREFILL.md)) |
-| logits 기록 | 출력 port의 HBM 내용은 VM·모듈 재적재를 거쳐 유지된다. LM head 앞에 logits 무늬를 쓰는 실행이 stage 출력의 기록 여부를 가른다 |
+| `--fxb` 경로 | [FXB_SERVE_PORTS.md](FXB_SERVE_PORTS.md)의 11+2 operand 템플릿 |
+| profile | layout `profile: true` → stage·body·bulk copy CNTVCT 합이 lead PE IPC queue `0x408000..0x40e000`(EDF당 512 B)에 쌓이고 모듈 인자 `pe_profile`이 BAR2로 읽는다 |
+| 출력 기록 | 출력 port의 HBM 내용은 VM·모듈 재적재를 거쳐 유지된다. 비교 실행은 다른 prompt 요청을 먼저 보내 직전 결과를 덮는다 |
 
-prefill 한 요청(48 token, 고유 row 49, 고정 VM, profile layout, 118 ms):
+decode step 호출당 지연(B=1, T=1, A=128, profile build):
 
-| stage | 호출당 지연 |
-|---|---|
-| first | 0.93 ms |
-| mid ×23 | 2.92 ms: matmul_f32 6회 0.80(down split-K fold 0.32), up 0.12, SiLU×up 곱 0.58, `rms_norm_rows` 0.40, residual·bias 합 0.25, RoPE 0.17, bulk copy 0.29 |
-| attention ×24 | 1.12 ms: QK 0.08, softmax 0.54, PV 0.12 |
-| last | 4.5 ms: LM head 1.6 |
+| stage | 지연 | 구성 |
+|---|---|---|
+| first | 116 µs | Q·K·V matmul 16 µs씩 |
+| mid ×23 | 339 µs | matmul 231(down split-K 5 part 포함), RMSNorm 28, bulk copy 16, SiLU·곱·합 18 |
+| decode attention ×24 | 98 µs | 본문 79(QK 27, PV 18, exp 7, staging 16) |
+| last | 1135 µs | LM head 약 880(weight DMA 272 MB) |
 
-행렬 leaf는 [STATIONARY_MATMUL.md](STATIONARY_MATMUL.md), 코어 본문은 [NATIVE_CORE.md](NATIVE_CORE.md), SiLU는 [NATIVE_STREAM.md](NATIVE_STREAM.md)를 따른다.
+prefill(48 token) 호출당: first 0.72, mid 1.78(matmul 0.88, RoPE 0.17, RMSNorm 0.23, 합 0.06), attention 0.84(softmax 0.38), last 2.83 ms.
 
-PE 코어 접근: HBM load ≤32 B당 300 ns, store 70-80 ns, SCM load 2 ns. row-wise glue는 stage마다 하나인 staging window 셋(row-wise 50 KiB, attention 32.5 KiB)으로 row 묶음을 옮겨 계산하고, `MemoryCopy` ≥256 B는 lead PE tensor DMA(`native_copy.rs`)가 옮긴다. native stack은 SCM task window `0x314000..0x360000`에 놓인다: mid 271 KB, attention 291 KB.
+row-wise stage는 끝 row와 같은 뒤쪽 row 묶음을 한 번 계산하고 출력 row를 복제한다(`serving.rs::leading_rows`, `replicate_rows`). window 하나를 넘는 row의 residual·bias 합은 HBM row 전체에 vector stream 한 번으로 돌고, RMSNorm은 row group을 SCM window로 옮겨 계산한다.
 
-row-wise stage는 끝 row와 같은 뒤쪽 row 묶음을 한 번 계산하고 나머지 출력은 복사한다(`serving.rs::leading_rows`, `replicate_rows`). O·down residual 합은 다음 RMSNorm과 같은 row 묶음에서 끝난다(`residual_norm_rows`).
+PE 코어 접근: HBM load ≤32 B당 300 ns, store 70-80 ns, SCM load 2 ns. `MemoryCopy` ≥256 B는 lead PE tensor DMA(`native_copy.rs`)가 옮긴다. native stack은 SCM task window `0x314000..0x360000`에 놓인다.
 
-source 좌표: `polytime-fxb-compiler/src/{descriptor,native_core,native_copy,native_matmul,native_softmax,native_stream,native_task,device_separate_attention}.rs`, `examples/furiosa-npu-driver-rngd/guest/src/kmod/pe.rs::{pe_profile,pe_trace}`.
+source 좌표: `polytime-fxb-compiler/src/{manifest,descriptor,edf,native_copy,native_matmul,native_stream,native_task,device_separate_attention}.rs`, `polytime-machine-host/src/arch/aarch64/emitter.rs::emit_MemoryCompare`, `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs`, `examples/furiosa-npu-driver-rngd/guest/src/kmod/pe.rs::{pe_profile,pe_trace}`.

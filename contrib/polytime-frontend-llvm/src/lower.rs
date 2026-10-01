@@ -3634,6 +3634,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.frame_planned(&candidate, align);
                 continue;
             }
+            if self.unsaved_across(&candidate) {
+                crowded = true;
+                self.frame_planned(&candidate, align);
+                continue;
+            }
             if candidate.spread == 1
                 && spare != 0
                 && self.unreached_by_a_call(candidate.key)
@@ -3709,6 +3714,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 crowded = true;
                 replayed += 1;
                 self.frame_planned(&candidate, align);
+                continue;
+            }
+            if self.unsaved_across(candidate) {
+                crowded = true;
+                self.frame_planned(candidate, align);
                 continue;
             }
             if candidate.spread == 1
@@ -3820,7 +3830,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         seatable: usize,
     ) -> (usize, usize) {
         let count = self.function.count_params().to_usize();
-        if !turned {
+        // The frame save names the integer file alone, so a parameter field
+        // of the floating file arrives in a register every call of this
+        // body writes over: it takes the frame at arrival.
+        let mut framing = HashSet::new();
+        if self.shape.calls {
+            for index in 0..self.function.count_params() {
+                let Some(parameter) = self.function.get_nth_param(index) else {
+                    continue;
+                };
+                if self
+                    .spread_fields(parameter.get_type())
+                    .is_some_and(|fields| fields.iter().any(|(_, float)| *float))
+                {
+                    framing.insert(key_basic(parameter));
+                }
+            }
+        }
+        if !turned && framing.is_empty() {
             return (0, count);
         }
         let mut ranked = Vec::new();
@@ -3846,9 +3873,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .then(right.1.cmp(&left.1))
                 .then(left.2.cmp(&right.2))
         });
-        let mut framing = HashSet::new();
         let mut taken = 0_usize;
         for (held, _, _, key, fields) in &ranked {
+            if !turned || framing.contains(key) {
+                continue;
+            }
             if !*held && taken.saturating_add(*fields) <= seatable {
                 taken += *fields;
                 continue;
@@ -4024,6 +4053,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reached once and the slot is written once. It is the eviction standing
     /// apart from the definition that the turn rule refuses, and this is not
     /// that.
+    /// Answers whether a planned value holds a field of a file no frame save
+    /// preserves and a call of this body reaches it.
+    ///
+    /// The frame save names the integer file alone ([`saved`]), so such a
+    /// field seated in any register is a register the callee writes over.
+    /// The frame is the one place the reading after the call finds it.
+    fn unsaved_across(&self, candidate: &Candidate) -> bool {
+        if !self.shape.calls || self.unreached_by_a_call(candidate.key) {
+            return false;
+        }
+        if candidate.bank != Bank::Integer {
+            return true;
+        }
+        candidate.spread > 1
+            && self
+                .shapes
+                .get(&candidate.key)
+                .is_some_and(|fields| fields.iter().any(|(_, float)| *float))
+    }
+
     fn frame_planned(&mut self, candidate: &Candidate, align: u32) {
         if candidate.spread == 1 {
             let offset = self.reserve_slot(Reserving {
@@ -4242,8 +4291,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the arena is spent, and on the standing guest it refused nowhere new:
     /// the stub census read 10 of 5712 with the seat and the nine bodies it
     /// gives up for a register are the same nine names it gave up before.
+    ///
+    /// # Why a floating or vector value read past a call takes the frame
+    ///
+    /// The frame save names the integer file and nothing else
+    /// ([`saved`]), so a bank number handed to a value of the floating or
+    /// vector file is a register no callee gives back: the callee's own
+    /// writing of that number reaches the reading after the call. Such a
+    /// value takes a slot at its definition, which no callee reaches.
     #[inline]
     fn seat_across(&mut self, key: usize) -> Result<Option<Register>> {
+        if self.shape.calls
+            && !self.unreached_by_a_call(key)
+            && self
+                .classes
+                .get(&key)
+                .is_some_and(|(_, bank)| *bank != Bank::Integer)
+        {
+            return Ok(None);
+        }
         if !(self.shape.calls && self.crosses(key)) {
             return self.take().map(Some);
         }
@@ -21786,6 +21852,48 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::flush`] writes each into its slot and releases it, and the
     /// value is never entered into [`Lowering::aggregates`] at all, which is
     /// what sends every later reading to the slot.
+    /// Gives every field of one aggregate a call reaches a frame slot at its
+    /// definition.
+    ///
+    /// The aggregate's registers hold its fields only until the selection
+    /// that defines it is finished: [`Lowering::flush`] writes each field to
+    /// its slot and every reading after that loads it. A field of the
+    /// floating file has no seat a callee gives back, and an integer field
+    /// finds none once the bank is spent, so the whole value goes to the
+    /// frame where no callee reaches.
+    fn strew_at_definition(
+        &mut self,
+        key: usize,
+        count: usize,
+        fields: Option<&[(u32, bool)]>,
+    ) -> Result<()> {
+        let mut placed = Vec::new();
+        for index in 0..count {
+            let bank = fields
+                .and_then(|fields| fields.get(index))
+                .map_or(Bank::Integer, |(_, float)| banked(*float));
+            let width = crate::consts::SPREAD_SLOT_BITS;
+            let Some(bytes) = Self::slot_bytes(width, bank) else {
+                bail!(
+                    OutOfMemory,
+                    "no frame slot holds a {width}-bit field of the {bank:?} file"
+                );
+            };
+            let Some(offset) = self.slot(bytes)? else {
+                bail!(
+                    OutOfMemory,
+                    "an aggregate read past a call found no seat a callee \
+                     preserves and the frame holds {} of {} eviction bytes",
+                    self.arena_used,
+                    self.named_arena()
+                );
+            };
+            placed.push((offset, width, bank));
+        }
+        self.strewn.insert(key, placed);
+        Ok(())
+    }
+
     fn define_spread(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -21807,15 +21915,39 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         {
             return Ok(held);
         }
+        let fields = BasicTypeEnum::try_from(instruction.get_type())
+            .ok()
+            .and_then(|ty| self.spread_fields(ty))
+            .filter(|fields| fields.len() == count);
+        let across = self.shape.calls
+            && !self.unreached_by_a_call(key)
+            && !self.strewn.contains_key(&key);
+        let mut framed = across
+            && fields
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|(_, float)| *float));
         let mut held = Vec::new();
         for _ in 0..count {
+            if across && !framed {
+                if let Some(register) =
+                    self.registers.take_banked(&self.guarded)
+                {
+                    held.push(register);
+                    continue;
+                }
+                if let Some(register) = self.evict_banked()? {
+                    held.push(register);
+                    continue;
+                }
+                framed = true;
+            }
             held.push(self.take()?);
         }
-        if let Ok(ty) = BasicTypeEnum::try_from(instruction.get_type())
-            && let Some(fields) = self.spread_fields(ty)
-            && fields.len() == count
-        {
+        if let Some(fields) = fields.clone() {
             self.shapes.insert(key, fields);
+        }
+        if framed {
+            self.strew_at_definition(key, count, fields.as_deref())?;
         }
         match self.strewn.get(&key).cloned() {
             Some(placed) if placed.len() == count => {

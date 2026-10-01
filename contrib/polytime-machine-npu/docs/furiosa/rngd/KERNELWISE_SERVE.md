@@ -8,9 +8,9 @@
 | `mid_tokenwise` | 16/4 | 같음 |
 | `last_tokenwise_with_lm_head` | 9/1 | 같음 |
 | `full_attention` prefill | 8/1 | `{"attention":{"batch_size":1,"attention_size":A,"kv_cache_size":0}}` |
-| `full_attention` decode | 10/1 | `batch_size` 128, `kv_cache_size` A−1 |
+| `full_attention` decode | 10/1 | `batch_size` B ∈ `decode_batches()`, `kv_cache_size` A−1 |
 
-기본 T = {128,1024,2048,3072,4096}, A = {1024,2048,3072,4096}. cache 포트는 bf16[B·A/block+100, block, kv_heads, head_dim]이고 mutable이다. 포트 이름은 loader handle(`embedding_table`, `attn_Q_proj_weight`, `norm_weight`, `rope_table`, `k_cache`, `output_logits` …)을 쓴다.
+기본 T = {128,1024,2048,3072,4096}, A = {1024,2048,3072,4096}. `KernelwiseOptions::decode_batches`는 `decode_batch`(128)와 그보다 작은 tokenwise 크기를 decode B로 쓴다. layout T에 1을 두면 sequence 하나의 decode step이 B=1 attention과 T=1 tokenwise stage로 돌아 padding row 계산이 0이 된다. cache 포트는 bf16[B·A/block+100, block, kv_heads, head_dim]이고 mutable이다. 포트 이름은 loader handle(`embedding_table`, `attn_Q_proj_weight`, `norm_weight`, `rope_table`, `k_cache`, `output_logits` …)을 쓴다.
 
 위 포트 수는 artifact 경로(`interface` 기본값 `"artifact"`)의 값이다. `interface = "fxb"`는 `--fxb` 경로가 요구하는 cache-writing tokenwise·gather attention ABI를 만든다. 두 경로의 차이와 로더 operand layout 템플릿은 [FXB_SERVE_PORTS.md](FXB_SERVE_PORTS.md)에 둔다.
 

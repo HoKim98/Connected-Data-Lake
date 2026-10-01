@@ -416,6 +416,33 @@ impl Default for KernelwiseOptions {
 }
 
 impl KernelwiseOptions {
+    /// Decode batch buckets: `decode_batch` first, then each smaller
+    /// tokenwise size. A decode step over B sequences runs its tokenwise
+    /// stages at T = B rows, so every tokenwise size below the decode batch
+    /// pairs with a decode bucket of that batch, and a step serves its
+    /// sequences without padding rows.
+    pub fn decode_batches(&self) -> Vec<u64> {
+        let mut batches = vec![self.decode_batch];
+        for &size in &self.tokenwise_sizes {
+            if size < self.decode_batch && !batches.contains(&size) { batches.push(size); }
+        }
+        batches
+    }
+
+    /// Attention buckets `(role, B, A, K)`: prefill at `prefill_batch`
+    /// with K = 0 per attention size, then decode per decode batch with
+    /// K = A - 1.
+    pub fn attention_buckets(&self) -> Vec<(KernelRole, u64, u64, u64)> {
+        let mut buckets = self.attention_sizes.iter()
+            .map(|&attention| (KernelRole::Prefill, self.prefill_batch, attention, 0))
+            .collect::<Vec<_>>();
+        for batch in self.decode_batches() {
+            buckets.extend(self.attention_sizes.iter()
+                .map(|&attention| (KernelRole::Decode, batch, attention, attention - 1)));
+        }
+        buckets
+    }
+
     pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
         let mut options = Self::default();
         let list = |key: &str, target: &mut Vec<u64>| -> Result<(), String> {
@@ -624,23 +651,18 @@ impl KernelwisePlan {
                         inputs, outputs });
                 }
             }
-            for role in [KernelRole::Prefill, KernelRole::Decode] {
-                for &attention in &options.attention_sizes {
-                    let (batch, cached) = if role == KernelRole::Prefill {
-                        (options.prefill_batch, 0)
-                    } else { (options.decode_batch, attention - 1) };
-                    let rows = batch * (attention - cached);
-                    stages.push(KernelStage { role, bucket: KernelBucket::Attention {
-                        batch_size: batch, attention_size: attention, kv_cache_size: cached },
-                        inputs: vec![
-                            activation("query", vec![rows, query], Activation::Query),
-                            runtime("kv_gather_index", "RawInt32", vec![batch, attention],
-                                "attention_metadata__full_cache_load_block_mapping", false, vec![]),
-                            cache("k_cache", 0, false), cache("v_cache", 1, false),
-                            runtime("attention_mask", "Bool", vec![batch, attention - cached, attention],
-                                "attention_masks_mask", false, vec![])],
-                        outputs: vec![activation("output", vec![rows, query], Activation::WeightedValue)] });
-                }
+            for (role, batch, attention, cached) in options.attention_buckets() {
+                let rows = batch * (attention - cached);
+                stages.push(KernelStage { role, bucket: KernelBucket::Attention {
+                    batch_size: batch, attention_size: attention, kv_cache_size: cached },
+                    inputs: vec![
+                        activation("query", vec![rows, query], Activation::Query),
+                        runtime("kv_gather_index", "RawInt32", vec![batch, attention],
+                            "attention_metadata__full_cache_load_block_mapping", false, vec![]),
+                        cache("k_cache", 0, false), cache("v_cache", 1, false),
+                        runtime("attention_mask", "Bool", vec![batch, attention - cached, attention],
+                            "attention_masks_mask", false, vec![])],
+                    outputs: vec![activation("output", vec![rows, query], Activation::WeightedValue)] });
             }
         }
         for role in [KernelRole::First, KernelRole::Mid, KernelRole::Last]
@@ -672,45 +694,40 @@ impl KernelwisePlan {
                     inputs, outputs });
             }
         }
-        for role in [KernelRole::Prefill, KernelRole::Decode]
+        for (role, batch, attention, cached) in options.attention_buckets()
             .into_iter().filter(|_| interface == KernelInterface::Artifact)
         {
-            for &attention in &options.attention_sizes {
-                let (batch, cached) = if role == KernelRole::Prefill {
-                    (options.prefill_batch, 0)
-                } else { (options.decode_batch, attention - 1) };
-                let query_length = attention - cached;
-                let rows = batch * query_length;
-                let blocks = (batch * attention).div_ceil(options.cache_block_size)
-                    + options.cache_margin_blocks;
-                let cache = |name: &'static str, index: u64| KernelPort { mutable: true,
-                    ..runtime(name, bf16, vec![blocks, options.cache_block_size, kv_heads, head],
-                        "kv_caches", true, vec![index]) };
-                let write = |name: &'static str, index: u64| runtime(name, "RawInt32",
-                    vec![batch, query_length],
-                    "attention_metadata__full_cache_write_block_mapping", false, vec![index]);
-                let read = |name: &'static str, index: u64| runtime(name, "RawInt32",
-                    vec![batch, cached],
-                    "attention_metadata__full_cache_load_block_mapping", false, vec![index]);
-                let mut inputs = vec![
-                    activation("attn_Q", vec![rows, query], Activation::Query),
-                    activation("attn_K", vec![rows, key], Activation::Key),
-                    activation("attn_V", vec![rows, key], Activation::Value)];
-                if role == KernelRole::Prefill {
-                    inputs.extend([write("k_scatter_index", 0), cache("k_cache", 0),
-                        write("v_scatter_index", 1), cache("v_cache", 1)]);
-                } else {
-                    inputs.extend([read("k_gather_index", 0), cache("k_cache", 0),
-                        read("v_gather_index", 1), cache("v_cache", 1),
-                        write("k_scatter_index", 0), write("v_scatter_index", 1)]);
-                }
-                inputs.push(runtime("attention_mask", "Bool", vec![batch, query_length, attention],
-                    "attention_masks_mask", false, vec![]));
-                stages.push(KernelStage { role, bucket: KernelBucket::Attention {
-                    batch_size: batch, attention_size: attention, kv_cache_size: cached },
-                    inputs, outputs: vec![activation("weighted_v", vec![rows, query],
-                        Activation::WeightedValue)] });
+            let query_length = attention - cached;
+            let rows = batch * query_length;
+            let blocks = (batch * attention).div_ceil(options.cache_block_size)
+                + options.cache_margin_blocks;
+            let cache = |name: &'static str, index: u64| KernelPort { mutable: true,
+                ..runtime(name, bf16, vec![blocks, options.cache_block_size, kv_heads, head],
+                    "kv_caches", true, vec![index]) };
+            let write = |name: &'static str, index: u64| runtime(name, "RawInt32",
+                vec![batch, query_length],
+                "attention_metadata__full_cache_write_block_mapping", false, vec![index]);
+            let read = |name: &'static str, index: u64| runtime(name, "RawInt32",
+                vec![batch, cached],
+                "attention_metadata__full_cache_load_block_mapping", false, vec![index]);
+            let mut inputs = vec![
+                activation("attn_Q", vec![rows, query], Activation::Query),
+                activation("attn_K", vec![rows, key], Activation::Key),
+                activation("attn_V", vec![rows, key], Activation::Value)];
+            if role == KernelRole::Prefill {
+                inputs.extend([write("k_scatter_index", 0), cache("k_cache", 0),
+                    write("v_scatter_index", 1), cache("v_cache", 1)]);
+            } else {
+                inputs.extend([read("k_gather_index", 0), cache("k_cache", 0),
+                    read("v_gather_index", 1), cache("v_cache", 1),
+                    write("k_scatter_index", 0), write("v_scatter_index", 1)]);
             }
+            inputs.push(runtime("attention_mask", "Bool", vec![batch, query_length, attention],
+                "attention_masks_mask", false, vec![]));
+            stages.push(KernelStage { role, bucket: KernelBucket::Attention {
+                batch_size: batch, attention_size: attention, kv_cache_size: cached },
+                inputs, outputs: vec![activation("weighted_v", vec![rows, query],
+                    Activation::WeightedValue)] });
         }
         for stage in &stages {
             for port in stage.inputs.iter() {

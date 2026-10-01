@@ -668,6 +668,9 @@ pub mod differential {
                     }
                     (Element::Integer { .. }, CaseStyle::Edge) =>
                         if (row + column) % 2 == 0 { 0.0 } else { (limit - 1) as f64 },
+                    // A boolean row enables its final position: the
+                    // attention-mask domain the call contract admits.
+                    (Element::Bool, _) if column + 1 == row_elements.max(1) => 1.0,
                     (Element::Bool, CaseStyle::Random) => f64::from(u8::from(stream.next() % 4 != 0)),
                     (Element::Bool, CaseStyle::Edge) => f64::from(u8::from(row % 2 == 1)),
                     (_, CaseStyle::Random) => stream.unit(),

@@ -29,13 +29,30 @@ impl<'a> Mailbox<'a> {
         if command.len() >= 256 || command.as_bytes().contains(&0) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "management command extent"));
         }
-        let head = self.bus.read32(self.control)?;
-        let tail = self.bus.read32(self.control.offset(4)?)?;
-        let cq_head = self.bus.read32(self.control.offset(8)?)?;
-        let cq_tail = self.bus.read32(self.control.offset(12)?)?;
-        if head != tail || cq_head != cq_tail || tail >= 1024 || cq_tail >= 1024 {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "management command channel occupied"));
-        }
+        // The firmware consumes commands up to `tail` and posts completions up
+        // to `cq_tail`; a completion an earlier owner never acknowledged is
+        // acknowledged here, and a command still in the firmware runs out.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let (tail, cq_head, cq_tail) = loop {
+            let head = self.bus.read32(self.control)?;
+            let tail = self.bus.read32(self.control.offset(4)?)?;
+            let cq_head = self.bus.read32(self.control.offset(8)?)?;
+            let cq_tail = self.bus.read32(self.control.offset(12)?)?;
+            if tail >= 1024 || cq_tail >= 1024 || cq_head >= 1024 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData,
+                    format!("management command channel indices {head}/{tail}/{cq_head}/{cq_tail}")));
+            }
+            if head == tail && cq_head == cq_tail { break (tail, cq_head, cq_tail); }
+            if head == tail {
+                self.bus.write32(self.control.offset(8)?, cq_tail)?;
+                continue;
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, format!(
+                    "management command channel occupied {head}/{tail}/{cq_head}/{cq_tail}")));
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
         let mut packet = [0u8; 264];
         packet[..4].copy_from_slice(&12u32.to_le_bytes());
         packet[4..8].copy_from_slice(&(command.len() as u32).to_le_bytes());

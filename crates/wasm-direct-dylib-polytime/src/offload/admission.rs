@@ -213,7 +213,10 @@ fn device_call(module: &OffloadModule, stage: &Stage, memory: &mut GuestMemory, 
     memory.bytes(layout.words_at, words.len()).copy_from_slice(&words);
     let mut file = layout.words_at;
     let context: &CallContext = &module.contexts[stage.context];
-    unsafe { super::execute(context, &mut file, memory.base, memory.length)?; }
+    if let super::Outcome::Declined(reason) =
+        unsafe { super::execute(context, &mut file, memory.base, memory.length)? } {
+        return Err(format!("the runtime declines this case: {reason}"));
+    }
     // Deferred outputs reach guest memory here, as a host access would bring them.
     module.release_guest_memory(memory.base, memory.length)?;
     observed(layout, |at, bytes| Ok(memory.bytes(at, bytes).to_vec()))

@@ -323,6 +323,18 @@ impl Windows {
     }
 }
 
+/// The `count` indices at `source` read from local window `index` when they
+/// fit it: one copy moves them, and the returned pointer names the copy.
+unsafe fn staged_indices(windows: &Windows, index: usize, source: *const i32, count: usize)
+    -> *const i32 {
+    unsafe {
+        if count == 0 || count * 4 > windows.bytes { return source; }
+        let target = windows.get::<i32>(index);
+        core::ptr::copy_nonoverlapping(source, target, count);
+        target
+    }
+}
+
 /// Fill `copies` consecutive rows at `destination` with the `width`-element
 /// row at `source`; each copy doubles the filled span.
 unsafe fn repeat_row(source: *const u16, destination: *mut u16, width: usize, copies: usize) {
@@ -382,9 +394,48 @@ unsafe fn store_rows(source: *const u16, target: *mut u16, count: usize, width: 
 }
 
 /// `sum = bf16(projected + residual)` into `sums`, then the RMSNorm of `sum`
+/// into `normalized`, over `rows` rows of `width` elements. Rows that fit one
+/// local window pass through local copies; more rows take one sum over every
+/// element and normalize through local copies of row groups.
+unsafe fn residual_norm_rows(windows: &mut Windows, projected: *const f32,
+    residual: *const u16, weight: *const u16, sums: *mut u16, normalized: *mut u16,
+    rows: usize, width: usize, epsilon: f32) {
+    unsafe {
+        if rows * width * 4 <= windows.bytes {
+            residual_norm_staged(windows, projected, residual, weight, sums, normalized,
+                rows, width, epsilon);
+            return;
+        }
+        add_f32_bf16_to_bf16(projected, residual, sums, rows * width);
+        normalize_rows(windows, sums, weight, normalized, rows, width, width, epsilon);
+    }
+}
+
+/// `output[r, c] = bf16(projected[r, c] + bias[c])`; a null bias adds zero.
+/// Rows that fit one local window pass through local copies; for more rows
+/// the output rows first hold copies of the bias row, and one sum over every
+/// element reads each bias element before it writes the result there.
+unsafe fn add_bias_rows(windows: &mut Windows, projected: *const f32, bias: *const u16,
+    output: *mut u16, rows: usize, width: usize) {
+    unsafe {
+        if rows * width * 4 <= windows.bytes {
+            add_bias_staged(windows, projected, bias, output, rows, width);
+            return;
+        }
+        if bias.is_null() {
+            core::ptr::write_bytes(output, 0, width);
+            repeat_row(output, output.add(width), width, rows - 1);
+        } else {
+            repeat_row(bias, output, width, rows);
+        }
+        add_f32_bf16_to_bf16(projected, output, output, rows * width);
+    }
+}
+
+/// `sum = bf16(projected + residual)` into `sums`, then the RMSNorm of `sum`
 /// into `normalized`, over `rows` rows of `width` elements. Row groups pass
 /// through local copies of the FP32 and BF16 operands.
-unsafe fn residual_norm_rows(windows: &mut Windows, projected: *const f32,
+unsafe fn residual_norm_staged(windows: &mut Windows, projected: *const f32,
     residual: *const u16, weight: *const u16, sums: *mut u16, normalized: *mut u16,
     rows: usize, width: usize, epsilon: f32) {
     unsafe {
@@ -419,7 +470,7 @@ unsafe fn residual_norm_rows(windows: &mut Windows, projected: *const f32,
 /// `output[r, c] = bf16(projected[r, c] + bias[c])`; a null bias adds zero.
 /// Row groups that fit a local window pass through local copies, and each
 /// staged row adds the staged bias row, which holds zeros for a null bias.
-unsafe fn add_bias_rows(windows: &mut Windows, projected: *const f32, bias: *const u16,
+unsafe fn add_bias_staged(windows: &mut Windows, projected: *const f32, bias: *const u16,
     output: *mut u16, rows: usize, width: usize) {
     unsafe {
         if width * 4 > windows.bytes {
@@ -461,6 +512,7 @@ unsafe fn rotate_rows(windows: &mut Windows, values: *mut u16, table: *const u16
     unsafe {
         let width = heads * head_width;
         let half = head_width / 2;
+        let positions = staged_indices(windows, 2, positions, rows);
         if width * 2 > windows.bytes || half * 2 != head_width || half * 8 > windows.bytes {
             for row in 0..rows {
                 rotate(values.add(row * width), table, *positions.add(row) as usize,
@@ -764,11 +816,17 @@ unsafe fn same_bytes(left: *const u8, right: *const u8, width: usize) -> bool {
 
 /// Smallest `end` whose rows `end - 1..rows` of `(base, width)` all equal the
 /// final row. Rows that fit a local window compare through local copies.
+/// Each group copy starts at a multiple of `unit` rows, the fewest rows
+/// whose bytes fill whole 32-byte blocks, so every copy starts 32-byte
+/// aligned past an aligned base; the first group carries the final row,
+/// which the comparison window takes from local memory.
 unsafe fn trailing_group(windows: &mut Windows, base: *const u8, width: usize,
     rows: usize) -> usize {
     unsafe {
         let mut end = rows;
-        if width == 0 || width > windows.bytes {
+        let mut unit = 1;
+        while unit < 32 && unit * width % 32 != 0 { unit *= 2; }
+        if width == 0 || windows.bytes / width < unit {
             while end > 1 && same_bytes(base.add((end - 2) * width),
                 base.add((rows - 1) * width), width) {
                 end -= 1;
@@ -777,14 +835,27 @@ unsafe fn trailing_group(windows: &mut Windows, base: *const u8, width: usize,
         }
         let last = windows.get::<u8>(0);
         let group = windows.get::<u8>(1);
-        core::ptr::copy_nonoverlapping(base.add((rows - 1) * width), last, width);
-        let capacity = windows.bytes / width;
-        let mut high = rows - 1;
+        let span = windows.bytes / width - (unit - 1);
+        let mut high = rows;
         while high > 0 {
-            let count = core::cmp::min(capacity, high);
-            let low = high - count;
+            let start = high.saturating_sub(span);
+            let low = start - start % unit;
+            let count = high - low;
             core::ptr::copy_nonoverlapping(base.add(low * width), group, count * width);
             let mut row = high;
+            if high == rows {
+                core::ptr::copy_nonoverlapping(group.add((count - 1) * width), last, width);
+                row = rows - 1;
+            }
+            // A group whose rows each equal the next one and whose final row
+            // equals the last row takes one comparison of the group against
+            // itself one row later.
+            if same_bytes(group, group.add(width), (count - 1) * width)
+                && same_bytes(group.add((count - 1) * width), last, width) {
+                end -= row - low;
+                high = low;
+                continue;
+            }
             while row > low {
                 row -= 1;
                 if !same_bytes(group.add((row - low) * width), last, width) { return end; }
@@ -1175,6 +1246,7 @@ pub fn first_tokenwise_separate(words: *const u64) {
         let ids = address::<i32>(words, 1);
         let hidden = address::<u16>(words, 12);
         let rows = leading_rows(&mut windows, &[(ids.cast::<u8>(), 4), (address::<u8>(words, 8), 4)], tokens);
+        let ids = staged_indices(&windows, 0, ids, rows);
         for token in 0..rows {
             let row = *ids.add(token) as usize * hidden_width;
             core::ptr::copy_nonoverlapping(embedding.add(row),
@@ -1421,6 +1493,8 @@ unsafe fn scatter_rows(windows: &mut Windows, key: *const u16, value: *const u16
     unsafe {
         let rows = leading_rows(windows, &[(k_scatter.cast::<u8>(), 4), (v_scatter.cast::<u8>(), 4),
             (key.cast::<u8>(), kv_width * 2), (value.cast::<u8>(), kv_width * 2)], tokens);
+        let k_scatter = staged_indices(windows, 0, k_scatter, rows);
+        let v_scatter = staged_indices(windows, 1, v_scatter, rows);
         scatter_key_value(key, value, k_scatter, v_scatter, k_cache, v_cache, rows,
             kv_width, block_size);
     }

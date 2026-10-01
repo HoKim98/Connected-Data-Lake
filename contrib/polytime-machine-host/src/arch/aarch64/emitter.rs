@@ -22583,18 +22583,50 @@ impl Emitter for Emission<'_> {
             source: count.register,
             width: Width::Doubleword,
         })?;
-        // Equal 32-byte blocks advance together while both addresses share
-        // 16-byte alignment, which keeps every vector load aligned on Device
-        // and Normal memory alike. A block with a difference falls through
-        // to the byte loop, which finds its first differing byte.
+        // Equal 32-byte blocks advance together while both addresses are
+        // 4-byte aligned. The vector loads move 4-byte elements, so every
+        // element access stays aligned on Device and Normal memory alike,
+        // and rows at any word-multiple stride take the vector blocks. A
+        // block with a difference falls through to the byte loop, which
+        // finds its first differing byte.
         self.assembler.word(0xaa0a_012c)?; // orr x12, x9, x10
-        self.assembler.word(0xf240_0d9f)?; // tst x12, #15
+        self.assembler.word(0xf240_059f)?; // tst x12, #3
         let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        // 128-byte spans fold their differences into one register and test
+        // it once; a span with a difference returns to its start for the
+        // 32-byte blocks, which find the differing block.
+        let wide_start = self.assembler.written;
+        self.assembler.word(0xf102_017f)?; // cmp x11, #128
+        let narrow = self.assembler.pending_conditional(Condition::CarryClear)?;
+        for word in [
+            0x4cdf_2920_u32, // ld1 {v0.4s-v3.4s}, [x9], #64
+            0x4cdf_2944,     // ld1 {v4.4s-v7.4s}, [x10], #64
+            0x4cdf_2930,     // ld1 {v16.4s-v19.4s}, [x9], #64
+            0x4cdf_2954,     // ld1 {v20.4s-v23.4s}, [x10], #64
+            0x6e24_1c00, 0x6e25_1c21, 0x6e26_1c42, 0x6e27_1c63, // eor v0..v3
+            0x6e34_1e10, 0x6e35_1e31, 0x6e36_1e52, 0x6e37_1e73, // eor v16..v19
+            0x4ea1_1c00, 0x4ea3_1c42, 0x4eb1_1e10, 0x4eb3_1e52, // orr pairs
+            0x4ea2_1c00, 0x4eb2_1e10, 0x4eb0_1c00,              // orr into v0
+            0x6eb0_a800,     // umaxv s0, v0.4s
+            0x1e26_000c,     // fmov w12, s0
+            0x7100_019f,     // cmp w12, #0
+        ] {
+            self.assembler.word(word)?;
+        }
+        let wide_differs = self.assembler.pending_conditional(Condition::NotEqual)?;
+        self.assembler.word(0xd102_016b)?; // sub x11, x11, #128
+        let wide_repeated = self.assembler.pending_jump()?;
+        self.assembler.resolve(Resolved { transfer: wide_repeated, landing: wide_start })?;
+        let rewind = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: wide_differs, landing: rewind })?;
+        self.assembler.word(0xd102_0129)?; // sub x9, x9, #128
+        self.assembler.word(0xd102_014a)?; // sub x10, x10, #128
         let block_start = self.assembler.written;
+        self.assembler.resolve(Resolved { transfer: narrow, landing: block_start })?;
         self.assembler.word(0xf100_817f)?; // cmp x11, #32
         let short = self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.word(0xad40_0520)?; // ldp q0, q1, [x9]
-        self.assembler.word(0xad40_0d42)?; // ldp q2, q3, [x10]
+        self.assembler.word(0x4c40_a920)?; // ld1 {v0.4s, v1.4s}, [x9]
+        self.assembler.word(0x4c40_a942)?; // ld1 {v2.4s, v3.4s}, [x10]
         self.assembler.word(0x6e22_8c00)?; // cmeq v0.16b, v0.16b, v2.16b
         self.assembler.word(0x6e23_8c21)?; // cmeq v1.16b, v1.16b, v3.16b
         self.assembler.word(0x4e21_1c00)?; // and v0.16b, v0.16b, v1.16b
