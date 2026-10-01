@@ -79,6 +79,57 @@ pub fn emit_callable(arguments: PairwiseArguments, workspace: u64)
     let packed_pair = a.label();
     let packed_group = a.label();
     let packed_batch = a.label();
+    // Even groups with word-aligned values and packet-aligned coefficients
+    // fill each packet's two pairs with one access per operand.
+    let narrow_pack = a.label();
+    let wide = a.label();
+    let wide_group = a.label();
+    for (register, mask) in [(24, 1), (1, 3)] {
+        a.mov_imm64(5, mask)?;
+        a.and_reg64(5, register, 5)?;
+        a.cmp_imm64(5, 0)?;
+        a.b_cond(Condition::Ne, narrow_pack)?;
+    }
+    a.orr_reg64(5, 3, 25)?;
+    a.mov_imm64(6, 15)?;
+    a.and_reg64(5, 5, 6)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Ne, narrow_pack)?;
+    a.bind(wide)?;
+    for (load, packet) in [(0xbc40_4420, 0), (0xbc40_4440, 1)] {
+        a.emit_word(load); // ldr s0, [x1|x2], #4
+        a.emit_word(0x0e40_3800); // zip1 v0.4h, v0.4h, v0.4h
+        a.emit_word(0x2e61_3800); // shll v0.4s, v0.4h, #16
+        packet_address(&mut a, 6, packet, 4)?;
+        a.emit_word(0x3d80_00c0); // str q0, [x6]
+    }
+    a.emit_word(0x3cc1_0461); // ldr q1, [x3], #16
+    for (select, widen, store, packet) in [
+        (0x4e41_1822, 0x2e61_3842, 0x3d80_00c2, 2), // uzp1 v2.8h; shll v2; str q2
+        (0x4e41_5823, 0x2e61_3863, 0x3d80_00c3, 3), // uzp2 v3.8h; shll v3; str q3
+    ] {
+        a.emit_word(select);
+        a.emit_word(widen);
+        packet_address(&mut a, 6, packet, 4)?;
+        a.emit_word(store);
+    }
+    a.add_imm64(4, 4, 32)?;
+    a.sub_imm64(23, 23, 2)?;
+    a.cmp_imm64(23, 0)?;
+    a.b_cond(Condition::Ne, wide_group)?;
+    a.mov_reg64(1, 2)?;
+    a.add_reg64(2, 1, 26)?;
+    a.mov_reg64(3, 25)?;
+    a.mov_reg64(23, 24)?;
+    a.sub_imm64(22, 22, 1)?;
+    a.bind(wide_group)?;
+    a.add_imm64(29, 29, 2)?;
+    a.cmp_imm64(29, device_pairwise::BATCH_PAIRS as u16)?;
+    a.b_cond(Condition::Eq, packed_batch)?;
+    a.cmp_imm64(22, 0)?;
+    a.b_cond(Condition::Ne, wide)?;
+    a.b(packed_batch)?;
+    a.bind(narrow_pack)?;
     a.bind(pack)?;
     for (input, packet) in [(1, 0), (2, 1)] {
         a.load(Width::Half, 5, input, 0)?;
@@ -141,6 +192,34 @@ pub fn emit_callable(arguments: PairwiseArguments, workspace: u64)
     let unpack = a.label();
     let unpacked_pair = a.label();
     let unpacked_group = a.label();
+    let unpacked_all = a.label();
+    let narrow_unpack = a.label();
+    let wide_unpack = a.label();
+    let wide_unpacked_group = a.label();
+    for (register, mask) in [(24, 1), (29, 1), (2, 3)] {
+        a.mov_imm64(5, mask)?;
+        a.and_reg64(5, register, 5)?;
+        a.cmp_imm64(5, 0)?;
+        a.b_cond(Condition::Ne, narrow_unpack)?;
+    }
+    a.bind(wide_unpack)?;
+    a.emit_word(0xfc42_0420); // ldr d0, [x1], #32
+    a.emit_word(0x0e40_1801); // uzp1 v1.4h, v0.4h, v0.4h
+    a.emit_word(0x0e40_5802); // uzp2 v2.4h, v0.4h, v0.4h
+    a.emit_word(0xbc00_4441); // str s1, [x2], #4
+    a.emit_word(0xbc00_4462); // str s2, [x3], #4
+    a.sub_imm64(23, 23, 2)?;
+    a.cmp_imm64(23, 0)?;
+    a.b_cond(Condition::Ne, wide_unpacked_group)?;
+    a.mov_reg64(2, 3)?;
+    a.add_reg64(3, 2, 26)?;
+    a.mov_reg64(23, 24)?;
+    a.bind(wide_unpacked_group)?;
+    a.sub_imm64(29, 29, 2)?;
+    a.cmp_imm64(29, 0)?;
+    a.b_cond(Condition::Ne, wide_unpack)?;
+    a.b(unpacked_all)?;
+    a.bind(narrow_unpack)?;
     a.bind(unpack)?;
     a.load(Width::Half, 4, 1, 0)?;
     a.load(Width::Half, 5, 1, 2)?;
@@ -165,6 +244,7 @@ pub fn emit_callable(arguments: PairwiseArguments, workspace: u64)
     a.sub_imm64(29, 29, 1)?;
     a.cmp_imm64(29, 0)?;
     a.b_cond(Condition::Ne, unpack)?;
+    a.bind(unpacked_all)?;
     a.store(Width::Dword, 2, 31, 152)?;
     a.store(Width::Dword, 3, 31, 160)?;
     a.store(Width::Dword, 23, 31, 192)?;

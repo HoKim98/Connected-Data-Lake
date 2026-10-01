@@ -1,17 +1,105 @@
-//! BF16 matrix multiplication with SRAM K-leaf panels and device FP32 folds.
+//! BF16 matrix multiplication on the RNGD tensor unit.
+//!
+//! `Y[M,N] = X[M,K] · W[N,K]ᵀ` runs as 128-channel DPE tiles. The single-leaf
+//! schedule keeps one weight panel per fused PE resident in SRAM, streams
+//! four input rows per TUC submission, gathers each channel's committed value
+//! as an 8-byte fragment into a task-SCM packet area, packs the rows densely
+//! on the lead core and writes them to `Y` with one DMA per row batch. The
+//! K-leaf schedule splits K into G leaves and folds their FP32 partials in
+//! group order on the VPU.
+//!
+//! The lead PE of a fused group runs the task. Its TUC drives the tensor unit
+//! of every fused PE; DMA_W operand slot p runs on fused PE p, which reaches
+//! the lead's SCM through the lead PE window.
 
 use crate::{device::{NativeDeviceTask, NativeGroupedBf16Gemv, sram_page_table},
-    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
-        TUC_YIELD_STACK_BYTES}};
+    isa::{Condition, DirectDmaDescriptor, Label, RngdAssembler, TucCommand, TucOperand,
+        Width, TUC_YIELD_STACK_BYTES}};
 
+mod cross_slice;
 mod device;
 mod group_sum;
+mod select;
+mod stationary;
 
 pub use crate::native_matrix::{MatrixOutput, ReadOnlyInput};
+pub use select::find_leaves;
 
-const FRAME_BYTES: usize = 224;
-pub const STACK_BYTES: usize = FRAME_BYTES + group_sum::STACK_BYTES + TUC_YIELD_STACK_BYTES;
-const PANEL_ROWS: u64 = NativeGroupedBf16Gemv::OUTPUT_ROWS;
+/// K reduction schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KSplit {
+    /// One DPE leaf covers K whenever its resident SRAM panel holds K; wider
+    /// K takes the fewest full-root leaves that fit.
+    Fit,
+    /// The supplied Qwen PE leaf counts: G1 for one channel or dynamic
+    /// weights, G16 for a read-only row stride above K, G4 for N>K, G64 for
+    /// K>N and G8 for N=K.
+    Reference,
+}
+
+/// PEs of the fused group that `--devices` assigns to the stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub fused_pes: u8,
+}
+
+impl Placement {
+    /// `npu:0:0-3`, the placement of the Qwen kernelwise artifact.
+    pub const CLUSTER: Self = Self { fused_pes: 4 };
+    /// One PE, `npu:0:0`.
+    pub const SINGLE: Self = Self { fused_pes: 1 };
+
+    fn pes(self) -> Result<usize, String> {
+        match self.fused_pes {
+            1..=4 => Ok(usize::from(self.fused_pes)),
+            other => Err(format!("matrix placement names {other} fused PEs; a group holds 1..=4")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatmulPlan {
+    pub k_split: KSplit,
+    pub placement: Placement,
+    /// Address of `{count, ticks}` pairs that accumulate the resident
+    /// schedule's phases: weight panel, row batch, packing, call setup.
+    pub phases: Option<u64>,
+    /// Forms of the weight-stationary schedule: bit 0 wide FP32, bit 1
+    /// wide BF16, bit 2 long K (four MAC rows, four K parts per entry),
+    /// bit 3 split-K wide FP32 parts with a core partial fold, bit 4 wide
+    /// K as eight-slice groups summed by the vector route's group
+    /// accumulator in place of the fold, bits 5..7 its Main variant.
+    pub stationary: u8,
+}
+
+impl Default for MatmulPlan {
+    fn default() -> Self {
+        Self { k_split: KSplit::Fit, placement: Placement::CLUSTER, phases: None,
+            stationary: 11 }
+    }
+}
+
+const PHASE_START: u32 = 656;
+
+fn phase_start(a: &mut RngdAssembler, phases: Option<u64>) -> Result<(), String> {
+    if phases.is_none() { return Ok(()); }
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.store(Width::Dword, 9, 31, PHASE_START)
+}
+
+/// Add the ticks since [`phase_start`] to phase `index`. Uses X9..X12.
+fn phase_stop(a: &mut RngdAssembler, phases: Option<u64>, index: u64) -> Result<(), String> {
+    let Some(base) = phases else { return Ok(()) };
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.load(Width::Dword, 10, 31, PHASE_START)?;
+    a.sub_reg64(9, 9, 10)?;
+    a.mov_imm64(10, base + 16 * index)?;
+    a.emit_word(0xa940_314b); // ldp x11, x12, [x10]
+    a.emit_word(0x9100_056b); // add x11, x11, #1
+    a.emit_word(0x8b09_018c); // add x12, x12, x9
+    a.emit_word(0xa900_314b); // stp x11, x12, [x10]
+    a.dc_civac(10)
+}
 
 /// Integer-register slots for X[M,input_stride], W[N,weight_stride], Y[M,N],
 /// M, N, and K. Optional row strides use BF16 elements and default to K.
@@ -27,20 +115,171 @@ pub struct MatmulArguments {
     pub weight_stride: Option<u32>,
 }
 
-/// One input tile, one resident weight panel, and one packet result tile.
+const PANEL_ROWS_PER_PE: u64 = NativeGroupedBf16Gemv::OUTPUT_ROWS;
+const BATCH: usize = 4;
+const MAX_PES: usize = 4;
+const EMPTY_SLOT: u64 = 0xffff_ffff;
+/// PE-local addresses below the slice window name SCM.
+const SLICE_WINDOW: u64 = 0x1000_0000;
+
+// Frame words above SP. 0..96 hold X19..X30.
+const X_BASE: u32 = 96;
+const W_BASE: u32 = 104;
+const Y_BASE: u32 = 112;
+const ROWS: u32 = 120;
+const OUTPUTS: u32 = 128;
+const PANEL: u32 = 136;
+const ROW: u32 = 144;
+const PANEL_ROWS: u32 = 152;
+const INPUT_WS: u32 = 160;
+const WEIGHT_WS: u32 = 168;
+const OUTPUT_WS: u32 = 176;
+const CHUNK: u32 = 184;
+const X_STRIDE: u32 = 192;
+const W_STRIDE: u32 = 200;
+const READ_ONLY: u32 = 208;
+const LEAF: u32 = 216;
+const WINDOW: u32 = 224;
+const ACTIVE: u32 = 232;
+const REGION: u32 = 240;
+const PENDING: u32 = 248;
+const BATCH_ROWS: u32 = 256;
+const DIRECT_W: u32 = 264;
+const PAD: u32 = 272;
+const DENSE_SLOT: u32 = 280;
+const SUB_ROWS: u32 = 288;
+const W_SLOTS: u32 = 320;
+const IN_SLOTS: u32 = 352;
+const OUT_SLOTS: u32 = 480;
+const SCHEDULE: u32 = 608;
+const K_COLUMNS: u32 = 616;
+const PADDED: u32 = 624;
+const INPUT_BYTES: u32 = 632;
+const WEIGHT_BYTES: u32 = 640;
+const DIRECT_ROWS: u32 = 648;
+const STAGE_SLOTS: u32 = 704;
+const PULL_SLOTS: u32 = 736;
+const PREV_ROW: u32 = 680;
+const PREV_BATCH_ROWS: u32 = 688;
+const HAS_PREV: u32 = 696;
+const PULL_USE: u32 = 768;
+/// Split-K state: the stationary body returns through `SPLIT_RETURN` (zero
+/// outside a split), the call's operands and the current row block.
+const SPLIT_RETURN: u32 = 800;
+const SPLIT_X: u32 = 808;
+const SPLIT_W: u32 = 816;
+const SPLIT_Y: u32 = 824;
+const SPLIT_ROWS: u32 = 832;
+const SPLIT_ROW0: u32 = 840;
+const SPLIT_RB: u32 = 848;
+const SPLIT_RB_MAX: u32 = 856;
+const FOLD_LEFT: u32 = 864;
+const FOLD_OFFSET: u32 = 872;
+/// Nonzero: the stationary body writes Y rows this many bytes apart.
+const Y_PITCH: u32 = 880;
+const FOLD_ROWS: u32 = 888;
+const SCALAR_BYTES: u32 = 896;
+
+// Region offsets from the 256-byte aligned base above the scalar words.
+const DESC_W: u64 = 0;
+const DESC_IN: u64 = 1024;
+const DESC_OUT: u64 = 5120;
+const DESC_DENSE: u64 = 9216;
+const DESC_IDLE: u64 = 9472;
+const PACKETS: u64 = 9728;
+/// Slice-0 SRAM spacing of one row's gathered channel values.
+const PACKET_ROW: u64 = 4096;
+/// Bytes per gathered channel value: an 8-byte fragment whose first bytes
+/// hold the committed value.
+const GATHERED: u64 = 8;
+/// One row's gathered values in lead SCM: 128 channels of 8 bytes.
+const GATHERED_ROW: u64 = PANEL_ROWS_PER_PE * GATHERED;
+const DENSE: u64 = PACKETS + BATCH as u64 * MAX_PES as u64 * GATHERED_ROW;
+const DENSE_PITCH: u64 = 2048;
+const DESC_STAGE: u64 = DENSE + BATCH as u64 * DENSE_PITCH;
+const DESC_PULL: u64 = DESC_STAGE + MAX_PES as u64 * 256;
+const REGION_BYTES: u32 = DESC_PULL as u32 + (MAX_PES as u32) * 256;
+/// Slice-0 SRAM where each fused PE gathers its batch's Commit packets; one
+/// pull per batch then moves the PE's rows to lead SCM in 256-byte pieces.
+const GATHER_STAGE: u64 = 0x1003_a000;
+/// Slice-0 SRAM rows that each fused PE fills from the batch's input rows
+/// once; the broadcast DMA then replicates them into every slice.
+const STAGE_BASE: u64 = 0x1003_0000;
+const WIDE_BROADCAST: bool = true;
+const SHARED_INPUT: bool = true;
+/// DMA tag of the input broadcasts; stages and pulls use tag 0.
+const INPUT_TAG: u64 = 1;
+/// DMA tags of the gathers from the two commit output buffers.
+const GATHER_TAGS: [u64; 2] = [2, 3];
+
+/// SCM buffers of the split-K partial fold above the region: two sets of
+/// one partial block (rows × parts × N FP32) and one folded block, then two
+/// DMA descriptors. The extra kilobyte keeps the buffers on different
+/// data-cache sets.
+const FOLD_IN_BYTES: u64 = 20 * 1024;
+const FOLD_OUT_BYTES: u64 = FOLD_IN_BYTES / 2;
+const FOLD_IN_STRIDE: u64 = FOLD_IN_BYTES + 1024;
+const FOLD_OUT_STRIDE: u64 = FOLD_OUT_BYTES + 1024;
+const FOLD_DESCRIPTORS: u64 = 2 * FOLD_IN_STRIDE + 2 * FOLD_OUT_STRIDE;
+const FOLD_BYTES: u32 = (FOLD_DESCRIPTORS + 512) as u32;
+const FRAME_BYTES: u32 = SCALAR_BYTES + 256 + REGION_BYTES + FOLD_BYTES;
+pub const STACK_BYTES: usize = FRAME_BYTES as usize + group_sum::STACK_BYTES
+    + crate::native_copy::STACK_BYTES + TUC_YIELD_STACK_BYTES;
+
+fn slot(table: u32, row: usize, pe: usize) -> u32 {
+    table + 8 * (MAX_PES * row + pe) as u32
+}
+
+fn descriptor(table: u64, row: usize, pe: usize) -> u64 {
+    table + 256 * (MAX_PES * row + pe) as u64
+}
+
+/// The fewest leaves whose resident panel and TRF rows hold K. A width with
+/// no such schedule keeps its calls on the dispatch's failure status.
+fn fit_groups(columns: u64, output: MatrixOutput) -> Option<u16> {
+    [1, 8, 64].into_iter().find(|&groups| device::Tile::new(columns, groups, output).is_ok())
+}
+
+fn schedule_groups(columns: u64, output: MatrixOutput, plan: MatmulPlan)
+    -> Result<Vec<u16>, String> {
+    Ok(match plan.k_split {
+        KSplit::Fit => fit_groups(columns, output).into_iter().collect(),
+        KSplit::Reference => device::GROUPS.to_vec(),
+    })
+}
+
+fn resident_workspace_bytes(columns: u64, output: MatrixOutput) -> Result<u64, String> {
+    let tile = device::Tile::new(columns, 1, output)?;
+    Ok(BATCH as u64 * tile.vector.input_bytes + tile.vector.weight_bytes + 256)
+}
+
+fn schedule_workspace_bytes(columns: u64, groups: u16, output: MatrixOutput)
+    -> Result<u64, String> {
+    if groups == 1 { resident_workspace_bytes(columns, output) }
+    else { Ok(device::Tile::new(columns, groups, output)?.workspace_bytes()) }
+}
+
+/// Linear-memory workspace for the default plan.
 pub fn workspace_bytes(columns: &[u64]) -> Result<u64, String> {
-    columns.iter().copied().filter(|&columns| columns > 0)
-        .flat_map(|columns| device::GROUPS.into_iter().map(move |groups| (columns, groups)))
-        .map(|(columns, groups)| {
-            Ok(device::Tile::new(columns, groups, MatrixOutput::F32)?.workspace_bytes())
-        }).collect::<Result<Vec<_>, String>>()?.into_iter().max()
-        .ok_or_else(|| "batched BF16 lowering needs a positive input width".into())
+    workspace_bytes_planned(columns, MatrixOutput::F32, MatmulPlan::default())
+}
+
+/// Input packing rows, one packed weight panel and a DMA pad per schedule.
+pub fn workspace_bytes_planned(columns: &[u64], output: MatrixOutput, plan: MatmulPlan)
+    -> Result<u64, String> {
+    let mut largest = None;
+    for &width in columns.iter().filter(|&&width| width > 0) {
+        for groups in schedule_groups(width, output, plan)? {
+            let bytes = schedule_workspace_bytes(width, groups, output)?;
+            largest = Some(largest.map_or(bytes, |held: u64| held.max(bytes)));
+        }
+    }
+    largest.ok_or_else(|| "batched BF16 lowering needs an input width with a DPE schedule".into())
 }
 
 /// X19 carries the guest register file and X20 the guest memory base.
 /// Source input matrices retain their contents throughout the call, and Y
 /// occupies its own allocation. The launch owns the Tensor Unit until return.
-/// Each 128-row weight panel supplies all M input vectors in K-leaf order.
 pub fn emit_callable(arguments: MatmulArguments, columns: &[u64], workspace: u64,
     read_only: &[ReadOnlyInput])
     -> Result<NativeDeviceTask, String>
@@ -53,33 +292,41 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
     workspace: u64, read_only: &[ReadOnlyInput], output: MatrixOutput)
     -> Result<NativeDeviceTask, String>
 {
-    let (output_width, output_bytes, output_shift) = match output {
-        MatrixOutput::Bf16 => (Width::Half, 2, 1),
-        MatrixOutput::F32 => (Width::Word, 4, 2),
-    };
+    emit_callable_planned(arguments, columns, workspace, read_only, output,
+        MatmulPlan::default())
+}
+
+/// Emit one matrix leaf under an explicit K split and fused placement.
+pub fn emit_callable_planned(arguments: MatmulArguments, columns: &[u64],
+    workspace: u64, read_only: &[ReadOnlyInput], output: MatrixOutput, plan: MatmulPlan)
+    -> Result<NativeDeviceTask, String>
+{
+    let pes = plan.placement.pes()?;
     let mut a = RngdAssembler::new();
     let done = a.label();
     let failed = a.label();
     let returned = a.label();
-    a.sub_imm64(31, 31, FRAME_BYTES as u16)?;
+    a.reserve_stack(FRAME_BYTES)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
-    for (slot, local) in [(arguments.input, 96), (arguments.weights, 104),
-        (arguments.output, 112)] {
+    a.store(Width::Dword, 31, 31, SPLIT_RETURN)?;
+    a.store(Width::Dword, 31, 31, Y_PITCH)?;
+    for (slot, local) in [(arguments.input, X_BASE), (arguments.weights, W_BASE),
+        (arguments.output, Y_BASE)] {
         a.load(Width::Dword, 1, 19, slot * 8)?;
         a.add_reg64(1, 20, 1)?;
         a.store(Width::Dword, 1, 31, local)?;
     }
-    for (slot, local) in [(arguments.rows, 120), (arguments.outputs, 128)] {
+    for (slot, local) in [(arguments.rows, ROWS), (arguments.outputs, OUTPUTS)] {
         a.load(Width::Dword, 1, 19, slot * 8)?;
         a.cmp_imm64(1, 0)?;
         a.b_cond(Condition::Eq, done)?;
         a.store(Width::Dword, 1, 31, local)?;
     }
     a.load(Width::Dword, 1, 19, arguments.columns * 8)?;
-    for (slot, local) in [(arguments.input_stride, 192),
-        (arguments.weight_stride, 200)] {
+    for (slot, local) in [(arguments.input_stride, X_STRIDE),
+        (arguments.weight_stride, W_STRIDE)] {
         if let Some(slot) = slot {
             a.load(Width::Dword, 2, 19, slot * 8)?;
         } else {
@@ -91,317 +338,179 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
     let nonempty = a.label();
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Ne, nonempty)?;
-    a.load(Width::Dword, 2, 31, 112)?;
-    a.load(Width::Dword, 3, 31, 120)?;
-    a.load(Width::Dword, 4, 31, 128)?;
+    a.load(Width::Dword, 2, 31, Y_BASE)?;
+    a.load(Width::Dword, 3, 31, ROWS)?;
+    a.load(Width::Dword, 4, 31, OUTPUTS)?;
     a.mul_reg64(3, 3, 4)?;
     if output == MatrixOutput::F32 { a.lsl_imm64(3, 3, 1)?; }
     zero_halfwords(&mut a, 2, 3)?;
     a.b(done)?;
     a.bind(nonempty)?;
-    a.store(Width::Dword, 31, 31, 208)?;
-    let weight_selected = a.label();
-    for input in read_only {
-        let next = a.label();
-        a.load(Width::Dword, 2, 31, 104)?;
-        a.mov_imm64(3, input.invocation_word)?;
-        a.add_reg64(3, 20, 3)?;
-        a.load(Width::Dword, 3, 3, 0)?;
-        a.add_reg64(3, 20, 3)?;
-        a.cmp_reg64(2, 3)?;
-        a.b_cond(Condition::Ne, next)?;
-        a.load(Width::Dword, 3, 31, 128)?;
-        a.load(Width::Dword, 4, 31, 200)?;
-        a.mul_reg64(3, 3, 4)?;
-        a.mov_imm64(4, input.bytes)?;
-        a.cmp_reg64(3, 4)?;
-        a.b_cond(Condition::Hi, next)?;
-        a.mov_imm64(2, 1)?;
-        a.store(Width::Dword, 2, 31, 208)?;
-        a.b(weight_selected)?;
-        a.bind(next)?;
+    // Fused PEs reach lead SCM through the lead window
+    // ((([0xfffe0]+0x80)<<3) + ([0xfffe8]&3)) << 29: virtual NPU and physical PE.
+    a.store(Width::Dword, 31, 31, WINDOW)?;
+    if pes > 1 {
+        a.mov_imm64(3, 0xfffe0)?;
+        a.load(Width::Dword, 2, 3, 0)?;
+        a.load(Width::Dword, 4, 3, 8)?;
+        a.add_imm64(2, 2, 0x80)?;
+        a.lsl_imm64(2, 2, 3)?;
+        a.mov_imm64(3, 3)?;
+        a.and_reg64(4, 4, 3)?;
+        a.add_reg64(2, 2, 4)?;
+        a.lsl_imm64(2, 2, 29)?;
+        a.store(Width::Dword, 2, 31, WINDOW)?;
     }
-    a.bind(weight_selected)?;
-    let dispatch = columns.iter().copied().filter(|&columns| columns > 0)
-        .map(|columns| (columns, a.label())).collect::<Vec<_>>();
-    let schedules = dispatch.iter().flat_map(|&(columns, _)| {
-        device::GROUPS.into_iter().map(move |groups| (columns, groups))
-    }).map(|(columns, groups)| (columns, groups, a.label())).collect::<Vec<_>>();
-    for &(columns, label) in &dispatch {
-        a.mov_imm64(2, columns)?;
-        a.cmp_reg64(1, 2)?;
-        a.b_cond(Condition::Eq, label)?;
+    let widths = columns.iter().copied().filter(|&columns| columns > 0).collect::<Vec<_>>();
+    let mut schedules = Vec::new();
+    for &width in &widths {
+        for groups in schedule_groups(width, output, plan)? {
+            schedules.push((width, groups, a.label()));
+        }
     }
-    a.b(failed)?;
-    for (columns, label) in dispatch {
+    let branch = |width: u64, groups: u16| schedules.iter()
+        .find(|&&(held, count, _)| held == width && count == groups)
+        .map(|&(_, _, label)| label).expect("compiled K-group branch");
+    match plan.k_split {
+        KSplit::Fit => {
+            for &width in &widths {
+                let Some(groups) = fit_groups(width, output) else { continue };
+                a.mov_imm64(2, width)?;
+                a.cmp_reg64(1, 2)?;
+                a.b_cond(Condition::Eq, branch(width, groups))?;
+            }
+            a.b(failed)?;
+        }
+        KSplit::Reference => {
+            a.store(Width::Dword, 31, 31, READ_ONLY)?;
+            let weight_selected = a.label();
+            for input in read_only {
+                let next = a.label();
+                a.load(Width::Dword, 2, 31, W_BASE)?;
+                a.mov_imm64(3, input.invocation_word)?;
+                a.add_reg64(3, 20, 3)?;
+                a.load(Width::Dword, 3, 3, 0)?;
+                a.add_reg64(3, 20, 3)?;
+                a.cmp_reg64(2, 3)?;
+                a.b_cond(Condition::Ne, next)?;
+                a.load(Width::Dword, 3, 31, OUTPUTS)?;
+                a.load(Width::Dword, 4, 31, W_STRIDE)?;
+                a.mul_reg64(3, 3, 4)?;
+                a.mov_imm64(4, input.bytes)?;
+                a.cmp_reg64(3, 4)?;
+                a.b_cond(Condition::Hi, next)?;
+                a.mov_imm64(2, 1)?;
+                a.store(Width::Dword, 2, 31, READ_ONLY)?;
+                a.b(weight_selected)?;
+                a.bind(next)?;
+            }
+            a.bind(weight_selected)?;
+            let dispatch = widths.iter().map(|&width| (width, a.label())).collect::<Vec<_>>();
+            for &(width, label) in &dispatch {
+                a.mov_imm64(2, width)?;
+                a.cmp_reg64(1, 2)?;
+                a.b_cond(Condition::Eq, label)?;
+            }
+            a.b(failed)?;
+            for (width, label) in dispatch {
+                a.bind(label)?;
+                a.load(Width::Dword, 2, 31, OUTPUTS)?;
+                a.cmp_imm64(2, 1)?;
+                a.b_cond(Condition::Eq, branch(width, 1))?;
+                a.load(Width::Dword, 2, 31, READ_ONLY)?;
+                a.cmp_imm64(2, 0)?;
+                a.b_cond(Condition::Eq, branch(width, 1))?;
+                a.load(Width::Dword, 2, 31, W_STRIDE)?;
+                a.mov_imm64(3, width * 2)?;
+                a.cmp_reg64(2, 3)?;
+                a.b_cond(Condition::Hi, branch(width, 16))?;
+                a.load(Width::Dword, 2, 31, OUTPUTS)?;
+                a.mov_imm64(3, width)?;
+                a.cmp_reg64(2, 3)?;
+                a.b_cond(Condition::Hi, branch(width, 4))?;
+                a.b_cond(Condition::Cc, branch(width, 64))?;
+                a.b(branch(width, 8))?;
+            }
+        }
+    }
+    // Single-leaf widths share one resident body and carry a data block each;
+    // widths of the weight-stationary schedule enter it first.
+    let resident = schedules.iter().any(|&(_, groups, _)| groups == 1);
+    let resident_entry = a.label();
+    let stationary_entry = a.label();
+    let stationary_done = a.label();
+    let mut stationary_widths = false;
+    let mut cross_widths = Vec::new();
+    let wide = plan.stationary & stationary::SPLIT != 0;
+    let cross = plan.stationary & cross_slice::CROSS != 0;
+    for &(width, groups, label) in &schedules {
         a.bind(label)?;
-        let branch = |groups| schedules.iter()
-            .find(|&&(width, count, _)| width == columns && count == groups)
-            .map(|&(_, _, label)| label).expect("compiled K-group branch");
-        a.load(Width::Dword, 2, 31, 128)?;
-        a.cmp_imm64(2, 1)?;
-        a.b_cond(Condition::Eq, branch(1))?;
-        a.load(Width::Dword, 2, 31, 208)?;
-        a.cmp_imm64(2, 0)?;
-        a.b_cond(Condition::Eq, branch(1))?;
-        a.load(Width::Dword, 2, 31, 200)?;
-        a.mov_imm64(3, columns * 2)?;
-        a.cmp_reg64(2, 3)?;
-        a.b_cond(Condition::Hi, branch(16))?;
-        a.load(Width::Dword, 2, 31, 128)?;
-        a.mov_imm64(3, columns)?;
-        a.cmp_reg64(2, 3)?;
-        a.b_cond(Condition::Hi, branch(4))?;
-        a.b_cond(Condition::Cc, branch(64))?;
-        a.b(branch(8))?;
-    }
-    for (columns, groups, label) in schedules {
-        a.bind(label)?;
-        let tile = device::Tile::new(columns, groups, output)?;
-        let geometry = tile.vector;
-        for (local, offset) in [(160, 0), (168, tile.input_bytes),
-            (176, tile.input_bytes + tile.weight_scratch_bytes)] {
-            a.mov_imm64(1, workspace + offset)?;
-            a.add_reg64(1, 20, 1)?;
-            a.store(Width::Dword, 1, 31, local)?;
-        }
-        let data = append_schedule_data(&mut a, tile, output)?;
-        for (descriptor, register, local, field) in [
-            (data.input, 25, 160, 16), (data.output, 27, 176, 24)] {
-            a.adr(register, descriptor)?;
-            a.load(Width::Dword, 1, 31, local)?;
-            a.store(Width::Dword, 1, register, field)?;
-            publish_record(&mut a, register)?;
-        }
-        a.adr(26, data.weights)?;
-        a.adr(23, data.main)?;
-        a.adr(28, data.trf)?;
-        a.adr(29, data.fill)?;
-        a.mov_imm64(24, 0xff_ffff)?;
-        for register in [23, 28, 29] {
-            a.cmp_reg64(register, 24)?;
-            a.b_cond(Condition::Hi, failed)?;
-        }
-        a.store(Width::Dword, 31, 31, 136)?;
-        let next_panel = a.label();
-        let next_input = a.label();
-        let panel_done = a.label();
-        a.bind(next_panel)?;
-        a.load(Width::Dword, 1, 31, 136)?;
-        a.load(Width::Dword, 2, 31, 128)?;
-        a.cmp_reg64(1, 2)?;
-        a.b_cond(Condition::Cs, done)?;
-        a.sub_reg64(2, 2, 1)?;
-        a.mov_imm64(3, PANEL_ROWS)?;
-        a.cmp_reg64(2, 3)?;
-        a.csel64(2, 2, 3, Condition::Cc)?;
-        a.store(Width::Dword, 2, 31, 152)?;
-        a.load(Width::Dword, 3, 31, 200)?;
-        a.mul_reg64(1, 1, 3)?;
-        a.load(Width::Dword, 3, 31, 104)?;
-        a.add_reg64(1, 3, 1)?;
-        let packed = a.label();
-        let copy_panel = a.label();
-        if columns == geometry.padded_columns {
-            a.load(Width::Dword, 3, 31, 200)?;
-            a.mov_imm64(4, geometry.logical_input_bytes)?;
-            a.cmp_reg64(3, 4)?;
-            a.b_cond(Condition::Ne, copy_panel)?;
-            let aligned_panel = a.label();
-            a.cmp_imm64(2, PANEL_ROWS as u16)?;
-            a.b_cond(Condition::Ne, copy_panel)?;
-            a.b(aligned_panel)?;
-            a.bind(aligned_panel)?;
-            a.mov_imm64(3, 31)?;
-            a.and_reg64(3, 1, 3)?;
-            a.cmp_imm64(3, 0)?;
-            a.b_cond(Condition::Ne, copy_panel)?;
-            // HBM uses the firmware's Device mapping; SCM uses Normal WB.
-            let published = a.label();
-            a.mov_imm64(3, 0xc000_000000)?;
-            a.cmp_reg64(1, 3)?;
-            a.b_cond(Condition::Cs, published)?;
-            a.load(Width::Dword, 2, 31, 152)?;
-            a.mov_imm64(3, geometry.input_bytes)?;
-            a.mul_reg64(2, 2, 3)?;
-            publish_span_register(&mut a, 1, 2)?;
-            a.bind(published)?;
-            a.b(packed)?;
-        }
-        a.bind(copy_panel)?;
-        a.mov_reg64(5, 1)?;
-        a.load(Width::Dword, 6, 31, 168)?;
-        a.mov_reg64(7, 2)?;
-        let copy_row = a.label();
-        let copied_rows = a.label();
-        a.bind(copy_row)?;
-        a.cmp_imm64(7, 0)?;
-        a.b_cond(Condition::Eq, copied_rows)?;
-        a.mov_reg64(1, 5)?;
-        a.mov_reg64(2, 6)?;
-        pack_k_leaves(&mut a, tile)?;
-        a.load(Width::Dword, 3, 31, 200)?;
-        a.add_reg64(5, 5, 3)?;
-        a.mov_reg64(6, 2)?;
-        a.sub_imm64(7, 7, 1)?;
-        a.b(copy_row)?;
-        a.bind(copied_rows)?;
-        a.load(Width::Dword, 1, 31, 152)?;
-        a.mov_imm64(3, PANEL_ROWS)?;
-        a.sub_reg64(3, 3, 1)?;
-        a.mov_imm64(4, geometry.padded_columns)?;
-        a.mul_reg64(3, 3, 4)?;
-        a.mov_reg64(2, 6)?;
-        zero_halfwords(&mut a, 2, 3)?;
-        a.load(Width::Dword, 1, 31, 168)?;
-        a.bind(packed)?;
-        a.mov_reg64(21, 1)?;
-        a.store(Width::Dword, 1, 26, 16)?;
-        publish_record(&mut a, 26)?;
-        // A whole-K panel remains resident. K leaves reload their own SRAM
-        // panel while the packed HBM weights serve successive input vectors.
-        if tile.groups == 1 { submit_weights(&mut a, returned)?; }
-        a.store(Width::Dword, 31, 31, 144)?;
-        a.bind(next_input)?;
-        a.load(Width::Dword, 1, 31, 144)?;
-        a.load(Width::Dword, 2, 31, 120)?;
-        a.cmp_reg64(1, 2)?;
-        a.b_cond(Condition::Cs, panel_done)?;
-        a.sub_reg64(2, 2, 1)?;
-        a.mov_imm64(3, u64::from(tile.rows))?;
-        a.cmp_reg64(2, 3)?;
-        a.csel64(2, 2, 3, Condition::Cc)?;
-        a.store(Width::Dword, 2, 31, 184)?;
-        a.load(Width::Dword, 3, 31, 192)?;
-        a.mul_reg64(1, 1, 3)?;
-        a.load(Width::Dword, 3, 31, 96)?;
-        a.add_reg64(1, 3, 1)?;
-        let copy_input = a.label();
-        let input_ready = a.label();
-        if geometry.padded_columns == columns {
-            a.load(Width::Dword, 3, 31, 192)?;
-            a.mov_imm64(4, geometry.logical_input_bytes)?;
-            a.cmp_reg64(3, 4)?;
-            a.b_cond(Condition::Ne, copy_input)?;
-            a.mov_imm64(3, 31)?;
-            a.and_reg64(3, 1, 3)?;
-            a.cmp_imm64(3, 0)?;
-            a.b_cond(Condition::Ne, copy_input)?;
-            // Aligned dense input tiles retain their source allocation. The
-            // incoming task frame occupies the firmware's Normal WB window;
-            // HBM rows use the Device mapping and publish through DSB.
-            a.mov_imm64(3, 0x314000)?;
-            a.cmp_reg64(1, 3)?;
-            a.b_cond(Condition::Cc, input_ready)?;
-            a.mov_imm64(3, 0x360000)?;
-            a.cmp_reg64(1, 3)?;
-            a.b_cond(Condition::Cs, input_ready)?;
-            a.load(Width::Dword, 2, 31, 184)?;
-            a.mov_imm64(3, geometry.input_bytes)?;
-            a.mul_reg64(2, 2, 3)?;
-            publish_span_register(&mut a, 1, 2)?;
-            a.b(input_ready)?;
-        }
-        a.bind(copy_input)?;
-        a.mov_reg64(5, 1)?;
-        a.load(Width::Dword, 6, 31, 160)?;
-        a.load(Width::Dword, 7, 31, 184)?;
-        let pack_row = a.label();
-        a.bind(pack_row)?;
-        a.mov_reg64(1, 5)?;
-        a.mov_reg64(2, 6)?;
-        pack_k_leaves(&mut a, tile)?;
-        a.load(Width::Dword, 3, 31, 192)?;
-        a.add_reg64(5, 5, 3)?;
-        a.mov_reg64(6, 2)?;
-        a.sub_imm64(7, 7, 1)?;
-        a.cmp_imm64(7, 0)?;
-        a.b_cond(Condition::Ne, pack_row)?;
-        a.load(Width::Dword, 1, 31, 160)?;
-        a.bind(input_ready)?;
-        if tile.groups > 1 {
-            a.mov_reg64(22, 1)?;
-            a.store(Width::Dword, 31, 31, 216)?;
-            let next_leaf = a.label();
-            a.bind(next_leaf)?;
-            a.load(Width::Dword, 1, 31, 216)?;
-            a.mov_imm64(2, tile.leaf_columns * 2)?;
-            a.mul_reg64(2, 1, 2)?;
-            a.add_reg64(3, 21, 2)?;
-            a.store(Width::Dword, 3, 26, 16)?;
-            a.add_reg64(3, 22, 2)?;
-            a.store(Width::Dword, 3, 25, 16)?;
-            a.mov_imm64(2, geometry.output_packet_bytes)?;
-            a.mul_reg64(1, 1, 2)?;
-            a.load(Width::Dword, 2, 31, 176)?;
-            a.add_reg64(1, 2, 1)?;
-            a.store(Width::Dword, 1, 27, 24)?;
-            publish_record(&mut a, 26)?;
-            publish_record(&mut a, 27)?;
-            publish_tile(&mut a)?;
-            a.dsb_sy();
-            submit_weights(&mut a, returned)?;
-            submit_input(&mut a, tile, returned)?;
-            a.load(Width::Dword, 1, 31, 216)?;
-            a.add_imm64(1, 1, 1)?;
-            a.store(Width::Dword, 1, 31, 216)?;
-            a.cmp_imm64(1, tile.groups)?;
-            a.b_cond(Condition::Cc, next_leaf)?;
-            a.load(Width::Dword, 1, 31, 176)?;
-            a.load(Width::Dword, 2, 31, 168)?;
-            a.mov_imm64(3, geometry.weight_bytes)?;
-            a.add_reg64(2, 2, 3)?;
-            group_sum::emit(&mut a, tile.groups, 1, 2, output, returned)?;
+        if groups == 1 {
+            let block = resident_block(&mut a, width, output)?;
+            let stationary_block = stationary::block(&mut a, width, output, plan.stationary)?;
+            a.adr(21, block)?;
+            let cross_block = if wide && cross {
+                cross_slice::block(&mut a, width, output, plan.stationary)?
+            } else { None };
+            let split = (output == MatrixOutput::F32 && wide)
+                .then(|| stationary::split_parts(width)).flatten();
+            if let Some(stationary_block) = stationary_block {
+                a.adr(22, stationary_block)?;
+                a.b(stationary_entry)?;
+                stationary_widths = true;
+            } else if let Some(cross_block) = cross_block {
+                let entry = a.label();
+                a.adr(22, cross_block)?;
+                a.b(entry)?;
+                cross_widths.push((width, entry));
+            } else if let Some(parts) = split {
+                // Every distinct part width carries its own stationary block.
+                let mut blocks: Vec<(u64, Label)> = Vec::new();
+                let mut labelled = Vec::new();
+                for (offset, part) in parts {
+                    let block = match blocks.iter().find(|(held, _)| *held == part) {
+                        Some(&(_, block)) => block,
+                        None => {
+                            let block = stationary::block(&mut a, part, output, 1)?
+                                .ok_or("split-K part outside the stationary schedule")?;
+                            blocks.push((part, block));
+                            block
+                        }
+                    };
+                    labelled.push((offset, block));
+                }
+                stationary::emit_split(&mut a, &labelled, pes, stationary_entry, resident_entry,
+                    done, workspace, resident_workspace_bytes(width, output)?, plan.phases,
+                    returned)?;
+                stationary_widths = true;
+            } else {
+                a.b(resident_entry)?;
+            }
         } else {
-            a.store(Width::Dword, 1, 25, 16)?;
-            publish_tile(&mut a)?;
-            a.dsb_sy();
-            submit_input(&mut a, tile, returned)?;
+            emit_leaves(&mut a, width, groups, output, workspace, failed, done, returned)?;
         }
-        a.load(Width::Dword, 6, 31, 176)?;
-        a.load(Width::Dword, 2, 31, 144)?;
-        a.load(Width::Dword, 3, 31, 128)?;
-        a.mul_reg64(2, 2, 3)?;
-        a.load(Width::Dword, 3, 31, 136)?;
-        a.add_reg64(2, 2, 3)?;
-        a.lsl_imm64(2, 2, output_shift)?;
-        a.load(Width::Dword, 3, 31, 112)?;
-        a.add_reg64(5, 3, 2)?;
-        a.load(Width::Dword, 7, 31, 184)?;
-        let next_result_row = a.label();
-        a.bind(next_result_row)?;
-        a.mov_reg64(1, 6)?;
-        a.mov_reg64(2, 5)?;
-        a.load(Width::Dword, 3, 31, 152)?;
-        let next_result = a.label();
-        let results_done = a.label();
-        a.bind(next_result)?;
-        a.cmp_imm64(3, 0)?;
-        a.b_cond(Condition::Eq, results_done)?;
-        a.load(output_width, 4, 1, 0)?;
-        a.store(output_width, 4, 2, 0)?;
-        a.add_imm64(1, 1, 32)?;
-        a.add_imm64(2, 2, output_bytes)?;
-        a.sub_imm64(3, 3, 1)?;
-        a.b(next_result)?;
-        a.bind(results_done)?;
-        a.add_imm64(6, 6, output_bytes)?;
-        a.load(Width::Dword, 3, 31, 128)?;
-        a.lsl_imm64(3, 3, output_shift)?;
-        a.add_reg64(5, 5, 3)?;
-        a.sub_imm64(7, 7, 1)?;
-        a.cmp_imm64(7, 0)?;
-        a.b_cond(Condition::Ne, next_result_row)?;
-        a.load(Width::Dword, 1, 31, 144)?;
-        a.load(Width::Dword, 2, 31, 184)?;
-        a.add_reg64(1, 1, 2)?;
-        a.store(Width::Dword, 1, 31, 144)?;
-        a.b(next_input)?;
-        a.bind(panel_done)?;
-        a.load(Width::Dword, 1, 31, 136)?;
-        a.add_imm64(1, 1, PANEL_ROWS as u16)?;
-        a.store(Width::Dword, 1, 31, 136)?;
-        a.b(next_panel)?;
+    }
+    if resident {
+        let shared = resident_shared(&mut a, output)?;
+        for (width, entry) in cross_widths {
+            a.bind(entry)?;
+            cross_slice::emit(&mut a, width, output, pes, plan.stationary, shared.fill,
+                resident_entry, done, returned, plan.phases)?;
+        }
+        if stationary_widths {
+            a.bind(stationary_entry)?;
+            stationary::emit(&mut a, output, pes, shared.fill, resident_entry,
+                stationary_done, returned, plan.phases)?;
+            // A split part returns to its driver; a whole call finishes.
+            a.bind(stationary_done)?;
+            a.load(Width::Dword, 1, 31, SPLIT_RETURN)?;
+            a.cmp_imm64(1, 0)?;
+            a.b_cond(Condition::Eq, done)?;
+            a.br(1)?;
+        }
+        a.bind(resident_entry)?;
+        emit_resident(&mut a, &shared, output, pes, workspace, failed, done, returned,
+            plan.phases)?;
     }
     a.bind(failed)?;
     a.mov_imm64(0, 3)?;
@@ -413,9 +522,1271 @@ pub fn emit_callable_output(arguments: MatmulArguments, columns: &[u64],
     for register in 19..=30_u8 {
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
-    a.add_imm64(31, 31, FRAME_BYTES as u16)?;
+    a.release_stack(FRAME_BYTES)?;
     a.ret(30)?;
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// Load X4..X9 with the page-table, TRF and Main LOADSFR operands for the
+/// images at X29, X28 and X23.
+fn sfr_operands(a: &mut RngdAssembler) -> Result<(), String> {
+    a.mov_imm64(24, 0xff_0200_1000_0000)?;
+    a.orr_reg64(4, 29, 24)?;
+    for index in 0..4_u8 {
+        a.add_imm64(5 + index, 28, u16::from(index) * 64)?;
+        a.mov_imm64(24, 0xff_0100_0800_0000 + u64::from(index) * 0x40_0000_0000)?;
+        a.orr_reg64(5 + index, 5 + index, 24)?;
+    }
+    a.mov_imm64(24, 0xff_1000_a500_0000)?;
+    a.orr_reg64(9, 23, 24)
+}
+
+fn preamble() -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
+    let imm = TucOperand::Immediate;
+    Ok(vec![
+        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (TucCommand::registers(4, [0; 4], false)?, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
+        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+    ])
+}
+
+fn fused_slots(table: u32, row: usize, pes: usize) -> [TucOperand; 4] {
+    std::array::from_fn(|pe| if pe < pes { TucOperand::Stack(slot(table, row, pe)) }
+        else { TucOperand::Immediate(EMPTY_SLOT) })
+}
+
+fn lead_slot(offset: u32) -> [TucOperand; 4] {
+    let empty = TucOperand::Immediate(EMPTY_SLOT);
+    [TucOperand::Stack(offset), empty, empty, empty]
+}
+
+fn submit(a: &mut RngdAssembler, commands: &[(TucCommand, [TucOperand; 4])],
+    returned: Label) -> Result<(), String> {
+    sfr_operands(a)?;
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(commands, 11, [12, 13, 14, 15], Some(returned))
+}
+
+/// X3: the TRF image chunk of the second input buffer; X2: the Main image of
+/// the second commit output buffer.
+fn alternate_operands(a: &mut RngdAssembler) -> Result<(), String> {
+    a.add_imm64(3, 28, (BLOCK_TRF_ALT - BLOCK_TRF) as u16)?;
+    a.mov_imm64(24, 0xff_0100_0800_0000)?;
+    a.orr_reg64(3, 3, 24)?;
+    a.add_imm64(2, 23, (BLOCK_MAIN_ALT - BLOCK_MAIN) as u16)?;
+    a.mov_imm64(24, 0xff_1000_a500_0000)?;
+    a.orr_reg64(2, 2, 24)
+}
+
+/// [`submit`] with the [`alternate_operands`].
+fn submit_rows(a: &mut RngdAssembler, commands: &[(TucCommand, [TucOperand; 4])],
+    returned: Label) -> Result<(), String> {
+    sfr_operands(a)?;
+    alternate_operands(a)?;
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(commands, 11, [12, 13, 14, 15], Some(returned))
+}
+
+/// [`submit_rows`] that returns once the commands are posted; the next
+/// submission waits for them.
+fn submit_rows_posted(a: &mut RngdAssembler, commands: &[(TucCommand, [TucOperand; 4])],
+    returned: Label) -> Result<(), String> {
+    sfr_operands(a)?;
+    alternate_operands(a)?;
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_timeout(commands, 11, [12, 13, 14, 15], Some(returned))
+}
+
+/// DST = region base + OFFSET. X10 holds wide offsets.
+fn region_address(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
+    a.load(Width::Dword, dst, 31, REGION)?;
+    if offset == 0 { return Ok(()); }
+    if offset <= 4095 { return a.add_imm64(dst, dst, offset as u16); }
+    a.mov_imm64(10, offset)?;
+    a.add_reg64(dst, dst, 10)
+}
+
+/// Rebase a lead SCM address into the lead PE window for fused PE `pe`.
+fn globalize(a: &mut RngdAssembler, register: u8, pe: usize) -> Result<(), String> {
+    if pe == 0 { return Ok(()); }
+    let global = a.label();
+    a.mov_imm64(10, SLICE_WINDOW)?;
+    a.cmp_reg64(register, 10)?;
+    a.b_cond(Condition::Cs, global)?;
+    a.load(Width::Dword, 10, 31, WINDOW)?;
+    a.add_reg64(register, register, 10)?;
+    a.bind(global)
+}
+
+fn copy_dwords(a: &mut RngdAssembler, source: u8, destination: u8, count: u64)
+    -> Result<(), String> {
+    let next = a.label();
+    a.mov_imm64(3, count)?;
+    a.bind(next)?;
+    a.load(Width::Dword, 2, source, 0)?;
+    a.store(Width::Dword, 2, destination, 0)?;
+    a.add_imm64(source, source, 8)?;
+    a.add_imm64(destination, destination, 8)?;
+    a.sub_imm64(3, 3, 1)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Ne, next)
+}
+
+/// Fill DESCRIPTOR's axis-1 and axis-2 limits on both endpoints.
+fn store_limits(a: &mut RngdAssembler, descriptor: u8, axis1: u8, axis2: u8)
+    -> Result<(), String> {
+    for (register, offset) in [(axis1, 0x22), (axis2, 0x24)] {
+        a.store(Width::Half, register, descriptor, offset)?;
+        a.store(Width::Half, register, descriptor, offset + 0x30)?;
+    }
+    Ok(())
+}
+
+/// Byte offsets inside one K width's resident data block.
+const BLOCK_INPUT: u64 = 0;
+const BLOCK_WEIGHTS: u64 = 256;
+const BLOCK_MAIN: u64 = 512;
+const BLOCK_TRF: u64 = 1856;
+const BLOCK_SCALARS: u64 = 2112;
+/// First 64 bytes of the TRF image with the fetch base at the second input
+/// buffer.
+const BLOCK_TRF_ALT: u64 = 2176;
+/// Main image whose commit writes the second output buffer.
+const BLOCK_MAIN_ALT: u64 = 2240;
+const MAIN_BYTES: usize = 1320;
+const BLOCK_BYTES: usize = BLOCK_MAIN_ALT as usize + MAIN_BYTES;
+/// SRAM offset of the second commit output buffer; the first sits at 0x20000.
+const OUTPUT_ALT: u32 = 0x2_8000;
+
+/// Input and weight descriptor templates, Main and TRF images, and K, padded
+/// K, padded row bytes and panel bytes for one K width.
+fn resident_block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput)
+    -> Result<Label, String> {
+    let tile = device::Tile::new(columns, 1, output)?;
+    let geometry = tile.vector;
+    let mut configuration = tile.configuration(output)?;
+    // The broadcast reads the staged row from slice-0 SRAM; rows of whole
+    // 256-byte fragments move eight packets per fragment.
+    if geometry.input_bytes % 256 == 0 && WIDE_BROADCAST {
+        let broadcast = &mut configuration.dma[0];
+        let fragments = u16::try_from(geometry.input_bytes / 256)
+            .map_err(|_| "matrix broadcast fragment count exceeds u16")?;
+        broadcast.source_limits[3] = fragments;
+        broadcast.destination_limits[3] = fragments;
+        broadcast.source_strides[0] = 256;
+        broadcast.source_strides[3] = 256;
+        broadcast.destination_strides[0] = 256;
+        broadcast.destination_strides[3] = 256;
+    }
+    // Both channel groups read one broadcast copy: the TRF fetch walks the
+    // row's words twice over a zero-stride group axis.
+    if SHARED_INPUT {
+        let trf = &mut configuration.trf_sfr;
+        let words = u16::from_le_bytes([trf[0x10], trf[0x11]]);
+        trf[0x10..0x12].copy_from_slice(&(words / 2).to_le_bytes());
+        trf[0x12..0x14].copy_from_slice(&2_u16.to_le_bytes());
+        configuration.dma[0].source_limits[2] = 1;
+        configuration.dma[0].destination_limits[2] = 1;
+    }
+    let mut block = vec![0_u8; BLOCK_BYTES];
+    block[BLOCK_INPUT as usize..][..256].copy_from_slice(&configuration.dma[0].encode());
+    block[BLOCK_WEIGHTS as usize..][..256].copy_from_slice(&configuration.dma[1].encode());
+    block[BLOCK_MAIN as usize..][..MAIN_BYTES].copy_from_slice(configuration.main_sfr.bytes());
+    let mut alternate_main = configuration.main_sfr.bytes().to_vec();
+    alternate_main[0x108..0x10c].copy_from_slice(&OUTPUT_ALT.to_le_bytes());
+    block[BLOCK_MAIN_ALT as usize..][..MAIN_BYTES].copy_from_slice(&alternate_main);
+    block[BLOCK_TRF as usize..][..256].copy_from_slice(&configuration.trf_sfr);
+    let mut alternate = [0_u8; 64];
+    alternate.copy_from_slice(&configuration.trf_sfr[..64]);
+    let base = u32::try_from(geometry.input_bytes)
+        .map_err(|_| "matrix input buffer offset exceeds u32")?;
+    alternate[..4].copy_from_slice(&base.to_le_bytes());
+    block[BLOCK_TRF_ALT as usize..][..64].copy_from_slice(&alternate);
+    for (index, value) in [columns, geometry.padded_columns, geometry.input_bytes,
+        geometry.weight_bytes].into_iter().enumerate() {
+        block[BLOCK_SCALARS as usize + 8 * index..][..8].copy_from_slice(&value.to_le_bytes());
+    }
+    let entry = a.label();
+    a.b(entry)?;
+    let label = a.append_data_aligned(&block, 256)?;
+    a.bind(entry)?;
+    Ok(label)
+}
+
+/// Templates shared by every K width of one leaf.
+struct ResidentShared {
+    gather: Label,
+    dense: Label,
+    idle: Label,
+    fill: Label,
+}
+
+fn resident_shared(a: &mut RngdAssembler, output: MatrixOutput)
+    -> Result<ResidentShared, String> {
+    let configuration = device::Tile::new(NativeGroupedBf16Gemv::BF16_PER_FLIT, 1, output)?
+        .configuration(output)?;
+    // Each channel's committed value moves as one 8-byte fragment: channel
+    // c = s + 64t lands at byte 8c of the gather row.
+    let fragment = GATHERED as i32;
+    let mut gather = configuration.dma[2].clone();
+    gather.source_strides[0] = fragment;
+    gather.destination_base = 0;
+    gather.destination_strides[..3].copy_from_slice(&[fragment, fragment, 64 * fragment]);
+    let dense = DirectDmaDescriptor {
+        source_base: 0, destination_base: 0,
+        source_limits: [1; 8], source_strides: [32, 32, DENSE_PITCH as i32, 0, 0, 0, 0, 0],
+        destination_limits: [1; 8], destination_strides: [32, 32, 0, 0, 0, 0, 0, 0],
+    };
+    let idle = DirectDmaDescriptor {
+        source_base: 0, destination_base: 0,
+        source_limits: [1; 8], source_strides: [32, 32, 32, 0, 0, 0, 0, 0],
+        destination_limits: [1; 8], destination_strides: [32, 32, 32, 0, 0, 0, 0, 0],
+    };
+    let entry = a.label();
+    a.b(entry)?;
+    let gather = a.append_data_aligned(&gather.encode(), 256)?;
+    let dense = a.append_data_aligned(&dense.encode(), 256)?;
+    let idle = a.append_data_aligned(&idle.encode(), 256)?;
+    let fill = a.append_data_aligned(&sram_page_table(), 64)?;
+    a.bind(entry)?;
+    Ok(ResidentShared { gather, dense, idle, fill })
+}
+
+/// X1 walks a K-element source row and X2 its padded destination.
+fn pack_row(a: &mut RngdAssembler) -> Result<(), String> {
+    a.load(Width::Dword, 3, 31, K_COLUMNS)?;
+    copy_halfwords(a, 1, 2, 3)?;
+    a.load(Width::Dword, 3, 31, PADDED)?;
+    a.load(Width::Dword, 4, 31, K_COLUMNS)?;
+    a.sub_reg64(3, 3, 4)?;
+    zero_halfwords(a, 2, 3)
+}
+
+/// The single-leaf schedule for the K width whose block X21 names.
+#[allow(clippy::too_many_arguments)]
+fn emit_resident(a: &mut RngdAssembler, shared: &ResidentShared, output: MatrixOutput,
+    pes: usize, workspace: u64, failed: Label, done: Label, returned: Label,
+    phases: Option<u64>) -> Result<(), String> {
+    let (element, element_shift, element_width) = match output {
+        MatrixOutput::Bf16 => (2_u64, 1_u8, Width::Half),
+        MatrixOutput::F32 => (4, 2, Width::Word),
+    };
+    phase_start(a, phases)?;
+    a.store(Width::Dword, 21, 31, SCHEDULE)?;
+    for (index, local) in [K_COLUMNS, PADDED, INPUT_BYTES, WEIGHT_BYTES].into_iter()
+        .enumerate() {
+        a.load(Width::Dword, 1, 21, BLOCK_SCALARS as u32 + 8 * index as u32)?;
+        a.store(Width::Dword, 1, 31, local)?;
+    }
+    // Linear-memory workspace: packed input rows, one packed panel, DMA pad.
+    a.mov_imm64(1, workspace)?;
+    a.add_reg64(1, 20, 1)?;
+    a.store(Width::Dword, 1, 31, INPUT_WS)?;
+    a.load(Width::Dword, 2, 31, INPUT_BYTES)?;
+    a.lsl_imm64(2, 2, BATCH.trailing_zeros() as u8)?;
+    a.add_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, WEIGHT_WS)?;
+    a.load(Width::Dword, 2, 31, WEIGHT_BYTES)?;
+    a.add_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, PAD)?;
+    a.add_imm64(19, 31, SCALAR_BYTES as u16)?;
+    a.add_imm64(19, 19, 255)?;
+    a.lsr_imm64(19, 19, 8)?;
+    a.lsl_imm64(19, 19, 8)?;
+    a.store(Width::Dword, 19, 31, REGION)?;
+    a.add_imm64(23, 21, BLOCK_MAIN as u16)?;
+    a.add_imm64(28, 21, BLOCK_TRF as u16)?;
+    a.adr(29, shared.fill)?;
+    a.mov_imm64(24, 0xff_ffff)?;
+    for register in [23, 28, 29] {
+        a.cmp_reg64(register, 24)?;
+        a.b_cond(Condition::Hi, failed)?;
+    }
+    publish_span(a, 23, 1320)?;
+    publish_span(a, 28, 256)?;
+    a.add_imm64(3, 28, (BLOCK_TRF_ALT - BLOCK_TRF) as u16)?;
+    publish_span(a, 3, 64)?;
+    a.add_imm64(3, 23, (BLOCK_MAIN_ALT - BLOCK_MAIN) as u16)?;
+    a.mov_imm64(24, 0xff_ffff)?;
+    a.cmp_reg64(3, 24)?;
+    a.b_cond(Condition::Hi, failed)?;
+    publish_span(a, 3, MAIN_BYTES as u64)?;
+    publish_span(a, 29, 128)?;
+
+    // Per-call descriptor copies in SCM; fused PEs fetch theirs through the
+    // lead window, and gather into lead SCM packet rows.
+    for pe in 0..pes {
+        a.load(Width::Dword, 21, 31, SCHEDULE)?;
+        a.add_imm64(21, 21, BLOCK_WEIGHTS as u16)?;
+        region_address(a, 22, DESC_W + 256 * pe as u64)?;
+        copy_dwords(a, 21, 22, 32)?;
+    }
+    for row in 0..BATCH {
+        for pe in 0..pes {
+            a.load(Width::Dword, 21, 31, SCHEDULE)?;
+            region_address(a, 22, descriptor(DESC_IN, row, pe))?;
+            copy_dwords(a, 21, 22, 32)?;
+            a.adr(21, shared.gather)?;
+            region_address(a, 22, descriptor(DESC_OUT, row, pe))?;
+            copy_dwords(a, 21, 22, 32)?;
+            region_address(a, 22, descriptor(DESC_OUT, row, pe))?;
+            a.mov_imm64(1, GATHER_STAGE + PACKET_ROW * row as u64)?;
+            a.store(Width::Dword, 1, 22, 0x18)?;
+            if row % 2 == 1 {
+                a.mov_imm64(1, 0x1000_0000 + u64::from(OUTPUT_ALT))?;
+                a.store(Width::Dword, 1, 22, 0x10)?;
+            }
+        }
+    }
+    // Pull p: fused PE p's gathered rows into its lead SCM block.
+    for pe in 0..pes {
+        region_address(a, 22, DESC_PULL + 256 * pe as u64)?;
+        for offset in (0..256).step_by(8) {
+            a.store(Width::Dword, 31, 22, offset)?;
+        }
+        a.mov_imm64(1, GATHER_STAGE)?;
+        a.store(Width::Dword, 1, 22, 0x10)?;
+        region_address(a, 1, PACKETS + GATHERED_ROW * (BATCH * pe) as u64)?;
+        globalize(a, 1, pe)?;
+        a.store(Width::Dword, 1, 22, 0x18)?;
+        a.mov_imm64(1, 1)?;
+        a.mov_imm64(2, GATHERED_ROW / 256)?;
+        a.mov_imm64(3, BATCH as u64)?;
+        a.mov_imm64(4, 256)?;
+        for (limits, strides, pitch) in [(0x20_u32, 0x30_u32, PACKET_ROW), (0x50, 0x60, GATHERED_ROW)] {
+            a.store(Width::Half, 1, 22, limits)?;
+            a.store(Width::Half, 2, 22, limits + 2)?;
+            a.store(Width::Half, 3, 22, limits + 4)?;
+            for axis in 3..8 { a.store(Width::Half, 1, 22, limits + 2 * axis)?; }
+            a.store(Width::Word, 4, 22, strides)?;
+            a.store(Width::Word, 4, 22, strides + 4)?;
+            a.mov_imm64(5, pitch)?;
+            a.store(Width::Word, 5, 22, strides + 8)?;
+        }
+    }
+    region_address(a, 22, DESC_PULL)?;
+    publish_span(a, 22, (MAX_PES * 256) as u64)?;
+    // Broadcast sources read the staged rows in slice 0 of the executing PE.
+    for row in 0..BATCH {
+        a.load(Width::Dword, 1, 31, INPUT_BYTES)?;
+        a.mov_imm64(2, row as u64)?;
+        a.mul_reg64(1, 1, 2)?;
+        a.mov_imm64(2, STAGE_BASE)?;
+        a.add_reg64(1, 1, 2)?;
+        // Odd rows land in the second input buffer, one row above the first.
+        if row % 2 == 1 {
+            a.load(Width::Dword, 3, 31, INPUT_BYTES)?;
+            a.mov_imm64(2, 0x1000_0000)?;
+            a.add_reg64(3, 3, 2)?;
+        }
+        for pe in 0..pes {
+            region_address(a, 22, descriptor(DESC_IN, row, pe))?;
+            a.store(Width::Dword, 1, 22, 0x10)?;
+            if row % 2 == 1 { a.store(Width::Dword, 3, 22, 0x18)?; }
+        }
+    }
+    // Stage descriptor p: [1, P/16, rows] 32-byte fragments from the batch's
+    // rows into STAGE_BASE rows of INPUT_BYTES.
+    for pe in 0..pes {
+        region_address(a, 22, DESC_STAGE + 256 * pe as u64)?;
+        for offset in (0..256).step_by(8) {
+            a.store(Width::Dword, 31, 22, offset)?;
+        }
+        a.mov_imm64(1, STAGE_BASE)?;
+        a.store(Width::Dword, 1, 22, 0x18)?;
+        a.load(Width::Dword, 2, 31, PADDED)?;
+        a.lsr_imm64(2, 2, 4)?;
+        a.mov_imm64(3, 1)?;
+        a.mov_imm64(4, 32)?;
+        a.load(Width::Dword, 5, 31, INPUT_BYTES)?;
+        for (limits, strides) in [(0x20_u32, 0x30_u32), (0x50, 0x60)] {
+            a.store(Width::Half, 3, 22, limits)?;
+            a.store(Width::Half, 2, 22, limits + 2)?;
+            for axis in 2..8 { a.store(Width::Half, 3, 22, limits + 2 * axis)?; }
+            a.store(Width::Word, 4, 22, strides)?;
+            a.store(Width::Word, 4, 22, strides + 4)?;
+        }
+        a.store(Width::Word, 5, 22, 0x68)?;
+    }
+    for pe in pes..MAX_PES {
+        a.mov_imm64(1, EMPTY_SLOT)?;
+        a.store(Width::Dword, 1, 31, slot(STAGE_SLOTS, 0, pe))?;
+    }
+    for (template, offset) in [(shared.dense, DESC_DENSE), (shared.idle, DESC_IDLE)] {
+        a.adr(21, template)?;
+        region_address(a, 22, offset)?;
+        copy_dwords(a, 21, 22, 32)?;
+        region_address(a, 22, offset)?;
+        region_address(a, 1, DENSE)?;
+        a.store(Width::Dword, 1, 22, 0x10)?;
+    }
+    region_address(a, 22, DESC_IDLE)?;
+    a.load(Width::Dword, 1, 31, PAD)?;
+    a.store(Width::Dword, 1, 22, 0x18)?;
+    a.store(Width::Dword, 22, 31, DENSE_SLOT)?;
+    a.store(Width::Dword, 31, 31, PENDING)?;
+    publish_span(a, 19, PACKETS)?;
+    // Earlier stack users may hold dirty lines over the gathered rows; retire
+    // them before the pulls write memory underneath.
+    region_address(a, 22, PACKETS)?;
+    a.mov_imm64(9, (BATCH * MAX_PES) as u64 * GATHERED_ROW)?;
+    cache_lines(a, 22, CacheOperation::CleanInvalidate)?;
+
+    // Rows stream in place when K fills whole packets and each row starts on
+    // a 32-byte boundary; weight sub-panels also need a 32-byte row stride.
+    let packets_filled = a.label();
+    a.store(Width::Dword, 31, 31, DIRECT_ROWS)?;
+    a.store(Width::Dword, 31, 31, DIRECT_W)?;
+    a.load(Width::Dword, 1, 31, K_COLUMNS)?;
+    a.load(Width::Dword, 2, 31, PADDED)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Ne, packets_filled)?;
+    let aligned_rows = a.label();
+    a.load(Width::Dword, 1, 31, X_BASE)?;
+    a.load(Width::Dword, 2, 31, X_STRIDE)?;
+    a.orr_reg64(1, 1, 2)?;
+    a.mov_imm64(2, 31)?;
+    a.and_reg64(1, 1, 2)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, aligned_rows)?;
+    a.mov_imm64(1, 1)?;
+    a.store(Width::Dword, 1, 31, DIRECT_ROWS)?;
+    a.bind(aligned_rows)?;
+    a.load(Width::Dword, 1, 31, W_BASE)?;
+    a.load(Width::Dword, 2, 31, W_STRIDE)?;
+    a.orr_reg64(1, 1, 2)?;
+    a.mov_imm64(2, 31)?;
+    a.and_reg64(1, 1, 2)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, packets_filled)?;
+    a.mov_imm64(1, 1)?;
+    a.store(Width::Dword, 1, 31, DIRECT_W)?;
+    a.bind(packets_filled)?;
+
+    let imm = TucOperand::Immediate;
+    let empty = [imm(0); 4];
+    let op4 = TucCommand::registers(4, [0; 4], false)?;
+    let dma = TucCommand::dma_w([0, 1, 2, 3])?;
+    let wait_dma = TucCommand::wait(false, 1, 0);
+    let mut weight_batch = preamble()?;
+    weight_batch.extend([(dma, lead_slot(DENSE_SLOT)), (wait_dma, empty)]);
+    weight_batch.extend([(dma, fused_slots(W_SLOTS, 0, pes)), (wait_dma, empty)]);
+    // The batch runs as two submissions: each stays within the ring's 64
+    // operand cells.
+    // Row r's broadcast fills input buffer r % 2 under tag INPUT_TAG while
+    // row r - 1 loads the TRF, runs the DPE pass and gathers.
+    let wait_input = TucCommand::wait(false, 1, INPUT_TAG as u16);
+    let trf = |row: usize| TucOperand::Register(if row % 2 == 1 { 3 } else { 5 });
+    // Row r's DPE pass commits to output buffer r % 2 once row r - 2's gather
+    // from it completes; its gather runs during row r + 1's TRF load and DPE.
+    let main = |row: usize| TucOperand::Register(if row % 2 == 1 { 2 } else { 9 });
+    let wait_gather = |row: usize| TucCommand::wait(false, 1, GATHER_TAGS[row % 2] as u16);
+    let mut row_batch = preamble()?;
+    row_batch.extend([(dma, lead_slot(DENSE_SLOT)), (wait_dma, empty)]);
+    row_batch.extend([(dma, fused_slots(PULL_USE, 0, pes)), (wait_dma, empty)]);
+    row_batch.extend([(dma, fused_slots(STAGE_SLOTS, 0, pes)), (wait_dma, empty)]);
+    row_batch.push((dma, fused_slots(IN_SLOTS, 0, pes)));
+    let mut row_batch_tail = Vec::new();
+    for row in 0..BATCH {
+        let part = if row == 0 { &mut row_batch } else { &mut row_batch_tail };
+        part.push((wait_input, empty));
+        if row + 1 < BATCH { part.push((dma, fused_slots(IN_SLOTS, row + 1, pes))); }
+        part.extend([
+            (op4, [trf(row), imm(0), imm(0), imm(0)]),
+            (op4, [TucOperand::Register(6), imm(0), imm(0), imm(0)]),
+            (op4, [TucOperand::Register(7), imm(0), imm(0), imm(0)]),
+            (op4, [TucOperand::Register(8), imm(0), imm(0), imm(0)]),
+            (TucCommand::execute(true, 0, 0x141), empty),
+            (TucCommand::wait(true, 0, 0), empty),
+        ]);
+        if row >= 2 { part.push((wait_gather(row), empty)); }
+        part.extend([
+            (op4, [main(row), imm(0), imm(0), imm(0)]),
+            (TucCommand::execute(false, 0, 0x27), empty),
+            (TucCommand::wait(false, 0, 0), empty),
+            (dma, fused_slots(OUT_SLOTS, row, pes)),
+        ]);
+    }
+    row_batch_tail.extend([(wait_gather(0), empty), (wait_gather(1), empty)]);
+    let mut pull_batch = preamble()?;
+    pull_batch.extend([(dma, lead_slot(DENSE_SLOT)), (wait_dma, empty)]);
+    pull_batch.extend([(dma, fused_slots(PULL_SLOTS, 0, pes)), (wait_dma, empty)]);
+    let mut flush_batch = preamble()?;
+    flush_batch.extend([(dma, lead_slot(DENSE_SLOT)), (wait_dma, empty)]);
+
+    let next_panel = a.label();
+    let finish = a.label();
+    let partial = a.label();
+    let copy_plan = a.label();
+    let direct_setup = a.label();
+    let weights_ready = a.label();
+    phase_stop(a, phases, 3)?;
+    a.store(Width::Dword, 31, 31, PANEL)?;
+    a.bind(next_panel)?;
+    a.load(Width::Dword, 1, 31, PANEL)?;
+    a.load(Width::Dword, 2, 31, OUTPUTS)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Cs, finish)?;
+    a.sub_reg64(2, 2, 1)?;
+    for pe in 0..MAX_PES {
+        a.store(Width::Dword, 31, 31, SUB_ROWS + 8 * pe as u32)?;
+    }
+    a.load(Width::Dword, 3, 31, DIRECT_W)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Eq, copy_plan)?;
+    // Whole 128-row sub-panels first, one per fused PE.
+    a.lsr_imm64(3, 2, 7)?;
+    a.mov_imm64(4, pes as u64)?;
+    a.cmp_reg64(3, 4)?;
+    a.csel64(3, 3, 4, Condition::Cc)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Eq, partial)?;
+    a.mov_imm64(4, PANEL_ROWS_PER_PE)?;
+    for pe in 0..pes {
+        let skip = a.label();
+        a.cmp_imm64(3, pe as u16)?;
+        a.b_cond(Condition::Ls, skip)?;
+        a.store(Width::Dword, 4, 31, SUB_ROWS + 8 * pe as u32)?;
+        a.bind(skip)?;
+    }
+    a.store(Width::Dword, 3, 31, ACTIVE)?;
+    a.lsl_imm64(3, 3, 7)?;
+    a.store(Width::Dword, 3, 31, PANEL_ROWS)?;
+    a.b(direct_setup)?;
+    // A tail of at most 64 channels occupies the first channel group only.
+    a.bind(partial)?;
+    a.cmp_imm64(2, 64)?;
+    a.b_cond(Condition::Hi, copy_plan)?;
+    a.store(Width::Dword, 2, 31, SUB_ROWS)?;
+    a.store(Width::Dword, 2, 31, PANEL_ROWS)?;
+    a.mov_imm64(3, 1)?;
+    a.store(Width::Dword, 3, 31, ACTIVE)?;
+    a.b(direct_setup)?;
+
+    // Lead-only panel packed into the linear-memory panel workspace.
+    a.bind(copy_plan)?;
+    a.mov_imm64(3, PANEL_ROWS_PER_PE)?;
+    a.cmp_reg64(2, 3)?;
+    a.csel64(2, 2, 3, Condition::Cc)?;
+    a.store(Width::Dword, 2, 31, SUB_ROWS)?;
+    a.store(Width::Dword, 2, 31, PANEL_ROWS)?;
+    a.mov_imm64(3, 1)?;
+    a.store(Width::Dword, 3, 31, ACTIVE)?;
+    a.load(Width::Dword, 1, 31, PANEL)?;
+    a.load(Width::Dword, 3, 31, W_STRIDE)?;
+    a.mul_reg64(5, 1, 3)?;
+    a.load(Width::Dword, 3, 31, W_BASE)?;
+    a.add_reg64(5, 3, 5)?;
+    a.load(Width::Dword, 6, 31, WEIGHT_WS)?;
+    a.mov_reg64(7, 2)?;
+    let copy_row = a.label();
+    let copied_rows = a.label();
+    a.bind(copy_row)?;
+    a.cmp_imm64(7, 0)?;
+    a.b_cond(Condition::Eq, copied_rows)?;
+    a.mov_reg64(1, 5)?;
+    a.mov_reg64(2, 6)?;
+    pack_row(a)?;
+    a.load(Width::Dword, 3, 31, W_STRIDE)?;
+    a.add_reg64(5, 5, 3)?;
+    a.mov_reg64(6, 2)?;
+    a.sub_imm64(7, 7, 1)?;
+    a.b(copy_row)?;
+    a.bind(copied_rows)?;
+    a.load(Width::Dword, 1, 31, PANEL_ROWS)?;
+    a.mov_imm64(3, PANEL_ROWS_PER_PE)?;
+    a.sub_reg64(3, 3, 1)?;
+    a.load(Width::Dword, 4, 31, PADDED)?;
+    a.mul_reg64(3, 3, 4)?;
+    a.mov_reg64(2, 6)?;
+    zero_halfwords(a, 2, 3)?;
+    region_address(a, 22, DESC_W)?;
+    a.load(Width::Dword, 1, 31, WEIGHT_WS)?;
+    a.store(Width::Dword, 1, 22, 0x10)?;
+    a.load(Width::Dword, 1, 31, INPUT_BYTES)?;
+    a.store(Width::Word, 1, 22, 0x34)?;
+    a.lsl_imm64(1, 1, NativeGroupedBf16Gemv::PHYSICAL_SLICES.trailing_zeros() as u8)?;
+    a.store(Width::Word, 1, 22, 0x38)?;
+    a.mov_imm64(1, 64)?;
+    a.mov_imm64(2, 2)?;
+    store_limits(a, 22, 1, 2)?;
+    publish_span(a, 22, 256)?;
+    a.store(Width::Dword, 22, 31, W_SLOTS)?;
+    a.mov_imm64(1, EMPTY_SLOT)?;
+    for pe in 1..MAX_PES {
+        a.store(Width::Dword, 1, 31, W_SLOTS + 8 * pe as u32)?;
+    }
+    a.b(weights_ready)?;
+
+    // Sub-panel p of fused PE p reads its rows in place.
+    a.bind(direct_setup)?;
+    for pe in 0..pes {
+        let unused = a.label();
+        let next = a.label();
+        let two_groups = a.label();
+        let limited = a.label();
+        a.load(Width::Dword, 1, 31, SUB_ROWS + 8 * pe as u32)?;
+        a.cmp_imm64(1, 0)?;
+        a.b_cond(Condition::Eq, unused)?;
+        region_address(a, 22, DESC_W + 256 * pe as u64)?;
+        a.load(Width::Dword, 2, 31, PANEL)?;
+        if pe > 0 { a.add_imm64(2, 2, (PANEL_ROWS_PER_PE * pe as u64) as u16)?; }
+        a.load(Width::Dword, 3, 31, W_STRIDE)?;
+        a.mul_reg64(2, 2, 3)?;
+        a.load(Width::Dword, 4, 31, W_BASE)?;
+        a.add_reg64(2, 4, 2)?;
+        globalize(a, 2, pe)?;
+        a.store(Width::Dword, 2, 22, 0x10)?;
+        a.store(Width::Word, 3, 22, 0x34)?;
+        a.lsl_imm64(3, 3, NativeGroupedBf16Gemv::PHYSICAL_SLICES.trailing_zeros() as u8)?;
+        a.store(Width::Word, 3, 22, 0x38)?;
+        a.cmp_imm64(1, 64)?;
+        a.b_cond(Condition::Hi, two_groups)?;
+        a.mov_imm64(2, 1)?;
+        store_limits(a, 22, 1, 2)?;
+        a.b(limited)?;
+        a.bind(two_groups)?;
+        a.mov_imm64(1, 64)?;
+        a.mov_imm64(2, 2)?;
+        store_limits(a, 22, 1, 2)?;
+        a.bind(limited)?;
+        publish_span(a, 22, 256)?;
+        a.mov_reg64(1, 22)?;
+        globalize(a, 1, pe)?;
+        a.store(Width::Dword, 1, 31, W_SLOTS + 8 * pe as u32)?;
+        a.b(next)?;
+        a.bind(unused)?;
+        a.mov_imm64(1, EMPTY_SLOT)?;
+        a.store(Width::Dword, 1, 31, W_SLOTS + 8 * pe as u32)?;
+        a.bind(next)?;
+    }
+
+    a.bind(weights_ready)?;
+    phase_start(a, phases)?;
+    submit(a, &weight_batch, returned)?;
+    phase_stop(a, phases, 0)?;
+    idle_dense(a)?;
+
+    // Four input rows per submission against the resident panel. Batch k's
+    // gathered rows move to SCM at the start of batch k + 1's submission, and
+    // the core packs them while batch k + 1's rows 1..3 run.
+    let next_batch = a.label();
+    let panel_done = a.label();
+    a.store(Width::Dword, 31, 31, ROW)?;
+    a.store(Width::Dword, 31, 31, HAS_PREV)?;
+    a.bind(next_batch)?;
+    a.load(Width::Dword, 1, 31, ROW)?;
+    a.load(Width::Dword, 2, 31, ROWS)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Cs, panel_done)?;
+    a.sub_reg64(2, 2, 1)?;
+    a.mov_imm64(3, BATCH as u64)?;
+    a.cmp_reg64(2, 3)?;
+    a.csel64(2, 2, 3, Condition::Cc)?;
+    a.store(Width::Dword, 2, 31, BATCH_ROWS)?;
+    for row in 0..BATCH {
+        let vacant = a.label();
+        let bound = a.label();
+        let packed = a.label();
+        let ready = a.label();
+        let inactive = a.label();
+        if row > 0 {
+            a.load(Width::Dword, 2, 31, BATCH_ROWS)?;
+            a.cmp_imm64(2, row as u16)?;
+            a.b_cond(Condition::Ls, vacant)?;
+        }
+        a.load(Width::Dword, 1, 31, ROW)?;
+        if row > 0 { a.add_imm64(1, 1, row as u16)?; }
+        a.load(Width::Dword, 3, 31, X_STRIDE)?;
+        a.mul_reg64(1, 1, 3)?;
+        a.load(Width::Dword, 3, 31, X_BASE)?;
+        a.add_reg64(1, 3, 1)?;
+        a.load(Width::Dword, 3, 31, DIRECT_ROWS)?;
+        a.cmp_imm64(3, 0)?;
+        a.b_cond(Condition::Eq, packed)?;
+        a.mov_imm64(3, SLICE_WINDOW)?;
+        a.cmp_reg64(1, 3)?;
+        a.b_cond(Condition::Cs, ready)?;
+        // Rows in SCM reach the DMA engines through a cache clean.
+        a.load(Width::Dword, 2, 31, INPUT_BYTES)?;
+        publish_span_register(a, 1, 2)?;
+        a.b(ready)?;
+        a.bind(packed)?;
+        a.load(Width::Dword, 2, 31, INPUT_WS)?;
+        if row > 0 {
+            a.load(Width::Dword, 3, 31, INPUT_BYTES)?;
+            a.mov_imm64(4, row as u64)?;
+            a.mul_reg64(3, 3, 4)?;
+            a.add_reg64(2, 2, 3)?;
+        }
+        a.mov_reg64(24, 2)?;
+        pack_row(a)?;
+        a.mov_reg64(1, 24)?;
+        a.bind(ready)?;
+        for pe in 0..pes {
+            if pe > 0 {
+                a.load(Width::Dword, 2, 31, ACTIVE)?;
+                a.cmp_imm64(2, pe as u16)?;
+                a.b_cond(Condition::Ls, inactive)?;
+            }
+            region_address(a, 22, descriptor(DESC_IN, row, pe))?;
+            globalize(a, 22, pe)?;
+            a.mov_imm64(3, INPUT_TAG << 40)?;
+            a.orr_reg64(22, 22, 3)?;
+            a.store(Width::Dword, 22, 31, slot(IN_SLOTS, row, pe))?;
+            region_address(a, 22, descriptor(DESC_OUT, row, pe))?;
+            globalize(a, 22, pe)?;
+            a.mov_imm64(3, GATHER_TAGS[row % 2] << 40)?;
+            a.orr_reg64(22, 22, 3)?;
+            a.store(Width::Dword, 22, 31, slot(OUT_SLOTS, row, pe))?;
+        }
+        a.b(bound)?;
+        a.bind(inactive)?;
+        a.bind(vacant)?;
+        // Vacant rows and idle PEs keep empty DMA slots; their EXEC results
+        // stay in unread SRAM.
+        a.mov_imm64(3, EMPTY_SLOT)?;
+        for pe in 0..pes {
+            let filled = a.label();
+            let clear = a.label();
+            a.load(Width::Dword, 2, 31, BATCH_ROWS)?;
+            a.cmp_imm64(2, row as u16)?;
+            a.b_cond(Condition::Ls, clear)?;
+            a.load(Width::Dword, 2, 31, ACTIVE)?;
+            a.cmp_imm64(2, pe as u16)?;
+            a.b_cond(Condition::Hi, filled)?;
+            a.bind(clear)?;
+            a.store(Width::Dword, 3, 31, slot(IN_SLOTS, row, pe))?;
+            a.store(Width::Dword, 3, 31, slot(OUT_SLOTS, row, pe))?;
+            a.bind(filled)?;
+        }
+        a.bind(bound)?;
+    }
+    // The batch's rows: in place from X, or the packed rows in INPUT_WS.
+    let staged_packed = a.label();
+    let staged = a.label();
+    a.load(Width::Dword, 3, 31, DIRECT_ROWS)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Eq, staged_packed)?;
+    a.load(Width::Dword, 1, 31, ROW)?;
+    a.load(Width::Dword, 3, 31, X_STRIDE)?;
+    a.mul_reg64(1, 1, 3)?;
+    a.load(Width::Dword, 2, 31, X_BASE)?;
+    a.add_reg64(1, 2, 1)?;
+    a.b(staged)?;
+    a.bind(staged_packed)?;
+    a.load(Width::Dword, 1, 31, INPUT_WS)?;
+    a.load(Width::Dword, 3, 31, INPUT_BYTES)?;
+    a.bind(staged)?;
+    a.load(Width::Dword, 4, 31, BATCH_ROWS)?;
+    for pe in 0..pes {
+        let skipped = a.label();
+        let next = a.label();
+        if pe > 0 {
+            a.load(Width::Dword, 2, 31, ACTIVE)?;
+            a.cmp_imm64(2, pe as u16)?;
+            a.b_cond(Condition::Ls, skipped)?;
+        }
+        region_address(a, 22, DESC_STAGE + 256 * pe as u64)?;
+        a.mov_reg64(2, 1)?;
+        globalize(a, 2, pe)?;
+        a.store(Width::Dword, 2, 22, 0x10)?;
+        a.store(Width::Half, 4, 22, 0x24)?;
+        a.store(Width::Half, 4, 22, 0x54)?;
+        a.store(Width::Word, 3, 22, 0x38)?;
+        globalize(a, 22, pe)?;
+        a.store(Width::Dword, 22, 31, slot(STAGE_SLOTS, 0, pe))?;
+        region_address(a, 22, DESC_PULL + 256 * pe as u64)?;
+        globalize(a, 22, pe)?;
+        a.store(Width::Dword, 22, 31, slot(PULL_SLOTS, 0, pe))?;
+        a.b(next)?;
+        a.bind(skipped)?;
+        a.mov_imm64(2, EMPTY_SLOT)?;
+        a.store(Width::Dword, 2, 31, slot(STAGE_SLOTS, 0, pe))?;
+        a.store(Width::Dword, 2, 31, slot(PULL_SLOTS, 0, pe))?;
+        a.bind(next)?;
+    }
+    region_address(a, 22, DESC_STAGE)?;
+    publish_span(a, 22, (MAX_PES * 256) as u64)?;
+    region_address(a, 22, DESC_IN)?;
+    publish_span(a, 22, (BATCH * MAX_PES) as u64 * 256)?;
+    // The previous batch's pull slots, or empty slots.
+    let (no_previous, pulls_set) = (a.label(), a.label());
+    a.load(Width::Dword, 1, 31, HAS_PREV)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, no_previous)?;
+    for pe in 0..MAX_PES {
+        a.load(Width::Dword, 2, 31, slot(PULL_SLOTS, 0, pe))?;
+        a.store(Width::Dword, 2, 31, PULL_USE + 8 * pe as u32)?;
+    }
+    a.b(pulls_set)?;
+    a.bind(no_previous)?;
+    a.mov_imm64(2, EMPTY_SLOT)?;
+    for pe in 0..MAX_PES {
+        a.store(Width::Dword, 2, 31, PULL_USE + 8 * pe as u32)?;
+    }
+    a.bind(pulls_set)?;
+    phase_start(a, phases)?;
+    submit_rows(a, &row_batch, returned)?;
+    idle_dense(a)?;
+    submit_rows_posted(a, &row_batch_tail, returned)?;
+    phase_stop(a, phases, 1)?;
+    phase_start(a, phases)?;
+
+    // Pack the previous batch while rows 1..3 run.
+    let packed = a.label();
+    a.load(Width::Dword, 1, 31, HAS_PREV)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, packed)?;
+    pack_rows(a, pes, output, element, element_shift, element_width)?;
+    a.bind(packed)?;
+    phase_stop(a, phases, 2)?;
+    a.load(Width::Dword, 1, 31, ROW)?;
+    a.store(Width::Dword, 1, 31, PREV_ROW)?;
+    a.load(Width::Dword, 2, 31, BATCH_ROWS)?;
+    a.store(Width::Dword, 2, 31, PREV_BATCH_ROWS)?;
+    a.mov_imm64(2, 1)?;
+    a.store(Width::Dword, 2, 31, HAS_PREV)?;
+    a.add_imm64(1, 1, BATCH as u16)?;
+    a.store(Width::Dword, 1, 31, ROW)?;
+    a.b(next_batch)?;
+
+    // The panel's last batch: pull, pack, and leave its rows pending.
+    a.bind(panel_done)?;
+    let flushed = a.label();
+    a.load(Width::Dword, 1, 31, HAS_PREV)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, flushed)?;
+    submit(a, &pull_batch, returned)?;
+    idle_dense(a)?;
+    pack_rows(a, pes, output, element, element_shift, element_width)?;
+    a.store(Width::Dword, 31, 31, HAS_PREV)?;
+    a.bind(flushed)?;
+    a.load(Width::Dword, 1, 31, PANEL)?;
+    a.load(Width::Dword, 2, 31, PANEL_ROWS)?;
+    a.add_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, PANEL)?;
+    a.b(next_panel)?;
+
+    a.bind(finish)?;
+    a.load(Width::Dword, 1, 31, PENDING)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    submit(a, &flush_batch, returned)?;
+    a.b(done)
+}
+
+/// The dense slot names the idle 32-byte transfer until the next rows pack.
+fn idle_dense(a: &mut RngdAssembler) -> Result<(), String> {
+    region_address(a, 1, DESC_IDLE)?;
+    a.store(Width::Dword, 1, 31, DENSE_SLOT)?;
+    a.store(Width::Dword, 31, 31, PENDING)
+}
+
+/// Pack the previous batch's gathered channel values densely in SCM, point
+/// the dense slot at their writeback and store the rows' sub-fragment tails.
+fn pack_rows(a: &mut RngdAssembler, pes: usize, output: MatrixOutput, element: u64,
+    element_shift: u8, element_width: Width) -> Result<(), String> {
+    region_address(a, 22, PACKETS)?;
+    invalidate_span(a, 22, (BATCH * MAX_PES) as u64 * GATHERED_ROW)?;
+    let compacted = a.label();
+    for row in 0..BATCH {
+        if row > 0 {
+            a.load(Width::Dword, 2, 31, PREV_BATCH_ROWS)?;
+            a.cmp_imm64(2, row as u16)?;
+            a.b_cond(Condition::Ls, compacted)?;
+        }
+        let row_done = a.label();
+        for pe in 0..pes {
+            if pe > 0 {
+                a.load(Width::Dword, 2, 31, ACTIVE)?;
+                a.cmp_imm64(2, pe as u16)?;
+                a.b_cond(Condition::Ls, row_done)?;
+            }
+            region_address(a, 5, PACKETS + GATHERED_ROW * (BATCH * pe + row) as u64)?;
+            region_address(a, 6, DENSE + DENSE_PITCH * row as u64
+                + PANEL_ROWS_PER_PE * element * pe as u64)?;
+            a.load(Width::Dword, 7, 31, SUB_ROWS + 8 * pe as u32)?;
+            // Four channels per step: LD2/LD4 keep the first element of each
+            // 8-byte value.
+            let four = a.label();
+            let next = a.label();
+            let finished = a.label();
+            a.bind(four)?;
+            a.cmp_imm64(7, 4)?;
+            a.b_cond(Condition::Cc, next)?;
+            match output {
+                MatrixOutput::F32 => {
+                    a.emit_word(0x4cdf_88a0); // ld2 {v0.4s, v1.4s}, [x5], #32
+                    a.emit_word(0x3c81_04c0); // str q0, [x6], #16
+                }
+                MatrixOutput::Bf16 => {
+                    a.emit_word(0x0cdf_04a0); // ld4 {v0.4h-v3.4h}, [x5], #32
+                    a.emit_word(0xfc00_84c0); // str d0, [x6], #8
+                }
+            }
+            a.sub_imm64(7, 7, 4)?;
+            a.b(four)?;
+            a.bind(next)?;
+            a.cmp_imm64(7, 0)?;
+            a.b_cond(Condition::Eq, finished)?;
+            a.load(element_width, 4, 5, 0)?;
+            a.store(element_width, 4, 6, 0)?;
+            a.add_imm64(5, 5, GATHERED as u16)?;
+            a.add_imm64(6, 6, element as u16)?;
+            a.sub_imm64(7, 7, 1)?;
+            a.b(next)?;
+            a.bind(finished)?;
+        }
+        a.bind(row_done)?;
+    }
+    a.bind(compacted)?;
+
+    // One DMA carries the batch rows' 32-byte prefix; the core stores tails.
+    let tail = a.label();
+    let rows_written = a.label();
+    a.load(Width::Dword, 1, 31, PANEL_ROWS)?;
+    a.lsl_imm64(1, 1, element_shift)?;
+    a.lsr_imm64(2, 1, 5)?;
+    a.cmp_imm64(2, 0)?;
+    a.b_cond(Condition::Eq, tail)?;
+    region_address(a, 22, DESC_DENSE)?;
+    a.load(Width::Dword, 3, 31, PREV_BATCH_ROWS)?;
+    store_limits(a, 22, 2, 3)?;
+    a.load(Width::Dword, 3, 31, OUTPUTS)?;
+    a.lsl_imm64(3, 3, element_shift)?;
+    a.store(Width::Word, 3, 22, 0x68)?;
+    a.load(Width::Dword, 4, 31, PREV_ROW)?;
+    a.mul_reg64(4, 4, 3)?;
+    a.load(Width::Dword, 5, 31, PANEL)?;
+    a.lsl_imm64(5, 5, element_shift)?;
+    a.add_reg64(4, 4, 5)?;
+    a.load(Width::Dword, 5, 31, Y_BASE)?;
+    a.add_reg64(4, 5, 4)?;
+    a.store(Width::Dword, 4, 22, 0x18)?;
+    // Rows of whole 256-byte fragments on 256-byte rows of Y move in
+    // 256-byte fragments; other rows keep 32-byte fragments.
+    let narrow = a.label();
+    a.orr_reg64(6, 1, 3)?;
+    a.orr_reg64(6, 6, 4)?;
+    a.mov_imm64(7, 255)?;
+    a.and_reg64(6, 6, 7)?;
+    a.mov_imm64(5, 32)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Ne, narrow)?;
+    a.mov_imm64(5, 256)?;
+    a.lsr_imm64(2, 1, 8)?;
+    a.bind(narrow)?;
+    for offset in [0x30, 0x34, 0x60, 0x64] {
+        a.store(Width::Word, 5, 22, offset)?;
+    }
+    a.load(Width::Dword, 3, 31, PREV_BATCH_ROWS)?;
+    store_limits(a, 22, 2, 3)?;
+    publish_span(a, 22, 256)?;
+    a.store(Width::Dword, 22, 31, DENSE_SLOT)?;
+    a.mov_imm64(1, 1)?;
+    a.store(Width::Dword, 1, 31, PENDING)?;
+    region_address(a, 21, DENSE)?;
+    a.load(Width::Dword, 2, 31, PREV_BATCH_ROWS)?;
+    a.lsl_imm64(2, 2, DENSE_PITCH.trailing_zeros() as u8)?;
+    publish_span_register(a, 21, 2)?;
+    a.bind(tail)?;
+    a.load(Width::Dword, 1, 31, PANEL_ROWS)?;
+    a.lsl_imm64(1, 1, element_shift)?;
+    a.mov_imm64(2, 31)?;
+    a.and_reg64(2, 1, 2)?;
+    a.cmp_imm64(2, 0)?;
+    a.b_cond(Condition::Eq, rows_written)?;
+    a.sub_reg64(24, 1, 2)?;
+    a.lsr_imm64(25, 2, element_shift)?;
+    a.mov_imm64(26, 0)?;
+    let tail_row = a.label();
+    a.bind(tail_row)?;
+    a.load(Width::Dword, 2, 31, PREV_BATCH_ROWS)?;
+    a.cmp_reg64(26, 2)?;
+    a.b_cond(Condition::Cs, rows_written)?;
+    region_address(a, 5, DENSE)?;
+    a.lsl_imm64(2, 26, DENSE_PITCH.trailing_zeros() as u8)?;
+    a.add_reg64(5, 5, 2)?;
+    a.add_reg64(5, 5, 24)?;
+    a.load(Width::Dword, 6, 31, PREV_ROW)?;
+    a.add_reg64(6, 6, 26)?;
+    a.load(Width::Dword, 3, 31, OUTPUTS)?;
+    a.mul_reg64(6, 6, 3)?;
+    a.load(Width::Dword, 3, 31, PANEL)?;
+    a.add_reg64(6, 6, 3)?;
+    a.lsl_imm64(6, 6, element_shift)?;
+    a.load(Width::Dword, 3, 31, Y_BASE)?;
+    a.add_reg64(6, 3, 6)?;
+    a.add_reg64(6, 6, 24)?;
+    a.mov_reg64(7, 25)?;
+    let tail_element = a.label();
+    let tail_done = a.label();
+    a.bind(tail_element)?;
+    a.cmp_imm64(7, 0)?;
+    a.b_cond(Condition::Eq, tail_done)?;
+    a.load(element_width, 4, 5, 0)?;
+    a.store(element_width, 4, 6, 0)?;
+    a.add_imm64(5, 5, element as u16)?;
+    a.add_imm64(6, 6, element as u16)?;
+    a.sub_imm64(7, 7, 1)?;
+    a.b(tail_element)?;
+    a.bind(tail_done)?;
+    a.add_imm64(26, 26, 1)?;
+    a.b(tail_row)?;
+    a.bind(rows_written)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_leaves(a: &mut RngdAssembler, columns: u64, groups: u16, output: MatrixOutput,
+    workspace: u64, failed: Label, done: Label, returned: Label) -> Result<(), String> {
+    let (output_width, output_bytes, output_shift) = match output {
+        MatrixOutput::Bf16 => (Width::Half, 2, 1),
+        MatrixOutput::F32 => (Width::Word, 4, 2),
+    };
+    let tile = device::Tile::new(columns, groups, output)?;
+    let geometry = tile.vector;
+    for (local, offset) in [(INPUT_WS, 0), (WEIGHT_WS, tile.input_bytes),
+        (OUTPUT_WS, tile.input_bytes + tile.weight_scratch_bytes)] {
+        a.mov_imm64(1, workspace + offset)?;
+        a.add_reg64(1, 20, 1)?;
+        a.store(Width::Dword, 1, 31, local)?;
+    }
+    let data = append_schedule_data(a, tile, output)?;
+    for (descriptor, register, local, field) in [
+        (data.input, 25, INPUT_WS, 16), (data.output, 27, OUTPUT_WS, 24)] {
+        a.adr(register, descriptor)?;
+        a.load(Width::Dword, 1, 31, local)?;
+        a.store(Width::Dword, 1, register, field)?;
+        publish_record(a, register)?;
+    }
+    a.adr(26, data.weights)?;
+    a.adr(23, data.main)?;
+    a.adr(28, data.trf)?;
+    a.adr(29, data.fill)?;
+    a.mov_imm64(24, 0xff_ffff)?;
+    for register in [23, 28, 29] {
+        a.cmp_reg64(register, 24)?;
+        a.b_cond(Condition::Hi, failed)?;
+    }
+    a.store(Width::Dword, 31, 31, PANEL)?;
+    let next_panel = a.label();
+    let next_input = a.label();
+    let panel_done = a.label();
+    a.bind(next_panel)?;
+    a.load(Width::Dword, 1, 31, PANEL)?;
+    a.load(Width::Dword, 2, 31, OUTPUTS)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Cs, done)?;
+    a.sub_reg64(2, 2, 1)?;
+    a.mov_imm64(3, PANEL_ROWS_PER_PE)?;
+    a.cmp_reg64(2, 3)?;
+    a.csel64(2, 2, 3, Condition::Cc)?;
+    a.store(Width::Dword, 2, 31, PANEL_ROWS)?;
+    a.load(Width::Dword, 3, 31, W_STRIDE)?;
+    a.mul_reg64(1, 1, 3)?;
+    a.load(Width::Dword, 3, 31, W_BASE)?;
+    a.add_reg64(1, 3, 1)?;
+    let packed = a.label();
+    let copy_panel = a.label();
+    if columns == geometry.padded_columns {
+        a.load(Width::Dword, 3, 31, W_STRIDE)?;
+        a.mov_imm64(4, geometry.logical_input_bytes)?;
+        a.cmp_reg64(3, 4)?;
+        a.b_cond(Condition::Ne, copy_panel)?;
+        a.cmp_imm64(2, PANEL_ROWS_PER_PE as u16)?;
+        a.b_cond(Condition::Ne, copy_panel)?;
+        a.mov_imm64(3, 31)?;
+        a.and_reg64(3, 1, 3)?;
+        a.cmp_imm64(3, 0)?;
+        a.b_cond(Condition::Ne, copy_panel)?;
+        // HBM uses the firmware's Device mapping; SCM uses Normal WB.
+        let published = a.label();
+        a.mov_imm64(3, 0xc000_000000)?;
+        a.cmp_reg64(1, 3)?;
+        a.b_cond(Condition::Cs, published)?;
+        a.load(Width::Dword, 2, 31, PANEL_ROWS)?;
+        a.mov_imm64(3, geometry.input_bytes)?;
+        a.mul_reg64(2, 2, 3)?;
+        publish_span_register(a, 1, 2)?;
+        a.bind(published)?;
+        a.b(packed)?;
+    }
+    a.bind(copy_panel)?;
+    a.mov_reg64(5, 1)?;
+    a.load(Width::Dword, 6, 31, WEIGHT_WS)?;
+    a.mov_reg64(7, 2)?;
+    let copy_row = a.label();
+    let copied_rows = a.label();
+    a.bind(copy_row)?;
+    a.cmp_imm64(7, 0)?;
+    a.b_cond(Condition::Eq, copied_rows)?;
+    a.mov_reg64(1, 5)?;
+    a.mov_reg64(2, 6)?;
+    pack_k_leaves(a, tile)?;
+    a.load(Width::Dword, 3, 31, W_STRIDE)?;
+    a.add_reg64(5, 5, 3)?;
+    a.mov_reg64(6, 2)?;
+    a.sub_imm64(7, 7, 1)?;
+    a.b(copy_row)?;
+    a.bind(copied_rows)?;
+    a.load(Width::Dword, 1, 31, PANEL_ROWS)?;
+    a.mov_imm64(3, PANEL_ROWS_PER_PE)?;
+    a.sub_reg64(3, 3, 1)?;
+    a.mov_imm64(4, geometry.padded_columns)?;
+    a.mul_reg64(3, 3, 4)?;
+    a.mov_reg64(2, 6)?;
+    zero_halfwords(a, 2, 3)?;
+    a.load(Width::Dword, 1, 31, WEIGHT_WS)?;
+    a.bind(packed)?;
+    a.mov_reg64(21, 1)?;
+    a.store(Width::Dword, 1, 26, 16)?;
+    publish_record(a, 26)?;
+    // A whole-K panel remains resident. K leaves reload their own SRAM
+    // panel while the packed HBM weights serve successive input vectors.
+    if tile.groups == 1 { submit_weights(a, returned)?; }
+    a.store(Width::Dword, 31, 31, ROW)?;
+    a.bind(next_input)?;
+    a.load(Width::Dword, 1, 31, ROW)?;
+    a.load(Width::Dword, 2, 31, ROWS)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Cs, panel_done)?;
+    a.sub_reg64(2, 2, 1)?;
+    a.mov_imm64(3, u64::from(tile.rows))?;
+    a.cmp_reg64(2, 3)?;
+    a.csel64(2, 2, 3, Condition::Cc)?;
+    a.store(Width::Dword, 2, 31, CHUNK)?;
+    a.load(Width::Dword, 3, 31, X_STRIDE)?;
+    a.mul_reg64(1, 1, 3)?;
+    a.load(Width::Dword, 3, 31, X_BASE)?;
+    a.add_reg64(1, 3, 1)?;
+    let copy_input = a.label();
+    let input_ready = a.label();
+    if geometry.padded_columns == columns {
+        a.load(Width::Dword, 3, 31, X_STRIDE)?;
+        a.mov_imm64(4, geometry.logical_input_bytes)?;
+        a.cmp_reg64(3, 4)?;
+        a.b_cond(Condition::Ne, copy_input)?;
+        a.mov_imm64(3, 31)?;
+        a.and_reg64(3, 1, 3)?;
+        a.cmp_imm64(3, 0)?;
+        a.b_cond(Condition::Ne, copy_input)?;
+        // Aligned dense rows retain their source allocation. SCM rows reach
+        // the DMA engines through a cache clean; HBM rows use the Device
+        // mapping directly.
+        a.mov_imm64(3, SLICE_WINDOW)?;
+        a.cmp_reg64(1, 3)?;
+        a.b_cond(Condition::Cs, input_ready)?;
+        a.load(Width::Dword, 2, 31, CHUNK)?;
+        a.mov_imm64(3, geometry.input_bytes)?;
+        a.mul_reg64(2, 2, 3)?;
+        publish_span_register(a, 1, 2)?;
+        a.b(input_ready)?;
+    }
+    a.bind(copy_input)?;
+    a.mov_reg64(5, 1)?;
+    a.load(Width::Dword, 6, 31, INPUT_WS)?;
+    a.load(Width::Dword, 7, 31, CHUNK)?;
+    let pack_row = a.label();
+    a.bind(pack_row)?;
+    a.mov_reg64(1, 5)?;
+    a.mov_reg64(2, 6)?;
+    pack_k_leaves(a, tile)?;
+    a.load(Width::Dword, 3, 31, X_STRIDE)?;
+    a.add_reg64(5, 5, 3)?;
+    a.mov_reg64(6, 2)?;
+    a.sub_imm64(7, 7, 1)?;
+    a.cmp_imm64(7, 0)?;
+    a.b_cond(Condition::Ne, pack_row)?;
+    a.load(Width::Dword, 1, 31, INPUT_WS)?;
+    a.bind(input_ready)?;
+    if tile.groups > 1 {
+        a.mov_reg64(22, 1)?;
+        a.store(Width::Dword, 31, 31, LEAF)?;
+        let next_leaf = a.label();
+        a.bind(next_leaf)?;
+        a.load(Width::Dword, 1, 31, LEAF)?;
+        a.mov_imm64(2, tile.leaf_columns * 2)?;
+        a.mul_reg64(2, 1, 2)?;
+        a.add_reg64(3, 21, 2)?;
+        a.store(Width::Dword, 3, 26, 16)?;
+        a.add_reg64(3, 22, 2)?;
+        a.store(Width::Dword, 3, 25, 16)?;
+        a.mov_imm64(2, geometry.output_packet_bytes)?;
+        a.mul_reg64(1, 1, 2)?;
+        a.load(Width::Dword, 2, 31, OUTPUT_WS)?;
+        a.add_reg64(1, 2, 1)?;
+        a.store(Width::Dword, 1, 27, 24)?;
+        publish_record(a, 26)?;
+        publish_record(a, 27)?;
+        publish_tile(a)?;
+        a.dsb_sy();
+        submit_weights(a, returned)?;
+        submit_input(a, returned)?;
+        a.load(Width::Dword, 1, 31, LEAF)?;
+        a.add_imm64(1, 1, 1)?;
+        a.store(Width::Dword, 1, 31, LEAF)?;
+        a.cmp_imm64(1, tile.groups)?;
+        a.b_cond(Condition::Cc, next_leaf)?;
+        a.load(Width::Dword, 1, 31, OUTPUT_WS)?;
+        a.load(Width::Dword, 2, 31, WEIGHT_WS)?;
+        a.mov_imm64(3, geometry.weight_bytes)?;
+        a.add_reg64(2, 2, 3)?;
+        group_sum::emit(a, tile.groups, 1, 2, output, returned)?;
+    } else {
+        a.store(Width::Dword, 1, 25, 16)?;
+        publish_tile(a)?;
+        a.dsb_sy();
+        submit_input(a, returned)?;
+    }
+    a.load(Width::Dword, 6, 31, OUTPUT_WS)?;
+    a.load(Width::Dword, 2, 31, ROW)?;
+    a.load(Width::Dword, 3, 31, OUTPUTS)?;
+    a.mul_reg64(2, 2, 3)?;
+    a.load(Width::Dword, 3, 31, PANEL)?;
+    a.add_reg64(2, 2, 3)?;
+    a.lsl_imm64(2, 2, output_shift)?;
+    a.load(Width::Dword, 3, 31, Y_BASE)?;
+    a.add_reg64(5, 3, 2)?;
+    a.load(Width::Dword, 7, 31, CHUNK)?;
+    let next_result_row = a.label();
+    a.bind(next_result_row)?;
+    a.mov_reg64(1, 6)?;
+    a.mov_reg64(2, 5)?;
+    a.load(Width::Dword, 3, 31, PANEL_ROWS)?;
+    let next_result = a.label();
+    let results_done = a.label();
+    a.bind(next_result)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Eq, results_done)?;
+    a.load(output_width, 4, 1, 0)?;
+    a.store(output_width, 4, 2, 0)?;
+    a.add_imm64(1, 1, 32)?;
+    a.add_imm64(2, 2, output_bytes)?;
+    a.sub_imm64(3, 3, 1)?;
+    a.b(next_result)?;
+    a.bind(results_done)?;
+    a.add_imm64(6, 6, output_bytes)?;
+    a.load(Width::Dword, 3, 31, OUTPUTS)?;
+    a.lsl_imm64(3, 3, output_shift)?;
+    a.add_reg64(5, 5, 3)?;
+    a.sub_imm64(7, 7, 1)?;
+    a.cmp_imm64(7, 0)?;
+    a.b_cond(Condition::Ne, next_result_row)?;
+    a.load(Width::Dword, 1, 31, ROW)?;
+    a.load(Width::Dword, 2, 31, CHUNK)?;
+    a.add_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, ROW)?;
+    a.b(next_input)?;
+    a.bind(panel_done)?;
+    a.load(Width::Dword, 1, 31, PANEL)?;
+    a.add_imm64(1, 1, PANEL_ROWS_PER_PE as u16)?;
+    a.store(Width::Dword, 1, 31, PANEL)?;
+    a.b(next_panel)
 }
 
 struct ScheduleData {
@@ -453,24 +1824,15 @@ fn submit_weights(a: &mut RngdAssembler, returned: Label) -> Result<(), String> 
         (TucCommand::registers(4, [0; 4], false)?, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
         (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
         (TucCommand::dma_w([0, 1, 2, 3])?, [TucOperand::Register(26),
-            imm(0xffff_ffff), imm(0xffff_ffff), imm(0xffff_ffff)]),
+            imm(EMPTY_SLOT), imm(EMPTY_SLOT), imm(EMPTY_SLOT)]),
         (TucCommand::wait(false, 1, 0), [imm(0); 4]),
     ];
     a.dsb_sy();
     a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(returned))
 }
 
-fn submit_input(a: &mut RngdAssembler, tile: device::Tile, returned: Label)
-    -> Result<(), String> {
-    a.mov_imm64(24, 0xff_0200_1000_0000)?;
-    a.orr_reg64(4, 29, 24)?;
-    for index in 0..4_u8 {
-        a.add_imm64(5 + index, 28, u16::from(index) * 64)?;
-        a.mov_imm64(24, 0xff_0100_0800_0000 + u64::from(index) * 0x40_0000_0000)?;
-        a.orr_reg64(5 + index, 5 + index, 24)?;
-    }
-    a.mov_imm64(24, 0xff_1000_a500_0000)?;
-    a.orr_reg64(9, 23, 24)?;
+fn submit_input(a: &mut RngdAssembler, returned: Label) -> Result<(), String> {
+    sfr_operands(a)?;
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(returned))?;
     let imm = TucOperand::Immediate;
     let reg = TucOperand::Register;
@@ -478,11 +1840,9 @@ fn submit_input(a: &mut RngdAssembler, tile: device::Tile, returned: Label)
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let wait = TucCommand::wait(false, 1, 0);
-    let dma_args = |r| [reg(r), imm(0xffff_ffff), imm(0xffff_ffff), imm(0xffff_ffff)];
-    let commands = [
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
-        (op4, [reg(4), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+    let dma_args = |r| [reg(r), imm(EMPTY_SLOT), imm(EMPTY_SLOT), imm(EMPTY_SLOT)];
+    let mut commands = preamble()?;
+    commands.extend([
         (dma, dma_args(25)), (wait, empty),
         (op4, [reg(5), imm(0), imm(0), imm(0)]),
         (op4, [reg(6), imm(0), imm(0), imm(0)]),
@@ -494,7 +1854,7 @@ fn submit_input(a: &mut RngdAssembler, tile: device::Tile, returned: Label)
         (TucCommand::execute(false, 0, 0x27), empty),
         (TucCommand::wait(false, 0, 0), empty),
         (dma, dma_args(27)), (wait, empty),
-    ];
+    ]);
     a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(returned))
 }
 
@@ -516,6 +1876,7 @@ fn copy_halfwords(a: &mut RngdAssembler, source: u8, destination: u8, count: u8)
 }
 
 /// Pack each logical K leaf at its product-group rounding boundary.
+/// X1 walks the source row and X2 the packed destination.
 fn pack_k_leaves(a: &mut RngdAssembler, tile: device::Tile) -> Result<(), String> {
     for group in 0..u64::from(tile.groups) {
         let start = group * tile.logical_leaf;
@@ -589,17 +1950,30 @@ fn publish_span(a: &mut RngdAssembler, address: u8, bytes: u64)
     -> Result<(), String>
 {
     a.mov_imm64(9, bytes)?;
-    publish_cache_lines(a, address)
+    cache_lines(a, address, CacheOperation::Clean)
 }
 
 fn publish_span_register(a: &mut RngdAssembler, address: u8, bytes: u8)
     -> Result<(), String>
 {
     a.mov_reg64(9, bytes)?;
-    publish_cache_lines(a, address)
+    cache_lines(a, address, CacheOperation::Clean)
 }
 
-fn publish_cache_lines(a: &mut RngdAssembler, address: u8)
+/// Drop SCM lines that a tensor DMA rewrote before the core reads them.
+fn invalidate_span(a: &mut RngdAssembler, address: u8, bytes: u64)
+    -> Result<(), String>
+{
+    a.mov_imm64(9, bytes)?;
+    cache_lines(a, address, CacheOperation::Invalidate)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheOperation { Clean, Invalidate, CleanInvalidate }
+
+/// Apply one maintenance operation to [ADDRESS, ADDRESS+X9). X8..X11 carry
+/// the line walk; ADDRESS keeps its value.
+fn cache_lines(a: &mut RngdAssembler, address: u8, operation: CacheOperation)
     -> Result<(), String>
 {
     a.emit_word(0xd53b_002a); // mrs x10, ctr_el0
@@ -619,7 +1993,11 @@ fn publish_cache_lines(a: &mut RngdAssembler, address: u8)
     a.bind(next)?;
     a.cmp_reg64(8, 9)?;
     a.b_cond(Condition::Cs, done)?;
-    a.dc_cvac(8)?;
+    match operation {
+        CacheOperation::Clean => a.dc_cvac(8)?,
+        CacheOperation::Invalidate => a.dc_ivac(8)?,
+        CacheOperation::CleanInvalidate => a.dc_civac(8)?,
+    }
     a.add_reg64(8, 8, 10)?;
     a.b(next)?;
     a.bind(done)?;

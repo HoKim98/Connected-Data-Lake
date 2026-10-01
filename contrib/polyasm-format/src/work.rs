@@ -104,6 +104,58 @@ impl Work {
             Role::Dealloc => self.dealloc,
         }
     }
+
+    /// Returns the manifest bytes a guest library publishes for this work.
+    ///
+    /// The carried bytes and one NUL terminator, counted in the published
+    /// length: a host reads the manifest as the text before the first NUL of
+    /// that count. A manifest that already ends in NUL is published as it is.
+    pub fn published_manifest(&self) -> Vec<u8> {
+        let mut carried = self.manifest.clone();
+        if carried.last() != Some(&0) {
+            carried.push(0);
+        }
+        carried
+    }
+}
+
+/// What every lifecycle record of a guest work is named under.
+///
+/// The compiler names the five records of a work
+/// `wasm-direct::guest::<namespace>::<name>::<role>`, the spelling
+/// `wasm_direct_core::dylib::get_symbol` writes.
+pub const GUEST_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
+
+/// What separates the namespace, the name and the role in a work symbol.
+pub const SYMBOL_SEPARATOR: &str = "::";
+
+/// The symbol kind a guest library publishes a work's manifest length under.
+///
+/// A host reads the manifest through this reader and
+/// [`MANIFEST_POINTER_KIND`], beside the five lifecycle roles of
+/// [`Work::kind`].
+pub const MANIFEST_LENGTH_KIND: &str = "manifest-len";
+
+/// The symbol kind a guest library publishes a work's manifest address under.
+pub const MANIFEST_POINTER_KIND: &str = "manifest-ptr";
+
+/// Answers the namespace and the name one lifecycle record is named after.
+///
+/// `role` is the role that record is entered as; the record's name ends with
+/// its [`Work::kind`]. Answers a pair only for a record named under
+/// [`GUEST_SYMBOL_PREFIX`], entered as `role`, with both halves present.
+#[must_use]
+pub fn work_label(record: &str, role: Role) -> Option<(&str, &str)> {
+    let label = record.strip_prefix(GUEST_SYMBOL_PREFIX)?;
+    let (label, held) = label.rsplit_once(SYMBOL_SEPARATOR)?;
+    if held != Work::kind(role) {
+        return None;
+    }
+    let (namespace, name) = label.split_once(SYMBOL_SEPARATOR)?;
+    if namespace.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((namespace, name))
 }
 
 /// Module allocator authority and its sorted work lifecycle table.

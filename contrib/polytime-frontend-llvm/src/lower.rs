@@ -214,16 +214,42 @@ impl Vector {
 
     /// Answers the lane-wise byte equality over a register of this width.
     ///
-    /// The one comparison the vector registry carries. It answers a whole
-    /// lane or none of it, which is why the LLVM pair it stands for is an
-    /// equality followed by a sign extension and never a zero extension:
-    /// widening a bit with zeroes answers one, and no step here writes that.
+    /// Every width carries it. It answers a whole lane or none of it, which
+    /// is why the LLVM pair it stands for is an equality followed by a sign
+    /// extension and never a zero extension: widening a bit with zeroes
+    /// answers one, and no step here writes that.
     #[inline]
     const fn equality(self) -> Opcode {
         match self {
             Self::X128 => Opcode::VectorCompareEq8X128,
             Self::X256 => Opcode::VectorCompareEq8X256,
             Self::X512 => Opcode::VectorCompareEq8X512,
+        }
+    }
+
+    /// Answers the lane-wise byte ordering one LLVM predicate names, and
+    /// whether its two sides are taken the other way round.
+    ///
+    /// The registry carries four orderings at a hundred and twenty-eight
+    /// bits: signed and unsigned, strict and inclusive, each filling a lane
+    /// with ones or with zeroes as the equality does. The other four LLVM
+    /// orderings are the same rows with the sides exchanged, so `a > b` is
+    /// `b < a` and `a >= b` is `b <= a`.
+    #[inline]
+    const fn ordering(self, predicate: IntPredicate) -> Option<(Opcode, bool)> {
+        let Self::X128 = self else {
+            return None;
+        };
+        match predicate {
+            IntPredicate::ULT => Some((Opcode::VectorCompareUlt8X128, false)),
+            IntPredicate::UGT => Some((Opcode::VectorCompareUlt8X128, true)),
+            IntPredicate::ULE => Some((Opcode::VectorCompareUlteq8X128, false)),
+            IntPredicate::UGE => Some((Opcode::VectorCompareUlteq8X128, true)),
+            IntPredicate::SLT => Some((Opcode::VectorCompareSlt8X128, false)),
+            IntPredicate::SGT => Some((Opcode::VectorCompareSlt8X128, true)),
+            IntPredicate::SLE => Some((Opcode::VectorCompareSlteq8X128, false)),
+            IntPredicate::SGE => Some((Opcode::VectorCompareSlteq8X128, true)),
+            IntPredicate::EQ | IntPredicate::NE => None,
         }
     }
 
@@ -470,6 +496,10 @@ struct Registers {
 
     integer_filed: u32,
     elsewhere_filed: u32,
+    /// Bank registers whose latest handing no filing has answered yet. A
+    /// value no door filed is an integer value, so a register handed again
+    /// while its bit stands here joins the integer mask.
+    unfiled: u32,
     preserved: u32,
     banked: usize,
 }
@@ -510,6 +540,7 @@ impl Registers {
             first: options.first_allocatable(),
             integer_filed: 0,
             elsewhere_filed: 0,
+            unfiled: 0,
             preserved: 0,
             banked: 0,
         }
@@ -675,6 +706,7 @@ impl Registers {
         self.lending = RegisterSet::EMPTY;
         self.integer_filed = 0;
         self.elsewhere_filed = 0;
+        self.unfiled = 0;
         self.preserved = 0;
         self.banked = 0;
         let mut volatile = Vec::new();
@@ -854,7 +886,11 @@ impl Registers {
     #[inline]
     fn hand(&mut self, register: Register) {
         if let Some(bit) = saved::naming(register) {
+            if self.unfiled & bit != 0 {
+                self.integer_filed |= bit;
+            }
             self.handed |= bit;
+            self.unfiled |= bit;
         }
     }
 
@@ -889,6 +925,7 @@ impl Registers {
         let Some(bit) = saved::naming(register) else {
             return;
         };
+        self.unfiled &= !bit;
         match bank {
             Bank::Integer => self.integer_filed |= bit,
             Bank::Float | Bank::Vector => self.elsewhere_filed |= bit,
@@ -923,10 +960,13 @@ impl Registers {
     /// So a register every value of it filed elsewhere is taken back out of
     /// the promise here, and a register no value filed at all is left in it:
     /// [`Self::filed`] says which is which and says nothing at all for the
-    /// doors that do not know.
+    /// doors that do not know. Silence is counted per handing: a register
+    /// that one door handed to an unfiled integer value, such as a frame
+    /// address, and another filed as a float stays promised.
     #[inline]
     const fn handed_bank(&self) -> Option<u32> {
-        match self.handed & !(self.elsewhere_filed & !self.integer_filed) {
+        let integer = self.integer_filed | self.unfiled;
+        match self.handed & !(self.elsewhere_filed & !integer) {
             0 => None,
             held => Some(held),
         }
@@ -1468,6 +1508,10 @@ pub struct Shape {
     pub frame_bytes: u32,
     pub calls: bool,
     pub parameter_moves: u32,
+    /// Eviction bytes the plan reserved in the frame.
+    pub arena_reserved: u32,
+    /// Eviction bytes the selection wrote into that reservation.
+    pub arena_used: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1835,6 +1879,9 @@ pub struct Lowering<'a, 'ctx> {
     lane_window: Option<(u32, Vector)>,
     arena: u32,
     arena_used: u32,
+    /// Eviction slots whose value no reading is owed any longer, as
+    /// `(bytes, offset)`, for [`Lowering::slot`] to hand out again.
+    free_slots: Vec<(u32, u32)>,
     /// How many bytes of this body's frame eviction may write, and nothing
     /// where the plan gave the body no arena at all.
     ///
@@ -1848,6 +1895,9 @@ pub struct Lowering<'a, 'ctx> {
     /// that decision wrong. Naming them apart is what puts the second in the
     /// census instead of letting it read as the first.
     arena_limit: Option<u32>,
+    /// The most eviction bytes the plan may reserve, where a caller names it
+    /// ([`Lowering::arena`]).
+    arena_cap: Option<u32>,
     capacity: usize,
     priced: Priced,
     demand: usize,
@@ -1968,7 +2018,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             lane_window: None,
             arena: 0,
             arena_used: 0,
+            free_slots: Vec::new(),
             arena_limit: None,
+            arena_cap: None,
             capacity: 0,
             priced: Priced::default(),
             demand: 0,
@@ -2003,6 +2055,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self
     }
 
+    /// Reserves at most this many eviction bytes in the frame.
+    ///
+    /// A first selection reserves one slot per value the body defines, the
+    /// most it could ever evict, because the prologue states the frame's size
+    /// before the first eviction is known. What selection emits follows from
+    /// the body and the plan, and the arena's size enters only as the
+    /// ceiling a slot is checked against. So selecting the body again with
+    /// the bytes the first selection wrote emits the same steps into a frame
+    /// that holds only what they touch. A frame that small keeps a call chain
+    /// inside the first-level cache, and a frame within the AOT lane's
+    /// promotion window becomes a native stack frame there.
+    #[inline]
+    pub const fn arena(mut self, bytes: u32) -> Self {
+        self.arena_cap = Some(bytes);
+        self
+    }
+
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_lower_record",
         level = tracing::Level::INFO,
@@ -2031,6 +2100,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.blocks()?;
         self.settle_promises()?;
         self.dominated()?;
+        self.shape.arena_reserved = self.arena_limit.unwrap_or(0);
+        self.shape.arena_used = self.arena_used;
         Ok((self.body, self.shape))
     }
 
@@ -2508,47 +2579,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             for instruction in block.get_instructions() {
                 if let Some(source) = narrow_bitwise_source(instruction) {
                     self.aliases.insert(key_value(instruction), source);
-                    continue;
                 }
-                if instruction.get_opcode() != InstructionOpcode::Call {
-                    continue;
-                }
-                let arity = instruction.get_num_operands().saturating_sub(1);
-                if arity != 1 {
-                    continue;
-                }
-                let Some(BasicValueEnum::PointerValue(pointer)) = instruction
-                    .basic_operand(arity)
-                    .and_then(|operand| operand.value())
-                else {
-                    continue;
-                };
-                let Some(assembly) = inline_assembly(pointer) else {
-                    continue;
-                };
-                if !assembly.template.is_empty()
-                    || assembly.constraints != "=r,0,~{memory}"
-                {
-                    continue;
-                }
-                let Ok(answered) =
-                    BasicTypeEnum::try_from(instruction.get_type())
-                else {
-                    continue;
-                };
-                if !matches!(
-                    answered,
-                    BasicTypeEnum::IntType(_) | BasicTypeEnum::PointerType(_)
-                ) {
-                    continue;
-                }
-                let Some(source) = instruction
-                    .basic_operand(0)
-                    .and_then(|operand| operand.value())
-                else {
-                    continue;
-                };
-                self.aliases.insert(key_value(instruction), source);
             }
         }
         for block in self.layout.clone() {
@@ -3466,8 +3497,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     continue;
                 }
                 let key = key_value(instruction);
+                // A stack allocation's address is written again at each
+                // reading ([`Lowering::alloca`]), so it takes no seat.
                 if self.aliases.contains_key(&key)
                     || self.branch_comparisons.contains(&key)
+                    || self.slots.contains_key(&key)
                 {
                     continue;
                 }
@@ -3722,6 +3756,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let slots =
                 u32::from_usize_or_max(defines).min(options.spill_slots);
             let limit = slots.saturating_mul(widest);
+            let limit = self.arena_cap.map_or(limit, |cap| cap.min(limit));
             self.arena_limit = (limit != 0).then_some(limit);
             let arena = limit.next_multiple_of(align);
             self.shape.frame_bytes =
@@ -5061,6 +5096,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.capacity
             )
         };
+        if let Some(at) = self.free_slots.iter().rposition(|(held, _)| *held == bytes) {
+            let (_, offset) = self.free_slots.remove(at);
+            return Ok(Some(offset));
+        }
         if self.arena_used.saturating_add(bytes) > limit {
             return Ok(None);
         }
@@ -5325,17 +5364,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let total: usize = fields.iter().map(|(_, held)| held.len()).sum();
         let window = usize::from(self.window);
         let Divided { carried, spilled } = split(total, window);
+        let classes: Vec<bool> = fields
+            .iter()
+            .flat_map(|(_, spread)| spread.iter().map(|(_, float)| *float))
+            .collect();
+        let places = slots(&classes[..carried.min(classes.len())])?;
         let block = if spilled == 0 {
             None
         } else {
             let register = self.take()?;
-            let slot = Register::named(u8::from_usize_or_max(carried))
-                .ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "an argument place is outside the PolyASM register file"
-                    )
-                })?;
+            let slot = block_slot(&classes, carried)?;
             Emitter::emit(
                 &mut self.body,
                 &OpCode::Xmov(operands::Xmov {
@@ -5352,19 +5390,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Some(register)
         };
         let mut incoming = 0_usize;
+        // A register number names one value of this body in whichever bank
+        // it lives. The integer and the floating parameter that arrive under
+        // the same number both keep theirs only while no other value holds
+        // that number, so the second of them moves to a register of its own.
+        let mut seated_numbers = Vec::new();
         for (key, spread) in fields {
             let mut held = Vec::new();
             let mut taken = Vec::new();
             for (_, float) in &spread {
                 if incoming < carried {
-                    let slot = Register::named(u8::from_usize_or_max(incoming))
-                        .ok_or_else(|| {
-                            error!(
-                                InvalidData,
-                                "an argument place is outside the PolyASM register file"
-                            )
-                        })?;
-                    if self.shape.calls {
+                    let Some(slot) = places.get(incoming).copied() else {
+                        bail!(
+                            InvalidData,
+                            "an argument place is outside the PolyASM register file"
+                        );
+                    };
+                    let shared = seated_numbers.contains(&slot);
+                    seated_numbers.push(slot);
+                    if self.shape.calls || shared {
                         let register = self.take()?;
                         self.registers.filed(Filing {
                             register,
@@ -8638,10 +8682,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// is spelled here too rather than refused: a byte search that asks which
     /// lanes did *not* agree is the same search read the other way round.
     ///
-    /// Everything else is refused by name. A zero extension answers one where
-    /// the equality answers all ones, an ordering comparison has no vector
-    /// row at all, and a sign comparison against a register is no reading of
-    /// a lane's own sign.
+    /// An ordering is spelled the same way as the equality: its row fills a
+    /// lane that holds with ones and the gather reads that, so a byte range
+    /// such as `b < 0x20` is two steps like a byte search. A sign
+    /// comparison against a register takes that path too, and one against
+    /// zero keeps its single gather.
+    ///
+    /// A zero extension is refused by name, because it answers one where
+    /// every row answers all ones.
     fn from_comparison(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -8670,81 +8718,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                          do not fill"
                     );
                 }
-                if held.predicate != IntPredicate::EQ {
-                    bail!(
-                        Unsupported,
-                        "the vector registry carries one comparison and \
-                         LLVM {:?} is not it",
-                        held.predicate
-                    );
-                }
                 let mut temporary = Vec::new();
                 let left = self.value(held.left, &mut temporary)?;
                 let right = self.value(held.right, &mut temporary)?;
                 let destination = self.define(instruction, order)?;
-                match held.width.equality() {
-                    Opcode::VectorCompareEq8X128 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorCompareEq8X128(
-                            operands::VectorCompareEq8X128 {
-                                into: Banked {
-                                    register: destination,
-                                    file: VectorFile,
-                                },
-                                lhs: Banked {
-                                    register: left,
-                                    file: VectorFile,
-                                },
-                                rhs: Banked {
-                                    register: right,
-                                    file: VectorFile,
-                                },
-                            },
-                        ),
-                    ),
-                    Opcode::VectorCompareEq8X256 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorCompareEq8X256(
-                            operands::VectorCompareEq8X256 {
-                                into: Banked {
-                                    register: destination,
-                                    file: VectorFile,
-                                },
-                                lhs: Banked {
-                                    register: left,
-                                    file: VectorFile,
-                                },
-                                rhs: Banked {
-                                    register: right,
-                                    file: VectorFile,
-                                },
-                            },
-                        ),
-                    ),
-                    Opcode::VectorCompareEq8X512 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorCompareEq8X512(
-                            operands::VectorCompareEq8X512 {
-                                into: Banked {
-                                    register: destination,
-                                    file: VectorFile,
-                                },
-                                lhs: Banked {
-                                    register: left,
-                                    file: VectorFile,
-                                },
-                                rhs: Banked {
-                                    register: right,
-                                    file: VectorFile,
-                                },
-                            },
-                        ),
-                    ),
-                    other => bail!(
-                        InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
-                    ),
-                }?;
+                self.lane_rows(
+                    held.width,
+                    held.predicate,
+                    destination,
+                    left,
+                    right,
+                )?;
                 self.discard(temporary);
                 self.expire(instruction, order);
                 self.spent(held.left);
@@ -8762,15 +8746,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     );
                 }
                 match held.predicate {
-                    IntPredicate::SLT => {
-                        if !is_zeroed(held.right) {
-                            bail!(
-                                Unsupported,
-                                "a lane's own high bit is what a sign \
-                                 comparison against zero answers, and this \
-                                 one is answered against a register"
-                            );
-                        }
+                    IntPredicate::SLT if is_zeroed(held.right) => {
                         let mut temporary = Vec::new();
                         let source = self.value(held.left, &mut temporary)?;
                         let destination = self.define(instruction, order)?;
@@ -8830,12 +8806,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         self.spent(held.left);
                         Ok(())
                     }
-                    IntPredicate::EQ | IntPredicate::NE => {
-                        let flipped = match held.predicate {
-                            IntPredicate::EQ => None,
-                            _ => Some(
+                    predicate => {
+                        let flipped = match predicate {
+                            IntPredicate::NE => Some(
                                 self.lane_negation(instruction, held.width)?,
                             ),
+                            _ => None,
+                        };
+                        let written = match predicate {
+                            IntPredicate::NE => IntPredicate::EQ,
+                            other => other,
                         };
                         let mut temporary = Vec::new();
                         let lanes = self.take()?;
@@ -8843,69 +8823,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         let left = self.value(held.left, &mut temporary)?;
                         let right = self.value(held.right, &mut temporary)?;
                         let destination = self.define(instruction, order)?;
-                        match held.width.equality() {
-                            Opcode::VectorCompareEq8X128 => Emitter::emit(
-                                &mut self.body,
-                                &OpCode::VectorCompareEq8X128(
-                                    operands::VectorCompareEq8X128 {
-                                        into: Banked {
-                                            register: lanes,
-                                            file: VectorFile,
-                                        },
-                                        lhs: Banked {
-                                            register: left,
-                                            file: VectorFile,
-                                        },
-                                        rhs: Banked {
-                                            register: right,
-                                            file: VectorFile,
-                                        },
-                                    },
-                                ),
-                            ),
-                            Opcode::VectorCompareEq8X256 => Emitter::emit(
-                                &mut self.body,
-                                &OpCode::VectorCompareEq8X256(
-                                    operands::VectorCompareEq8X256 {
-                                        into: Banked {
-                                            register: lanes,
-                                            file: VectorFile,
-                                        },
-                                        lhs: Banked {
-                                            register: left,
-                                            file: VectorFile,
-                                        },
-                                        rhs: Banked {
-                                            register: right,
-                                            file: VectorFile,
-                                        },
-                                    },
-                                ),
-                            ),
-                            Opcode::VectorCompareEq8X512 => Emitter::emit(
-                                &mut self.body,
-                                &OpCode::VectorCompareEq8X512(
-                                    operands::VectorCompareEq8X512 {
-                                        into: Banked {
-                                            register: lanes,
-                                            file: VectorFile,
-                                        },
-                                        lhs: Banked {
-                                            register: left,
-                                            file: VectorFile,
-                                        },
-                                        rhs: Banked {
-                                            register: right,
-                                            file: VectorFile,
-                                        },
-                                    },
-                                ),
-                            ),
-                            other => bail!(
-                                InvalidData,
-                                "no typed PolyASM emission row was selected for {other:?}"
-                            ),
-                        }?;
+                        self.lane_rows(
+                            held.width,
+                            written,
+                            lanes,
+                            left,
+                            right,
+                        )?;
                         match held.width.bitmask() {
                             Opcode::VectorBitmask8X128 => Emitter::emit(
                                 &mut self.body,
@@ -8970,12 +8894,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         self.spent(held.right);
                         Ok(())
                     }
-                    other => bail!(
-                        Unsupported,
-                        "a bitmask gathers each lane's high bit, and LLVM \
-                         {other:?} neither reads that bit nor names a step \
-                         that writes it"
-                    ),
                 }
             }
             other => bail!(
@@ -9194,7 +9112,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers a vector register holding one mask as whole byte lanes.
     ///
-    /// A recorded comparison holds no register, so its equality is emitted
+    /// A recorded comparison holds no register, so its lanes are emitted
     /// here into one; a mask another combination leaves in a register is read
     /// out of it. Anything else, a constant mask among them, holds no
     /// register and names no step that writes one, and is refused by name.
@@ -9212,81 +9130,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                      register of another width"
                 );
             }
-            if held.predicate != IntPredicate::EQ {
-                bail!(
-                    Unsupported,
-                    "the vector registry carries one comparison and \
-                     LLVM {:?} is not it",
-                    held.predicate
-                );
-            }
             let register = self.take()?;
             temporary.push(register);
             let left = self.value(held.left, temporary)?;
             let right = self.value(held.right, temporary)?;
-            match held.width.equality() {
-                Opcode::VectorCompareEq8X128 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorCompareEq8X128(
-                        operands::VectorCompareEq8X128 {
-                            into: Banked {
-                                register: register,
-                                file: VectorFile,
-                            },
-                            lhs: Banked {
-                                register: left,
-                                file: VectorFile,
-                            },
-                            rhs: Banked {
-                                register: right,
-                                file: VectorFile,
-                            },
-                        },
-                    ),
-                ),
-                Opcode::VectorCompareEq8X256 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorCompareEq8X256(
-                        operands::VectorCompareEq8X256 {
-                            into: Banked {
-                                register: register,
-                                file: VectorFile,
-                            },
-                            lhs: Banked {
-                                register: left,
-                                file: VectorFile,
-                            },
-                            rhs: Banked {
-                                register: right,
-                                file: VectorFile,
-                            },
-                        },
-                    ),
-                ),
-                Opcode::VectorCompareEq8X512 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorCompareEq8X512(
-                        operands::VectorCompareEq8X512 {
-                            into: Banked {
-                                register: register,
-                                file: VectorFile,
-                            },
-                            lhs: Banked {
-                                register: left,
-                                file: VectorFile,
-                            },
-                            rhs: Banked {
-                                register: right,
-                                file: VectorFile,
-                            },
-                        },
-                    ),
-                ),
-                other => bail!(
-                    InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
-                ),
-            }?;
+            self.lane_rows(held.width, held.predicate, register, left, right)?;
             self.spent(held.left);
             self.spent(held.right);
             return Ok(register);
@@ -9295,6 +9143,117 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return self.value(value, temporary);
         }
         bail!(Unsupported, "no vector register holds this mask")
+    }
+
+    /// Writes one lane comparison into a vector register as whole lanes.
+    ///
+    /// An equality is the width's own row and an ordering is one of the four
+    /// the registry carries, with its sides exchanged where the predicate
+    /// reads them the other way round. Each lane answers all ones or all
+    /// zeroes, so a sign extension reads the register as it stands and a
+    /// gather reads each lane's high bit out of it. Every reader of a
+    /// recorded comparison that needs its lanes in a register comes here, so
+    /// the widening, the gather and the mask combination spell one predicate
+    /// one way.
+    fn lane_rows(
+        &mut self,
+        width: Vector,
+        predicate: IntPredicate,
+        into: Register,
+        left: Register,
+        right: Register,
+    ) -> Result<()> {
+        let (opcode, exchanged) = match predicate {
+            IntPredicate::EQ => (width.equality(), false),
+            other => match width.ordering(other) {
+                Some(row) => row,
+                None => bail!(
+                    Unsupported,
+                    "LLVM {other:?} over this register width stays outside \
+                     the vector registry"
+                ),
+            },
+        };
+        let (left, right) = if exchanged {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let into = Banked {
+            register: into,
+            file: VectorFile,
+        };
+        let lhs = Banked {
+            register: left,
+            file: VectorFile,
+        };
+        let rhs = Banked {
+            register: right,
+            file: VectorFile,
+        };
+        match opcode {
+            Opcode::VectorCompareEq8X128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareEq8X128(operands::VectorCompareEq8X128 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            Opcode::VectorCompareEq8X256 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareEq8X256(operands::VectorCompareEq8X256 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            Opcode::VectorCompareEq8X512 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareEq8X512(operands::VectorCompareEq8X512 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            Opcode::VectorCompareUlt8X128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareUlt8X128(operands::VectorCompareUlt8X128 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            Opcode::VectorCompareUlteq8X128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareUlteq8X128(operands::VectorCompareUlteq8X128 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            Opcode::VectorCompareSlt8X128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareSlt8X128(operands::VectorCompareSlt8X128 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            Opcode::VectorCompareSlteq8X128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorCompareSlteq8X128(operands::VectorCompareSlteq8X128 {
+                    into,
+                    lhs,
+                    rhs,
+                }),
+            ),
+            other => bail!(
+                InvalidData,
+                "no typed PolyASM emission row was selected for {other:?}"
+            ),
+        }?;
+        Ok(())
     }
 
     /// Selects the step one combined mask's reader becomes.
@@ -9399,22 +9358,45 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.released(key);
     }
 
-    /// Selects one stack allocation as an offset from the frame pointer.
+    /// Selects one stack allocation, which emits nothing where it stands.
+    ///
+    /// The address is the stack pointer plus the slot's offset, and the stack
+    /// pointer holds still between the prologue and the epilogue, so
+    /// [`Lowering::frame_address`] writes it again at every reading. A seat
+    /// held from the definition to the last reading would be a register the
+    /// whole body gives up for one addition, and once the file runs short,
+    /// a frame slot the address is stored into at entry and loaded back out
+    /// of at each reading: a stored frame address is one a reader of the
+    /// image has to assume escapes, and a load is slower than the addition.
     fn alloca(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
-        let Some(offset) = self.slots.get(&key_value(instruction)).copied()
-        else {
+        if !self.slots.contains_key(&key_value(instruction)) {
             bail!(Unsupported, "an alloca is never given a frame slot");
+        }
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Writes one stack allocation's address into a working register, where
+    /// the value is one.
+    fn frame_address(
+        &mut self,
+        key: usize,
+        temporary: &mut Vec<Register>,
+    ) -> Result<Option<Register>> {
+        let Some(offset) = self.slots.get(&key).copied() else {
+            return Ok(None);
         };
-        let destination = self.define(instruction, order)?;
+        let register = self.take()?;
+        temporary.push(register);
         Emitter::emit(
             &mut self.body,
             &OpCode::Xadd64U32(operands::Xadd64U32 {
                 into: Banked {
-                    register: destination,
+                    register,
                     file: IntegerFile,
                 },
                 from: Banked {
@@ -9423,7 +9405,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 immediate: offset,
             }),
-        )
+        )?;
+        Ok(Some(register))
     }
 
     /// Move a scalar float through a full-width address and its own register bank.
@@ -18123,15 +18106,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// cannot come to different opinions about where a record leaves its
     /// answer or which file it leaves it in.
     fn read_answer(&mut self, held: &[Register], banks: &[bool]) -> Result<()> {
-        for (index, register) in held.iter().enumerate() {
-            let float = banks.get(index).copied().unwrap_or(false);
-            let slot = Register::named(u8::from_usize_or_max(index))
-                .ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "an answer place is outside the PolyASM register file"
-                    )
-                })?;
+        let classes: Vec<bool> = (0..held.len())
+            .map(|index| banks.get(index).copied().unwrap_or(false))
+            .collect();
+        let places = slots(&classes)?;
+        for ((register, slot), float) in held.iter().zip(places).zip(classes) {
             self.shift(*register, slot, float)?;
         }
         Ok(())
@@ -18364,15 +18343,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.window
             );
         }
-        for (index, value) in placed.iter().enumerate() {
-            let slot = Register::named(u8::from_usize_or_max(index))
-                .ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "an argument place is outside the PolyASM register file"
-                    )
-                })?;
-            let float = classes.get(index).copied().unwrap_or(false);
+        let banks: Vec<bool> = (0..placed.len())
+            .map(|index| classes.get(index).copied().unwrap_or(false))
+            .collect();
+        let places = slots(&banks)?;
+        for ((value, slot), float) in placed.iter().zip(places).zip(banks) {
             self.shift(slot, *value, float)?;
         }
         self.emit_record_call(record, placed.len())
@@ -22452,24 +22427,67 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// what the loop below counts up to; and each reads only the width it
     /// names, so the bits above a 32-bit count are not looked at.
     ///
-    /// A width narrower than a register is answered by the loop and not by a
-    /// row, because a row would count the register's leading zeros where what
-    /// is asked for is the value's, and those differ by however much of the
-    /// register the value does not fill. `bitreverse` is answered by the loop
-    /// because no row states it.
+    /// A width narrower than 32 bits reaches the 32-bit row through one step
+    /// that settles the register bits above the value first, because those
+    /// bits hold whatever the value's producer left there. A trailing count
+    /// sets bit `span`, so the row stops at `span` where the value is empty
+    /// and reads nothing above it. A leading count and a population keep only
+    /// the value's own bits, and a leading count then takes away the
+    /// `32 - span` zeros the register holds above the value. `memchr` reads
+    /// its sixteen-lane byte mask through `u16::trailing_zeros` once per
+    /// match, so this is one `TZCNT` there. `bitreverse` is answered by the
+    /// loop because no row states it.
     fn counted_row(
         &mut self,
         stem: &str,
         source: Register,
         span: u32,
     ) -> Result<Option<Register>> {
-        if !matches!((stem, span), ("ctlz" | "cttz" | "ctpop", 32 | 64)) {
+        if !matches!((stem, span), ("ctlz" | "cttz" | "ctpop", 1..=32 | 64)) {
             return Ok(None);
         }
         let held = self.holding(&[source]);
         let answer = self.take()?;
         self.unhold(held);
-        match (stem, span) {
+        let narrow = span < 32;
+        let (source, row) = match (narrow, stem) {
+            (false, _) => (source, span),
+            (true, "cttz") => {
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xbor32S32(operands::Xbor32S32 {
+                        into: Banked {
+                            register: answer,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: source,
+                            file: IntegerFile,
+                        },
+                        immediate: 1_u32 << span,
+                    }),
+                )?;
+                (answer, 32)
+            }
+            (true, _) => {
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xband32S32(operands::Xband32S32 {
+                        into: Banked {
+                            register: answer,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: source,
+                            file: IntegerFile,
+                        },
+                        immediate: (1_u32 << span) - 1,
+                    }),
+                )?;
+                (answer, 32)
+            }
+        };
+        match (stem, row) {
             ("ctlz", 32) => Emitter::emit(
                 &mut self.body,
                 &OpCode::Xclz32(operands::Xclz32 {
@@ -22553,6 +22571,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 "no typed PolyASM emission row counts {span} bits for {other}"
             ),
         }?;
+        if narrow && stem == "ctlz" {
+            let Ok(above) = u8::try_from(32 - span) else {
+                bail!(Unsupported, "no PolyASM counts {span} bits");
+            };
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xsub32U8(operands::Xsub32U8 {
+                    into: Banked {
+                        register: answer,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: answer,
+                        file: IntegerFile,
+                    },
+                    immediate: above,
+                }),
+            )?;
+        }
         Ok(Some(answer))
     }
 
@@ -28691,19 +28728,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     },
                 }),
             ),
-            Opcode::Xmov => Emitter::emit(
-                &mut self.body,
-                &OpCode::Xmov(operands::Xmov {
-                    into: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    from: Banked {
-                        register: source,
-                        file: IntegerFile,
-                    },
-                }),
-            ),
+            Opcode::Xmov => self.shift(destination, source, false),
             Opcode::Zext16 => Emitter::emit(
                 &mut self.body,
                 &OpCode::Zext16(operands::Zext16 {
@@ -28808,7 +28833,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     assembly.template
                 );
             }
-            if assembly.constraints == "=r,0,~{memory}" {
+            if matches!(assembly.constraints.as_str(), "=r,0,~{memory}" | "=r,0")
+            {
                 if arity != 1 {
                     bail!(
                         Unsupported,
@@ -28826,14 +28852,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ) {
                     bail!(Unsupported, "an opaque identity answers {answered}");
                 }
-                self.expire(instruction, order);
-                return Ok(());
+                return self.opaque_identity(instruction, order);
             }
             if !instruction.get_type().is_void_type() {
                 bail!(Unsupported, "an assembly barrier answers a value");
             }
-            self.expire(instruction, order);
-            return Ok(());
+            return self.assembly_barrier(instruction, order, arity);
         }
         let name = pointer.get_name().to_string_lossy().into_owned();
         if packet::recognizes(name.as_str()) {
@@ -28942,6 +28966,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let window = usize::from(self.window);
         let Divided { carried, spilled } = split(classes.len(), window);
+        let places = slots(&classes[..carried.min(classes.len())])?;
         let block = match spilled {
             0 => None,
             _ => {
@@ -28976,14 +29001,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             for value in produced {
                 let float = classes.get(place).copied().unwrap_or(false);
                 if place < carried {
-                    let slot = Register::named(u8::from_usize_or_max(place))
-                        .ok_or_else(|| {
-                            error!(
-                                InvalidData,
-                                "an argument place is outside the PolyASM \
-                                 register file"
-                            )
-                        })?;
+                    let Some(slot) = places.get(place).copied() else {
+                        bail!(
+                            InvalidData,
+                            "an argument place is outside the PolyASM \
+                             register file"
+                        );
+                    };
                     self.shift(slot, value, float)?;
                     place += 1;
                     continue;
@@ -29056,13 +29080,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.discard(borrowed);
         }
         if let Some(block) = block {
-            let slot = Register::named(u8::from_usize_or_max(carried))
-                .ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "an argument place is outside the PolyASM register file"
-                    )
-                })?;
+            let slot = block_slot(&classes, carried)?;
             Emitter::emit(
                 &mut self.body,
                 &OpCode::Xmov(operands::Xmov {
@@ -29134,15 +29152,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .unwrap_or_default();
         if answering.len() > 1 {
             let held = self.define_spread(instruction, answering.len())?;
-            for (index, register) in held.iter().enumerate() {
-                let float = answering.get(index).is_some_and(|(_, held)| *held);
-                let source = Register::named(u8::from_usize_or_max(index))
-                    .ok_or_else(|| {
-                        error!(
-                            InvalidData,
-                            "an answer place is outside the PolyASM register file"
-                        )
-                    })?;
+            let banks: Vec<bool> =
+                answering.iter().map(|(_, float)| *float).collect();
+            let places = slots(&banks)?;
+            for ((register, source), float) in
+                held.iter().zip(places).zip(banks)
+            {
                 self.shift(*register, source, float)?;
             }
             return Ok(());
@@ -39536,6 +39551,138 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
+    /// Selects one opaque identity, the spelling `black_box` gives a scalar.
+    ///
+    /// A value barrier is the same identity without the memory clobber: an
+    /// empty template whose one output is tied to its one input, as ring's
+    /// constant-time code writes it in Rust and in C (`"=r,0"`). It is
+    /// selected here too, since the clobber adds an ordering against memory
+    /// and the answer is the operand either way.
+    ///
+    /// The answer is a copy in registers of its own, as a freeze makes, and a
+    /// [barrier](Self::barrier) then names each of them. The operand keeps
+    /// every fact the optimizer knows about it, as the tied register of the
+    /// assembly keeps it for LLVM, and the answer alone turns opaque.
+    fn opaque_identity(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let Some(source) =
+            instruction.basic_operand(0).and_then(|held| held.value())
+        else {
+            bail!(Unsupported, "an opaque identity names no operand");
+        };
+        let mut temporary = Vec::new();
+        let held = self.spread_value(source, &mut temporary)?;
+        let answer = match held[..] {
+            [register] => {
+                let destination = self.define(instruction, order)?;
+                self.shift(destination, register, false)?;
+                vec![destination]
+            }
+            _ => {
+                let answer = self.define_spread(instruction, held.len())?;
+                for (destination, register) in answer.iter().zip(held.iter()) {
+                    self.shift(*destination, *register, false)?;
+                }
+                answer
+            }
+        };
+        for register in answer {
+            self.barrier(register)?;
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one empty assembly block that answers nothing.
+    ///
+    /// `black_box` spells an aggregate or a float this way, with the address
+    /// of the place that holds it as the one input, and a zero-sized value
+    /// with no input at all. Each integer or address input is copied into a
+    /// working register and a [barrier](Self::barrier) names the copy, so
+    /// whatever the input points at escapes into the barrier while the input
+    /// itself stays transparent. A block with no such input names a working
+    /// register that holds zero, so the barrier fences memory alone.
+    fn assembly_barrier(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        arity: u32,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let mut named = false;
+        for index in 0..arity {
+            let Some(input) =
+                instruction.basic_operand(index).and_then(|held| held.value())
+            else {
+                continue;
+            };
+            if !matches!(
+                input,
+                BasicValueEnum::IntValue(_) | BasicValueEnum::PointerValue(_)
+            ) {
+                continue;
+            }
+            let held = self.spread_value(input, &mut temporary)?;
+            let owed = self.holding(&held);
+            for register in held {
+                let copy = self.take()?;
+                self.guard(&[copy]);
+                temporary.push(copy);
+                self.shift(copy, register, false)?;
+                self.barrier(copy)?;
+                named = true;
+            }
+            self.unhold(owed);
+        }
+        if !named {
+            let register = self.take()?;
+            temporary.push(register);
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xconst32(operands::Xconst32 {
+                    into: Banked {
+                        register: register,
+                        file: IntegerFile,
+                    },
+                    immediate: 0,
+                }),
+            )?;
+            self.barrier(register)?;
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Emits one optimization barrier over one integer register.
+    ///
+    /// PolyASM spells a barrier as a move of a register onto itself, and this
+    /// frontend spells every other move between two distinct registers. A
+    /// machine that runs the image runs a move that leaves the register as it
+    /// stands. A compiler that optimizes the image again lowers the move to
+    /// an empty assembly block that reads the register, answers it opaque and
+    /// clobbers all guest memory, which is what `black_box` asks of the
+    /// optimizer.
+    fn barrier(&mut self, register: Register) -> Result<()> {
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::Xmov(operands::Xmov {
+                into: Banked {
+                    register: register,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: register,
+                    file: IntegerFile,
+                },
+            }),
+        )
+    }
+
     /// Selects one read-modify-write.
     fn atomic_rmw(
         &mut self,
@@ -41285,15 +41432,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     })
                     .collect(),
             };
+            let banks: Vec<bool> = (0..held.len())
+                .map(|index| {
+                    classes
+                        .get(index)
+                        .is_some_and(|(_, bank)| matches!(bank, Bank::Float))
+                })
+                .collect();
+            let places = slots(&banks)?;
             let mut moves = Vec::new();
-            for (index, value) in held.iter().enumerate() {
-                let slot = Register::named(u8::from_usize_or_max(index))
-                    .ok_or_else(|| {
-                        error!(
-                            InvalidData,
-                            "an answer place is outside the PolyASM register file"
-                        )
-                    })?;
+            for ((index, value), slot) in held.iter().enumerate().zip(places) {
                 let (width, bank) = classes.get(index).copied().unwrap_or((
                     crate::consts::SPREAD_SLOT_BITS,
                     Bank::Integer,
@@ -41599,9 +41747,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     fn parallel(&mut self, mut moves: Vec<Moving>) -> Result<()> {
         while !moves.is_empty() {
             let ready = moves.iter().position(|moving| {
-                !moves
-                    .iter()
-                    .any(|pending| pending.source == moving.destination)
+                !moves.iter().any(|pending| {
+                    pending.source == moving.destination
+                        && pending.bank == moving.bank
+                })
             });
             match ready {
                 Some(index) => {
@@ -41622,7 +41771,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         source: destination,
                     })?;
                     for pending in &mut moves {
-                        if pending.source == destination {
+                        if pending.source == destination && pending.bank == bank {
                             pending.source = scratch;
                         }
                     }
@@ -42437,6 +42586,43 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.registers.release(register);
             }
         }
+        self.release_slots();
+    }
+
+    /// Hands back the eviction slot of every value no reading is owed.
+    ///
+    /// A slot is a seat in the frame the way a register is a seat in the
+    /// file, and [`Lowering::owed`] is the one answer to whether a seat's
+    /// value is still wanted: it keeps what a turn of a loop reads again,
+    /// what an edge move still reads and what a comparison still consumes.
+    /// So a slot goes back on the same answer a register does, and the next
+    /// eviction of the same width takes it instead of a fresh one. Without
+    /// this the arena grows by one slot per eviction and a long body's frame
+    /// spreads its working set over many more cache lines than it holds at
+    /// once.
+    ///
+    /// Only arena slots go back. A slot the plan reserved stands below the
+    /// arena and belongs to its value for the whole body, and a value whose
+    /// store is still pending keeps its slot until the store is made.
+    fn release_slots(&mut self) {
+        let pending = self.pending.as_ref().map(|held| held.offset);
+        let mut spent: Vec<(usize, u32, u32)> = Vec::new();
+        for (key, (offset, width, bank)) in &self.spilled {
+            if *offset < self.arena || Some(*offset) == pending {
+                continue;
+            }
+            if self.owed(*key) || self.edged.contains(key) {
+                continue;
+            }
+            if let Some(bytes) = Self::slot_bytes(*width, *bank) {
+                spent.push((*key, bytes, *offset));
+            }
+        }
+        spent.sort_unstable_by_key(|(key, _, offset)| (*offset, *key));
+        for (key, bytes, offset) in spent {
+            self.spilled.remove(&key);
+            self.free_slots.push((bytes, offset));
+        }
     }
 
     /// Answers the register one operand is read out of.
@@ -43086,6 +43272,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let value = self.resolved(value);
         let key = key_basic(value);
         self.read_once(key);
+        if let Some(register) = self.frame_address(key, temporary)? {
+            return Ok(register);
+        }
         if let Some(register) = self.pinned.get(&key).copied() {
             return Ok(register);
         }
@@ -43507,15 +43696,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Ok(register)
             }
             BasicValueEnum::VectorValue(vector)
-                if vector.is_const() && vector.is_undef() =>
+                if vector.is_const() || vector.is_undef() =>
             {
-                bail!(
-                    Unsupported,
-                    "a register LLVM leaves undefined is one this answers \
-                     no bytes for"
-                );
-            }
-            BasicValueEnum::VectorValue(vector) if vector.is_const() => {
                 let Some(width) =
                     vectored(BasicTypeEnum::VectorType(vector.get_type()))
                 else {
@@ -44999,6 +45181,38 @@ fn soft_float_record(
         .or_else(|| remainder_record(instruction))
 }
 
+/// Answers the record one instruction enters under a name that stands
+/// outside its operands.
+///
+/// A division of a pair, an operator on a half or a quadruple, a floating
+/// remainder and a fused multiply and add are each answered by a
+/// `compiler_builtins` body that the module reaches through the instruction
+/// alone: the instruction names an opcode or an intrinsic, and the record's
+/// name is the one the selection chooses. The walk that settles which bodies an image
+/// carries asks this of every instruction it passes, so a body the
+/// selection enters is a record of the image the selection runs over.
+pub(crate) fn operator_record(
+    instruction: InstructionValue<'_>,
+) -> Option<&'static str> {
+    if divides_a_pair(instruction) {
+        return dividing_record(instruction.get_opcode());
+    }
+    if let Some(record) = soft_float_record(instruction) {
+        return Some(record);
+    }
+    if instruction.get_opcode() != InstructionOpcode::Call {
+        return None;
+    }
+    let arity = instruction.get_num_operands().saturating_sub(1);
+    let Some(BasicValueEnum::PointerValue(callee)) = instruction
+        .basic_operand(arity)
+        .and_then(|operand| operand.value())
+    else {
+        return None;
+    };
+    intrinsic_record(callee.get_name().to_str().ok()?)
+}
+
 /// Whether one instruction divides a pair of halves.
 fn divides_a_pair(instruction: InstructionValue<'_>) -> bool {
     if dividing_record(instruction.get_opcode()).is_none() {
@@ -46311,12 +46525,13 @@ fn lane_mask(ty: BasicTypeEnum<'_>) -> Option<Vector> {
 /// That is not a lane count, which is why [`every_lane`] beside this reads
 /// the same lane the other way: a shift asks how far and a poisoned lane
 /// answers no distance, while a register asks what to hold and a poisoned
-/// lane holds whatever the rest do. A constant naming no lane at all answers
-/// nothing, and LLVM's own wholly undefined register is refused above it by
-/// name.
+/// lane holds whatever the rest do. A constant naming no lane at all, and
+/// LLVM's own wholly undefined register, stand for every register of the
+/// width, so they answer zero: the splat of zero is one of the registers
+/// they stand for, and it is the one a reader sees the same way every time.
 fn splatted_lane(vector: VectorValue<'_>) -> Option<u8> {
     if vector.is_undef() {
-        return None;
+        return Some(0);
     }
     if vector.is_null() {
         return Some(0);
@@ -46351,7 +46566,7 @@ fn splatted_lane(vector: VectorValue<'_>) -> Option<u8> {
             Some(_) => return None,
         }
     }
-    held
+    Some(held.unwrap_or(0))
 }
 
 /// Rounds one double-precision constant to the single-precision one that
@@ -46402,6 +46617,46 @@ pub(crate) fn split(count: usize, window: usize) -> Divided {
         carried,
         spilled: count - carried,
     }
+}
+
+/// Answers the register each flattened value of a list takes.
+///
+/// The contract numbers each bank on its own: an integer value takes the
+/// next integer register and a floating value the next floating register,
+/// both counted from zero (`polytime_core::portable::abi::initialize_arguments`
+/// and the pulley convention behind
+/// `polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS` and
+/// `FLOAT_ARGUMENT_REGISTERS`). `classes` holds one entry per value, true
+/// for the floating bank. Parameters, arguments and answers all read their
+/// places here.
+pub(crate) fn slots(classes: &[bool]) -> Result<Vec<Register>> {
+    let mut integer = 0_u8;
+    let mut float = 0_u8;
+    let mut placed = Vec::with_capacity(classes.len());
+    for class in classes {
+        let counter = if *class { &mut float } else { &mut integer };
+        let register = Register::named(*counter).ok_or_else(|| {
+            error!(
+                InvalidData,
+                "an argument place is outside the PolyASM register file"
+            )
+        })?;
+        *counter = counter.saturating_add(1);
+        placed.push(register);
+    }
+    Ok(placed)
+}
+
+/// Answers the integer register the overflow block address takes after the
+/// `carried` values of a list: the next integer register of [`slots`].
+pub(crate) fn block_slot(classes: &[bool], carried: usize) -> Result<Register> {
+    let integers = classes.iter().take(carried).filter(|class| !**class).count();
+    Register::named(u8::from_usize_or_max(integers)).ok_or_else(|| {
+        error!(
+            InvalidData,
+            "an argument place is outside the PolyASM register file"
+        )
+    })
 }
 
 /// Answers the floating load one width is carried by.
@@ -46769,9 +47024,10 @@ fn wide_float_constant(
 /// Answers the template one inline assembly callee carries, when it is one.
 ///
 /// An empty template is a barrier: it exists so
-/// that the optimizer cannot move work across it, and by the time a selection
-/// runs the pipeline that respects it stands finished. `black_box` is
-/// spelled this way, so every measurement loop in a guest goes through one.
+/// that the optimizer keeps work on its own side of it. `black_box` is
+/// spelled this way, so every measurement loop in a guest goes through one,
+/// and the selection keeps it as a [`Lowering::barrier`] for a compiler that
+/// optimizes the image again.
 /// A non-empty template is real assembly and is refused rather than dropped.
 fn inline_assembly(pointer: PointerValue<'_>) -> Option<InlineAssembly> {
     use ::llvm_sys::core::{

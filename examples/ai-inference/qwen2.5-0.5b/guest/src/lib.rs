@@ -1,10 +1,11 @@
 //! Qwen2.5-0.5B-Instruct HTTP guest.
 
-#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 extern crate alloc;
 
+#[cfg(feature = "export")]
+mod entry;
 pub mod model;
 mod serving;
 #[cfg(any(feature = "wide-window", feature = "hybrid-functional"))]
@@ -21,11 +22,7 @@ use core::fmt::Write;
 #[cfg(feature = "repeat-prefix-cache")]
 use core::{ptr, sync::atomic::{AtomicPtr, Ordering}};
 use wasm_direct_core::{builtins::clock, error::ErrorKind, result::Result};
-#[cfg(feature = "export")]
-use wasm_direct_core::export;
 use wasm_direct_http::{HttpHandle, HttpResponse};
-#[cfg(feature = "export")]
-use wasm_direct_http::{LazyHttpHandle, offload};
 use wasm_direct_service_ai_inference_protocol::{error::Error, request::{Chat, Role}, response::{Completion, Finish}, stream::{Chunk, Delta}};
 
 const MODEL: &str = "furiosa-ai/Qwen2.5-0.5B-Instruct";
@@ -353,7 +350,6 @@ fn infer(request: &Chat<'_, MESSAGES>, model: &model::Model, _body: &[u8]) -> Op
     })
 }
 
-#[cfg_attr(feature = "export", offload(route = r"^/v1/chat/completions/?$", method = "POST", protocol = "L7/http"))]
 pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let body = handle.body().await?;
     if body.len() > REQUEST_BYTES {

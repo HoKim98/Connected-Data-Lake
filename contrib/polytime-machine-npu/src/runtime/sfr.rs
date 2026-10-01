@@ -1,10 +1,30 @@
-//! RNGD management-address transport and PE control-register maps.
+//! RNGD management-address transport and the PE group control words.
 
 use std::io;
 
-use super::driver::RngdSession;
+use super::{driver::RngdSession, pe_bootstrap::PeControls};
 
 const IMAGE_BASE: u64 = 0xffff_ffc0_1000_0000;
+
+#[derive(Clone, Copy)]
+struct FirmwareFields {
+    mailbox: u64,
+    silicon: u64,
+    pe_config: u64,
+    nec: u64,
+    state: u64,
+    spm: u64,
+}
+
+const FIELDS_2026_2: FirmwareFields = FirmwareFields {
+    mailbox: 0x834260, silicon: 0x834250, pe_config: 0x834210, nec: 0x834268, state: 0x838178,
+    spm: 0x836e00,
+};
+
+const FIELDS_2026_3: FirmwareFields = FirmwareFields {
+    mailbox: 0x833260, silicon: 0x833250, pe_config: 0x833210, nec: 0x833268, state: 0x8370d0,
+    spm: 0x835d58,
+};
 
 fn input(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -48,7 +68,8 @@ impl<'a> ManagementBus<'a> {
     }
 
     pub fn read32(&self, address: ManagementAddress) -> io::Result<u32> {
-        Ok(self.command(100, &[address.0 as u32, (address.0 >> 32) as u32], 1)?[0])
+        Ok(self.command(100, &[address.0 as u32, (address.0 >> 32) as u32], 1)
+            .map_err(|error| io::Error::new(error.kind(), format!("management read32 {:#x}: {error}", address.0)))?[0])
     }
 
     /// Read a stable data pointer stored by the management CPU.
@@ -70,88 +91,139 @@ impl<'a> ManagementBus<'a> {
         Ok(value)
     }
 
-    /// Resolve the mapped addresses from the device's own board data.
-    pub fn control_map(&self) -> io::Result<ControlMap> {
+    fn firmware_fields(&self) -> io::Result<FirmwareFields> {
         let reply = self.session.admin(113, &[])?;
+        if reply.raw != 113 || reply.data.len() < 3 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "RNGD firmware identity framing"));
+        }
         let bytes: Vec<u8> = reply.data.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
-        if reply.raw != 113 || &bytes[..end] != b"2026.2.2, c96cc0d" {
-            return Err(io::Error::new(io::ErrorKind::Unsupported,
-                "RNGD management control map requires 2026.2.2 c96cc0d"));
+        if bytes.starts_with(b"2026.2.2") { Ok(FIELDS_2026_2) }
+        else if bytes.starts_with(b"2026.3.0") { Ok(FIELDS_2026_3) }
+        else { Err(io::Error::new(io::ErrorKind::Unsupported, "RNGD management field layout")) }
+    }
+
+    /// The management shared-region base is a pointer in the loaded Image.
+    pub fn management_mailbox_base(&self) -> io::Result<ManagementAddress> {
+        self.pointer(ManagementAddress::new(IMAGE_BASE + self.firmware_fields()?.mailbox)?)
+    }
+
+    /// The secure ATU uses the board's fusion-mask bank encoding.
+    pub fn atu_fusion_mask(&self, mask: u8) -> io::Result<u32> {
+        let fields = self.firmware_fields()?;
+        match self.read32(ManagementAddress::new(IMAGE_BASE + fields.silicon)?)? {
+            0 => Ok(u32::from(mask)),
+            1 => Ok(u32::from(mask) << 4),
+            _ => Err(input("RNGD ATU silicon bank")),
         }
-        let at = |offset| ManagementAddress::new(IMAGE_BASE + offset);
-        let silicon_bank = self.read32(at(0x834250)?)?;
-        if silicon_bank > 1 { return Err(input("RNGD silicon bank")); }
-        let nec = self.pointer(at(0x834268)?)?;
-        let reserved = self.pointer(at(0x836f80)?)?;
-        let config = self.command(120, &[], 9)?;
-        let mut pes = Vec::with_capacity(8);
-        for index in 0..8u64 {
-            let state = at(0x838178 + 48 * index)?;
-            let physical = self.read32(state)?;
-            let local = self.read32(state.offset(4)?)?;
-            let cluster = self.read32(state.offset(8)?)?;
-            let reserved_slice = self.read32(reserved.offset(index * 4)?)?;
-            if physical >= 8 || local >= 4 || cluster >= 2 || reserved_slice > 64 {
-                return Err(input("RNGD PE board geometry"));
+    }
+
+    /// Board configuration selects the tensor-DMA endpoint and mode-one control.
+    pub fn tensor_dma_setup(&self, mask: u8) -> io::Result<(u32, [Option<(u32, u32)>; 8])> {
+        let fields = self.firmware_fields()?;
+        let bank = self.read32(ManagementAddress::new(IMAGE_BASE + fields.silicon)?)?;
+        if mask == 0 || bank > 1 || (bank == 1 && mask & 0xf0 != 0) {
+            return Err(input("RNGD tensor DMA geometry"));
+        }
+        let mut enables = [None; 8];
+        for pe in 0..8u64 {
+            if mask & (1 << pe) == 0 { continue; }
+            let endpoint = pe + u64::from(bank) * 4;
+            let mode = self.read32(ManagementAddress::new(IMAGE_BASE + fields.pe_config + endpoint * 8 + 4)?)?;
+            if mode & 1 != 0 { continue; }
+            if mode & 2 == 0 { continue; }
+            let selector = (mode >> 3) & 0x7f;
+            if selector > 31 { continue; }
+            let mut geometry = None;
+            for index in 0..8 {
+                let state = ManagementAddress::new(IMAGE_BASE + fields.state + index * 48)?;
+                if self.read32(state)? != pe as u32 { continue; }
+                let local = self.read32(state.offset(4)?)?;
+                let cluster = self.read32(state.offset(8)?)?;
+                if local >= 4 || cluster >= 2 { return Err(input("RNGD tensor DMA PE geometry")); }
+                let selector = if bank == 0 { cluster } else { selector };
+                geometry = Some((if selector == 0 { 0x2040 } else { 0x2440 }, 1 << local));
+                break;
             }
-            pes.push(PeControl {
-                physical,
-                local,
-                cluster: if silicon_bank == 0 { cluster } else { 1 },
-                reserved_slice,
-                clock_selection: config[physical as usize] & 0x3ff,
-                pec: self.pointer(at(0x836d70 + physical as u64 * 8)?)?,
-                core: self.pointer(at(0x836db8 + physical as u64 * 8)?)?,
-                slice: self.pointer(at(0x836f88 + physical as u64 * 8)?)?,
-                slice_control: self.pointer(at(0x836fc8 + physical as u64 * 8)?)?,
-                tuc: self.pointer(at(0x8380d8 + physical as u64 * 8)?)?,
-                tensor_dma: self.pointer(at(0x838120 + physical as u64 * 8)?)?,
-            });
+            enables[pe as usize] = Some(geometry.ok_or_else(|| input("RNGD tensor DMA PE entry"))?);
         }
-        Ok(ControlMap { nec, pes })
+        Ok((bank, enables))
+    }
+
+    /// Management mapping of PE `pe`'s SPM from the Image's `{physical,mapped_va,length}` record.
+    pub fn spm(&self, pe: u8) -> io::Result<ManagementAddress> {
+        let (base, length) = (0x1_0000_0000u64, 0x38_0000u64);
+        let record = ManagementAddress::new(IMAGE_BASE + self.firmware_fields()?.spm + u64::from(pe) * 24)?;
+        let word = |offset: u64| -> io::Result<u64> {
+            Ok(u64::from(self.read32(record.offset(offset)?)?) | (u64::from(self.read32(record.offset(offset + 4)?)?) << 32))
+        };
+        if pe >= 8 || word(0)? != base + u64::from(pe) * 0x2000_0000 || word(16)? != length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "RNGD PE resource record"));
+        }
+        ManagementAddress::new(word(8)?)
+    }
+
+    /// The NEC control block pointer the management Image maps at boot.
+    pub fn nec(&self) -> io::Result<ManagementAddress> {
+        let fields = self.firmware_fields()?;
+        self.pointer(ManagementAddress::new(IMAGE_BASE + fields.nec)?)
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct ControlMap {
-    pub nec: ManagementAddress,
-    pub pes: Vec<PeControl>,
+/// Group words for every PE of `mask`; NEC mode-one bits go out here through command 101.
+pub fn group_controls(session: &RngdSession, mask: u8, reserved: &[u32; 8]) -> io::Result<[Option<PeControls>; 8]> {
+    let mut bus = ManagementBus::new(session);
+    let (bank, enables) = bus.tensor_dma_setup(mask)?;
+    let count = mask.count_ones();
+    let mut controls = [None; 8];
+    let mut ordinal = 0;
+    for pe in 0..8u8 {
+        if mask & (1 << pe) == 0 { continue; }
+        let geometry = PeGeometry { ordinal, count, reserved_slice: reserved[usize::from(pe)] };
+        if let Some((offset, bit)) = enables[usize::from(pe)] {
+            let nec = bus.nec()?.offset(u64::from(offset))?;
+            bus.update32(nec, 0, bit)?;
+        }
+        // Bank 0 uses the PE's own tensor DMA; bank 1 reaches the endpoint `pe+4` globally.
+        let dma_base = if bank == 0 { 0x00c0_0000 }
+            else { 0x1_00c0_0000 + (u64::from(pe) + 4) * 0x2000_0000 };
+        controls[usize::from(pe)] = Some(PeControls { reserved_slice: geometry.reserved_slice,
+            control_word: geometry.control_word(), fusion_word: geometry.fusion_word()?,
+            dma_base, dma_enable: enables[usize::from(pe)].is_some() });
+        ordinal += 1;
+    }
+    Ok(controls)
 }
 
+/// Words one selected PE of a fused group publishes before its runtime starts.
 #[derive(Clone, Copy, Debug)]
-pub struct PeControl {
-    pub physical: u32,
-    pub local: u32,
-    pub cluster: u32,
+pub struct PeGeometry {
+    /// Position of the PE among the group's physical PEs in ascending order.
+    pub ordinal: u32,
+    pub count: u32,
+    /// Physical slice the board reserves as the spare.
     pub reserved_slice: u32,
-    pub clock_selection: u32,
-    pub pec: ManagementAddress,
-    pub core: ManagementAddress,
-    pub slice: ManagementAddress,
-    pub slice_control: ManagementAddress,
-    pub tuc: ManagementAddress,
-    pub tensor_dma: ManagementAddress,
 }
 
-impl PeControl {
-    pub fn nec_clock_bit(self) -> u32 { 1 << (self.cluster * 5 + self.local) }
-    pub fn nec_idle_bit(self) -> u32 { 1 << self.local }
-    pub fn nec_idle_base(self) -> u64 { 0x2000 + u64::from(self.cluster) * 0x400 }
+impl PeGeometry {
+    /// Slice-control `+8`: group ordinal and the fused flag.
+    pub fn control_word(self) -> u64 {
+        u64::from(self.ordinal) | (u64::from(self.count > 1) << 32)
+    }
 
     /// Physical SRAM slice 0..64 maps to logical slice 0..63 and spare 64.
     pub fn logical_slice(self, physical: u32) -> io::Result<u32> {
-        if physical > 64 { return Err(input("RNGD physical slice index")); }
+        if physical > 64 || self.reserved_slice > 64 { return Err(input("RNGD physical slice index")); }
         Ok(if physical == self.reserved_slice { 64 }
             else if physical > self.reserved_slice { physical - 1 }
             else { physical })
     }
 
-    pub fn fusion_word(ordinal: u32, count: u32) -> io::Result<u64> {
-        if count == 0 || count > 8 || ordinal >= count {
+    /// TUC and tensor-DMA `+8`: ordinal plus the previous and next neighbour bits.
+    pub fn fusion_word(self) -> io::Result<u64> {
+        if self.count == 0 || self.count > 8 || self.ordinal >= self.count {
             return Err(input("RNGD fused PE geometry"));
         }
-        Ok(u64::from(ordinal) | (u64::from(ordinal > 0) << 32)
-            | (u64::from(ordinal + 1 < count) << 33))
+        Ok(u64::from(self.ordinal) | (u64::from(self.ordinal > 0) << 32)
+            | (u64::from(self.ordinal + 1 < self.count) << 33))
     }
 }

@@ -12,6 +12,16 @@ use ::polyasm_format::syscall::Id;
 
 use crate::emitter::Emitter;
 
+pub(crate) use ::polyasm_format::work::{
+    MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
+};
+pub(crate) use ::polytime_machine_host::library::{
+    EPIPE_RUN_HOST_SYMBOL, HOST_CALL_SYMBOL_PREFIX, LINEAR_MEMORY_BASE_SYMBOL,
+    LINKER_ARGUMENTS, LINKER_ENVIRONMENT, LINKER_PROGRAM,
+    RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL,
+    RUNTIME_WORK_WAKE_CURRENT_SYMBOL, RUNTIME_WORK_WAKE_SYMBOL,
+};
+
 /// The complete non-transport core import inventory.
 ///
 /// Transport calls use [`Host::syscall`] and are intentionally absent. A
@@ -38,10 +48,17 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::FilesystemUnlinkRaw,
     Id::FilesystemFsync,
     Id::FilesystemRmdirRaw,
+    Id::FilesystemFlock,
+    Id::FilesystemReadLinkRaw,
+    Id::FilesystemRenameRaw,
     Id::FilesystemStreamListdirRaw,
     Id::ClockWallClockNowRaw,
     Id::TimeSleepRaw,
     Id::ClockFillRandomRaw,
+    Id::ProcessSpawnRaw,
+    Id::ProcessStatus,
+    Id::ProcessTerminate,
+    Id::ProcessRelease,
 ];
 
 /// The emitter a build that is asked for nothing compiles a guest with.
@@ -61,58 +78,6 @@ pub(crate) const DEFAULT_EMITTER: Emitter = Emitter::MachineHost;
 /// way a shared constant would hide.
 pub(crate) const GUEST_RESULT: u8 = 0;
 
-/// What every host operation an emitted body enters is named under.
-///
-/// The registered numeric identity of the operation follows, because that
-/// number is the wire and the audit name beside it in the closed table is not:
-/// two operations may never share a number, and a name is a thing a table may
-/// spell differently tomorrow. Spelling the symbol from the number is also what
-/// keeps this crate from carrying a second copy of the table.
-///
-/// Strongly undefined, one per operation. What that buys is the check an
-/// ordinal pays for on every call: a library naming an operation the process
-/// does not serve refuses to load at all, so nothing downstream has to ask
-/// whether a number names something.
-///
-/// The text is a call and not a literal written here, because
-/// [`crate::publish`] has to spell the same prefix inside an
-/// `#[unsafe(export_name = ...)]`, which admits a literal and never a
-/// constant. One `macro_rules!` answers both, so the name a library imports
-/// and the name this process defines cannot part.
-pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str = host_call_symbol_prefix!();
-
-/// The host entry a dedicated `EpipeRunHost` instruction calls.
-///
-/// Its C ABI is `fn(*mut Return, *const u8, u64) -> WorkId`. The native
-/// emitter has already resolved both guest addresses before entering it, so
-/// this symbol receives no register file, numeric operation, or memory base.
-pub(crate) const EPIPE_RUN_HOST_SYMBOL: &str =
-    "wasm-direct::interface::e-pipe::run-host-raw";
-
-/// The host entry a dedicated `RuntimeWorkAbort` instruction calls.
-///
-/// Its C ABI is `fn(WorkId)`, exactly the one target the instruction carries.
-pub(crate) const RUNTIME_WORK_ABORT_SYMBOL: &str =
-    "wasm-direct::runtime::abort";
-
-/// The host entry a dedicated `RuntimeWorkRead` instruction calls.
-///
-/// Its C ABI is `fn() -> WorkId`, so the instruction supplies no operand and
-/// writes the returned identity to its own named answer register.
-pub(crate) const RUNTIME_WORK_READ_SYMBOL: &str =
-    "wasm-direct::runtime::current::id";
-
-/// The host entry a dedicated `RuntimeWorkWake` instruction calls.
-///
-/// Its C ABI is `fn(WorkId)`, exactly the one target the instruction carries.
-pub(crate) const RUNTIME_WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
-
-/// The host entry a dedicated `RuntimeWorkWakeCurrent` instruction calls.
-///
-/// Its C ABI is `fn()`, and therefore cannot borrow the targeted wake entry.
-pub(crate) const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &str =
-    "wasm-direct::runtime::current::wake";
-
 /// What the guest-counter-to-body index is named.
 ///
 /// A name and not a kind: nothing chooses between several indexes, so there is
@@ -125,85 +90,6 @@ pub(crate) const INDEX_SYMBOL: &str = ".guest.record.index";
 ///
 /// A name for the same reason [`INDEX_SYMBOL`] is one.
 pub(crate) const INDIRECT_SYMBOL: &str = ".guest.shim.indirect";
-
-/// What the base of the guest's linear memory is looked for under.
-///
-/// Strongly undefined, as every symbol under [`HOST_CALL_SYMBOL_PREFIX`] is. A
-/// library with no base address would take every guest access, a hundred
-/// and sixty thousand of them, to host address zero and upward. A host that
-/// does not publish this cannot open the library at all, which turns a silent
-/// write into someone else's memory into a load that answers.
-///
-/// It is imported rather than built into the emitted code because the address
-/// is the host's to choose. Baking it made the two separately compiled
-/// binaries agree by promise, and every item of a `.poly` is zero trust: a
-/// guest whose baked address disagreed with where the host mapped would write
-/// wherever the guest said. Imported, that disagreement cannot be spelled --
-/// there is one value, and it is the one the host mapped at.
-pub(crate) const LINEAR_MEMORY_BASE_SYMBOL: &str =
-    "wasm-direct::polytime::linear-memory-base";
-
-/// What the object is handed to the linker with.
-///
-/// `-nostdlib` keeps the startup objects and the C library out. What is *not*
-/// passed is `--no-undefined`, and its absence is the point: the base of the
-/// guest's linear memory is imported from the host on purpose, so a library
-/// that names no undefined symbol would be a library that had baked the
-/// address in. The check `--no-undefined` gave up is bought back by the loader,
-/// which refuses to open a library whose strong imports it cannot resolve --
-/// later than a link error and stricter, because it also catches a host that
-/// dropped the symbol after this is built.
-///
-/// The stack is marked non-executable explicitly because the object carries no
-/// note saying so and a linker that finds none assumes the worst.
-///
-/// `-Bsymbolic` is the one that is not hygiene. A stub reaches the register
-/// file by an address relative to its own instruction, which a linker may only
-/// write where the symbol cannot be replaced at load time; an exported symbol
-/// is replaceable by default, so without this the link refuses the very
-/// reference the emitted code is built on. Binding the library's own symbols
-/// to its own definitions is also what a guest wants: nothing in the host
-/// process may stand in for a record of this image.
-///
-/// `-z now` is what makes the loader answer for every host operation at the
-/// moment the library is opened. Left lazy, a symbol no process defines is
-/// discovered by the first call that needs it, in the middle of a measured
-/// run, as a fatal error with no answer to give the guest; resolved eagerly,
-/// it is one open that fails and a run that never starts. It is also what
-/// takes the resolver stub off the first call to each operation.
-pub(crate) const LINKER_ARGUMENTS: &[&str] = &[
-    "-shared",
-    "-nostdlib",
-    "-Wl,-Bsymbolic",
-    "-Wl,-z,noexecstack",
-    "-Wl,-z,now",
-];
-
-/// What is asked to turn the object into a shared library.
-///
-/// The C compiler driver rather than the linker itself, because the driver is
-/// what knows where this host's linker lives and which of its flavours it is.
-pub(crate) const LINKER_PROGRAM: &str = "cc";
-
-/// The Cargo target linker override inherited by a cross-run test process.
-///
-/// A native process ordinarily finds its own compiler driver as `cc`. A
-/// foreign process entered through QEMU still asks the surrounding kernel to
-/// execute that command, however, so `cc` there names the build host rather
-/// than the process architecture. Cargo already carries the exact driver in
-/// this target-scoped variable; honoring it makes the same writer native on a
-/// machine and cross-native under the repository's target authority.
-#[cfg(target_arch = "x86_64")]
-pub(crate) const LINKER_ENVIRONMENT: &str =
-    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER";
-
-#[cfg(target_arch = "aarch64")]
-pub(crate) const LINKER_ENVIRONMENT: &str =
-    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER";
-
-#[cfg(target_arch = "riscv64")]
-pub(crate) const LINKER_ENVIRONMENT: &str =
-    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER";
 
 /// Bytes of instruction room one directive can take.
 ///
@@ -279,19 +165,6 @@ pub(crate) const MACHINE_HOST_REGISTERS: usize =
 /// One: it is a string of bytes a host reads through a pointer and a length,
 /// and nothing indexes it at a wider stride.
 pub(crate) const MANIFEST_ALIGNMENT: u64 = 1;
-
-/// What the length of a work's manifest is published to a host as.
-///
-/// The two manifest symbols are spelled apart from
-/// [`::polyasm_format::work::Work::kind`] because they are not lifecycle roles:
-/// a role is entered to run the work and these two are read to describe it, and
-/// the dylib contract resolves them optionally where it requires every role.
-pub(crate) const MANIFEST_LENGTH_KIND: &str = "manifest-len";
-
-/// What the address of a work's manifest is published to a host as.
-///
-/// A name, for the reason [`MANIFEST_LENGTH_KIND`] is one.
-pub(crate) const MANIFEST_POINTER_KIND: &str = "manifest-ptr";
 
 /// What a work's manifest bytes are named in the object.
 ///
@@ -436,23 +309,6 @@ pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC_LOW: u32 =
 #[cfg(target_arch = "riscv64")]
 pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC_LOW: u32 =
     ::object::elf::R_RISCV_PCREL_LO12_I;
-
-/// What every lifecycle record of a guest work is named under.
-///
-/// The compiler puts the five records of a work at
-/// `wasm-direct::guest::<namespace>::<name>::<role>`, so this is the head of
-/// the one spelling a work's name survives the compiler in. It is what
-/// [`::wasm_direct_core::dylib::get_symbol`] writes, which is why a name read
-/// back off a record and a symbol built from that name select one work.
-pub(crate) const GUEST_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
-
-/// What separates the namespace from the name in one published work.
-///
-/// A work carries the two joined in the records its lifecycle points at, so
-/// this is how they are read back apart. It is the same separator
-/// `wasm-direct-core` joins a symbol with, which is why a work read off a
-/// record and a symbol built from it agree.
-pub(crate) const SYMBOL_SEPARATOR: &str = "::";
 
 /// Bytes of guest memory one host test drives.
 ///

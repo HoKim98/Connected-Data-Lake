@@ -9,19 +9,20 @@ use super::{Condition, GuestStore, Immediate, Register, Width};
 use crate::{
     executable::{self, Lowering, Plan, Storage, STARTUP_BYTES},
     native::Entered,
-    raw::{Aarch64Image, Aarch64Replacement},
+    raw::{Aarch64Image, Aarch64Replacement, Aarch64Services, BULK_COPY_RECORD, Raw},
     record::Resolved,
 };
 
 impl super::Machine<'_> {
     pub(crate) fn raw_image(plan: &Plan, replacements: &[Aarch64Replacement<'_>],
-        caller_guest_stack: bool) -> Result<Aarch64Image> {
+        caller_guest_stack: bool, services: Aarch64Services<'_>) -> Result<Raw> {
         let caller_guest_bytes = if caller_guest_stack {
             plan.stack_top - plan.stack_bottom
         } else { 0 };
         let mut storage = Storage::create(plan)?;
         let appended = replacements.iter().map(|replacement|
-            replacement.text.len() + replacement.alignment).sum::<usize>();
+            replacement.text.len() + replacement.alignment).sum::<usize>()
+            + services.bulk_copy.map_or(0, |copy| copy.text.len() + copy.alignment);
         storage.code.resize(storage.code.len() + appended, 0);
         let functions: Vec<_> = plan.function_entries.iter().map(|function| (function.record, function.address)).collect();
         let mut machine = super::Machine::create(storage.input(Capabilities {
@@ -32,6 +33,7 @@ impl super::Machine<'_> {
         machine.bind_data(crate::NativeDataBindings { placements: &plan.data_placements });
         machine.bind_functions(&functions);
         machine.freestanding = true;
+        machine.bulk_copy = services.bulk_copy.map(|copy| copy.threshold);
         machine.assembler.written = STARTUP_BYTES;
         let mut records = Vec::new();
         let mut native_frames = Vec::new();
@@ -56,8 +58,12 @@ impl super::Machine<'_> {
             records.push((record, offset));
             let mut frame = Some(machine.private.bytes() + super::private::FREESTANDING_SAVED_BYTES);
             let mut callees = Vec::new();
-            for index in 0..plan.bodies.length(record) {
-                let site = Site { record, index };
+            // `Bodies` answers rows by body position.
+            let position = plan.bodies.bodies().iter().position(|body| body.record == record)
+                .and_then(|position| u32::try_from(position).ok())
+                .ok_or_else(|| error!(InvalidData, "device callable {record} requires a definition"))?;
+            for index in 0..plan.bodies.length(position) {
+                let site = Site { record: position, index };
                 match plan.bodies.at(site) {
                     Some(OpCode::PushFrame(_)) | Some(OpCode::PushFrameSave(_)) => {
                         frame = frame.and_then(|bytes| bytes.checked_add(16));
@@ -93,24 +99,51 @@ impl super::Machine<'_> {
             }
             if !progressed { break; }
         }
+        // The bulk-copy routine runs below the deepest frame that copies.
+        let service_bytes = services.bulk_copy.map_or(0, |copy| copy.native_stack_bytes + 16);
         let native_stack_bytes = native_frames.iter().position(|(record, _, _)| *record == plan.entry)
             .and_then(|entry| native_extents[entry])
-            .and_then(|bytes| bytes.checked_add(48))
+            .and_then(|bytes| bytes.checked_add(48 + service_bytes))
             .and_then(|bytes| usize::try_from(caller_guest_bytes).ok()
                 .and_then(|guest| bytes.checked_add(guest)));
+        let service = match services.bulk_copy {
+            Some(copy) => {
+                while machine.assembler.written % copy.alignment.max(4) != 0 {
+                    machine.assembler.nop()?;
+                }
+                let start = machine.assembler.written;
+                let end = start + copy.text.len();
+                machine.assembler.into[start..end].copy_from_slice(copy.text);
+                machine.assembler.written = end;
+                Some(start)
+            }
+            None => None,
+        };
         let pending: Vec<_> = machine.output().pending_relocations.iter().flatten().copied().collect();
-        for relocation in pending {
+        let mut entered = Vec::new();
+        for relocation in &pending {
             let record = match relocation.entered {
                 Entered::Record(record) => record,
                 other => bail!(Unsupported, "device source requires target service {other:?}"),
             };
-            let landing = records.iter().find(|(id, _)| *id == record).map(|(_, offset)| *offset)
-                .ok_or_else(|| error!(InvalidData, "device callee {record} requires emission"))?;
+            if record == BULK_COPY_RECORD { continue; }
+            if !records.iter().any(|(id, _)| *id == record) && !entered.contains(&record) {
+                entered.push(record);
+            }
+        }
+        if !entered.is_empty() {
+            return Ok(Raw::Entered(entered));
+        }
+        for relocation in pending {
+            let Entered::Record(record) = relocation.entered else { continue };
+            let landing = if record == BULK_COPY_RECORD { service } else {
+                records.iter().find(|(id, _)| *id == record).map(|(_, offset)| *offset)
+            }.ok_or_else(|| error!(InvalidData, "device callee {record} requires emission"))?;
             machine.assembler.resolve(Resolved { transfer: relocation.transfer, landing })?;
         }
         let dispatcher = machine.assembler.written;
         let index_address = machine.assembler.written;
-        machine.assembler.immediate(Immediate { destination: Register::X9, value: 0 })?;
+        machine.assembler.immediate_fixed(Immediate { destination: Register::X9, value: 0 })?;
         machine.assembler.word(0x8b09_02c9)?; // add x9, x22, x9
         machine.assembler.immediate(Immediate { destination: Register::X10, value: records.len() as u64 })?;
         machine.assembler.immediate(Immediate { destination: Register::X11, value: 0 })?;
@@ -149,7 +182,7 @@ impl super::Machine<'_> {
             .filter(|end| *end <= machine.assembler.into.len())
             .ok_or_else(|| error!(OutOfMemory, "device indirect table storage exhausted"))?;
         machine.assembler.written = index_address;
-        machine.assembler.immediate(Immediate { destination: Register::X9, value: index as u64 })?;
+        machine.assembler.immediate_fixed(Immediate { destination: Register::X9, value: index as u64 })?;
         let mut indirect_entries = records.iter().map(|(record, offset)| {
             let function = plan.function_entries.iter().find(|function| function.record == *record)
                 .ok_or_else(|| error!(InvalidData, "device callable {record} requires a linked PC"))?;
@@ -211,7 +244,7 @@ impl super::Machine<'_> {
         machine.assembler.word(0xa8c1_53f3)?;
         machine.assembler.returns()?;
         machine.assembler.written = end;
-        Ok(Aarch64Image {
+        Ok(Raw::Image(Aarch64Image {
             text: machine.output().code.to_vec(), data: plan.data.clone(),
             entry_offset: 0, records, relocations: Vec::new(),
             indirect_index_offset: index, indirect_entries,
@@ -219,7 +252,7 @@ impl super::Machine<'_> {
             native_stack_bytes,
             linear_memory_bytes: plan.stack_top,
             guest_stack_top: plan.stack_top,
-        })
+        }))
     }
 
 }

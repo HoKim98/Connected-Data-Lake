@@ -6,9 +6,7 @@
 
 use ::std::{collections::BTreeMap, string::String, vec::Vec};
 
-use ::polyasm_format::{
-    SectionKind, executable, syscall::PointerWidth, work::Table,
-};
+use ::polyasm_format::{syscall::PointerWidth, work::Table};
 use ::polytime_backend_jit::analysis::Bodies;
 use ::polytime_core::portable::{container, link};
 use ::wasm_direct_core::{error::bail, error::error, result::Result};
@@ -35,26 +33,38 @@ pub(crate) struct Image {
 
 /// 선언된 ABI 값 목록이 차지하는 레지스터 비트.
 ///
-/// 각 값은 공통 슬롯 번호를 소비하고 형식에 따라 x 또는 f 뱅크를 고른다.
-/// 128 비트 정수는 연속한 정수 슬롯 두 개를 쓴다.
+/// 계약의 뱅크별 번호를 따른다: 정수 값은 x 슬롯을, 실수 값은 f 슬롯을 각자
+/// 0 부터 센다 (polytime-core `abi::initialize_arguments`, pulley
+/// `compute_arg_locs`). 128비트 정수는 x 슬롯 두 개, 구조 반환 주소와 VM 문맥은
+/// x 슬롯 하나를 차지하고, 구조 인자는 별도 저장 영역을 쓴다.
 fn declared_mask(values: &[::polyasm_format::executable::AbiParam]) -> u64 {
-    use ::polyasm_format::executable::{Purpose, ScalarType};
+    use ::polyasm_format::executable::{
+        FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS, Purpose, ScalarType,
+    };
     let mut mask = 0_u64;
-    let mut slot = 0_u32;
+    let mut integer = 0_usize;
+    let mut float = 0_usize;
     for value in values {
-        if matches!(value.purpose, Purpose::StructArgument) {
-            continue;
-        }
-        let (width, bank) = match value.ty {
-            ScalarType::I128 => (2, 0),
-            ScalarType::F16 | ScalarType::F32 | ScalarType::F64 | ScalarType::F128 => (1, 32),
-            _ => (1, 0),
+        let width = match value.purpose {
+            Purpose::StructArgument => continue,
+            Purpose::StructReturn | Purpose::VmContext => 1,
+            Purpose::Normal => match value.ty {
+                ScalarType::F16 | ScalarType::F32 | ScalarType::F64 | ScalarType::F128 => {
+                    if float < FLOAT_ARGUMENT_REGISTERS {
+                        mask |= 1_u64 << (32 + float);
+                    }
+                    float += 1;
+                    continue;
+                }
+                ScalarType::I128 => 2,
+                _ => 1,
+            },
         };
         for _ in 0..width {
-            if slot < 16 {
-                mask |= 1_u64 << (bank + slot);
+            if integer < INTEGER_ARGUMENT_REGISTERS {
+                mask |= 1_u64 << integer;
             }
-            slot += 1;
+            integer += 1;
         }
     }
     mask
@@ -73,10 +83,11 @@ impl Image {
 
 /// 컨테이너 바이트를 연다.
 pub(crate) fn open(bytes: &[u8]) -> Result<Image> {
-    let width = self::pointer_width(bytes)?;
     let container::ExecutableContainer { header, sections } =
         container::decode(bytes)
             .map_err(|failure| error!(InvalidData, "PolyASM container: {failure}"))?;
+    let width = link::pointer_width(&sections)
+        .map_err(|failure| error!(InvalidData, "PolyASM executable: {failure}"))?;
     let heap_end = ::polytime_core::geometry::stack_base_for(width);
     let linked = link::link(link::Linkable {
         sections: &sections,
@@ -145,25 +156,4 @@ pub(crate) fn open(bytes: &[u8]) -> Result<Image> {
         declared_params,
         declared_returns,
     })
-}
-
-/// 실행 구획이 적은 게스트 주소 폭을 읽는다.
-fn pointer_width(bytes: &[u8]) -> Result<PointerWidth> {
-    let opened = container::decode(bytes)
-        .map_err(|failure| error!(InvalidData, "PolyASM container: {failure}"))?;
-    let mut sections = opened.sections.iter().filter(|section| {
-        section.standardized_kind() == SectionKind::PolytimeExecutable
-    });
-    let Some(section) = sections.next() else {
-        bail!(InvalidData, "PolyASM requires an executable section")
-    };
-    if sections.next().is_some() {
-        bail!(InvalidData, "PolyASM requires one executable section")
-    }
-    let image = executable::decode(section)
-        .or_else(|_| executable::decode_compiler_image(section))
-        .map_err(|failure| error!(InvalidData, "PolyASM executable: {failure}"))?;
-    image
-        .pointer_width()
-        .ok_or_else(|| error!(InvalidData, "PolyASM requires a pointer width"))
 }

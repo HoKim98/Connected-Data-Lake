@@ -116,8 +116,10 @@ pub struct StStuffState {
 }
 
 impl Default for StStuffState {
-    // Data, not logic: one initial value per status bar field.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the body holds one initial value per status bar field"
+    )]
     fn default() -> Self {
         Self {
             st_backing_screen: Vec::new(),

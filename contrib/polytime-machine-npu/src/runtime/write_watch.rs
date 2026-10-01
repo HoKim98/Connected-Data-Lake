@@ -1,0 +1,234 @@
+//! Host write tracking for resident input tensors.
+//!
+//! A resident input keeps its device copy while the host bytes it came from
+//! stay unwritten. userfaultfd write protection in asynchronous mode lets the
+//! kernel resolve every write itself and clear the page's protection, and the
+//! pagemap scan reports and re-protects exactly those pages. Each scan stamps
+//! the written pages with a fresh epoch, so ranges that share a page each
+//! observe a write that another range's scan collected first.
+
+use std::{collections::BTreeMap, fs::File, io, os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    sync::Mutex};
+
+const PAGE: u64 = 4096;
+const UFFD_API: u64 = 0xaa;
+const UFFD_USER_MODE_ONLY: libc::c_int = 1;
+const UFFDIO_API: libc::c_ulong = 0xc018_aa3f;
+const UFFDIO_REGISTER: libc::c_ulong = 0xc020_aa00;
+const UFFDIO_WRITEPROTECT: libc::c_ulong = 0xc018_aa06;
+const UFFDIO_REGISTER_MODE_WP: u64 = 1 << 1;
+const UFFDIO_WRITEPROTECT_MODE_WP: u64 = 1 << 0;
+const UFFD_FEATURE_WP_UNPOPULATED: u64 = 1 << 13;
+const UFFD_FEATURE_WP_ASYNC: u64 = 1 << 15;
+const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610;
+const PM_SCAN_WP_MATCHING: u64 = 1 << 0;
+const PM_SCAN_CHECK_WPASYNC: u64 = 1 << 1;
+const PAGE_IS_WRITTEN: u64 = 1 << 1;
+const REGIONS: usize = 64;
+const HUGE: u64 = 2 << 20;
+const MADV_COLLAPSE: libc::c_int = 25;
+
+#[repr(C)]
+struct ApiArgument { api: u64, features: u64, ioctls: u64 }
+
+#[repr(C)]
+struct RegisterArgument { start: u64, length: u64, mode: u64, ioctls: u64 }
+
+#[repr(C)]
+struct ProtectArgument { start: u64, length: u64, mode: u64 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PageRegion { start: u64, end: u64, categories: u64 }
+
+#[repr(C)]
+struct ScanArgument {
+    size: u64, flags: u64, start: u64, end: u64, walk_end: u64, vec: u64, vec_len: u64,
+    max_pages: u64, category_inverted: u64, category_mask: u64, category_anyof_mask: u64,
+    return_mask: u64,
+}
+
+struct State {
+    epoch: u64,
+    /// Registered page ranges, start to end.
+    registered: BTreeMap<u64, u64>,
+    /// Disjoint page intervals, start to (end, epoch of the scan that last
+    /// found them written).
+    written: BTreeMap<u64, (u64, u64)>,
+    /// The epoch at which each exact host range was last observed.
+    observed: BTreeMap<(u64, u64), u64>,
+}
+
+pub struct WriteWatch {
+    uffd: OwnedFd,
+    pagemap: File,
+    state: Mutex<State>,
+}
+
+impl WriteWatch {
+    pub fn open() -> io::Result<Self> {
+        let descriptor = unsafe { libc::syscall(libc::SYS_userfaultfd,
+            libc::O_CLOEXEC | libc::O_NONBLOCK | UFFD_USER_MODE_ONLY) };
+        if descriptor < 0 { return Err(io::Error::last_os_error()); }
+        let uffd = unsafe { OwnedFd::from_raw_fd(descriptor as i32) };
+        let mut api = ApiArgument { api: UFFD_API,
+            features: UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED, ioctls: 0 };
+        if unsafe { libc::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let pagemap = File::open("/proc/self/pagemap")?;
+        Ok(Self { uffd, pagemap, state: Mutex::new(State { epoch: 1,
+            registered: BTreeMap::new(), written: BTreeMap::new(), observed: BTreeMap::new() }) })
+    }
+
+    /// Answers whether any byte of the host range changed since this exact
+    /// range was last observed, and observes it now. A range observed for the
+    /// first time answers true. Every failure answers true.
+    pub fn take_written(&self, address: u64, length: u64) -> bool {
+        self.take_written_many(&[(address, length)])[0]
+    }
+
+    /// [`Self::take_written`] for every range of one call. Each registered
+    /// interval under the ranges is scanned once, so adjacent tensors of one
+    /// allocation cost one page walk.
+    pub fn take_written_many(&self, ranges: &[(u64, u64)]) -> Vec<bool> {
+        let Ok(mut state) = self.state.lock() else { return vec![true; ranges.len()]; };
+        let pages = ranges.iter().map(|&(address, length)| {
+            let end = address.checked_add(length)?.checked_add(PAGE - 1)? & !(PAGE - 1);
+            (length != 0).then_some((address & !(PAGE - 1), end))
+        }).collect::<Vec<_>>();
+        let mut failed = vec![false; ranges.len()];
+        for (index, span) in pages.iter().enumerate() {
+            let Some((start, end)) = *span else { continue };
+            if covering(&state.registered, start, end).is_none() {
+                state.observed.remove(&ranges[index]);
+                failed[index] = self.register(&mut state, start, end).is_err();
+            }
+        }
+        // Requested page spans, joined where they touch: one walk per run of
+        // adjacent tensors, and never over registered pages outside them.
+        let mut spans = pages.iter().zip(&failed).filter(|(_, failed)| !**failed)
+            .filter_map(|(span, _)| *span).collect::<Vec<_>>();
+        spans.sort_unstable();
+        let mut intervals: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in spans {
+            match intervals.last_mut() {
+                Some(last) if start <= last.1
+                    && covering(&state.registered, last.0, end.max(last.1)).is_some() => last.1 = last.1.max(end),
+                _ => intervals.push((start, end)),
+            }
+        }
+        for (start, end) in intervals {
+            if self.collect(&mut state, start, end).is_err() {
+                if let Some((begin, _)) = covering(&state.registered, start, end) {
+                    state.registered.remove(&begin);
+                }
+                for (index, span) in pages.iter().enumerate() {
+                    if span.is_some_and(|(begin, stop)| begin < end && start < stop) { failed[index] = true; }
+                }
+            }
+        }
+        let now = state.epoch;
+        ranges.iter().zip(&pages).zip(&failed).map(|((range, span), &failed)| {
+            let Some((start, end)) = *span else { return false };
+            if failed { state.observed.remove(range); return true; }
+            let latest = overlapping(&state.written, start, end).iter()
+                .map(|&(_, _, epoch)| epoch).max().unwrap_or(0);
+            match state.observed.insert(*range, now) {
+                Some(previous) => latest > previous,
+                None => true,
+            }
+        }).collect()
+    }
+
+    fn register(&self, state: &mut State, start: u64, end: u64) -> io::Result<()> {
+        // Huge pages make each later walk over a large tensor one entry per
+        // 2 MiB: 272 MiB scans in 5-8 us instead of 85-115 us. Collapse keeps
+        // the bytes and precedes registration.
+        let (inner_start, inner_end) = (start.next_multiple_of(HUGE), end & !(HUGE - 1));
+        if inner_end >= inner_start + 2 * HUGE {
+            let length = (inner_end - inner_start) as usize;
+            unsafe {
+                libc::madvise(inner_start as *mut libc::c_void, length, libc::MADV_HUGEPAGE);
+                libc::madvise(inner_start as *mut libc::c_void, length, MADV_COLLAPSE);
+            }
+        }
+        let mut register = RegisterArgument { start, length: end - start,
+            mode: UFFDIO_REGISTER_MODE_WP, ioctls: 0 };
+        if unsafe { libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Pages written before registration carry no protection; the scan
+        // stamps them before the whole range is protected.
+        self.collect(state, start, end)?;
+        let mut protect = ProtectArgument { start, length: end - start,
+            mode: UFFDIO_WRITEPROTECT_MODE_WP };
+        if unsafe { libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_WRITEPROTECT, &mut protect) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let overlapping = state.registered.range(..end)
+            .filter(|entry| *entry.1 >= start).map(|(&begin, &stop)| (begin, stop))
+            .collect::<Vec<_>>();
+        let (mut begin, mut stop) = (start, end);
+        for (other, other_stop) in overlapping {
+            state.registered.remove(&other);
+            begin = begin.min(other);
+            stop = stop.max(other_stop);
+        }
+        state.registered.insert(begin, stop);
+        Ok(())
+    }
+
+    /// Stamp every page written since its last protection and protect it.
+    fn collect(&self, state: &mut State, start: u64, end: u64) -> io::Result<()> {
+        let mut regions = [PageRegion::default(); REGIONS];
+        let mut cursor = start;
+        let mut stamped = false;
+        while cursor < end {
+            let mut scan = ScanArgument { size: std::mem::size_of::<ScanArgument>() as u64,
+                flags: PM_SCAN_WP_MATCHING | PM_SCAN_CHECK_WPASYNC, start: cursor, end, walk_end: 0,
+                vec: regions.as_mut_ptr() as u64, vec_len: REGIONS as u64, max_pages: 0,
+                category_inverted: 0, category_mask: PAGE_IS_WRITTEN, category_anyof_mask: 0,
+                return_mask: PAGE_IS_WRITTEN };
+            let count = unsafe { libc::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan) };
+            if count < 0 { return Err(io::Error::last_os_error()); }
+            if count > 0 && !stamped {
+                state.epoch += 1;
+                stamped = true;
+            }
+            for region in &regions[..count as usize] {
+                let epoch = state.epoch;
+                stamp(&mut state.written, region.start, region.end, epoch);
+            }
+            if scan.walk_end <= cursor { break; }
+            cursor = scan.walk_end;
+        }
+        Ok(())
+    }
+}
+
+/// Intervals of `written` that intersect `start..end`.
+fn overlapping(written: &BTreeMap<u64, (u64, u64)>, start: u64, end: u64) -> Vec<(u64, u64, u64)> {
+    let mut result = Vec::new();
+    for (&begin, &(stop, epoch)) in written.range(..end).rev() {
+        if stop <= start { break; }
+        result.push((begin, stop, epoch));
+    }
+    result
+}
+
+/// Record `start..end` as written at `epoch`, keeping the intervals disjoint.
+fn stamp(written: &mut BTreeMap<u64, (u64, u64)>, start: u64, end: u64, epoch: u64) {
+    for (begin, stop, previous) in overlapping(written, start, end) {
+        written.remove(&begin);
+        if begin < start { written.insert(begin, (start, previous)); }
+        if stop > end { written.insert(end, (stop, previous)); }
+    }
+    written.insert(start, (end, epoch));
+}
+
+/// The registered interval holding all of `start..end`.
+fn covering(registered: &BTreeMap<u64, u64>, start: u64, end: u64) -> Option<(u64, u64)> {
+    registered.range(..=start).next_back().filter(|entry| *entry.1 >= end)
+        .map(|(&begin, &stop)| (begin, stop))
+}

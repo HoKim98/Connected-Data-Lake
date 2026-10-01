@@ -1,7 +1,13 @@
-use core::{ffi::c_void, fmt, ptr};
+use core::{
+    ffi::{CStr, c_char, c_void},
+    fmt, mem, ptr,
+};
 
 use crate::{
-    dylib::abi::CURRENT_GUEST, error::error, fd, net, primitive::Primitive,
+    dylib::abi::CURRENT_GUEST,
+    error::{bail, error},
+    fd, net,
+    primitive::{Primitive, U64Primitive},
     result::Result,
 };
 
@@ -254,6 +260,31 @@ pub(crate) fn socket_len(len: usize) -> Result<::libc::socklen_t> {
     }
 }
 
+pub(crate) fn unix_sockaddr(
+    path_ptr: *const c_char,
+    path_len: u64,
+) -> Result<(::libc::sockaddr_un, ::libc::socklen_t)> {
+    // SAFETY: Every field in sockaddr_un accepts a zero value.
+    let mut address: ::libc::sockaddr_un = unsafe { mem::zeroed() };
+    if path_len > address.sun_path.len().to_u64() {
+        bail!(InvalidInput, "Unix socket path exceeds sun_path");
+    }
+
+    let bytes = unsafe {
+        CURRENT_GUEST.map_slice_with_ptr(path_ptr.cast::<u8>(), path_len)?
+    };
+    CStr::from_bytes_with_nul(bytes)?;
+    address.sun_family = address_family(::libc::AF_UNIX)?;
+    for (dst, src) in address.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as c_char;
+    }
+
+    let addrlen = socket_len(
+        mem::offset_of!(::libc::sockaddr_un, sun_path) + bytes.len(),
+    )?;
+    Ok((address, addrlen))
+}
+
 /// A union of available socket addresses.
 /// It's reference can be used as [::libc::sockaddr].
 pub(crate) union SocketAddr {
@@ -394,6 +425,53 @@ impl crate::builtins::socket::Socket for super::Blocking {
         skip(),
         err(Display),
     ))]
+    async unsafe fn bind_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_UNIX;
+        let ty =
+            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_STREAM;
+        let protocol = ::libc::IPPROTO_IP;
+
+        // Create a new socket
+        let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
+        let handle = move || unsafe {
+            // SAFETY: Valid parameters
+            ::libc::socket(domain, ty, protocol)
+        };
+        let socket = super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_fd()
+            .block_once()?;
+
+        // Bind the socket
+        let handle = move || unsafe {
+            let addr = ptr::from_ref(&address).cast();
+            // SAFETY: Valid parameters
+            ::libc::bind(socket, addr, addrlen)
+        };
+        if let Err(error) = super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_ok()
+            .block_once()
+        {
+            // Close
+            let _ = super::pipe::close(socket).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(socket)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
     async fn connect_tcp_raw(
         &self,
         addr: net::RawSocketAddr,
@@ -427,8 +505,57 @@ impl crate::builtins::socket::Socket for super::Blocking {
         // takes its pointer fresh on every call. `bind_tcp_raw` keeps the
         // borrow because `block_once` never yields.
         let handle = move || unsafe {
+            let address = ptr::from_ref(&address).cast();
             // SAFETY: Valid parameters
-            ::libc::connect(socket, (&raw const address).cast(), addrlen)
+            ::libc::connect(socket, address, addrlen)
+        };
+        if let Err(error) = super::asyncify::AsyncifyBuilder::default()
+            .readiness(socket, ::libc::POLLOUT)
+            .repeat(handle)
+            .return_ok()
+            .await
+        {
+            // Close
+            let _ = super::pipe::close(socket).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(socket)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
+    async unsafe fn connect_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_UNIX;
+        let ty =
+            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_STREAM;
+        let protocol = ::libc::PROT_NONE;
+
+        // Create a new socket
+        let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
+        let handle = move || unsafe {
+            // SAFETY: Valid parameters
+            ::libc::socket(domain, ty, protocol)
+        };
+        let socket = super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_fd()
+            .block_once()?;
+
+        // Connect
+        let handle = move || unsafe {
+            let address = ptr::from_ref(&address).cast();
+            // SAFETY: Valid parameters
+            ::libc::connect(socket, address, addrlen)
         };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
             .readiness(socket, ::libc::POLLOUT)

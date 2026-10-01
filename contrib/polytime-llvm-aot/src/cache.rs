@@ -17,17 +17,21 @@ use ::std::{
     time::UNIX_EPOCH,
 };
 
-/// 캐시 디렉터리. `POLYTIME_LLVM_AOT_CACHE=off` 면 캐시를 끈다.
+/// 캐시 디렉터리.
+///
+/// `POLYTIME_LLVM_AOT_CACHE` 가 경로면 그 경로를 쓰고, `off` 나 `0` 이면 캐시를 끈다.
+/// 이 변수가 없으면 `$XDG_CACHE_HOME/polytime-llvm-aot`, 그다음
+/// `$HOME/.cache/polytime-llvm-aot` 를 쓰고, 두 변수가 모두 비면 캐시를 끈다.
 pub(crate) fn directory() -> Option<PathBuf> {
-    match ::std::env::var_os("POLYTIME_LLVM_AOT_CACHE") {
+    let set = |name: &str| ::std::env::var_os(name).filter(|value| !value.is_empty());
+    match set("POLYTIME_LLVM_AOT_CACHE") {
         Some(value) if value == "off" || value == "0" => None,
-        Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
-        _ => match ::std::env::var_os("XDG_CACHE_HOME") {
-            Some(home) if !home.is_empty() => {
-                Some(PathBuf::from(home).join("polytime-llvm-aot"))
-            }
-            _ => Some(PathBuf::from("/mnt/build/polydoom/llvmaot-cache")),
-        },
+        Some(value) => Some(PathBuf::from(value)),
+        None => set("XDG_CACHE_HOME")
+            .map(|home| PathBuf::from(home).join("polytime-llvm-aot"))
+            .or_else(|| {
+                set("HOME").map(|home| PathBuf::from(home).join(".cache").join("polytime-llvm-aot"))
+            }),
     }
 }
 

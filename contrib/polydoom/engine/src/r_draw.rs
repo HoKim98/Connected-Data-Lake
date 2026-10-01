@@ -486,7 +486,6 @@ pub fn draw_span(state: &mut GameState) {
         position = position.wrapping_add(step);
     }
 }
-#[allow(clippy::chunks_exact_to_as_chunks)] // as_chunks needs a newer toolchain than the ESP one
 pub fn draw_span_low(state: &mut GameState) {
     if state.render.r_draw.ds_x2 < state.render.r_draw.ds_x1
         || state.render.r_draw.ds_x1 < 0
@@ -527,7 +526,7 @@ pub fn draw_span_low(state: &mut GameState) {
         state.render.r_draw.ds_colormap,
     );
     let screen = &mut state.io.i_video.i_video_buffer[..];
-    for dst in screen[idx..idx + 2 * (count.idx() + 1)].chunks_exact_mut(2) {
+    for dst in screen[idx..idx + 2 * (count.idx() + 1)].as_chunks_mut::<2>().0 {
         let ytemp = position >> 4 & 0xfc0;
         let xtemp = position >> 26;
         let spot = (xtemp | ytemp) as i32;

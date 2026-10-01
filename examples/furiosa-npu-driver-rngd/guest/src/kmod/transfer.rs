@@ -20,9 +20,10 @@
 use core::ffi::c_void;
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use kernel::bindings;
+use kernel::alloc::KVVec;
 use kernel::prelude::*;
 
 unsafe extern "C" {
@@ -50,6 +51,13 @@ unsafe extern "C" {
         direction: u32,
         answer: *mut *mut c_void,
     ) -> i32;
+    fn furiosa_user_map_create_request(
+        dev: *mut c_void,
+        user: usize,
+        length: usize,
+        direction: u32,
+        answer: *mut *mut c_void,
+    ) -> i32;
     fn furiosa_user_map_segment(
         map: *mut c_void,
         index: u32,
@@ -69,12 +77,90 @@ const USER_BOUNCE_CHUNK: usize = 4 * 1024 * 1024;
 const DIRECT_DMA_CHUNK: usize = 32 * 1024 * 1024;
 const DIRECT_DMA_MINIMUM: usize = 16 * 1024 * 1024;
 const DIRECT_DOWNLOAD_MINIMUM: usize = 256 * 1024;
-const DIRECT_DMA_SPIN_NS: u64 = 4_000_000;
+const DIRECT_DMA_SPIN_NS: u64 = 1_000_000;
 const DMA_TIMEOUT_MS: usize = 1000;
 const DMA_TIMEOUT_NS: u64 = 1_000_000_000;
 const TASK_UNINTERRUPTIBLE: u32 = 2;
 static DIRECT_DMA_LOGS: AtomicU32 = AtomicU32::new(0);
 static DIRECT_DMA_HIT_LOGS: AtomicU32 = AtomicU32::new(0);
+
+// Both the SDK channel path and the resident channel path enter this SG
+// stream. One read exposes the same device-facing intervals for either arm.
+static IO_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static IO_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static IO_NS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+pub(crate) fn record_pe_request(duration_ns: u64) {
+    IO_NS[2].fetch_add(duration_ns, Ordering::Relaxed);
+    IO_COUNTS[2].fetch_add(1, Ordering::Relaxed);
+}
+
+fn append_decimal(target: *mut u8, offset: &mut usize, mut number: u64) {
+    let mut digits = [0u8; 20];
+    let mut count = 0;
+    loop {
+        digits[count] = b'0' + (number % 10) as u8;
+        count += 1;
+        number /= 10;
+        if number == 0 { break; }
+    }
+    while count != 0 {
+        count -= 1;
+        unsafe { ptr::write(target.add(*offset), digits[count]) };
+        *offset += 1;
+    }
+}
+
+fn append_field(target: *mut u8, offset: &mut usize, label: &[u8], number: u64) {
+    unsafe { ptr::copy_nonoverlapping(label.as_ptr(), target.add(*offset), label.len()) };
+    *offset += label.len();
+    append_decimal(target, offset, number);
+}
+
+unsafe extern "C" fn read_io_metrics(
+    target: *mut kernel::ffi::c_char,
+    _parameter: *const bindings::kernel_param,
+) -> core::ffi::c_int {
+    let target = target.cast::<u8>();
+    let mut offset = 0;
+    append_field(target, &mut offset, b"h2d_count=", IO_COUNTS[0].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" h2d_bytes=", IO_BYTES[0].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" h2d_ns=", IO_NS[0].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" d2h_count=", IO_COUNTS[1].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" d2h_bytes=", IO_BYTES[1].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" d2h_ns=", IO_NS[1].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" pe_count=", IO_COUNTS[2].load(Ordering::Relaxed));
+    append_field(target, &mut offset, b" pe_ns=", IO_NS[2].load(Ordering::Relaxed));
+    unsafe {
+        ptr::write(target.add(offset), b'\n');
+        ptr::write(target.add(offset + 1), 0);
+    }
+    (offset + 1) as core::ffi::c_int
+}
+
+static IO_METRICS_OPS: bindings::kernel_param_ops = bindings::kernel_param_ops {
+    flags: 0,
+    set: None,
+    get: Some(read_io_metrics),
+    free: None,
+};
+
+#[repr(transparent)]
+struct IoMetricsParameter(bindings::kernel_param);
+
+unsafe impl Sync for IoMetricsParameter {}
+
+#[used]
+#[link_section = "__param"]
+static IO_METRICS_PARAMETER: IoMetricsParameter = IoMetricsParameter(bindings::kernel_param {
+    name: b"io_metrics\0".as_ptr().cast(),
+    mod_: ptr::null_mut(),
+    ops: &IO_METRICS_OPS,
+    perm: 0o444,
+    level: -1,
+    flags: 0,
+    __bindgen_anon_1: bindings::kernel_param__bindgen_ty_1 { arg: ptr::null_mut() },
+});
 
 /// One allocation mapped for this PCI function until its transfer settles.
 struct Coherent {
@@ -92,7 +178,11 @@ impl Coherent {
             dma_alloc_attrs(dev, size, &raw mut bus, bindings::GFP_KERNEL as u32, 0)
         };
         if address.is_null() { return Err(-12); }
-        Ok(Self { dev, address, bus, size })
+        let allocation = Self { dev, address, bus, size };
+        if bus.checked_add(size as u64).is_none_or(|end| end > (1u64 << 47)) {
+            return Err(-34);
+        }
+        Ok(allocation)
     }
 }
 
@@ -121,8 +211,77 @@ struct DirectCache {
     length: usize,
     direction: u32,
     map: MappedUser,
-    descriptors: Coherent,
+    descriptors: Option<Coherent>,
     segments: usize,
+}
+
+/// One DMA segment in an immutable request-wide PLDA chain.
+pub(crate) struct SgPart {
+    pub(crate) host: u64,
+    pub(crate) device: u64,
+    pub(crate) length: u32,
+}
+
+pub(crate) struct SgChain {
+    descriptors: DescriptorPages,
+    count: usize,
+    total: u32,
+}
+
+/// PLDA follows NEXT across independently owned coherent descriptor pages.
+struct DescriptorPages {
+    pages: KVVec<Coherent>,
+    count: usize,
+}
+
+impl DescriptorPages {
+    fn new() -> Self { Self { pages: KVVec::new(), count: 0 } }
+
+    unsafe fn prepare(&mut self, dev: *mut c_void, count: usize, stage: &mut &'static str) -> Result<(), i32> {
+        if count == 0 { return Err(-22); }
+        let blocks = count.checked_add(127).ok_or(-7)? / 128;
+        *stage = "sg_page_metadata";
+        if self.pages.len() < blocks {
+            self.pages.reserve(blocks - self.pages.len(), GFP_KERNEL).map_err(|_| -12)?;
+        }
+        while self.pages.len() < blocks {
+            *stage = "sg_page_alloc";
+            let page = unsafe { Coherent::allocate(dev, 4096)? };
+            self.pages.push(page, GFP_KERNEL).map_err(|_| -12)?;
+        }
+        self.count = count;
+        Ok(())
+    }
+
+    fn bus(&self, index: usize) -> Result<u64, i32> {
+        if index >= self.count { return Err(-22); }
+        self.pages[index / 128].bus.checked_add(((index % 128) * 32) as u64).ok_or(-34)
+    }
+
+    unsafe fn address(&self, index: usize) -> Result<*mut u8, i32> {
+        if index >= self.count { return Err(-22); }
+        Ok(unsafe { self.pages[index / 128].address.cast::<u8>().add((index % 128) * 32) })
+    }
+}
+
+/// A request owns one short-term pin until DMA completion and STOP.
+pub(crate) struct UserRegion {
+    map: MappedUser,
+    segments: usize,
+}
+
+impl UserRegion {
+    pub(crate) fn count(&self) -> usize { self.segments }
+
+    pub(crate) fn segment(&self, index: usize) -> Result<(u64, u32), i32> {
+        let mut address = 0;
+        let mut length = 0;
+        let code = unsafe {
+            furiosa_user_map_segment(self.map.0, index as u32, &raw mut address, &raw mut length)
+        };
+        if code != 0 { return Err(code); }
+        Ok((address, length))
+    }
 }
 
 extern "C" {
@@ -251,12 +410,20 @@ pub(crate) struct Bridge {
     // admin::with_bridge holds one exclusive lease per channel. That lease
     // also protects each channel's reusable coherent DMA allocation.
     bounce: [UnsafeCell<Option<Coherent>>; 8],
+    // Channel ownership loans descriptor pages through its confirmed STOP.
+    sg_pages: [UnsafeCell<Option<DescriptorPages>>; 8],
     direct: [UnsafeCell<[*mut DirectCache; 8]>; 8],
     direct_next: [UnsafeCell<usize>; 8],
+    sg_started_ns: [AtomicU64; 8],
+    sg_bytes: [AtomicU64; 8],
+    sg_direction: [AtomicU32; 8],
 }
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        for channel in &mut self.sg_pages {
+            drop(unsafe { &mut *channel.get() }.take());
+        }
         for channel in &mut self.direct {
             for slot in unsafe { &mut *channel.get() } {
                 let raw = core::mem::replace(slot, ptr::null_mut());
@@ -267,6 +434,138 @@ impl Drop for Bridge {
                 }
             }
         }
+    }
+}
+
+impl Bridge {
+    /// Pins one region for this asynchronous request's channel ownership.
+    pub(crate) unsafe fn acquire_user_region(
+        &self, channel: usize, direction: u32, user: u64, length: usize,
+        stage: &mut &'static str,
+    ) -> Result<UserRegion, i32> {
+        *stage = "user_bounds";
+        if channel >= 8 || direction > 1 || length == 0 || length > DIRECT_DMA_CHUNK {
+            return Err(-22);
+        }
+        *stage = "user_request_pin";
+        let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
+        let mut map = ptr::null_mut();
+        let count = unsafe {
+            furiosa_user_map_create_request(dev, user as usize, length, direction, &raw mut map)
+        };
+        if count <= 0 { return Err(if count == 0 { -5 } else { count }); }
+        let map = MappedUser(map);
+        *stage = "user_request_sync";
+        let synced = unsafe { furiosa_user_map_sync_for_device(map.0) };
+        if synced != 0 { return Err(synced); }
+        Ok(UserRegion { map, segments: count as usize })
+    }
+
+    /// Releases a quiescent request pin after device writes reach its CPU map.
+    pub(crate) unsafe fn release_user_region(&self, _channel: usize, region: UserRegion) -> Result<(), i32> {
+        let synced = unsafe { furiosa_user_map_sync_for_cpu(region.map.0) };
+        if synced != 0 { return Err(synced); }
+        drop(region);
+        Ok(())
+    }
+
+    /// Encodes the complete scatter request before its single START.
+    pub(crate) unsafe fn prepare_sg_chain(
+        &self, channel: usize, direction: u32, parts: &[SgPart],
+        stage: &mut &'static str,
+    ) -> Result<SgChain, i32> {
+        *stage = "sg_chain_bounds";
+        if channel >= 8 || direction > 1 || parts.is_empty() { return Err(-22); }
+        let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
+        let mut descriptors = unsafe { &mut *self.sg_pages[channel].get() }
+            .take().unwrap_or_else(DescriptorPages::new);
+        unsafe { descriptors.prepare(dev, parts.len(), stage)? };
+        let mut total = 0u64;
+        for (index, part) in parts.iter().enumerate() {
+            *stage = "sg_part_bounds";
+            if part.length == 0 || part.length > 0x00ff_ffff
+                || part.host.checked_add(u64::from(part.length)).is_none_or(|end| end > (1u64 << 47))
+                || part.device < 0xc0_0000_0000
+                || part.device.checked_add(u64::from(part.length)).is_none_or(|end| end > 0xcc_0000_0000)
+            { return Err(-22); }
+            total = total.checked_add(u64::from(part.length)).ok_or(-7)?;
+            if total >= (1u64 << 32) { return Err(-7); }
+            let next = if index + 1 == parts.len() { 0 } else {
+                descriptors.bus(index + 1)?
+            };
+            *stage = "sg_describe";
+            let described = unsafe {
+                rngd_transfer_describe(channel, direction, part.host, part.device, part.length, next,
+                    descriptors.address(index)?, 32)
+            };
+            if described != 32 { return Err(if described < 0 { described } else { -22 }); }
+        }
+        Ok(SgChain { descriptors, count: parts.len(), total: total as u32 })
+    }
+
+    /// Returns a request's pages after the owning channel has reached STOP.
+    pub(crate) unsafe fn release_sg_chain(&self, channel: usize, chain: SgChain) {
+        // The caller retains its channel lease through this reserve update.
+        let reserve = unsafe { &mut *self.sg_pages[channel].get() };
+        *reserve = Some(chain.descriptors);
+    }
+
+    pub(crate) unsafe fn start_sg_chain(&self, channel: usize, direction: u32, chain: &SgChain) -> Result<(), i32> {
+        self.sg_started_ns[channel].store(0, Ordering::Relaxed);
+        let observed = unsafe { self.read(rngd_transfer_host_status_offset())? };
+        let owned = observed & ((1u32 << channel) | (1u32 << (channel + 8)));
+        if owned != 0 {
+            unsafe { self.write(rngd_transfer_host_status_offset(), owned)? };
+            unsafe { self.read(rngd_transfer_host_status_offset())? };
+        }
+        let started = unsafe { ktime_get_mono_fast_ns() };
+        unsafe { self.start(channel, direction, chain.descriptors.bus(0)?, chain.total)? };
+        self.sg_bytes[channel].store(u64::from(chain.total), Ordering::Relaxed);
+        self.sg_direction[channel].store(direction, Ordering::Relaxed);
+        self.sg_started_ns[channel].store(started, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) unsafe fn wait_sg_chain(&self, channel: usize, chain: &SgChain, spin_ns: u64) -> Result<(), i32> {
+        let started = unsafe { ktime_get_mono_fast_ns() };
+        let deadline = started.saturating_add(DMA_TIMEOUT_NS);
+        let spin_deadline = started.saturating_add(spin_ns);
+        loop {
+            let status = unsafe { self.status(channel)? };
+            // STATUS holds terminal/error flags for one channel operation.
+            // The request-owned SG allocation carries its own descriptor bound.
+            let terminal = unsafe { rngd_transfer_complete(channel, status, 1) };
+            if terminal < 0 { return Err(terminal); }
+            let processed = unsafe { self.read(rngd_transfer_register(channel, 9))? };
+            if terminal == 1 {
+                if processed == chain.total { return Ok(()); }
+                pr_err!("transfer: ch{channel} SG terminal status={status:#010x} bytes={processed}/{} descriptors={}\n",
+                    chain.total, chain.count);
+                return Err(-5);
+            }
+            let now = unsafe { ktime_get_mono_fast_ns() };
+            if now >= deadline { return Err(-110); }
+            if now < spin_deadline {
+                for _ in 0..256 { core::hint::spin_loop(); }
+            } else {
+                unsafe { usleep_range_state(100, 200, TASK_UNINTERRUPTIBLE) };
+            }
+        }
+    }
+
+    pub(crate) unsafe fn finish_sg_chain(&self, channel: usize) -> Result<(), i32> {
+        let result = unsafe { self.finish_peer_linear(channel) };
+        let started = self.sg_started_ns[channel].swap(0, Ordering::Relaxed);
+        if result.is_ok() && started != 0 {
+            let direction = self.sg_direction[channel].load(Ordering::Relaxed) as usize;
+            if direction < 2 {
+                let elapsed = unsafe { ktime_get_mono_fast_ns() }.saturating_sub(started);
+                IO_NS[direction].fetch_add(elapsed, Ordering::Relaxed);
+                IO_BYTES[direction].fetch_add(self.sg_bytes[channel].load(Ordering::Relaxed), Ordering::Relaxed);
+                IO_COUNTS[direction].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result
     }
 }
 
@@ -407,6 +706,68 @@ impl Bridge {
         unsafe { self.copy_remote_device(channel, 1, source, destination, length, false) }
     }
 
+    /// Starts the linear HBM-to-peer command used by PE-triggered PDMA.
+    pub(crate) unsafe fn start_peer_linear(
+        &self, channel: usize, source: u64, destination: u64, length: u32,
+    ) -> Result<(), i32> {
+        if channel >= 8 || length == 0 || source < 0xc0_0000_0000
+            || source.checked_add(u64::from(length)).is_none_or(|end| end > 0xcc_0000_0000)
+            || destination.checked_add(u64::from(length)).is_none_or(|end| end > (1u64 << 47))
+        { return Err(-22); }
+        let control_register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
+        let control = unsafe { self.read(control_register)? };
+        let idle = unsafe { rngd_transfer_idle(channel, control) };
+        if idle != 0 { return Err(idle); }
+        let owned = (1u32 << channel) | (1u32 << (channel + 8));
+        let prior = unsafe { self.read(rngd_transfer_host_status_offset())? } & owned;
+        if prior != 0 {
+            unsafe { self.write(rngd_transfer_host_status_offset(), prior)? };
+            unsafe { self.read(rngd_transfer_host_status_offset())? };
+        }
+        // Source/destination interfaces share the established transfer plan.
+        for step in 0..2 {
+            let value = unsafe { rngd_transfer_start_value(channel, 1, source, length, step) };
+            if value < 0 { return Err(value as i32); }
+            let offset = unsafe { rngd_transfer_start_offset(channel, step) };
+            unsafe { self.write(offset, value as u32)? };
+        }
+        for (offset, value) in [
+            (2, source as u32), (3, (source >> 32) as u32),
+            (4, destination as u32), (5, (destination >> 32) as u32),
+            (6, length),
+        ] {
+            unsafe { self.write(rngd_transfer_register(channel, offset), value)? };
+        }
+        // Linear mode: start1, stop length/error, end/error IRQ on PCI.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        unsafe { self.write(control_register, 0x0000_23a1)? };
+        unsafe { self.read(control_register)? };
+        Ok(())
+    }
+
+    /// Reads one linear completion while its channel lease remains owned.
+    pub(crate) unsafe fn poll_peer_linear(&self, channel: usize) -> Result<bool, i32> {
+        let host = unsafe { self.read(rngd_transfer_host_status_offset())? };
+        if host & (1u32 << (channel + 8)) != 0 { return Err(-5); }
+        let status = unsafe { self.status(channel)? };
+        let completed = unsafe { rngd_transfer_complete(channel, status, 1) };
+        if completed < 0 { return Err(completed); }
+        Ok(host & (1u32 << channel) != 0 && completed == 1)
+    }
+
+    /// Stops the command and consumes only its channel's HOST latch bits.
+    pub(crate) unsafe fn finish_peer_linear(&self, channel: usize) -> Result<(), i32> {
+        unsafe { self.quiesce(channel)? };
+        let observed = unsafe { self.read(rngd_transfer_host_status_offset())? };
+        let owned = (1u32 << channel) | (1u32 << (channel + 8));
+        let acknowledged = observed & owned;
+        if acknowledged != 0 {
+            unsafe { self.write(rngd_transfer_host_status_offset(), acknowledged)? };
+            unsafe { self.read(rngd_transfer_host_status_offset())? };
+        }
+        Ok(())
+    }
+
     /// Transfers between local HBM and one registered peer BAR IOVA.
     /// Direction zero reads PCIe into local HBM; one reads local HBM to PCIe.
     pub(crate) unsafe fn copy_remote_device(
@@ -491,7 +852,7 @@ impl Bridge {
         if hit.is_some() && DIRECT_DMA_HIT_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
             pr_info!("transfer: ch{channel} direct SG cached bytes={length}\n");
         }
-        let entry = if let Some(slot) = hit {
+        let mut entry = if let Some(slot) = hit {
             let raw = core::mem::replace(&mut cache[slot], ptr::null_mut());
             // SAFETY: this pointer came from one KBox::into_raw in this cache.
             unsafe { KBox::from_raw(raw) }
@@ -523,13 +884,22 @@ impl Bridge {
                 Err(code) => return Err(code),
             };
             match KBox::new(
-                DirectCache { user, length, direction, map, descriptors, segments },
+                DirectCache { user, length, direction, map, descriptors: Some(descriptors), segments },
                 GFP_KERNEL,
             ) {
                 Ok(entry) => entry,
                 Err(_) => return Ok(false),
             }
         };
+        if entry.descriptors.is_none() {
+            let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
+            entry.descriptors = match unsafe { Coherent::allocate(dev, entry.segments * 32) } {
+                Ok(allocation) => Some(allocation),
+                Err(-12) => return Ok(false),
+                Err(code) => return Err(code),
+            };
+        }
+        let descriptors = entry.descriptors.as_ref().unwrap();
         let mut offset = 0usize;
         for index in 0..entry.segments {
             let mut address = 0u64;
@@ -542,12 +912,12 @@ impl Bridge {
             let next = if index + 1 == entry.segments {
                 0
             } else {
-                entry.descriptors.bus.checked_add(((index + 1) * 32) as u64).ok_or(-22)?
+                descriptors.bus.checked_add(((index + 1) * 32) as u64).ok_or(-22)?
             };
             let described = unsafe {
                 rngd_transfer_describe(
                     channel, direction, address, at, count, next,
-                    entry.descriptors.address.cast::<u8>().add(index * 32), 32,
+                    descriptors.address.cast::<u8>().add(index * 32), 32,
                 )
             };
             if described != 32 {
@@ -559,7 +929,7 @@ impl Bridge {
         let sync = unsafe { furiosa_user_map_sync_for_device(entry.map.0) };
         if sync != 0 { return Ok(false); }
         if let Err(code) = unsafe {
-            self.start(channel, direction, entry.descriptors.bus, length as u32)
+            self.start(channel, direction, descriptors.bus, length as u32)
         } {
             if unsafe { self.quiesce(channel) }.is_err() {
                 let _ = KBox::into_raw(entry);
@@ -599,82 +969,6 @@ impl Bridge {
         Ok(true)
     }
 
-    /// Starts one PLDA chain for a bounded set of (user, device, length) spans.
-    pub(crate) unsafe fn copy_user_batch(&self, channel: usize, direction: u32,
-        spans: &[(u64, u64, usize)]) -> Result<usize, i32>
-    {
-        if channel >= 8 || direction > 1 || spans.len() > 64 { return Err(-22); }
-        let mut payload = 0usize;
-        let mut total = 0usize;
-        let mut count = 0usize;
-        for &(user, device, length) in spans {
-            if length == 0 { continue; }
-            if user.checked_add(length as u64).is_none() || device < 0xc0_0000_0000
-                || device.checked_add(length as u64).is_none_or(|end| end > 0xcc_0000_0000) {
-                return Err(-22);
-            }
-            total = total.checked_add(length).ok_or(-7)?;
-            if total > USER_BOUNCE_CHUNK { return Err(-7); }
-            payload = payload.checked_add((length + 31) & !31).ok_or(-7)?;
-            count += 1;
-        }
-        if count == 0 { return Ok(0); }
-        let required = payload.checked_add(count * 32).ok_or(-7)?;
-        let cache = unsafe { &mut *self.bounce[channel].get() };
-        let data = if cache.as_ref().is_some_and(|stored| stored.size >= required) {
-            cache.take().ok_or(-5)?
-        } else {
-            let dev = unsafe { (&raw mut (*self.device).dev).cast::<c_void>() };
-            unsafe { Coherent::allocate(dev, required) }?
-        };
-        let descriptor_bus = data.bus + payload as u64;
-        let mut offset = 0usize;
-        let mut index = 0usize;
-        for &(user, device, length) in spans {
-            if length == 0 { continue; }
-            let address = unsafe { data.address.cast::<u8>().add(offset) };
-            if direction == 0 && unsafe { bindings::copy_from_user(address.cast(),
-                ptr::with_exposed_provenance::<c_void>(user as usize), length) } != 0 {
-                return Err(-14);
-            }
-            let next = if index + 1 == count { 0 } else { descriptor_bus + ((index + 1) * 32) as u64 };
-            let described = unsafe { rngd_transfer_describe(channel, direction,
-                data.bus + offset as u64, device, length as u32, next,
-                data.address.cast::<u8>().add(payload + index * 32), 32) };
-            if described != 32 { return Err(if described < 0 { described } else { -22 }); }
-            offset += (length + 31) & !31;
-            index += 1;
-        }
-        if let Err(code) = unsafe { self.start(channel, direction, descriptor_bus, total as u32) } {
-            if unsafe { self.quiesce(channel) }.is_err() {
-                core::mem::forget(data);
-                return Err(-117);
-            }
-            return Err(code);
-        }
-        let outcome = unsafe { self.wait_complete_n_spin(channel, count, DIRECT_DMA_SPIN_NS) };
-        if outcome.is_err() {
-            if unsafe { self.quiesce(channel) }.is_err() {
-                core::mem::forget(data);
-                return Err(-117);
-            }
-            outcome?;
-        }
-        if direction == 1 {
-            offset = 0;
-            for &(user, _, length) in spans {
-                if length == 0 { continue; }
-                let address = unsafe { data.address.cast::<u8>().add(offset) };
-                if unsafe { bindings::copy_to_user(
-                    ptr::with_exposed_provenance_mut::<c_void>(user as usize),
-                    address.cast(), length) } != 0 { return Err(-14); }
-                offset += (length + 31) & !31;
-            }
-        }
-        *cache = Some(data);
-        Ok(total)
-    }
-
     /// Copies one userspace region through direct SG DMA or a coherent buffer.
     ///
     /// `admin::with_bridge` owns one channel lease and a PCI removal barrier.
@@ -682,6 +976,17 @@ impl Bridge {
     /// poll timeout. If the controller cannot be stopped, its DMA allocations
     /// remain pinned so no DMA can target freed pages.
     pub(crate) unsafe fn copy_user(
+        &self,
+        channel: usize,
+        direction: u32,
+        user: u64,
+        device: u64,
+        length: usize,
+    ) -> Result<usize, i32> {
+        unsafe { self.copy_user_inner(channel, direction, user, device, length) }
+    }
+
+    unsafe fn copy_user_inner(
         &self,
         channel: usize,
         direction: u32,
@@ -934,8 +1239,12 @@ impl Bridge {
             vectors: 0,
             installed: AtomicU32::new(0),
             bounce: [const { UnsafeCell::new(None) }; 8],
+            sg_pages: [const { UnsafeCell::new(None) }; 8],
             direct: [const { UnsafeCell::new([ptr::null_mut(); 8]) }; 8],
             direct_next: [const { UnsafeCell::new(0) }; 8],
+            sg_started_ns: [const { AtomicU64::new(0) }; 8],
+            sg_bytes: [const { AtomicU64::new(0) }; 8],
+            sg_direction: [const { AtomicU32::new(0) }; 8],
         };
         // SAFETY: the mapping above covers BAR0, and the offset comes from
         // the freestanding half's own contract.

@@ -613,13 +613,12 @@ mod tests {
 
 /// The least span one guest reservation covers, from its base.
 ///
-/// An emitted lane may form a 32-bit guest address as a 64-bit sum of
-/// zero-extended 32-bit values, a stepped induction value and a signed 32-bit
-/// displacement. Every such sum that differs from the wrapped 32-bit address
-/// lies at or above 2^32, and the lane keeps these sums below 2^36. A
-/// reservation of 2^36 bytes holds all of them, and the part past the
-/// committed window stays unreadable and unwritable, so each such access
-/// faults.
+/// An emitted lane forms a 32-bit guest address as a 64-bit sum: a
+/// zero-extended base plus a signed displacement, or a zero-extended base plus
+/// a zero-extended index shifted by up to three plus a signed displacement.
+/// Every such sum at or past 2^32 lies in [2^32, 2^36). A reservation of 2^36
+/// bytes holds all of them, and the part past the committed window stays
+/// unreadable and unwritable, so each such access faults.
 const GUARDED_SPAN: u64 = 1 << 36;
 
 /// One reservation of the guest's memory, and the address it publishes.
@@ -638,10 +637,16 @@ const GUARDED_SPAN: u64 = 1 << 36;
 pub struct GuestMapping {
     /// The reservation this published the address of.
     reserved: VirtualMemory,
+    /// The guest window the caller asked for, from the base.
+    window: usize,
 }
 
 impl GuestMapping {
-    /// Reserves `len` bytes wherever the kernel has room, and publishes it.
+    /// Reserves a guest window of `len` bytes wherever the kernel has room,
+    /// and publishes it.
+    ///
+    /// The reservation reaches `max(len, GUARDED_SPAN)` bytes past the base;
+    /// [`GuestMapping::len`] answers the `len` window.
     ///
     /// No address is asked for. Where a mapping goes is the kernel's answer,
     /// and a caller that named the place would be insisting on a number
@@ -670,7 +675,10 @@ impl GuestMapping {
             )
         };
         crate::global::publish_linear_memory_base(reserved.base().addr());
-        Ok(Self { reserved })
+        Ok(Self {
+            reserved,
+            window: len,
+        })
     }
 
     /// Answers where the kernel placed this mapping.
@@ -679,10 +687,12 @@ impl GuestMapping {
         self.reserved.base()
     }
 
-    /// Answers how many bytes this mapping covers.
+    /// Answers how many bytes of guest window this mapping holds: the `len`
+    /// given to [`GuestMapping::map`]. The guarded reservation past it stays
+    /// unreadable and unwritable.
     #[inline]
     pub fn len(&self) -> usize {
-        self.reserved.len()
+        self.window
     }
 
     /// Answers whether this mapping covers nothing.

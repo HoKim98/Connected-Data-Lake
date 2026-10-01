@@ -1,24 +1,22 @@
-# EDF constant partitions
+# EDF 상수의 chip별 주소
 
-`weight_block.block.size` describes the complete host arena.
-`weight_block.host_shape` assigns its axes, offsets and byte strides.
-`weight_block.dram_shape.inter_chip_axes.inner` assigns chip coordinates;
-`intra_chip_axes` describes each chip's device shape.
+`contrib/polytime-machine-npu/src/runtime/edf.rs::ConstantArena::chip_copy`는 `weight_block.block`, `host_shape`, `dram_shape`에서 chip별 device 크기와 `CopyFragment`를 계산한다. `host_shape`는 파일 내 상수의 offset·축·stride를, `dram_shape`는 chip 분할과 chip 내부 축을 지정한다.
 
-All297 GPT legacy EDFs use host axes `[chip:4,inner:N]`, byte strides`[N,1]`,
-and per-chip inner size N. The first Attention A128/K0 has host1245184B and
-per-chip311296B. Mid T256 has host9551872B and per-chip2387968B.
-First T256 has host262144B and per-chip65536B.
+| 값 | 계산 |
+|---|---|
+| chip 수 | `∏ inter_chip_axes.inner[i].size` |
+| chip 좌표 `c_i` | `(chip / ∏ size[i+1..]) % size[i]` |
+| host base | `host_shape.offset + Σ c_i × host_axis[i].stride` |
+| chip 축의 host 크기 | 같은 tag의 `inter_chip_axes` 크기를 확인하고 1로 설정 |
+| destination | `intra_chip_axes.offset`와 내부 축의 `size`, `stride` |
+| device extent | `offset + 1 + Σ (size_i − 1) × stride_i` |
 
-The previous resident loader allocated the complete host size on each chip
-and uploaded the complete host arena at offset0. `ConstantArena::chip_copy`
-now resolves chip coordinates through the declared inter-chip axes, selects
-the matching host axes, and forms the declared source/destination slices.
-The loader allocates the per-chip device extent and uploads each paired span.
-This directly follows the EDF layouts for every resident stage.
+Destination 축 크기 0은 device extent 0을 만든다. 계산에는 checked integer 산술을 사용하고, chip 수는 EDF의 chip 수와 일치한다. 반환 `CopyFragment.source`는 host base와 축 배열을, `destination`은 chip 내부 offset과 축 배열을 담는다.
 
-Read the primary files in `/mnt/build/polytime-goal2-gpt/target-contracts-legacy`.
-Use `runpy.run_path` on `examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py`;
-its `decode(io.BytesIO(raw[8:]))` returns `Edf.nodes[].Npu.task_data`.
-The arena bytes start at `8 + weight_block.block.buffer.offset`.
-For the listed shapes, chip c receives `[c*N,(c+1)*N)`.
+Host 축 `[chip:4, inner:N]`, stride `[N,1]`의 chip `c`는 host byte `[cN,(c+1)N)`을 소비한다. Device 축 `[inner:N]`, stride 1의 device extent는 `N`이다. `ResidentProgram::load`는 fragment를 byte 구간으로 펼쳐 파일 범위를 장치에 올린다.
+
+```sh
+rg -n 'struct ConstantArena|fn chip_copy|chip_copy\(|upload_file' contrib/polytime-machine-npu/src/runtime
+```
+
+컨테이너 구조는 [FXB_FORMAT.md](FXB_FORMAT.md), byte 전개는 [RESIDENT_TRANSFERS.md](RESIDENT_TRANSFERS.md)를 따른다.

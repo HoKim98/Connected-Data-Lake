@@ -3674,6 +3674,16 @@ enum UnaryFloat {
     Magnitude,
     /// The binary32 exponential.
     Exponential,
+    /// The correctly rounded square root.
+    SquareRoot,
+    /// Rounding toward zero.
+    Truncate,
+    /// Rounding toward negative infinity.
+    Floor,
+    /// Rounding toward positive infinity.
+    Ceiling,
+    /// Rounding to the nearest integer, ties to even.
+    Nearest,
 }
 
 /// What one two-operand floating step makes of its operands.
@@ -3693,6 +3703,10 @@ enum BinaryFloat {
     Less,
     /// Whether the left is at or below the right, ordered.
     LessOrEqual,
+    /// The larger operand; a NaN operand answers NaN and +0 exceeds -0.
+    Maximum,
+    /// The smaller operand; a NaN operand answers NaN and -0 precedes +0.
+    Minimum,
 }
 
 /// Answers which single-operand floating step one opcode names.
@@ -3703,6 +3717,16 @@ fn unary_float(opcode: Opcode) -> Option<(UnaryFloat, Precision)> {
         Opcode::Fabs32 => (UnaryFloat::Magnitude, Precision::Narrow),
         Opcode::Fabs64 => (UnaryFloat::Magnitude, Precision::Wide),
         Opcode::Fexp32 => (UnaryFloat::Exponential, Precision::Narrow),
+        Opcode::Fsqrt32 => (UnaryFloat::SquareRoot, Precision::Narrow),
+        Opcode::Fsqrt64 => (UnaryFloat::SquareRoot, Precision::Wide),
+        Opcode::Ftrunc32 => (UnaryFloat::Truncate, Precision::Narrow),
+        Opcode::Ftrunc64 => (UnaryFloat::Truncate, Precision::Wide),
+        Opcode::Ffloor32 => (UnaryFloat::Floor, Precision::Narrow),
+        Opcode::Ffloor64 => (UnaryFloat::Floor, Precision::Wide),
+        Opcode::Fceil32 => (UnaryFloat::Ceiling, Precision::Narrow),
+        Opcode::Fceil64 => (UnaryFloat::Ceiling, Precision::Wide),
+        Opcode::Fnearest32 => (UnaryFloat::Nearest, Precision::Narrow),
+        Opcode::Fnearest64 => (UnaryFloat::Nearest, Precision::Wide),
         _ => return None,
     })
 }
@@ -3728,6 +3752,10 @@ fn binary_float(opcode: Opcode) -> Option<(BinaryFloat, Precision)> {
         Opcode::Flt64 => (BinaryFloat::Less, Precision::Wide),
         Opcode::Flteq32 => (BinaryFloat::LessOrEqual, Precision::Narrow),
         Opcode::Flteq64 => (BinaryFloat::LessOrEqual, Precision::Wide),
+        Opcode::Fmaximum32 => (BinaryFloat::Maximum, Precision::Narrow),
+        Opcode::Fmaximum64 => (BinaryFloat::Maximum, Precision::Wide),
+        Opcode::Fminimum32 => (BinaryFloat::Minimum, Precision::Narrow),
+        Opcode::Fminimum64 => (BinaryFloat::Minimum, Precision::Wide),
         _ => return None,
     })
 }
@@ -3756,10 +3784,45 @@ fn performed_unary_float(kind: (UnaryFloat, Precision), source: u64) -> u64 {
                 f64::from(f32::from_bits(low(source))),
             ).to_bits(),
         ),
+        UnaryFloat::SquareRoot | UnaryFloat::Truncate | UnaryFloat::Floor
+        | UnaryFloat::Ceiling | UnaryFloat::Nearest => match precision {
+            Precision::Narrow => {
+                let value = f32::from_bits(low(source));
+                wide(match operation {
+                    UnaryFloat::SquareRoot => value.sqrt(),
+                    UnaryFloat::Truncate => value.trunc(),
+                    UnaryFloat::Floor => value.floor(),
+                    UnaryFloat::Ceiling => value.ceil(),
+                    _ => value.round_ties_even(),
+                }.to_bits())
+            }
+            Precision::Wide => {
+                let value = f64::from_bits(source);
+                match operation {
+                    UnaryFloat::SquareRoot => value.sqrt(),
+                    UnaryFloat::Truncate => value.trunc(),
+                    UnaryFloat::Floor => value.floor(),
+                    UnaryFloat::Ceiling => value.ceil(),
+                    _ => value.round_ties_even(),
+                }.to_bits()
+            }
+        },
     }
 }
 
 /// Performs one two-operand floating step.
+/// IEEE 754-2019 maximum or minimum: a NaN operand answers NaN, and the
+/// signed zeroes order -0 below +0. Exact at binary32 through binary64.
+fn extreme(first: f64, second: f64, larger: bool) -> f64 {
+    if first.is_nan() || second.is_nan() { return f64::NAN; }
+    if first == second {
+        let negative = if larger { first.is_sign_negative() && second.is_sign_negative() }
+            else { first.is_sign_negative() || second.is_sign_negative() };
+        return if negative { -first.abs() } else { first.abs() };
+    }
+    if (first > second) == larger { first } else { second }
+}
+
 fn performed_binary_float(
     kind: (BinaryFloat, Precision),
     left: u64,
@@ -3790,6 +3853,8 @@ fn performed_binary_float(
                 BinaryFloat::NotEqual => held_by(first != second),
                 BinaryFloat::Less => held_by(first < second),
                 BinaryFloat::LessOrEqual => held_by(first <= second),
+                BinaryFloat::Maximum => wide((extreme(f64::from(first), f64::from(second), true) as f32).to_bits()),
+                BinaryFloat::Minimum => wide((extreme(f64::from(first), f64::from(second), false) as f32).to_bits()),
                 BinaryFloat::CopySign => u64::ZERO,
             }
         }
@@ -3805,6 +3870,8 @@ fn performed_binary_float(
                 BinaryFloat::NotEqual => held_by(first != second),
                 BinaryFloat::Less => held_by(first < second),
                 BinaryFloat::LessOrEqual => held_by(first <= second),
+                BinaryFloat::Maximum => extreme(first, second, true).to_bits(),
+                BinaryFloat::Minimum => extreme(first, second, false).to_bits(),
                 BinaryFloat::CopySign => u64::ZERO,
             }
         }

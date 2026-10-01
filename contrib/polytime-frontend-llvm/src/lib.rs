@@ -834,6 +834,19 @@ fn select<'ctx>(
         .narrowing(narrowing)
         .build();
         match selected {
+            Ok((body, shape)) if shape.arena_used < shape.arena_reserved => {
+                let tight = Lowering::new(LoweringInput {
+                    function,
+                    environment,
+                })
+                .narrowing(narrowing)
+                .arena(shape.arena_used)
+                .build();
+                return match tight {
+                    Ok((tight, _)) => tight.finish(),
+                    Err(_) => body.finish(),
+                };
+            }
             Ok((body, _)) => return body.finish(),
             Err(error) => refused = Some(error),
         }
@@ -848,7 +861,9 @@ fn select<'ctx>(
 ///
 /// Libraries retain their complete symbol set. An entry-bearing image also
 /// retains function addresses carried through globals, aliases, and constants,
-/// so indirect calls keep the same tables as their source program.
+/// so indirect calls keep the same tables as their source program, and the
+/// `compiler_builtins` bodies its operators are answered by (see
+/// [`lower::operator_record`]).
 fn reachable_symbols(
     module: &Module<'_>,
     options: &LlvmFrontendOptions,
@@ -858,9 +873,9 @@ fn reachable_symbols(
     use ::llvm_sys::LLVMValueKind;
     use ::llvm_sys::core::{
         LLVMAliasGetAliasee, LLVMGetFirstBasicBlock, LLVMGetFirstGlobalAlias,
-        LLVMGetFirstInstruction, LLVMGetInitializer, LLVMGetNextBasicBlock,
-        LLVMGetNextGlobalAlias, LLVMGetNextInstruction, LLVMGetNumOperands,
-        LLVMGetOperand, LLVMGetValueKind,
+        LLVMGetFirstInstruction, LLVMGetInitializer, LLVMGetNamedGlobalAlias,
+        LLVMGetNextBasicBlock, LLVMGetNextGlobalAlias, LLVMGetNextInstruction,
+        LLVMGetNumOperands, LLVMGetOperand, LLVMGetValueKind,
     };
 
     if options.entry.is_empty() {
@@ -960,8 +975,27 @@ fn reachable_symbols(
                     symbols.insert(printed_name(value));
                     pending.push(LLVMAliasGetAliasee(value));
                 }
-                LLVMValueKind::LLVMInstructionValueKind
-                | LLVMValueKind::LLVMConstantExprValueKind
+                LLVMValueKind::LLVMInstructionValueKind => {
+                    let instruction =
+                        ::inkwell::values::InstructionValue::new(value);
+                    if let Some(record) = lower::operator_record(instruction) {
+                        // `compiler_builtins` carries some of these bodies
+                        // under a weak alias (`fmod` is one), so a name that
+                        // belongs to an alias is reached through the alias.
+                        match module.get_function(record) {
+                            Some(body) => pending.push(body.as_value_ref()),
+                            None => pending.push(LLVMGetNamedGlobalAlias(
+                                module.as_mut_ptr(),
+                                record.as_ptr().cast(),
+                                record.len(),
+                            )),
+                        }
+                    }
+                    for operand in 0..LLVMGetNumOperands(value) {
+                        pending.push(LLVMGetOperand(value, operand as u32));
+                    }
+                }
+                LLVMValueKind::LLVMConstantExprValueKind
                 | LLVMValueKind::LLVMConstantArrayValueKind
                 | LLVMValueKind::LLVMConstantStructValueKind
                 | LLVMValueKind::LLVMConstantVectorValueKind
@@ -1201,6 +1235,17 @@ fn imported_name(
 /// record. Their names are compile-time identities only: the executable
 /// carries the typed opcode and its named registers, so retaining a raw
 /// syscall byte beside it would be a second spelling of the same work.
+///
+/// Every name here is an official eDMA builtin of the sanctuary crates, and
+/// `run-host-raw` is the official eDMA builtin
+/// `wasm-direct::interface::e-pipe::run-host-raw`, which `wasm-direct-core`
+/// declares in `src/builtins/epipe.rs`, serves through
+/// `EPipeModule::__run_host_raw`, and starts with `EDMABuilder::boot`. The
+/// sanctuary crates `wasm-direct-core` and `wasm-direct-http` stay exactly as
+/// written and are the sole authority for every host operation: a dedicated
+/// instruction lives exactly as long as its operation stands there, and an
+/// operation the sanctuary lacks was removed on purpose together with every
+/// instruction, lowering and symbol built on it.
 #[inline]
 fn dedicated_callee(name: &str) -> Option<Callee> {
     match name {

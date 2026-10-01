@@ -344,6 +344,108 @@ pub(crate) const ATOMIC_I64_RMW32_EXCHANGE_U: u32 = 0x47;
 /// The threads selector for an unsigned i64-resulting word disjunction.
 pub(crate) const ATOMIC_I64_RMW32_OR_U: u32 = 0x39;
 
+/// The threads selector for a sequentially consistent fence.
+pub(crate) const ATOMIC_FENCE: u32 = 0x03;
+
+/// The threads selector for an unsigned i64-resulting byte load.
+pub(crate) const ATOMIC_I64_LOAD8_U: u32 = 0x14;
+
+/// The threads selector for an unsigned i64-resulting half word load.
+pub(crate) const ATOMIC_I64_LOAD16_U: u32 = 0x15;
+
+/// The threads selector for an unsigned i64-resulting word load.
+pub(crate) const ATOMIC_I64_LOAD32_U: u32 = 0x16;
+
+/// The threads selector for an unsigned i64-resulting double word load.
+pub(crate) const ATOMIC_I64_LOAD: u32 = 0x11;
+
+/// The threads selector for an i64-sourced byte store.
+pub(crate) const ATOMIC_I64_STORE8: u32 = 0x1b;
+
+/// The threads selector for an i64-sourced half word store.
+pub(crate) const ATOMIC_I64_STORE16: u32 = 0x1c;
+
+/// The threads selector for an i64-sourced word store.
+pub(crate) const ATOMIC_I64_STORE32: u32 = 0x1d;
+
+/// The threads selector for an i64-sourced double word store.
+pub(crate) const ATOMIC_I64_STORE: u32 = 0x18;
+
+/// The threads selector for an unsigned i64-resulting byte addition.
+pub(crate) const ATOMIC_I64_RMW8_ADD_U: u32 = 0x22;
+
+/// The threads selector for an unsigned i64-resulting half word addition.
+pub(crate) const ATOMIC_I64_RMW16_ADD_U: u32 = 0x23;
+
+/// The threads selector for an unsigned i64-resulting word addition.
+pub(crate) const ATOMIC_I64_RMW32_ADD_U: u32 = 0x24;
+
+/// The threads selector for a double word addition.
+pub(crate) const ATOMIC_I64_RMW_ADD: u32 = 0x1f;
+
+/// The threads selector for an unsigned i64-resulting byte subtraction.
+pub(crate) const ATOMIC_I64_RMW8_SUB_U: u32 = 0x29;
+
+/// The threads selector for an unsigned i64-resulting half word subtraction.
+pub(crate) const ATOMIC_I64_RMW16_SUB_U: u32 = 0x2a;
+
+/// The threads selector for an unsigned i64-resulting word subtraction.
+pub(crate) const ATOMIC_I64_RMW32_SUB_U: u32 = 0x2b;
+
+/// The threads selector for a double word subtraction.
+pub(crate) const ATOMIC_I64_RMW_SUB: u32 = 0x26;
+
+/// The threads selector for an unsigned i64-resulting byte conjunction.
+pub(crate) const ATOMIC_I64_RMW8_AND_U: u32 = 0x30;
+
+/// The threads selector for an unsigned i64-resulting half word conjunction.
+pub(crate) const ATOMIC_I64_RMW16_AND_U: u32 = 0x31;
+
+/// The threads selector for an unsigned i64-resulting word conjunction.
+pub(crate) const ATOMIC_I64_RMW32_AND_U: u32 = 0x32;
+
+/// The threads selector for a double word conjunction.
+pub(crate) const ATOMIC_I64_RMW_AND: u32 = 0x2d;
+
+/// The threads selector for an unsigned i64-resulting byte disjunction.
+pub(crate) const ATOMIC_I64_RMW8_OR_U: u32 = 0x37;
+
+/// The threads selector for an unsigned i64-resulting half word disjunction.
+pub(crate) const ATOMIC_I64_RMW16_OR_U: u32 = 0x38;
+
+/// The threads selector for a double word disjunction.
+pub(crate) const ATOMIC_I64_RMW_OR: u32 = 0x34;
+
+/// The threads selector for an unsigned i64-resulting byte exclusive disjunction.
+pub(crate) const ATOMIC_I64_RMW8_XOR_U: u32 = 0x3e;
+
+/// The threads selector for an unsigned i64-resulting half word exclusive disjunction.
+pub(crate) const ATOMIC_I64_RMW16_XOR_U: u32 = 0x3f;
+
+/// The threads selector for an unsigned i64-resulting word exclusive disjunction.
+pub(crate) const ATOMIC_I64_RMW32_XOR_U: u32 = 0x40;
+
+/// The threads selector for a double word exclusive disjunction.
+pub(crate) const ATOMIC_I64_RMW_XOR: u32 = 0x3b;
+
+/// The threads selector for an unsigned i64-resulting byte exchange.
+pub(crate) const ATOMIC_I64_RMW8_EXCHANGE_U: u32 = 0x45;
+
+/// The threads selector for an unsigned i64-resulting half word exchange.
+pub(crate) const ATOMIC_I64_RMW16_EXCHANGE_U: u32 = 0x46;
+
+/// The threads selector for a double word exchange.
+pub(crate) const ATOMIC_I64_RMW_EXCHANGE: u32 = 0x42;
+
+/// The threads selector for an unsigned i64-resulting byte compare-exchange.
+pub(crate) const ATOMIC_I64_RMW8_COMPARE_EXCHANGE_U: u32 = 0x4c;
+
+/// The threads selector for an unsigned i64-resulting half word compare-exchange.
+pub(crate) const ATOMIC_I64_RMW16_COMPARE_EXCHANGE_U: u32 = 0x4d;
+
+/// The threads selector for a double word compare-exchange.
+pub(crate) const ATOMIC_I64_RMW_COMPARE_EXCHANGE: u32 = 0x49;
+
 /// The discriminant of `wasm_direct_core`'s `Result::Ok(())`.
 pub(crate) const WORK_RESULT_OK: i64 = 2;
 

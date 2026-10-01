@@ -110,6 +110,11 @@ linked_calls! {
     FilesystemFsync, "wasm-direct::interface::filesystem::fsync", p i;
     FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw",
         p p w;
+    FilesystemFlock, "wasm-direct::interface::filesystem::flock", p i i;
+    FilesystemReadLinkRaw,
+        "wasm-direct::interface::filesystem::read-link-raw", p p w p w;
+    FilesystemRenameRaw, "wasm-direct::interface::filesystem::rename-raw",
+        p p w p w;
     FilesystemStreamListdirRaw,
         "wasm-direct::interface::filesystem-stream::listdir-raw", p p w;
     ClockWallClockNowRaw,
@@ -117,6 +122,11 @@ linked_calls! {
     TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", p w u;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw",
         p p w;
+    ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw",
+        p p w p w p w p w p w;
+    ProcessStatus, "wasm-direct::interface::process::status", p w;
+    ProcessTerminate, "wasm-direct::interface::process::terminate", p w;
+    ProcessRelease, "wasm-direct::interface::process::release", p w;
 }
 
 /// The fixed linear memory one guest offset is resolved against.

@@ -121,6 +121,10 @@ pub struct DMainState {
     pub mapdir: [::core::ffi::c_char; 1024],
     pub show_endoom: i32,
     pub wipegamestate: GameScreenState,
+    /// A melt runs: each frame draws one melt step and runs no tics.
+    pub wipe_active: bool,
+    /// The tic of the last melt step.
+    pub wipestart: i32,
     pub d_display_viewactivestate: bool,
     pub d_display_menuactivestate: bool,
     pub d_display_inhelpscreensstate: bool,
@@ -155,6 +159,8 @@ impl Default for DMainState {
             mapdir: [0; 1024],
             show_endoom: 1,
             wipegamestate: GameScreenState::Demoscreen,
+            wipe_active: false,
+            wipestart: 0,
             d_display_viewactivestate: false,
             d_display_menuactivestate: false,
             d_display_inhelpscreensstate: false,
@@ -324,27 +330,22 @@ fn draw_pause_patch(state: &mut GameState) {
     }
 }
 
-/// Melts the old screen into the new one (a blocking loop of wipe steps).
-fn run_screen_wipe(state: &mut GameState) {
-    wipe_end_screen(state, 0, 0, SCREENWIDTH, SCREENHEIGHT);
-    let mut wipestart: i32 = get_time(&mut state.io.i_timer, &mut *state.io.platform) - 1;
-    loop {
-        let (nowtime, tics): (i32, i32) = loop {
-            let nowtime = get_time(&mut state.io.i_timer, &mut *state.io.platform);
-            let tics = nowtime - wipestart;
-            sleep(&mut *state.io.platform, 1);
-            if tics > 0 {
-                break (nowtime, tics);
-            }
-        };
-        wipestart = nowtime;
-        let done: bool = wipe_screen_wipe(state, SCREENWIDTH, SCREENHEIGHT, tics);
-        m_drawer(state);
-        finish_update(&mut state.io.i_video, &mut *state.io.platform);
-        if done {
-            break;
+/// One melt step per frame, as Chocolate Doom's `D_RunFrame` runs it: waits
+/// for the next tic, melts by the elapsed tics and presents the screen.
+fn run_wipe_step(state: &mut GameState) {
+    let (nowtime, tics): (i32, i32) = loop {
+        let nowtime = get_time(&mut state.io.i_timer, &mut *state.io.platform);
+        let tics = nowtime - state.game.d_main.wipestart;
+        sleep(&mut *state.io.platform, 1);
+        if tics > 0 {
+            break (nowtime, tics);
         }
-    }
+    };
+    state.game.d_main.wipestart = nowtime;
+    let done: bool = wipe_screen_wipe(state, SCREENWIDTH, SCREENHEIGHT, tics);
+    m_drawer(state);
+    finish_update(&mut state.io.i_video, &mut *state.io.platform);
+    state.game.d_main.wipe_active = !done;
 }
 
 pub fn display(state: &mut GameState) {
@@ -406,7 +407,10 @@ pub fn display(state: &mut GameState) {
         finish_update(&mut state.io.i_video, &mut *state.io.platform);
         return;
     }
-    run_screen_wipe(state);
+    // The melt starts here and runs one step per frame (`run_wipe_step`).
+    wipe_end_screen(state, 0, 0, SCREENWIDTH, SCREENHEIGHT);
+    state.game.d_main.wipestart = get_time(&mut state.io.i_timer, &mut *state.io.platform) - 1;
+    state.game.d_main.wipe_active = true;
 }
 pub fn bind_variables(m_config: &mut MConfigState, m_controls: &mut MControlsState) {
     bind_joystick_variables(m_config);
@@ -453,13 +457,22 @@ pub fn doomgeneric_tick(state: &mut GameState) {
     doomgeneric_render(state);
 }
 /// The tic half of a frame: runs the due game tics (`TryRunTics`) and updates the sound.
+/// A frame of a running melt runs no tics, as in Chocolate Doom's `D_RunFrame`.
 pub fn doomgeneric_tic(state: &mut GameState) {
+    if state.game.d_main.wipe_active {
+        return;
+    }
     try_run_tics(state);
     let listener_id = state.game.g_game.players[state.game.g_game.consoleplayer].mo;
     update_sounds(state, listener_id);
 }
-/// The render half of a frame: draws the screen (`D_Display`) when the window shows it.
+/// The render half of a frame: one melt step while a melt runs, otherwise
+/// the screen (`D_Display`) when the window shows it.
 pub fn doomgeneric_render(state: &mut GameState) {
+    if state.game.d_main.wipe_active {
+        run_wipe_step(state);
+        return;
+    }
     if state.io.i_video.screenvisible {
         display(state);
     }
@@ -760,16 +773,10 @@ pub fn print_game_version(
         );
     }
 }
-fn endoom(state: &mut GameState) {
-    if state.game.d_main.show_endoom == 0
-        || !state.game.d_main.main_loop_started
-        || state.io.i_video.screensaver_mode
-        || state.game.options.controlsmode
-    {
-        return;
-    }
-    state.io.platform.quit();
-}
+/// Chocolate Doom's `D_Endoom` shows the ENDOOM text screen and exits the
+/// process. polydoom ends the run through `quit_requested`, which `i_quit`
+/// set before this handler, so the handler returns at once.
+fn endoom(_state: &mut GameState) {}
 fn quit_check_demo_status(state: &mut GameState) {
     check_demo_status(state);
 }

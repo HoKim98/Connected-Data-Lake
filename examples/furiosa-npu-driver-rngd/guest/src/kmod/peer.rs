@@ -8,7 +8,7 @@
 
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use kernel::bindings;
 use kernel::prelude::*;
@@ -82,6 +82,7 @@ struct State {
     gate: AtomicBool,
     devices: UnsafeCell<[*mut bindings::pci_dev; FUNCTIONS]>,
     groups: UnsafeCell<[Group; FUNCTIONS]>,
+    inflight: [AtomicU32; FUNCTIONS],
 }
 
 // Every read/write of the two cells occurs while `gate` is held.
@@ -91,6 +92,7 @@ static STATE: State = State {
     gate: AtomicBool::new(false),
     devices: UnsafeCell::new([ptr::null_mut(); FUNCTIONS]),
     groups: UnsafeCell::new([Group::EMPTY; FUNCTIONS]),
+    inflight: [const { AtomicU32::new(0) }; FUNCTIONS],
 };
 
 struct Guard;
@@ -111,6 +113,55 @@ fn take() -> Guard {
 
 fn index(chip: u32) -> Result<usize, i32> {
     usize::try_from(chip).ok().filter(|value| *value < FUNCTIONS).ok_or(ENODEV)
+}
+
+/// Pins a group's peer IOVAs while a PE DMA command owns its addresses.
+pub(crate) struct PeerMapLease {
+    slot: usize,
+    pub(crate) source: u64,
+    pub(crate) destination: u64,
+    pub(crate) size: u32,
+}
+
+impl Drop for PeerMapLease {
+    fn drop(&mut self) { STATE.inflight[self.slot].fetch_sub(1, Ordering::AcqRel); }
+}
+
+pub(crate) fn lease_transfer(chip: u32, pe: usize, words: &[u64; 3]) -> Result<PeerMapLease, i32> {
+    let slot = index(chip)?;
+    if pe >= 8 { return Err(EINVAL); }
+    let [source, destination, size] = *words;
+    if destination < REMOTE_BASE || destination >= REMOTE_END || size == 0 || size >= (1u64 << 32) {
+        return Err(EINVAL);
+    }
+    if STATE.gate.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return Err(EBUSY);
+    }
+    let _guard = Guard;
+    let groups = unsafe { &*STATE.groups.get() };
+    let group = &groups[slot];
+    if !group.active || group.uncertain { return Err(ENODEV); }
+    let entry = ((destination - REMOTE_BASE) >> 32) as usize;
+    let address = group.entries[entry];
+    if address == 0 || (destination & 0xffff_ffff).checked_add(size).is_none_or(|end| end > (1u64 << 32)) {
+        return Err(EINVAL);
+    }
+    let base = group.atu_base[pe];
+    let window_size = group.atu_size[pe];
+    if base != 0 && source.checked_sub(PE_BASE + (512u64 << 20))
+        .and_then(|offset| offset.checked_add(size)).is_none_or(|end| end > window_size)
+    {
+        return Err(EINVAL);
+    }
+    let inward = if base == 0 { Some(source) } else {
+        source.checked_sub(PE_BASE + (512u64 << 20)).and_then(|offset| base.checked_add(offset))
+    }.ok_or(EINVAL)?;
+    if inward < PE_BASE || inward.checked_add(size).is_none_or(|end| end > PE_BASE + (48u64 << 30)) {
+        return Err(EINVAL);
+    }
+    let remote = address.checked_add(destination & 0xffff_ffff).ok_or(EINVAL)?;
+    STATE.inflight[slot].fetch_add(1, Ordering::AcqRel);
+    Ok(PeerMapLease { slot, source: inward, destination: remote, size: size as u32 })
 }
 
 pub(crate) fn register(chip: u32, device: *mut bindings::pci_dev) -> Result<(), i32> {
@@ -156,6 +207,9 @@ pub(crate) fn withdraw(chip: u32) {
         let affected = owner == index || groups[owner].members[..groups[owner].count]
             .iter().any(|member| member.chip == chip);
         if affected {
+            while STATE.inflight[owner].load(Ordering::Acquire) != 0 {
+                unsafe { bindings::msleep(1) };
+            }
             let local = devices[owner];
             unsafe { unmap(local, &mut groups[owner]) };
             groups[owner].uncertain = owner != index;
@@ -293,6 +347,7 @@ pub(crate) fn set_group(
             pr_err!("peer: npu{chip} group unavailable local_null={} uncertain={}\n", local.is_null(), groups[slot].uncertain);
             return Err(ENODEV);
         }
+        if STATE.inflight[slot].load(Ordering::Acquire) != 0 { return Err(EBUSY); }
         let nnpu = remotes.len() + 1;
         let mut order = [PeerDesc::EMPTY; FUNCTIONS];
         order[0] = PeerDesc { file_id: local_file_id, npu_id: chip, dram_addr: 0, dram_size: 0 };
@@ -405,7 +460,7 @@ pub(crate) fn unset_group(chip: u32) -> Result<(), i32> {
         return Err(EIO);
     }
     if groups[slot].uncertain { return Err(EIO); }
-    if crate::node::held(chip) != 0 {
+    if crate::node::held(chip) != 0 || STATE.inflight[slot].load(Ordering::Acquire) != 0 {
         groups[slot].pending_clear = true;
         return Ok(());
     }
@@ -420,7 +475,8 @@ pub(crate) fn maybe_clear(chip: u32) {
     let devices = unsafe { &*STATE.devices.get() };
     let groups = unsafe { &mut *STATE.groups.get() };
     if groups[slot].pending_clear && !groups[slot].uncertain
-        && !crate::pe::uncertain(chip) && crate::node::held(chip) == 0 {
+        && !crate::pe::uncertain(chip) && crate::node::held(chip) == 0
+        && STATE.inflight[slot].load(Ordering::Acquire) == 0 {
         unsafe { unmap(devices[slot], &mut groups[slot]) };
         groups[slot].local_vid = 0;
     }
@@ -545,16 +601,17 @@ fn transfer_checked(chip: u32, pe: usize, words: &[u64; 3]) -> i64 {
     {
         return i64::from(EINVAL);
     }
-    // PE window translation produces a PF-local HBM address. The PLDA
-    // source adds the same reserved region used by local user transfers.
+    // Vendor pe_pdma.c:155-159 passes desc->src unchanged without an ATU,
+    // or applies the ATU base after subtracting the PE HBM base and the
+    // 512 MiB firmware reservation. BAR4's 256 MiB offset applies only to
+    // peer resource mapping and must not be added to this PLDA source.
     let inward = if base == 0 {
         Some(source)
     } else {
         source.checked_sub(PE_BASE + (512u64 << 20))
             .and_then(|offset| base.checked_add(offset))
     };
-    let Some(inward) = inward.and_then(|address| address.checked_add(HBM_OFFSET))
-    else { return i64::from(EINVAL); };
+    let Some(inward) = inward else { return i64::from(EINVAL); };
     if inward < PE_BASE || inward.checked_add(size).is_none_or(|end| end > PE_BASE + (48u64 << 30)) {
         return i64::from(EINVAL);
     }

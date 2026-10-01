@@ -34,6 +34,11 @@ name = "discover"
 required-features = ["std"]
 
 [[bin]]
+name = "polytime-npu-claim"
+path = "src/bin/claim.rs"
+required-features = ["linux"]
+
+[[bin]]
 name = "polytime-npu-image"
 path = "src/bin/image.rs"
 required-features = ["linux"]

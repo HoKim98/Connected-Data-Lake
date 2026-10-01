@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn core_inventory_is_exactly_the_nontransport_format_inventory() {
         validate_inventory().unwrap();
-        assert_eq!(CORE_IDS.len(), 25);
+        assert_eq!(CORE_IDS.len(), 32);
         for descriptor in syscall::DESCRIPTORS {
             let expected = !matches!(
                 descriptor.id(),

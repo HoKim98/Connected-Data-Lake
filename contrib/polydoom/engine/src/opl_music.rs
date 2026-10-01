@@ -506,12 +506,11 @@ impl MusicPlayer {
 
     /// Adds the next `acc.len() / 2` frames of music to `acc` (interleaved
     /// stereo, 32-bit so it can be summed with the effects before clipping).
-    #[allow(clippy::chunks_exact_to_as_chunks)] // as_chunks needs a newer toolchain than the ESP one
     pub fn render_add(&mut self, acc: &mut [i32]) {
         if self.paused || !(self.playing || self.driver.is_sounding()) {
             return;
         }
-        for frame in acc.chunks_exact_mut(2) {
+        for frame in acc.as_chunks_mut::<2>().0 {
             if self.playing {
                 self.tick_phase += TICKS_PER_SECOND;
                 if self.tick_phase >= self.output_rate {

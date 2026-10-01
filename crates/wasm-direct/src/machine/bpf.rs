@@ -26,7 +26,8 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
     for placement in &program.data_placements {
         machine.bind_data(polytime_machine_ebpf::DataBinding {
             target_index: placement.record.ordinal,
-            base_offset: placement.start.address,
+            base_offset: u32::try_from(placement.start.address)
+                .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?,
         })?;
     }
     if !machine.symbol_relocations().is_empty() {

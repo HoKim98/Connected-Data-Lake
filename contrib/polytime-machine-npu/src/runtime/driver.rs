@@ -12,8 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use std::sync::Arc;
+
 use io_uring::{IoUring, opcode, types};
-use super::{pe_bootstrap, wire};
+use super::{claim::DeviceClaim, pe_bootstrap, pe_window::PeWindow, wire};
 
 pub const HBM_BASE: u64 = 0xc0_0000_0000;
 pub const PE_MEMORY_BASE: u64 = HBM_BASE + (512 << 20);
@@ -129,6 +131,8 @@ pub struct RngdSession {
     task_timings: BTreeMap<u32, (u64, u64, u64)>,
     dma_totals: [u64; 2],
     command_cache: BTreeMap<usize, CommandCache>,
+    /// Declared last: the claim releases the PCI function after every file above closes.
+    claim: Option<Arc<DeviceClaim>>,
 }
 
 impl RngdSession {
@@ -155,8 +159,11 @@ impl RngdSession {
             window_ready: false, bootstrap_ready: false,
             virtual_id: 0, peer_count: 1,
             pe_timing: std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| (0, 0, 0)),
-            task_timings: BTreeMap::new(), dma_totals: [0; 2], command_cache: BTreeMap::new() })
+            task_timings: BTreeMap::new(), dma_totals: [0; 2], command_cache: BTreeMap::new(), claim: None })
     }
+
+    /// Keep the runtime device claim alive for the session's lifetime.
+    pub fn retain_claim(&mut self, claim: Arc<DeviceClaim>) { self.claim = Some(claim); }
 
     pub fn config(&self) -> &DriverConfig { &self.config }
     pub fn group_count(&self) -> usize { self.groups.len() }
@@ -186,22 +193,45 @@ impl RngdSession {
         Ok(())
     }
 
-    /// Upload the session's PE bootstrap image through the firmware ioctl.
+    /// Prepare each PE group and place the bootstrap image in every selected PE SPM.
+    ///
+    /// The secure ATU comes from the management CPU's TEE; NEC and PEC clocks
+    /// from the own module's prepare ioctl; slice, TUC and tensor-DMA words and
+    /// the SPM image from host stores through the BAR2 PE window.
     pub fn upload_bootstrap(&mut self, image: &[u8]) -> io::Result<()> {
         if image.is_empty() || !self.groups.is_empty() { return Err(invalid("PE bootstrap upload geometry")); }
+        let window = PeWindow::open(self)?;
         for (mask, _) in group_names(self.config.pe_mask)? {
-            super::management_atu::prepare(self, mask, self.virtual_id)?;
-            let pe = mask.trailing_zeros() as u8;
-            let bound = pe_bootstrap::bind_image(image, self.config.chip, pe,
-                self.virtual_id, self.peer_count, mask)
-                .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-            let size = u32::try_from(bound.len()).map_err(|_| invalid("PE bootstrap image size"))?;
-            let mut packed = [0u8; 16];
-            packed[..4].copy_from_slice(&(u32::from(mask) | 0x8000_0000).to_le_bytes());
-            packed[4..8].copy_from_slice(&size.to_le_bytes());
-            packed[8..].copy_from_slice(&(bound.as_ptr() as u64).to_le_bytes());
-            let copied = control(&self.channels[0], 4, 16, packed.as_mut_ptr().cast())?;
-            if copied as usize != bound.len() { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "PE bootstrap DMA extent")); }
+            super::management_atu::prepare(self, mask, self.virtual_id)
+                .map_err(|error| io::Error::new(error.kind(), format!("PE ATU setup mask={mask:#x}: {error}")))?;
+            let mut reserved = [0u32; 8];
+            let mut preparation = [0u8; 16];
+            preparation[..4].copy_from_slice(&(u32::from(mask) | 0xc000_0000).to_le_bytes());
+            preparation[4..8].copy_from_slice(&32u32.to_le_bytes());
+            preparation[8..].copy_from_slice(&(reserved.as_mut_ptr() as u64).to_le_bytes());
+            let copied = control(&self.channels[0], 4, 16, preparation.as_mut_ptr().cast())
+                .map_err(|error| io::Error::new(error.kind(), format!("PE core preparation mask={mask:#x}: {error}")))?;
+            if copied != 32 { return Err(invalid("PE bootstrap SFR geometry extent")); }
+            let controls = super::sfr::group_controls(self, mask, &reserved)
+                .map_err(|error| io::Error::new(error.kind(), format!("PE group controls mask={mask:#x}: {error}")))?;
+            for pe in 0..8u8 {
+                if mask & (1 << pe) == 0 { continue; }
+                let bound = pe_bootstrap::bind_image(image, self.config.chip, pe,
+                    self.virtual_id, self.peer_count, mask, &controls[usize::from(pe)].unwrap_or_default())
+                    .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+                let size = u32::try_from(bound.len()).map_err(|_| invalid("PE bootstrap image size"))?;
+                let mut packed = [0u8; 16];
+                packed[..4].copy_from_slice(&(u32::from(1u8 << pe) | 0x8000_0000).to_le_bytes());
+                packed[4..8].copy_from_slice(&size.to_le_bytes());
+                packed[8..].copy_from_slice(&(bound.as_ptr() as u64).to_le_bytes());
+                let copied = control(&self.channels[0], 4, 16, packed.as_mut_ptr().cast())
+                    .map_err(|error| io::Error::new(error.kind(), format!("PE raw stage pe={pe}: {error}")))?;
+                if copied as usize != bound.len() {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "PE bootstrap SRAM extent"));
+                }
+                window.place_image(self, pe, &bound)
+                    .map_err(|error| io::Error::new(error.kind(), format!("PE window image pe={pe}: {error}")))?;
+            }
         }
         self.bootstrap_ready = true;
         Ok(())
@@ -217,15 +247,35 @@ impl RngdSession {
             let file = OpenOptions::new().read(true).write(true).open(self.node_path(&name))?;
             let caps = control(&file, 0, 0, core::ptr::null_mut())?;
             if caps & 2 == 0 { return Err(io::Error::new(io::ErrorKind::Unsupported, "PE command capability")); }
+            super::management_atu::set_run(self, mask, true)
+                .map_err(|error| io::Error::new(error.kind(), format!("PE secure run mask={mask:#x}: {error}")))?;
             let files = vec![(pe, file)];
             groups.push(PeGroup { mask, files });
         }
         self.groups = groups;
-        for group in 0..self.groups.len() { self.init_runtime(group, 60_000)?; }
+        for group in 0..self.groups.len() {
+            if let Err(error) = self.init_runtime(group, 60_000) {
+                let mask = self.groups[group].mask;
+                let report = self.boot_report(mask).map_or_else(|report| report.to_string(), |rows| rows.join("; "));
+                return Err(io::Error::new(error.kind(), format!("PE runtime init mask={mask:#x}: {error}; {report}")));
+            }
+        }
         Ok(())
     }
 
-    pub fn stop_pe(&mut self) { self.groups.clear(); }
+    /// Boot stage, exception words and SQ indices each PE of `mask` published.
+    pub fn boot_report(&self, mask: u8) -> io::Result<Vec<String>> {
+        let window = PeWindow::open(self)?;
+        (0..8u8).filter(|pe| mask & (1 << pe) != 0)
+            .map(|pe| window.boot_report(self, pe, self.virtual_id * 8 + u32::from(pe))).collect()
+    }
+
+    pub fn stop_pe(&mut self) {
+        for group in &self.groups {
+            let _ = super::management_atu::set_run(self, group.mask, false);
+        }
+        self.groups.clear();
+    }
 
     /// Peer HBM descriptors carry a 32-bit offset within each remote window.
     pub fn reserve_shared_arena(&mut self) -> io::Result<()> {
@@ -615,7 +665,7 @@ impl RngdSession {
 
 impl Drop for RngdSession {
     fn drop(&mut self) {
-        self.groups.clear();
+        self.stop_pe();
         if let Some(file) = self.peers.as_ref() {
             let _ = control(file, 6, 0, core::ptr::null_mut());
         }

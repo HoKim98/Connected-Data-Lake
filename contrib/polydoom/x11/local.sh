@@ -20,15 +20,14 @@
 #   ps-wasm-direct.txt   ps -o pid,pcpu,rss,cmd of the guest and viewer processes
 #
 # Knobs: X11_DISPLAY_NUMBER [57] X11_SCREEN [1280x1024x24] X11_TICS [840] X11_WORK X11_TOOLS
-#        POLYDOOM_TARGET WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-fixed, pairs with the 09bf guest] IWAD
-#        VK_ICD_FILENAMES [lavapipe]; WASM_DIRECT=.../wasm-direct-production gets POLYTIME_MACHINE_NATIVE_RESIDENT_BANK=false
+#        POLYDOOM_TARGET WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-production] POLY [polydoom.sh play-build guest] IWAD
+#        VK_ICD_FILENAMES [lavapipe]
 set -euo pipefail
 
 TARGET="${POLYDOOM_TARGET:-/mnt/build/polydoom/target}"
-WASM_DIRECT="${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-fixed}"
-case "$(basename "$WASM_DIRECT")" in wasm-direct-production) export POLYTIME_MACHINE_NATIVE_RESIDENT_BANK=false ;; esac
+WASM_DIRECT="${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-production}"
 IWAD="${IWAD:-/mnt/build/polydoom/wad/doom1.wad}"
-POLY="$TARGET/polyasm32-unknown-unknown/release/polydoom_guest.poly"
+POLY="${POLY:-/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly}"
 VIEWER="$TARGET/release/polydoom-viewer"
 OUT="${X11_SHOTS:-/mnt/build/polydoom/shots/x11/local}"
 WORK="${X11_WORK:-/mnt/build/polydoom/scratch/x11_local}"

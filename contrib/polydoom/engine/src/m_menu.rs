@@ -78,12 +78,10 @@ pub struct MMenuDefsHolder {
 }
 
 impl Default for MMenuDefsHolder {
-    // Kept out of line: `GameState::new` inlines every state constructor, and once
-    // `init_game_state` passes 256 KB the Xtensa linker fails ("dangerous relocation:
-    // l32r: literal target out of range") building the firmware. These are the biggest.
-    #[inline(never)]
-    // Data, not logic: the menu definitions (one literal per menu item).
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the body is the menu definition table, one literal per menu item"
+    )]
     fn default() -> Self {
         Self {
             main_def: Menu {
@@ -572,7 +570,10 @@ pub struct Menu {
 /// Rows in the load and save menus; also the number of save slots on screen.
 pub const SAVE_SLOTS: usize = 6;
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum OptionsMenu {
     Endgame,
     Messages,
@@ -584,7 +585,10 @@ pub enum OptionsMenu {
     Soundvol,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum SoundMenu {
     SfxVol,
     SfxEmpty1,
@@ -592,7 +596,10 @@ pub enum SoundMenu {
     SfxEmpty2,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum EpisodeMenu {
     Ep1,
     Ep2,
@@ -600,7 +607,10 @@ pub enum EpisodeMenu {
     Ep4,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum NewGameMenu {
     Killthings,
     Toorough,
@@ -609,7 +619,10 @@ pub enum NewGameMenu {
     Nightmare,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum MainMenu {
     Newgame,
     Options,

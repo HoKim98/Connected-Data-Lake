@@ -168,19 +168,14 @@ impl EdfStage {
             output_signatures.push(signature);
         }
 
+        // An updated mutable tensor keeps its input allocation: the alias
+        // target names the same block range in the block map, as the vendor
+        // attention EDFs declare their KV caches, and stays out of the task
+        // outputs and placeholders.
         for (&source, &target) in &tensor_aliases {
-            let placeholder = placeholders.get(&source)
-                .ok_or_else(|| format!("mutable source tensor {source}"))?.clone();
             let range = io_block_map.get(&source)
                 .ok_or_else(|| format!("mutable source tensor allocation {source}"))?.clone();
-            placeholders.insert(target, placeholder);
-            io_block_map.insert(target, range.clone());
-            task_outputs.push(TaskTensorBinding {
-                tensor_index: target,
-                block_index: range.block_index,
-                offset: range.offset,
-                size_in_bytes: range.size_in_bytes,
-            });
+            io_block_map.insert(target, range);
         }
 
         let task = EdfNpuTask {

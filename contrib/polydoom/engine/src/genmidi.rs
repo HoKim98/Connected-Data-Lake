@@ -84,7 +84,6 @@ fn voice(b: &[u8]) -> Voice {
 
 impl GenMidi {
     /// Parses the lump, or `None` if it is not a `GENMIDI` lump.
-    #[allow(clippy::chunks_exact_to_as_chunks)] // as_chunks needs a newer toolchain than the ESP one
     pub fn parse(lump: &[u8]) -> Option<Self> {
         let body = lump.strip_prefix(TAG)?;
         if body.len() < NUM_INSTRUMENTS * INSTRUMENT_LEN {
@@ -93,7 +92,7 @@ impl GenMidi {
         let mut instruments = [Instrument::default(); NUM_INSTRUMENTS];
         for (instrument, b) in instruments
             .iter_mut()
-            .zip(body.chunks_exact(INSTRUMENT_LEN))
+            .zip(body.as_chunks::<INSTRUMENT_LEN>().0)
         {
             *instrument = Instrument {
                 flags: le_u16(b, 0),

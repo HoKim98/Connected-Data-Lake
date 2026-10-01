@@ -14,15 +14,20 @@ mod frame;
 mod gpu;
 mod headless;
 mod keys;
-mod png;
 mod run;
 mod window;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use polydoom_pure::png;
+
 #[derive(Parser)]
-#[command(name = "polydoom-viewer", version, about = "GPU viewer and input host for the polydoom guest")]
+#[command(
+    name = "polydoom-viewer",
+    version,
+    about = "GPU viewer and input host for the polydoom guest"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -30,7 +35,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Spawn the guest under wasm-direct (or a --launcher command) and present its frames.
+    /// Spawn the guest under wasm-direct (or a --launcher command) and present
+    /// its frames.
     Play(Play),
     /// Convert one frame file to PNG on the CPU.
     Snap {
@@ -44,7 +50,8 @@ enum Command {
 /// Window presentation path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Present {
-    /// surface; host/TCP displays (ssh -Y gives localhost:10.0) point to play.sh.
+    /// surface; host/TCP displays (ssh -Y gives localhost:10.0) point to
+    /// play.sh.
     Auto,
     /// winit window with a wgpu (Vulkan) surface.
     Surface,
@@ -98,13 +105,15 @@ pub struct Play {
     /// Render into an offscreen texture (headless GPU path).
     #[arg(long)]
     pub headless: bool,
-    /// Stop once the guest's frame seq reaches N (0 runs until the guest exits).
+    /// Stop once the guest's frame seq reaches N (0 runs until the guest
+    /// exits).
     #[arg(long, default_value_t = 0)]
     pub frames: u64,
     /// Directory for PNG screenshots of GPU output.
     #[arg(long)]
     pub shot_dir: Option<PathBuf>,
-    /// Shot period in rendered frames (the first and last frames always get shots).
+    /// Shot period in rendered frames (the first and last frames always get
+    /// shots).
     #[arg(long, default_value_t = 0)]
     pub shot_every: u64,
     /// Scheduled key events: "TIC:KEY:down|up,..." by observed gametic.
@@ -116,7 +125,8 @@ pub struct Play {
     /// Pixel source of the x11 presenter.
     #[arg(long, value_enum, default_value_t = X11Source::Auto)]
     pub x11_source: X11Source,
-    /// Seconds between x11 presenter statistics lines on stderr (0 = summary only).
+    /// Seconds between x11 presenter statistics lines on stderr (0 = summary
+    /// only).
     #[arg(long, default_value_t = 5.0)]
     pub stats_every: f64,
 }
@@ -129,13 +139,18 @@ impl Play {
     }
 
     pub fn aspect_ratio(&self) -> f32 {
-        if self.aspect { 4.0 / 3.0 } else { frame::WIDTH as f32 / frame::HEIGHT as f32 }
+        if self.aspect {
+            4.0 / 3.0
+        } else {
+            frame::WIDTH as f32 / frame::HEIGHT as f32
+        }
     }
 }
 
 fn snap(input: &PathBuf, out: &PathBuf) -> Result<(), String> {
-    let frame = frame::Frame::read(input).map_err(|error| format!("{}: {error}", input.display()))?;
-    png::write_rgb(out, frame::WIDTH, frame::HEIGHT, &frame.rgb())
+    let frame = frame::Frame::read(input)
+        .map_err(|error| format!("{}: {error}", input.display()))?;
+    std::fs::write(out, png::encode_rgb(frame::WIDTH, frame::HEIGHT, &frame.rgb()))
         .map_err(|error| format!("{}: {error}", out.display()))?;
     println!(
         "polydoom-viewer snap: seq={} gametic={} -> {} ({}x{})",
@@ -167,10 +182,13 @@ fn guest_x11_hint() -> String {
 
 fn windowed(play: &Play) -> Result<(), String> {
     let display = std::env::var("DISPLAY").unwrap_or_default();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+    let wayland = std::env::var_os("WAYLAND_DISPLAY")
+        .is_some_and(|value| !value.is_empty());
     let present = match play.present {
         Present::Auto if display_is_remote(&display) => {
-            eprintln!("polydoom-viewer: DISPLAY {display} crosses a network link");
+            eprintln!(
+                "polydoom-viewer: DISPLAY {display} crosses a network link"
+            );
             Present::X11
         }
         Present::Auto if display.is_empty() && !wayland => {
@@ -180,11 +198,13 @@ fn windowed(play: &Play) -> Result<(), String> {
     };
     match present {
         Present::X11 => Err(guest_x11_hint()),
-        Present::Surface => window::run(play).map_err(window::Failure::into_text),
+        Present::Surface => {
+            window::run(play).map_err(window::Failure::into_text)
+        }
         Present::Auto => match window::run(play) {
-            Err(window::Failure::Surface(error)) if !display.is_empty() => {
-                Err(format!("surface path failed ({error}); {}", guest_x11_hint()))
-            }
+            Err(window::Failure::Surface(error)) if !display.is_empty() => Err(
+                format!("surface path failed ({error}); {}", guest_x11_hint()),
+            ),
             other => other.map_err(window::Failure::into_text),
         },
     }

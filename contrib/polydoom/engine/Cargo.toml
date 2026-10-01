@@ -1,17 +1,31 @@
 [package]
 name = "polydoom-engine"
-description = "DOOM engine for polyasm32, vendored from Doom2Rust (GPL-2.0)"
-authors = ["michaelvoelkl@zoho.com"]
-publish = false
-autobins = false
-edition = "2021"
-version.workspace = true
-license.workspace = true
 
-[lib]
-name = "polydoom_engine"
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+# The engine derives from Doom2Rust and the DOOM source, both under the GNU
+# General Public License version 2 alone (`LICENSE`, `README.md`), so this
+# crate carries that license in place of the workspace one.
+license = "GPL-2.0-only"
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
 
 [dependencies]
-bitflags = "2"
+bitflags = { workspace = true }
 # OPL2 (YM3812) FM synthesis for the music: no_std, integer-only, no unsafe.
-oplon = { version = "1.0.0", default-features = false }
+oplon = { workspace = true }

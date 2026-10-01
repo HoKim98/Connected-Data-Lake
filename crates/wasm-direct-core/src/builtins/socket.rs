@@ -1,9 +1,13 @@
-use core::{ffi::c_void, mem, ptr};
+use core::{
+    ffi::{c_char, c_void},
+    mem, ptr,
+};
 
 use crate::{
     buf,
     error::bail,
     fd, net,
+    path::Path,
     primitive::{Primitive, U64Primitive},
     result::Result,
 };
@@ -38,6 +42,30 @@ pub trait Socket {
     -> Result<fd::RawFd>;
 
     #[inline]
+    async fn bind_unix(&self, path: &Path) -> Result<fd::OwnedFd> {
+        // CString
+        let path_ptr = path.as_ptr();
+        let path_len = path.len_with_nul().to_u64();
+
+        // Call
+        let fd = unsafe { self.bind_unix_raw(path_ptr, path_len).await? };
+
+        // SAFETY: The fd is open.
+        unsafe { fd::FromRawFd::from_raw_fd(fd) }
+    }
+
+    /// # Safety
+    ///
+    /// The pointer's position, alignment, and size must be valid. Otherwise, it
+    /// will be trapped in an isolated environment. In a non-isolated
+    /// environment, unexpected behavior will occur.
+    async unsafe fn bind_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd>;
+
+    #[inline]
     async fn connect_tcp(
         &self,
         addr: ::core::net::SocketAddr,
@@ -53,6 +81,30 @@ pub trait Socket {
     async fn connect_tcp_raw(
         &self,
         addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd>;
+
+    #[inline]
+    async fn connect_unix(&self, path: &Path) -> Result<fd::OwnedFd> {
+        // CString
+        let path_ptr = path.as_ptr();
+        let path_len = path.len_with_nul().to_u64();
+
+        // Call
+        let fd = unsafe { self.connect_unix_raw(path_ptr, path_len).await? };
+
+        // SAFETY: The fd is open.
+        unsafe { fd::FromRawFd::from_raw_fd(fd) }
+    }
+
+    /// # Safety
+    ///
+    /// The pointer's position, alignment, and size must be valid. Otherwise, it
+    /// will be trapped in an isolated environment. In a non-isolated
+    /// environment, unexpected behavior will occur.
+    async unsafe fn connect_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
     ) -> Result<fd::RawFd>;
 
     async fn listen(&self, fd: fd::RawFd, backlog: i32) -> Result<()>;

@@ -154,10 +154,10 @@ fn saveg_write_pad(state: &mut PSavegState) {
         saveg_write8(state, 0_u8);
     }
 }
-// Vanilla wrote raw pointers here. Loading only ever checks them for null, so
-// a presence flag is written instead: it keeps the format, loads vanilla
-// saves (any non-zero word means "present") and makes the files reproducible
-// rather than leaking process addresses.
+// Vanilla wrote raw pointers here. Loading reads each one as a null-or-present
+// word, so a presence flag takes its place: it keeps the format, loads vanilla
+// saves (any non-zero word means "present") and writes the same bytes for the
+// same game state in every process, with process addresses kept out of the file.
 fn saveg_read_present(state: &mut PSavegState) -> bool {
     saveg_read32(state) != 0
 }

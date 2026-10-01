@@ -1,0 +1,139 @@
+//! PE bring-up stores: the SPM image through the management CPU's own SPM
+//! mapping (commands 100/101) and IPC words through the function's BAR2 window.
+//!
+//! BAR2 offsets equal PE-local addresses for the IPC memory (`0x40_0000`) and
+//! the PEC doorbells (`0x80_0800`), the two ranges the own module maps for SQ
+//! entries. The PE itself publishes its slice, TUC and tensor-DMA words
+//! (`pe_bootstrap::PeControls`).
+
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::fd::AsRawFd,
+    path::Path,
+};
+
+use super::{driver::RngdSession, pe_bootstrap::BOOT_REPORT, sfr::ManagementBus};
+
+const PE_STRIDE: u64 = 0x2000_0000;
+const SPM_BYTES: u64 = 0x38_0000;
+const PEC_DOORBELL: u64 = 0x0080_0800;
+const PAGE: u64 = 4096;
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// The opened BAR2 node of one function.
+pub struct PeWindow {
+    file: File,
+    length: u64,
+}
+
+/// One uncached mapping inside BAR2.
+struct Span {
+    base: *mut u8,
+    length: usize,
+}
+
+impl Span {
+    fn store(&self, offset: u64, value: u64) -> io::Result<()> {
+        let offset = usize::try_from(offset).map_err(|_| invalid("PE window offset"))?;
+        if offset % 8 != 0 || offset + 8 > self.length { return Err(invalid("PE window store extent")); }
+        // The mapping is uncached; one aligned u64 store becomes one 8-byte write.
+        unsafe { self.base.add(offset).cast::<u64>().write_volatile(value) };
+        Ok(())
+    }
+
+    fn load32(&self, offset: u64) -> io::Result<u32> {
+        let offset = usize::try_from(offset).map_err(|_| invalid("PE window offset"))?;
+        if offset % 4 != 0 || offset + 4 > self.length { return Err(invalid("PE window load extent")); }
+        Ok(unsafe { self.base.add(offset).cast::<u32>().read_volatile() })
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.base.cast(), self.length) };
+    }
+}
+
+impl PeWindow {
+    pub fn open(session: &RngdSession) -> io::Result<Self> {
+        let config = session.config();
+        let path = config.devfs.join(format!("npu{}bar2", config.chip));
+        let file = OpenOptions::new().read(true).write(true).open(&path)
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+        let class = Path::new("/sys/class/rngd_mgmt").join(format!("rngd!npu{}mgmt", config.chip));
+        let address = std::fs::read_to_string(class.join("busname"))?;
+        let resources = std::fs::read_to_string(Path::new("/sys/bus/pci/devices")
+            .join(address.trim()).join("resource"))?;
+        let bar = resources.lines().nth(2).ok_or_else(|| invalid("BAR2 resource line"))?;
+        let mut fields = bar.split_whitespace()
+            .map(|field| u64::from_str_radix(field.trim_start_matches("0x"), 16));
+        let (Some(Ok(start)), Some(Ok(end))) = (fields.next(), fields.next()) else {
+            return Err(invalid("BAR2 resource extent"));
+        };
+        let length = end.checked_sub(start).and_then(|extent| extent.checked_add(1))
+            .filter(|length| *length >= 8 * PE_STRIDE).ok_or_else(|| invalid("BAR2 PE window extent"))?;
+        Ok(Self { file, length })
+    }
+
+    fn map(&self, offset: u64, length: u64) -> io::Result<Span> {
+        if offset % PAGE != 0 || length == 0 || offset.checked_add(length).is_none_or(|end| end > self.length) {
+            return Err(invalid("PE window mapping extent"));
+        }
+        let length = usize::try_from(length.div_ceil(PAGE) * PAGE).map_err(|_| invalid("PE window length"))?;
+        let base = unsafe {
+            libc::mmap(core::ptr::null_mut(), length, libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED, self.file.as_raw_fd(), offset as libc::off_t)
+        };
+        if base == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
+        Ok(Span { base: base.cast(), length })
+    }
+
+    /// Place `image` at PE `pe`'s SPM reset vector through the management CPU's
+    /// own SPM mapping (command 101) and clear the PE's boot report words.
+    pub fn place_image(&self, session: &RngdSession, pe: u8, image: &[u8]) -> io::Result<()> {
+        if pe >= 8 || image.is_empty() || image.len() as u64 > SPM_BYTES {
+            return Err(invalid("PE SPM image geometry"));
+        }
+        let mut bus = ManagementBus::new(session);
+        let spm = bus.spm(pe)?;
+        for (index, chunk) in image.chunks(4).enumerate() {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            bus.write32(spm.offset(index as u64 * 4)?, u32::from_le_bytes(word))?;
+        }
+        let report = u64::from(pe) * PE_STRIDE + BOOT_REPORT;
+        let ipc = self.map(report & !(PAGE - 1), PAGE)?;
+        for word in 0..4 { ipc.store((report & (PAGE - 1)) + word * 8, 0)?; }
+        drop(ipc);
+        self.order(pe)
+    }
+
+    /// Boot stage and exception words from the PE's IPC tail and SQ indices, both
+    /// through BAR2, and the first SPM word through the management mapping.
+    pub fn boot_report(&self, session: &RngdSession, pe: u8, queue: u32) -> io::Result<String> {
+        let base = u64::from(pe) * PE_STRIDE;
+        let report = base + BOOT_REPORT;
+        let ipc = self.map(report & !(PAGE - 1), PAGE)?;
+        let word = |index: u64| -> io::Result<u64> {
+            let at = (report & (PAGE - 1)) + index * 8;
+            Ok(u64::from(ipc.load32(at)?) | (u64::from(ipc.load32(at + 4)?) << 32))
+        };
+        let (esr, far, stage, elr) = (word(0)?, word(1)?, word(2)?, word(3)?);
+        let bus = ManagementBus::new(session);
+        let first = bus.read32(bus.spm(pe)?)?;
+        let doorbell = self.map(base + (PEC_DOORBELL & !(PAGE - 1)), PAGE)?;
+        let tail = doorbell.load32((PEC_DOORBELL & (PAGE - 1)) + 4 * u64::from(queue))?;
+        let head = doorbell.load32((PEC_DOORBELL & (PAGE - 1)) + 0x100 + 4 * u64::from(queue))?;
+        Ok(format!("pe{pe} stage={stage:#x} esr={esr:#x} far={far:#x} elr={elr:#x} spm0={first:#010x} sq_head={head} sq_tail={tail}"))
+    }
+
+    /// A load from the PE's PEC doorbell completes after every earlier posted store.
+    fn order(&self, pe: u8) -> io::Result<()> {
+        let base = u64::from(pe) * PE_STRIDE + PEC_DOORBELL;
+        self.map(base & !(PAGE - 1), PAGE)?.load32(base & (PAGE - 1)).map(|_| ())
+    }
+}

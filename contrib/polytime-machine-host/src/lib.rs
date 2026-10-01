@@ -62,6 +62,7 @@ mod arch;
 pub mod executable;
 pub mod file;
 pub mod fixed;
+pub mod library;
 pub mod native;
 pub mod options;
 pub mod portable;

@@ -221,15 +221,15 @@ struct Args {
     )]
     build_root: PathBuf,
 
-    /// Target module name
-    #[arg(long, default_value = "noop")]
+    /// Target module name; unset measures every exported work
+    #[arg(long)]
     name: Option<String>,
 
-    /// Target module namespace
-    #[arg(long, default_value = "yield")]
+    /// Target module namespace; unset measures every namespace
+    #[arg(long)]
     namespace: Option<String>,
 
-    /// Measure every exported work instead of the default short demo.
+    /// Measure every exported work, whatever `--name` and `--namespace` say
     #[arg(long)]
     all: bool,
 
@@ -243,15 +243,23 @@ struct Args {
         long,
         value_name = "FEATURE",
         default_value = "bench,dylib-polytime,dylib-wasm-wasmtime,\
-                         runtime-interpreter,runtime-jit"
+                         runtime-interpreter,runtime-jit,\
+                         wasm-direct-dylib-polytime/llvm"
     )]
     features: String,
 
-    /// Which engines this run measures
+    /// Which engines this run measures: native `.so`, Wasmtime `.wasm` and
+    /// the PolyASM `.poly` emitted to a native image by LLVM
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [
         Lane::Native,
+        Lane::Wasmtime,
+        Lane::PolytimeAot,
     ])]
     lane: Vec<Lane>,
+
+    /// Which lowering emits the PolyASM image the AOT lane enters
+    #[arg(long, value_name = "EMITTER", default_value = "llvm")]
+    polytime_emitter: String,
 
     /// The guest package whose artifacts are measured
     #[arg(
@@ -282,7 +290,7 @@ struct Args {
     #[arg(
         long,
         value_name = "TOOLCHAIN",
-        default_value = "polyasm-stage1-llvm"
+        default_value = "polyasm-gui"
     )]
     polyasm_toolchain: String,
 
@@ -338,7 +346,8 @@ struct Args {
     #[arg(long, value_name = "SECONDS", default_value_t = 3600)]
     bench_timeout: u64,
 
-    /// Where the emitter this measurement needs stands
+    /// Where the emitter this measurement needs stands; unset builds
+    /// `polyasm-llvm-emit` from this workspace beside the benchmarker
     #[arg(long, env = "POLYASM_LLVM_EMITTER", value_name = "PATH")]
     emitter: Option<PathBuf>,
 
@@ -372,10 +381,9 @@ impl Layout {
         let artifacts = lake.join("bench-artifacts");
         let build = lake.join("polyasm-bench");
         let benchmarker = build.join(&args.profile).join("wasm-direct");
-        let emitter = args
-            .emitter
-            .clone()
-            .unwrap_or_else(|| artifacts.join("polyasm-llvm-emit"));
+        let emitter = args.emitter.clone().unwrap_or_else(|| {
+            build.join(&args.profile).join("polyasm-llvm-emit")
+        });
         Self {
             source: artifacts.join(format!("{}.src", args.package)),
             sink: artifacts.join(format!("{}.sink", args.package)),
@@ -562,7 +570,8 @@ fn is_executable(path: &Path) -> bool {
     })
 }
 
-/// Builds the benchmarker every lane is measured through.
+/// Builds the benchmarker every lane is measured through, and the PolyASM
+/// emitter where no `--emitter` is named.
 fn build_host(args: &Args, layout: &Layout) -> io::Result<i32> {
     let mut command = Command::new(cargo());
     command
@@ -574,6 +583,24 @@ fn build_host(args: &Args, layout: &Layout) -> io::Result<i32> {
         .arg("--no-default-features")
         .arg("--features")
         .arg(&args.features)
+        .env("CARGO_TARGET_DIR", &layout.build);
+    environment(&mut command, layout);
+    let built = wait_for(command, Duration::from_secs(args.host_build_timeout))?;
+    if built != 0 || args.emitter.is_some() {
+        return Ok(built);
+    }
+
+    let mut command = Command::new(cargo());
+    command
+        .arg("build")
+        .arg("--profile")
+        .arg(&args.profile)
+        .arg("--package")
+        .arg("polytime-frontend-llvm")
+        .arg("--bin")
+        .arg("polyasm-llvm-emit")
+        .arg("--features")
+        .arg("std,tracing")
         .env("CARGO_TARGET_DIR", &layout.build);
     environment(&mut command, layout);
     wait_for(command, Duration::from_secs(args.host_build_timeout))
@@ -635,6 +662,9 @@ fn bench(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
     if let Some(mode) = lane.mode() {
         command.arg("--polytime-mode").arg(mode);
     }
+    if lane == Lane::PolytimeAot {
+        command.arg("--polytime-emitter").arg(&args.polytime_emitter);
+    }
     if let Some(namespace) = args.namespace.as_deref().filter(|_| !args.all) {
         command.arg("--namespace").arg(namespace);
     }
@@ -644,8 +674,8 @@ fn bench(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
     command.args(&args.forwarded);
     command.env("CARGO_TARGET_DIR", &layout.criterion);
     environment(&mut command, layout);
-    if let (Some(cpu), Some(node)) = (args.cpu, args.numa_node) {
-        pin(&mut command, cpu, node);
+    if let Some(cpu) = args.cpu {
+        pin(&mut command, cpu, args.numa_node);
     }
     wait_for(command, Duration::from_secs(args.bench_timeout))
 }
@@ -708,7 +738,8 @@ fn environment(command: &mut Command, layout: &Layout) {
         .stderr(Stdio::inherit());
 }
 
-/// Pins one child to a core and a node, between `fork` and `exec`.
+/// Pins one child to a core, and to a node where one is named, between `fork`
+/// and `exec`.
 ///
 /// Set on the child and never on this process, so the runner keeps whatever
 /// the caller gave it and every measured process gets exactly what this run
@@ -719,8 +750,7 @@ fn environment(command: &mut Command, layout: &Layout) {
 /// The memory policy is a syscall and not a library call, because the C
 /// library publishes no wrapper for it: `numactl --membind` reaches
 /// `set_mempolicy` the same way.
-fn pin(command: &mut Command, cpu: usize, node: usize) {
-    let mask = 1_u64 << node;
+fn pin(command: &mut Command, cpu: usize, node: Option<usize>) {
     unsafe {
         command.pre_exec(move || {
             let mut set: libc::cpu_set_t = ::std::mem::zeroed();
@@ -731,6 +761,10 @@ fn pin(command: &mut Command, cpu: usize, node: usize) {
             {
                 return Err(io::Error::last_os_error());
             }
+            let Some(node) = node else {
+                return Ok(());
+            };
+            let mask = 1_u64 << node;
             let bound = libc::syscall(
                 libc::SYS_set_mempolicy,
                 libc::MPOL_BIND,

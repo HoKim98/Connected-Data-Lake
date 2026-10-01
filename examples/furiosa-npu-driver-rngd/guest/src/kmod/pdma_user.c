@@ -10,10 +10,10 @@
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 
 #define FURIOSA_USER_MAP_MAX_BYTES (32U * 1024U * 1024U)
 #define FURIOSA_USER_DESC_MAX_BYTES 0x00ffffffU
-#define FURIOSA_USER_DESC_MAX_COUNT 128U
 
 struct furiosa_user_segment {
 	u64 address;
@@ -64,7 +64,7 @@ void furiosa_user_map_destroy(void *opaque)
 	unpin_user_pages_dirty_lock(map->pages, map->page_count,
 				    map->direction == DMA_FROM_DEVICE);
 	kvfree(map->pages);
-	kfree(map->segments);
+	kvfree(map->segments);
 	mmdrop(map->mm);
 	kfree(map);
 }
@@ -100,14 +100,16 @@ int furiosa_user_map_sync_for_cpu(void *opaque)
 	return 0;
 }
 
-int furiosa_user_map_create(struct device *device, unsigned long user,
-			    size_t length, unsigned int direction, void **answer)
+static int furiosa_user_map_create_owned(struct device *device, unsigned long user,
+			    size_t length, unsigned int direction, bool cached,
+			    void **answer)
 {
 	struct furiosa_user_map *map;
 	struct scatterlist *segment;
 	unsigned long end, first;
 	unsigned int page_count, offset, index, count;
 	int pinned, result;
+	const char *stage = "arguments";
 
 	if (!answer || !device || !user || !length ||
 	    length > FURIOSA_USER_MAP_MAX_BYTES ||
@@ -117,6 +119,7 @@ int furiosa_user_map_create(struct device *device, unsigned long user,
 	first = user & PAGE_MASK;
 	offset = offset_in_page(user);
 	page_count = DIV_ROUND_UP(offset + length, PAGE_SIZE);
+	stage = "map_alloc";
 	map = kzalloc(sizeof(*map), GFP_KERNEL);
 	if (!map)
 		return -ENOMEM;
@@ -126,22 +129,28 @@ int furiosa_user_map_create(struct device *device, unsigned long user,
 		goto free_map;
 	}
 	mmgrab(map->mm);
-	result = mmu_interval_notifier_insert(&map->interval, map->mm,
+	if (cached) {
+		stage = "notifier_insert";
+		result = mmu_interval_notifier_insert(&map->interval, map->mm,
 					      user, length,
 					      &furiosa_user_map_ops);
-	if (result)
-		goto free_map;
-	map->interval_registered = true;
+		if (result)
+			goto free_map;
+		map->interval_registered = true;
+	}
 	map->device = device;
 	map->page_count = page_count;
 	map->direction = direction ? DMA_FROM_DEVICE : DMA_TO_DEVICE;
+	stage = "page_array";
 	map->pages = kvmalloc_array(page_count, sizeof(*map->pages), GFP_KERNEL);
 	if (!map->pages) {
 		result = -ENOMEM;
 		goto free_map;
 	}
+	stage = "pin_pages";
 	pinned = pin_user_pages_fast(first, page_count,
-				     FOLL_LONGTERM | (direction ? FOLL_WRITE : 0),
+				     (cached ? FOLL_LONGTERM : 0) |
+				     (direction ? FOLL_WRITE : 0),
 				     map->pages);
 	if (pinned != page_count) {
 		if (pinned > 0)
@@ -149,15 +158,18 @@ int furiosa_user_map_create(struct device *device, unsigned long user,
 		result = pinned < 0 ? pinned : -EFAULT;
 		goto free_pages;
 	}
+	stage = "sg_table";
 	result = sg_alloc_table_from_pages_segment(&map->table, map->pages,
 			page_count, offset, length,
 			FURIOSA_USER_DESC_MAX_BYTES, GFP_KERNEL);
 	if (result)
 		goto unpin_pages;
+	stage = "dma_map";
 	result = dma_map_sgtable(device, &map->table, map->direction, 0);
 	if (result)
 		goto free_table;
 	/* dma_map_sgtable may merge input entries beyond PLDA's 24-bit length. */
+	stage = "segment_bounds";
 	count = 0;
 	for_each_sg(map->table.sgl, segment, map->table.nents, index) {
 		dma_addr_t address = sg_dma_address(segment);
@@ -170,7 +182,7 @@ int furiosa_user_map_create(struct device *device, unsigned long user,
 			goto unmap_table;
 		}
 		pieces = 1 + (size - 1) / FURIOSA_USER_DESC_MAX_BYTES;
-		if (pieces > FURIOSA_USER_DESC_MAX_COUNT - count) {
+		if (pieces > U32_MAX - count) {
 			result = -E2BIG;
 			goto unmap_table;
 		}
@@ -181,7 +193,8 @@ int furiosa_user_map_create(struct device *device, unsigned long user,
 		result = -E2BIG;
 		goto unmap_table;
 	}
-	map->segments = kcalloc(count,
+	stage = "segment_array";
+	map->segments = kvmalloc_array(count,
 				 sizeof(*map->segments), GFP_KERNEL);
 	if (!map->segments) {
 		result = -ENOMEM;
@@ -220,7 +233,24 @@ free_map:
 	if (map->mm)
 		mmdrop(map->mm);
 	kfree(map);
+	if (!cached)
+		pr_err("user_map: request stage=%s result=%d bytes=%zu direction=%u\n",
+		       stage, result, length, direction);
 	return result;
+}
+
+int furiosa_user_map_create(struct device *device, unsigned long user,
+			    size_t length, unsigned int direction, void **answer)
+{
+	return furiosa_user_map_create_owned(device, user, length, direction,
+					   true, answer);
+}
+
+int furiosa_user_map_create_request(struct device *device, unsigned long user,
+			    size_t length, unsigned int direction, void **answer)
+{
+	return furiosa_user_map_create_owned(device, user, length, direction,
+					   false, answer);
 }
 
 int furiosa_user_map_segment(void *opaque, unsigned int index,
@@ -248,4 +278,64 @@ void furiosa_pe_idle_wait(const u32 *outstanding)
 	if (!smp_load_acquire(outstanding))
 		schedule_timeout(ticks);
 	__set_current_state(TASK_RUNNING);
+}
+
+/* A module-owned queue joins every channel completion before code release. */
+static struct workqueue_struct *furiosa_pdma_completion_wq;
+
+struct furiosa_pdma_work {
+	struct work_struct work;
+	void *owner;
+	void (*complete)(void *);
+};
+
+static void furiosa_pdma_work_run(struct work_struct *work)
+{
+	struct furiosa_pdma_work *request = container_of(work,
+					struct furiosa_pdma_work, work);
+
+	request->complete(request->owner);
+	kfree(request);
+}
+
+int furiosa_pdma_async_init(void)
+{
+	furiosa_pdma_completion_wq = alloc_workqueue("rngd-pdma",
+					WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+	return furiosa_pdma_completion_wq ? 0 : -ENOMEM;
+}
+
+void furiosa_pdma_async_stop(void)
+{
+	if (furiosa_pdma_completion_wq) {
+		destroy_workqueue(furiosa_pdma_completion_wq);
+		furiosa_pdma_completion_wq = NULL;
+	}
+}
+
+void *furiosa_pdma_work_create(void *owner, void (*complete)(void *))
+{
+	struct furiosa_pdma_work *request;
+
+	if (!furiosa_pdma_completion_wq)
+		return NULL;
+	request = kmalloc(sizeof(*request), GFP_KERNEL);
+	if (!request)
+		return NULL;
+	INIT_WORK(&request->work, furiosa_pdma_work_run);
+	request->owner = owner;
+	request->complete = complete;
+	return request;
+}
+
+void furiosa_pdma_work_schedule(void *opaque)
+{
+	struct furiosa_pdma_work *request = opaque;
+
+	queue_work(furiosa_pdma_completion_wq, &request->work);
+}
+
+void furiosa_pdma_work_free(void *opaque)
+{
+	kfree(opaque);
 }

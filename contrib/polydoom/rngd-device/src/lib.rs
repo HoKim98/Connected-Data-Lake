@@ -11,33 +11,35 @@
 //!                            arguments, WAD)
 //!   `[L, L + 2 MiB)`         PolyASM register file and native stack
 //!   `[L + 2 MiB, end)`       lowered entry text (code images), 64 KiB aligned
-//! The region starts on a GiB boundary, so write-back alias entry `k` of the
-//! stub (`0x212a00 + 8k = ((768 + k) << 30) | 0x405`) covers region GiB
-//! `k - (region_base - HBM_BASE) / 1 GiB` exactly, and
-//! [`PeDevice::alias_gigabytes`] names the whole span.
+//! The own bootstrap maps every HBM GiB twice: the identity Device map and
+//! the write-back alias at `PA + pe_bootstrap::HBM_WRITE_BACK_ALIAS`, so the
+//! region reads and runs through the PE caches wherever the driver places it.
 //!
-//! Task ABI of the own bootstrap (`polytime-machine-npu` `runtime/pe_bootstrap.rs`):
-//!   * `load_task` records the HBM program address and size (at most 1 MiB)
-//!     for a task id.
+//! Task ABI of the own bootstrap (`polytime-machine-npu`
+//! `runtime/pe_bootstrap.rs`):
+//!   * `load_task` records the HBM program address and size (at most 1 MiB) for
+//!     a task id.
 //!   * `run_task(group, task_id, words)` sends a Run frame. The bootstrap
-//!     copies the program to PE-local address 0, runs `IC IALLU`, and enters
-//!     it at the entry offset with X0 = the launch words (PE-local
-//!     `0x2a0018`) and SP = `0xe8000`.
-//!   * The task exits through the firmware switch pointer at
-//!     `[0xfb000 + 0x4fc0]`; status 0 completes the Run, a task exception
-//!     answers -5 (ESR_EL1 and FAR_EL1 land in PE-local `0x2b00b0` and
-//!     `0x2b00b8`), a Run frame outside the task table answers -22.
+//!     copies the program to PE-local address 0, runs `IC IALLU`, and enters it
+//!     at the entry offset with X0 = the launch words (PE-local `0x2a0018`) and
+//!     SP = `0xe8000`.
+//!   * The task exits through the firmware switch pointer at `[0xfb000 +
+//!     0x4fc0]`; status 0 completes the Run, a task exception answers -5
+//!     (ESR_EL1 and FAR_EL1 land in PE-local `0x2b00b0` and `0x2b00b8`), a Run
+//!     frame outside the task table answers -22.
 //!
-//! The stub (`polydoom-rngd` `asm/launch.S`, 436 B) installs the write-back
-//! HBM alias and calls lowered text that stays in the region, so text size
-//! is bounded by the region, and the 1 MiB program window holds the stub
-//! alone.
+//! The stub (`polydoom-rngd` `asm/launch.S`, 340 B) calls lowered text that
+//! stays in the region, so text size is bounded by the region, and the 1 MiB
+//! program window holds the stub alone.
 
-use std::io;
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
-use polytime_machine_npu::runtime::driver::{HBM_BASE, PE_MEMORY_BASE};
-use polytime_machine_npu::runtime::{pe_bootstrap, DeviceBuffer, DriverConfig, RngdSession};
+use polydoom_pure::{mailbox::OFF_FRAME_SEQ, protocol::FRAME_BYTES};
+use polytime_machine_npu::runtime::{
+    DeviceBuffer, DriverConfig, RngdSession,
+    driver::{HBM_BASE, PE_MEMORY_BASE},
+    pe_bootstrap,
+};
 
 /// The only PE group this backend drives.
 const GROUP: usize = 0;
@@ -45,8 +47,6 @@ const GROUP: usize = 0;
 const LOAD_ALIGNMENT: u64 = 256;
 /// Every task program copies into a PE-local window of at most this size.
 const PROGRAM_LIMIT: usize = 0x10_0000;
-/// One alias block descriptor maps one GiB.
-pub const GIB: u64 = 1 << 30;
 /// Size granule of the region.
 const REGION_GRANULE: u64 = 2 << 20;
 /// Resident task id of the polydoom-rngd stub.
@@ -54,10 +54,6 @@ pub const STUB_TASK: u32 = 1;
 /// A Run frame carries at most this many launch words.
 pub const LAUNCH_WORDS: usize = 122;
 
-/// Mailbox layout 1 (`guest/src/mailbox.rs`): the `RUN/frame` image sits at
-/// mailbox bytes `[564, 65596)` (seq, gametic, palette, indices).
-pub const MAILBOX_FRAME: u64 = 564;
-pub const FRAME_BYTES: usize = 65_032;
 /// Call block the stub writes after each entry: native status, R0, R1.
 pub const CALL_BLOCK_BYTES: usize = 24;
 
@@ -74,26 +70,35 @@ pub struct DeviceConfig {
     pub chip: u32,
     /// PE selection mask; `0x01` drives PE0 alone.
     pub pe_mask: u8,
-    /// Signed bootloader image the secure-boot admission authenticates.
+    /// Signed bootloader image, read and kept as pass-through data: the own
+    /// module brings the PE up through the bootstrap upload.
     pub bootloader: PathBuf,
-    /// Firmware image the bootloader binds.
+    /// Firmware image, pass-through data like `bootloader`.
     pub firmware: PathBuf,
-    /// Region bytes: linear memory + register file and native stack + code images.
+    /// Region bytes: linear memory + register file and native stack + code
+    /// images.
     pub arena_bytes: u64,
     /// Bound on each resident IPC wait, in milliseconds.
     pub timeout_ms: u64,
 }
 
-/// How a Run of the stub ended, from the bootstrap's reply status.
+/// How a Run of the stub ended, from the status `run_task` returns. The
+/// session reports the bootstrap's reply status and the transport's errno
+/// (uring_cmd CQE, ioctl, a short reply) through one
+/// `io::Error` code, so -5 and -22 name the PE reply first and a driver or
+/// device fault second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     /// Reply status 0: the stub reached its exit and wrote the call block.
     Completed,
-    /// Reply status -5: the PE took a synchronous exception inside the stub
-    /// or the lowered body (ESR_EL1/FAR_EL1 in PE-local 0x2b00b0/0x2b00b8).
+    /// Status -5 (EIO): the PE took a synchronous exception inside the stub
+    /// or the lowered body (ESR_EL1/FAR_EL1 in PE-local 0x2b00b0/0x2b00b8),
+    /// or the driver completed the Run with -EIO (a device fault leaves
+    /// ESR_EL1/FAR_EL1 at their previous values).
     TaskException,
-    /// Reply status -22: the bootstrap refused the Run frame (task id outside
-    /// the table, word count above 122, or no program loaded for the id).
+    /// Status -22 (EINVAL): the bootstrap refused the Run frame (task id
+    /// outside the table, word count above 122, or no program loaded for the
+    /// id), or the driver refused the request.
     Rejected,
     /// Any other reply or transport status (errno), with the driver's text.
     Failed(i32, String),
@@ -116,8 +121,8 @@ impl RunStatus {
     pub fn reason(&self) -> String {
         match self {
             Self::Completed => "exit".into(),
-            Self::TaskException => "task exception (reply -5; ESR_EL1/FAR_EL1 at PE-local 0x2b00b0/0x2b00b8)".into(),
-            Self::Rejected => "run rejected (reply -22: task id, word count or program)".into(),
+            Self::TaskException => "task exception or driver EIO (status -5; a PE exception leaves ESR_EL1/FAR_EL1 at PE-local 0x2b00b0/0x2b00b8, a device fault leaves them unchanged)".into(),
+            Self::Rejected => "run rejected (status -22: task id, word count or program, or the driver refused the request)".into(),
             Self::Failed(code, text) => format!("run failed (errno {code}: {text})"),
         }
     }
@@ -136,8 +141,14 @@ pub struct CallBlock {
 
 impl CallBlock {
     pub fn parse(bytes: &[u8; CALL_BLOCK_BYTES]) -> Self {
-        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
-        Self { native_status: word(0), r0: word(8), r1: word(16) }
+        let word = |at: usize| {
+            u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]))
+        };
+        Self {
+            native_status: word(0),
+            r0: word(8),
+            r1: word(16),
+        }
     }
 
     /// The entry's answer when the body returned normally.
@@ -148,8 +159,14 @@ impl CallBlock {
     pub fn describe(&self) -> String {
         match self.native_status {
             0 => format!("returned {}", self.r0 as i32),
-            1 => format!("host service trap, record {} (R0 {:#x})", self.r1, self.r0),
-            other => format!("native status {other}, R0 {:#x}, R1 {:#x}", self.r0, self.r1),
+            1 => format!(
+                "host service trap, record {} (R0 {:#x})",
+                self.r1, self.r0
+            ),
+            other => format!(
+                "native status {other}, R0 {:#x}, R1 {:#x}",
+                self.r0, self.r1
+            ),
         }
     }
 }
@@ -169,9 +186,10 @@ pub struct PeDevice {
 
 impl PeDevice {
     /// Brings up the PE group with the own bootstrap, initializes the
-    /// resident runtime and reserves the region on a GiB boundary. The
-    /// secure-boot pair named by `config` is read and kept for the driver's
-    /// hardware start service.
+    /// resident runtime and reserves the region. The
+    /// secure-boot pair named by `config` is read and kept as pass-through
+    /// data ([`PeDevice::bootloader`], [`PeDevice::firmware`]); the bring-up
+    /// itself runs through the bootstrap upload.
     pub fn open(config: DeviceConfig) -> io::Result<Self> {
         let bootloader = std::fs::read(&config.bootloader)?;
         let firmware = std::fs::read(&config.firmware)?;
@@ -189,8 +207,8 @@ impl PeDevice {
         // Node open starts the PE and runs INIT with the default bound.
         session.start_pe()?;
         session.init_runtime(GROUP, config.timeout_ms)?;
-        let reserve = session.allocate(region_bytes + GIB, REGION_GRANULE)?;
-        let region_base = reserve.address.next_multiple_of(GIB);
+        let reserve = session.allocate(region_bytes, REGION_GRANULE)?;
+        let region_base = reserve.address;
         Ok(Self {
             session,
             _reserve: reserve,
@@ -203,7 +221,7 @@ impl PeDevice {
         })
     }
 
-    /// PE physical address of region byte 0 (GiB aligned, inside the
+    /// PE physical address of region byte 0 (2 MiB aligned, inside the
     /// identity-mapped HBM window at `0xc0_0000_0000`).
     pub fn region_base(&self) -> u64 {
         self.region_base
@@ -211,13 +229,6 @@ impl PeDevice {
 
     pub fn region_bytes(&self) -> u64 {
         self.region_bytes
-    }
-
-    /// (first HBM GiB index from `HBM_BASE`, GiB count) the stub's
-    /// write-back alias entries cover.
-    pub fn alias_gigabytes(&self) -> (u64, u64) {
-        let first = (self.region_base - HBM_BASE) / GIB;
-        (first, self.region_bytes.div_ceil(GIB))
     }
 
     pub fn bootloader(&self) -> &[u8] {
@@ -234,16 +245,25 @@ impl PeDevice {
     }
 
     fn span(&self, offset: u64, len: u64) -> io::Result<u64> {
-        let end = offset.checked_add(len).ok_or_else(|| other("region span overflow"))?;
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| other("region span overflow"))?;
         if end > self.region_bytes {
-            return Err(other(format!("region span {offset:#x}+{len:#x} leaves the region of {:#x}", self.region_bytes)));
+            return Err(other(format!(
+                "region span {offset:#x}+{len:#x} leaves the region of {:#x}",
+                self.region_bytes
+            )));
         }
         Ok(self.region_base + offset)
     }
 
     /// Copies host bytes into the region at `offset` (PDMA, 32 MiB chunks):
     /// static data, heap zero fill, host area, code images.
-    pub fn write_linear(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+    pub fn write_linear(
+        &mut self,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -252,7 +272,11 @@ impl PeDevice {
     }
 
     /// Reads region bytes at `offset` (PDMA).
-    pub fn read_linear(&mut self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+    pub fn read_linear(
+        &mut self,
+        offset: u64,
+        out: &mut [u8],
+    ) -> io::Result<()> {
         if out.is_empty() {
             return Ok(());
         }
@@ -269,9 +293,17 @@ impl PeDevice {
         if program.is_empty() || program.len() > PROGRAM_LIMIT {
             return Err(other("the stub leaves the 1 MiB PE-local window"));
         }
-        let buffer = self.session.allocate(program.len() as u64, LOAD_ALIGNMENT)?;
+        let buffer = self
+            .session
+            .allocate(program.len() as u64, LOAD_ALIGNMENT)?;
         self.session.upload(buffer.address, program)?;
-        self.session.load_task(GROUP, STUB_TASK, buffer.address, program.len() as u32, 0)?;
+        self.session.load_task(
+            GROUP,
+            STUB_TASK,
+            buffer.address,
+            program.len() as u32,
+            0,
+        )?;
         self.stub = Some(buffer);
         Ok(())
     }
@@ -298,8 +330,12 @@ impl PeDevice {
 
     /// Reads the `RUN/frame` image (65,032 B: seq, gametic, palette,
     /// indices) of the mailbox at region offset `mailbox` in one PDMA.
-    pub fn read_frame(&mut self, mailbox: u64, out: &mut [u8; FRAME_BYTES]) -> io::Result<()> {
-        self.read_linear(mailbox + MAILBOX_FRAME, out)
+    pub fn read_frame(
+        &mut self,
+        mailbox: u64,
+        out: &mut [u8; FRAME_BYTES],
+    ) -> io::Result<()> {
+        self.read_linear(mailbox + OFF_FRAME_SEQ as u64, out)
     }
 }
 

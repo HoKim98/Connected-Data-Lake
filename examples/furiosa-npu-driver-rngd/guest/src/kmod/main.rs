@@ -34,10 +34,12 @@ core::arch::global_asm!(
 mod admin;
 mod identity;
 mod manage;
+mod native_boot;
 mod node;
 mod p2pmem;
 mod pe;
 mod peer;
+mod peer_pdma;
 mod serve;
 mod transfer;
 
@@ -51,6 +53,8 @@ extern "C" {
     fn rngd_page_size() -> usize;
     fn rngd_window_pages(size: usize) -> usize;
     fn rngd_page_aligned(value: usize) -> i32;
+    fn furiosa_pdma_async_init() -> i32;
+    fn furiosa_pdma_async_stop();
 }
 
 module! {
@@ -82,6 +86,8 @@ impl kernel::Module for FuriosaRngd {
         transfer::report();
         manage::report();
         serve::report();
+        let queue = unsafe { furiosa_pdma_async_init() };
+        if queue != 0 { return Err(Error::from_errno(queue)); }
         // The PCI driver record leaves this file and returns to it. The PCI
         // core keeps a record that points into this module's own text, so the
         // registration belongs to the init and the matching unregistration to
@@ -134,4 +140,5 @@ fn teardown() {
     }
     node::stop();
     manage::stop();
+    unsafe { furiosa_pdma_async_stop() };
 }

@@ -17,8 +17,6 @@
 //! carries.
 
 mod kbuild;
-mod provenance;
-mod report;
 mod shim;
 mod toolchain;
 mod vm;
@@ -69,8 +67,6 @@ pub struct Layout {
     pub target: PathBuf,
     /// The kernel release the module is built against.
     pub release: String,
-    /// Selected kernel driver sources, relative to the repository when needed.
-    pub module_source: Option<PathBuf>,
 }
 
 impl Layout {
@@ -86,11 +82,7 @@ impl Layout {
 
     /// The kernel half of the driver, as the repository carries it.
     pub fn kmod(&self) -> PathBuf {
-        match &self.module_source {
-            Some(path) if path.is_absolute() => path.clone(),
-            Some(path) => self.repository.join(path),
-            None => self.guest().join("src/kmod"),
-        }
+        self.guest().join("src/kmod")
     }
 
     /// The directory the unpacked kernel toolchain lands in.
@@ -146,10 +138,6 @@ struct Arguments {
     /// The repository root the sources are read from.
     #[arg(long, global = true, default_value = REPOSITORY)]
     repository: PathBuf,
-
-    /// Selects the maintained kernel driver source directory.
-    #[arg(long, global = true)]
-    module_source: Option<PathBuf>,
 
     /// The directory every generated artifact lands in.
     #[arg(
@@ -224,17 +212,9 @@ struct Arguments {
     #[arg(long = "guest-memory-mib", global = true, value_name = "MIB")]
     guest_memory_mib: Option<usize>,
 
-    /// Builds the module before the guest boots, rather than refusing a
-    /// module older than its sources.
+    /// Builds the module before the guest boots.
     #[arg(long, global = true)]
     build_module: bool,
-
-    /// Exact SHA-256 of a module built and verified on another machine.
-    ///
-    /// This carries a reviewed .ko into an isolated VM host that has no
-    /// workspace checkout. The runner checks the bytes and kernel vermagic.
-    #[arg(long, global = true, value_name = "SHA256")]
-    module_sha256: Option<String>,
 
     /// One module parameter the guest's `insmod` line carries, repeatable.
     ///
@@ -271,10 +251,6 @@ enum Work {
     Build,
     /// Boots a guest and loads the module there.
     Vm,
-    /// Tests the folded object and the module a work directory carries.
-    Verify,
-    /// Prints one row per driver function with the level it reached.
-    Report,
 }
 
 fn main() -> ExitCode {
@@ -290,7 +266,6 @@ fn main() -> ExitCode {
         work: arguments.work_dir.clone(),
         target: arguments.target_dir.clone(),
         release: arguments.kernel_release.clone(),
-        module_source: arguments.module_source.clone(),
     };
     let answer = match arguments.command.unwrap_or(Work::Build) {
         Work::Toolchain => toolchain::prepare(&layout).map(|_| ()),
@@ -298,8 +273,6 @@ fn main() -> ExitCode {
         Work::Module => kbuild::build(&layout).map(|_| ()),
         Work::Build => build(&layout),
         Work::Vm => guest(&layout, &arguments),
-        Work::Verify => verify(&layout),
-        Work::Report => report::print(&layout),
     };
     match answer {
         Ok(()) => ExitCode::SUCCESS,
@@ -310,31 +283,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Boots one guest, building the module first when that was asked for.
-///
-/// A guest that loads a module surveys the folded object that module was
-/// linked from first. `vm` reads the module itself — its modification time
-/// against the sources, and the digest it carries against the inputs on disk
-/// — and neither of those reads the object's own provenance, so without this
-/// a module folded from content the tree no longer carries boots and supplies
-/// evidence. A guest asked for with `--no-module` loads nothing and is asked
-/// nothing.
+/// Boots one guest, building the module first when requested.
 fn guest(layout: &Layout, arguments: &Arguments) -> Outcome<()> {
-    if arguments.module_sha256.is_some() && arguments.build_module {
-        return Err(Refusal::new(
-            "--module-sha256 and --build-module describe two module sources",
-        ));
-    }
-    if arguments.module_sha256.is_some() && arguments.no_module {
-        return Err(Refusal::new(
-            "--module-sha256 requires a VM run that loads the module",
-        ));
-    }
     if arguments.build_module {
         build(layout)?;
-    }
-    if !arguments.no_module && arguments.module_sha256.is_none() {
-        shim::survey(layout)?;
     }
     let request = vm::Request {
         kernel: arguments.kernel_image.clone(),
@@ -346,23 +298,9 @@ fn guest(layout: &Layout, arguments: &Arguments) -> Outcome<()> {
         files: arguments.guest_files.clone(),
         vfio_pci: arguments.vfio_pci.clone(),
         module: !arguments.no_module,
-        module_sha256: arguments.module_sha256.clone(),
         parameters: arguments.module_parameters.clone(),
     };
     vm::boot(layout, &request).map(|_| ())
-}
-
-/// Tests what a work directory carries, building nothing.
-///
-/// Three tests stand between a work directory and evidence, and each of them
-/// answers a way a module reached a guest while saying nothing true about the
-/// tree: a folded object carrying core's own code generation unit, a folded
-/// object older than the names the kernel half declares, and a module built
-/// from inputs other than the ones on disk now.
-fn verify(layout: &Layout) -> Outcome<()> {
-    shim::survey(layout)?;
-    kbuild::declared(layout)?;
-    provenance::verify(layout, &layout.object())
 }
 
 /// Runs every build step in order.

@@ -176,10 +176,9 @@ impl Voice {
     /// Adds this voice, scaled by its gains but not yet divided by 255, to `acc`
     /// (interleaved stereo). Returns `true` once the sample has been played to
     /// its end.
-    #[allow(clippy::chunks_exact_to_as_chunks)] // as_chunks needs a newer toolchain than the ESP one
     fn render_into(&mut self, acc: &mut [i32]) -> bool {
         let pcm = &self.sample.data[self.sample.samples.clone()];
-        for frame in acc.chunks_exact_mut(2) {
+        for frame in acc.as_chunks_mut::<2>().0 {
             let Some(&byte) = pcm.get(self.index) else {
                 return true;
             };

@@ -1,108 +1,161 @@
-#![no_std]
+//! The DOOM engine that polydoom runs on `polyasm32-unknown-unknown` and on
+//! the host: a `no_std` port of the `rust_doomgeneric` engine from Doom2Rust,
+//! which ports doomgeneric, linuxdoom 1.10 and Chocolate Doom. The engine
+//! carries their GPL-2.0-only license (`LICENSE`, `README.md`).
+//!
+//! One [`GameState`] holds every piece of game state, and two traits the
+//! frontend implements carry every exchange with the outside world.
+//!
+//! - [`DoomPlatform`]: frames, sound, music, the clock, keys, the mouse, the
+//!   window title and the console.
+//! - [`DoomFileSystem`]: WAD, configuration and savegame files, each open file
+//!   named by a [`FileId`].
+//!
+//! A frontend drives the engine through these entries.
+//!
+//! - [`init_game_state`]: builds the [`GameState`] around both backends and
+//!   leaks it into a `&'static mut` for the rest of the process.
+//! - [`doomgeneric_create`]: starts the game with the [`Options`] (and its
+//!   [`Warp`]) the frontend fills in.
+//! - [`doomgeneric_tick`]: one frame, the tic half [`doomgeneric_tic`] (the due
+//!   game tics and the sound update) and then the render half
+//!   [`doomgeneric_render`] (one melt step or the screen). A backend calls each
+//!   half on its own to place the two apart.
+//! - [`i_quit`]: runs the exit handlers once and raises the quit flag the
+//!   frontend ends the run on.
+//!
+//! A platform that plays the music itself receives the `GENMIDI` lump through
+//! [`DoomPlatform::music_open`], parses it with [`GenMidi`], plays it with
+//! [`MusicPlayer`] and takes each request as a [`MusicCommand`].
+
 #![deny(unsafe_code)]
+#![no_std]
 
 #[macro_use]
 extern crate alloc;
 
+// Macros
 #[macro_use]
 mod console;
 #[macro_use]
 mod raw_enum;
 
-pub(crate) mod am_map;
-pub(crate) mod d_event;
-pub(crate) mod d_items;
-pub(crate) mod d_iwad;
-pub(crate) mod d_loop;
-pub(crate) mod d_main;
-pub(crate) mod d_mode;
-pub(crate) mod d_net;
-pub(crate) mod d_player;
-pub(crate) mod d_ticcmd;
-pub(crate) mod doomdef;
-pub(crate) mod doomgeneric;
-pub(crate) mod doomstat;
-pub(crate) mod dstrings;
-pub(crate) mod dummy;
-pub(crate) mod enum_array;
-pub(crate) mod f_finale;
-pub(crate) mod f_wipe;
-pub(crate) mod filesystem;
-pub(crate) mod fixed_cstr;
-pub(crate) mod g_game;
-pub(crate) mod game_state;
-pub(crate) mod genmidi;
-pub(crate) mod hu_lib;
-pub(crate) mod hu_stuff;
-pub(crate) mod i_input;
-pub(crate) mod i_joystick;
-pub(crate) mod i_sound;
-pub(crate) mod i_system;
-pub(crate) mod i_timer;
-pub(crate) mod i_video;
-pub(crate) mod index;
-pub(crate) mod info;
-pub(crate) mod le;
-pub(crate) mod line_effects;
-pub(crate) mod m_bbox;
-pub(crate) mod m_cheat;
-pub(crate) mod m_config;
-pub(crate) mod m_controls;
-pub(crate) mod m_fixed;
-pub(crate) mod m_menu;
-pub(crate) mod m_misc;
-pub(crate) mod m_random;
-pub(crate) mod mus;
-pub(crate) mod opl_music;
-pub(crate) mod options;
-pub(crate) mod p_ceilng;
-pub(crate) mod p_doors;
-pub(crate) mod p_enemy;
-pub(crate) mod p_floor;
-pub(crate) mod p_inter;
-pub(crate) mod p_lights;
-pub(crate) mod p_map;
-pub(crate) mod p_maputl;
-pub(crate) mod p_mobj;
-pub(crate) mod p_plats;
-pub(crate) mod p_pspr;
-pub(crate) mod p_saveg;
-pub(crate) mod p_setup;
-pub(crate) mod p_sight;
-pub(crate) mod p_spec;
-pub(crate) mod p_switch;
-pub(crate) mod p_telept;
-pub(crate) mod p_tick;
-pub(crate) mod p_user;
-pub(crate) mod patch;
-pub(crate) mod platform;
-pub(crate) mod r_bsp;
-pub(crate) mod r_data;
-pub(crate) mod r_defs;
-pub(crate) mod r_draw;
-pub(crate) mod r_main;
-pub(crate) mod r_plane;
-pub(crate) mod r_segs;
-pub(crate) mod r_sky;
-pub(crate) mod r_things;
-pub(crate) mod s_sound;
-pub(crate) mod sfx_mixer;
-pub(crate) mod sounds;
-pub(crate) mod st_lib;
-pub(crate) mod st_stuff;
-pub(crate) mod statdump;
-pub(crate) mod tables;
-pub(crate) mod v_video;
-pub(crate) mod w_main;
-pub(crate) mod w_wad;
-pub(crate) mod wi_stuff;
+// Primitives
+mod enum_array;
+mod fixed_cstr;
+mod index;
+mod le;
+mod m_bbox;
+mod m_fixed;
+mod m_random;
+mod tables;
 
+// Definitions & Game state
+mod d_items;
+mod d_mode;
+mod d_player;
+mod d_ticcmd;
+mod doomdef;
+mod doomstat;
+mod dstrings;
+mod dummy;
+mod game_state;
+mod info;
 
-pub use d_main::{doomgeneric_render, doomgeneric_tic, doomgeneric_tick};
-pub use doomgeneric::doomgeneric_create;
-pub use filesystem::{DoomFileSystem, FileId};
-pub use game_state::{init_game_state, GameState};
-pub use genmidi::GenMidi;
-pub use opl_music::MusicPlayer;
-pub use options::{Options, Warp};
-pub use platform::{DoomPlatform, MusicCommand};
+// Configuration
+mod m_config;
+mod m_controls;
+mod m_misc;
+mod options;
+
+// Main loop & Game flow
+mod d_event;
+mod d_iwad;
+mod d_loop;
+mod d_main;
+mod d_net;
+mod doomgeneric;
+mod g_game;
+mod statdump;
+
+// Platform interface
+mod filesystem;
+mod i_input;
+mod i_joystick;
+mod i_sound;
+mod i_system;
+mod i_timer;
+mod i_video;
+mod platform;
+
+// Play simulation
+mod line_effects;
+mod p_ceilng;
+mod p_doors;
+mod p_enemy;
+mod p_floor;
+mod p_inter;
+mod p_lights;
+mod p_map;
+mod p_maputl;
+mod p_mobj;
+mod p_plats;
+mod p_pspr;
+mod p_saveg;
+mod p_setup;
+mod p_sight;
+mod p_spec;
+mod p_switch;
+mod p_telept;
+mod p_tick;
+mod p_user;
+
+// Rendering
+mod f_wipe;
+mod patch;
+mod r_bsp;
+mod r_data;
+mod r_defs;
+mod r_draw;
+mod r_main;
+mod r_plane;
+mod r_segs;
+mod r_sky;
+mod r_things;
+mod v_video;
+
+// Screens & Menus
+mod am_map;
+mod f_finale;
+mod hu_lib;
+mod hu_stuff;
+mod m_cheat;
+mod m_menu;
+mod st_lib;
+mod st_stuff;
+mod wi_stuff;
+
+// Sound & Music
+mod genmidi;
+mod mus;
+mod opl_music;
+mod s_sound;
+mod sfx_mixer;
+mod sounds;
+
+// WAD
+mod w_main;
+mod w_wad;
+
+// Re-exports
+pub use self::{
+    d_main::{doomgeneric_render, doomgeneric_tic, doomgeneric_tick},
+    doomgeneric::doomgeneric_create,
+    filesystem::{DoomFileSystem, FileId},
+    game_state::{GameState, init_game_state},
+    genmidi::GenMidi,
+    i_system::i_quit,
+    opl_music::MusicPlayer,
+    options::{Options, Warp},
+    platform::{DoomPlatform, MusicCommand},
+};

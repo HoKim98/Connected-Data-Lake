@@ -1,39 +1,19 @@
-# SG 요청 LENGTH·PRC_LENGTH·완료 경계
+# PLDA byte 완료 조건
 
-원형2026.3.1은 전체 scatter byte 합계를 channel LENGTH에 게시하고 HOST event→STATUS/START로 완료한다.
-PRC_LENGTH의 전체누적/마지막descriptor 값 선택은 원형 source의 추가 직접 분해 지점이다.
-R10의 `PRC_LENGTH == chain.total`은 자체 추가 조건이며 원형 완료식은 아래 요청 LENGTH로 닫힌다.
+BAR0의 PLDA channel `c`는 `0x40000400+0x40*c`에 놓인다. 공식 `npu_pdma.c:679–706`은 scatter element의 길이를 `req.desc.size`로 합치고 `npu_pdma_pci.c::npu_dma_transfer_start`가 이 값을 channel `LENGTH(+0x18)`에 게시한다. 각 32B descriptor의 length field는 24bit이며 record 하나의 상한은 16MiB다.
 
-A=`furiosa-npu-sandbox:/usr/src/furiosa-driver-rngd-2026.3.1`.
-주소·descriptor 비트는 [PDMA_FIELDS.md](PDMA_FIELDS.md), [PDMA_DESCRIPTOR.md](PDMA_DESCRIPTOR.md)를 따른다.
+| 관측값 | channel 상대 offset | 완료 입력 |
+|---|---:|---|
+| LENGTH | `0x18` | 전체 요청 byte 수 |
+| CONTROL | `0x1c` | bit0 START |
+| STATUS | `0x20` | bit0 LENGTH 도달, bit2 EOC, bit3 오류, bit6 user STOP |
+| PRC_LENGTH | `0x24` | controller 처리 byte 수 |
+| ISTATUS_HOST | PLDA `0x18c` | bit `c` END, bit `c+8` ERROR; W1C |
 
-| 원형 위치 | 직접 값·동작 |
-|---|---|
-| `src/plda_address_map.h:74,77` | DMA_LENGTH0x418, DMA_PRC_LENGTH0x424, channel stride0x40 |
-| `src/plda_regs.h:24` | PLDA_REG는 register enum 값을 생성 |
-| `src/npu_pdma.c:695,706` | io_size+=scatter.len, req.desc.size=io_size; 요청합<4GiB |
-| `src/npu_pdma.c:410` | descriptor head를 src/dst로,req.desc.size를 xfer_size로 전달 |
-| `src/npu_pdma_pci.c:506` | xfer_size→PLDA_DMA_LENGTH |
-| `src/npu_pdma_pci.c:510–523` | SG BOTH,STOP_WHEN_LENGTH/ERROR,IRQ_WHEN_END/ERROR,START1 |
-| `src/plda_regs.h:386–418` | STATUS bit0=DMA_LENGTH reached,bit2=EOC,bit3=error |
-| `src/npu_pdma_pci.c:711–797` | 선택 HOST end→ret1→poll result0;선택error→−EIO;관측bits W1C |
-| `src/npu_pdma_pci.c:388–394` | result0·START0→성공 |
-| `src/npu_pdma_pci.c:397–411` | result0·STATUS1·START1→STARTclear·readback→성공 |
-| `src/npu_pdma.c:355–374` | wait가req.result를저장,stop 결과false가−EIO를저장 |
-
-원형 C의 PRC_LENGTH 이름 참조 수는0이며 register 선언1개가 주소를 제공한다.
-`processed_length/get_residue/residue` accessor 이름의 검색 수는0이다.
-`pdma_readl`의 완료 경로는 CONTROL/STATUS를 읽고, HOST는 별도 `plda_readl`로 읽는다.
-원형의 data→dummy→head 구조도 요청 전체 LENGTH가 종료 조건을 제공한다.
-따라서 SG descriptor 수와STATUS의완료bit값은각각 software 배열크기와hardware 종료상태로 구분한다.
-PRC를 완료의 전체 byte 수로 소비하는 직접 계약은 원형 register 설명·별도원형hardware자료의 연결 지점으로 유지한다.
-
-R10 `gpt-host70-v4d-cdev-async-dmabuf/module/transfer.rs:395–407`은
-STATUS terminal1에서 PRC_LENGTH와chain.total을 비교한다. 이 추가식의 변경은 core 소유자가 진행한다.
-현재 문서의 실행 입력은 원형 source이며, live VM 수치는 root가 별도 실행 메시지로 제공한다.
+공식 `npu_dma_completion_poll`은 HOST END/ERROR와 STATUS를 소비한다. STATUS.LENGTH=1과 CONTROL.START=1 조합은 `npu_dma_transfer_stop`의 soft STOP 입력이다. 자체 `transfer.rs::wait_sg_chain`은 동일한 HOST/STATUS와 `PRC_LENGTH==chain.total`을 함께 소비한다. 이 byte 비교는 자체 경로의 추가 진행 조건이며 공식 C의 완료 분기는 HOST/STATUS/START에 연결된다. STOP과 HOST W1C는 descriptor·user DMA mapping의 반환 경계다.
 
 ```sh
-ssh furiosa-npu-sandbox 'grep -RnE "PRC_LENGTH|processed_length|get_residue|residue" /usr/src/furiosa-driver-rngd-2026.3.1/src/*.c /usr/src/furiosa-driver-rngd-2026.3.1/src/*.h'
-ssh furiosa-npu-sandbox 'sed -n "378,411p;477,526p;711,797p" /usr/src/furiosa-driver-rngd-2026.3.1/src/npu_pdma_pci.c'
-ssh furiosa-npu-sandbox 'sed -n "407,412p;690,706p" /usr/src/furiosa-driver-rngd-2026.3.1/src/npu_pdma.c'
+ssh furiosa-npu-sandbox 'sed -n "388,411p;493,523p;711,797p" /usr/src/furiosa-driver-rngd-2026.3.1/src/npu_pdma_pci.c'
+ssh furiosa-npu-sandbox 'sed -n "679,706p" /usr/src/furiosa-driver-rngd-2026.3.1/src/npu_pdma.c'
+rg -n 'wait_sg_chain|PRC_LENGTH|finish_sg_chain' examples/furiosa-npu-driver-rngd/guest/src/kmod/transfer.rs
 ```

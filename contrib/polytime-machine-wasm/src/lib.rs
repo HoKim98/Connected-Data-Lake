@@ -51,10 +51,12 @@
 //!   That is [`WasmMachineOptions::simd`]'s answer and not the step's, because
 //!   a `v128` global is refused *whole* by an engine without the proposal and
 //!   would take every record in the module down with it.
-//! * The directly mapped little-endian word compare-exchange, exchange and
-//!   disjunction rows use the threads proposal's sequentially consistent
-//!   instructions. Atomic families not mapped one-for-one are refused rather
-//!   than approximated with a racy load and store.
+//! * The fence, and every byte and little-endian load, store, addition,
+//!   subtraction, conjunction, disjunction, exclusive disjunction, exchange
+//!   and compare-exchange row, use the threads proposal's sequentially
+//!   consistent instructions. Atomic families not mapped one-for-one (the
+//!   big-endian rows, negated conjunction, minimum and maximum) are refused
+//!   rather than approximated with a racy load and store.
 //! * There is no fused compare and branch: `br_if` reads a condition another
 //!   instruction produced.
 //! * There is no held register, because there are no registers.

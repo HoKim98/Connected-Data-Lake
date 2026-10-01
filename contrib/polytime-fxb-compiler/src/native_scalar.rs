@@ -5,10 +5,16 @@ use crate::{
     device_vector::{self, BinaryFormat, BinaryOperation, UnaryOperation},
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
         TUC_YIELD_STACK_BYTES},
+    native_reduce::{self, ReduceArguments, ReduceOperation},
 };
 
 const FRAME_BYTES: usize = 96;
-pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+/// The composite frame keeps the link register while one part body runs.
+const COMPOSITE_FRAME_BYTES: usize = 16;
+const PART_STACK_BYTES: usize = if native_reduce::STACK_BYTES > FRAME_BYTES + TUC_YIELD_STACK_BYTES {
+    native_reduce::STACK_BYTES
+} else { FRAME_BYTES + TUC_YIELD_STACK_BYTES };
+pub const STACK_BYTES: usize = COMPOSITE_FRAME_BYTES + PART_STACK_BYTES;
 
 #[derive(Clone, Copy, Debug)]
 pub enum ScalarValue {
@@ -33,15 +39,112 @@ pub struct ScalarExpression {
     pub instructions: Vec<ScalarInstruction>,
     pub result: ScalarValue,
     pub output_float: u32,
+    /// A device reduction whose FP32 result enters the expression through
+    /// its output register before the expression runs.
+    pub prologue: Option<ReducedPrologue>,
+}
+
+/// One array reduction ahead of a scalar expression, as in `1/sqrt(sum(x*x)/n + e)`.
+#[derive(Clone, Debug)]
+pub struct ReducedPrologue {
+    pub operation: ReduceOperation,
+    pub square_bf16: bool,
+    pub arguments: ReduceArguments,
+    /// Floating register copies made before the reduction writes its output,
+    /// as (source, destination) byte offsets in the guest register file.
+    pub moves: Vec<(u32, u32)>,
+    /// An integer slot converted to FP32 into a floating register offset,
+    /// signed or unsigned.
+    pub converted: Option<ConvertedInteger>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ConvertedInteger { pub slot: u32, pub signed: bool, pub float: u32 }
+
+fn expression_bytes(expression: &ScalarExpression) -> u64 {
+    (64 + expression.instructions.len() as u64 * 4).next_multiple_of(64)
 }
 
 pub fn workspace_bytes(expression: &ScalarExpression) -> Result<u64, String> {
-    Ok((64 + expression.instructions.len() as u64 * 4).next_multiple_of(64))
+    let bytes = expression_bytes(expression);
+    Ok(match expression.prologue {
+        Some(_) => bytes.next_multiple_of(256) + native_reduce::WORKSPACE_BYTES,
+        None => bytes,
+    })
 }
 
 /// Independent arithmetic units share one packet schedule when their
-/// intermediate value belongs exclusively to the next operation.
+/// intermediate value belongs exclusively to the next operation. A reduced
+/// prologue runs its reduction body first and hands its result over through
+/// the guest register file.
 pub fn emit_callable(expression: &ScalarExpression, workspace: u64)
+    -> Result<NativeDeviceTask, String>
+{
+    match &expression.prologue {
+        None => emit_expression(expression, workspace),
+        Some(prologue) => emit_reduced(expression, prologue, workspace),
+    }
+}
+
+/// Places one position-independent body at a 256-byte boundary of the image.
+fn embed(a: &mut RngdAssembler, body: &[u8], label: Label) -> Result<(), String> {
+    while a.word_count() % 64 != 0 { a.emit_word(0); }
+    a.bind(label)?;
+    for chunk in body.chunks(4) {
+        let mut word = [0_u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        a.emit_word(u32::from_le_bytes(word));
+    }
+    Ok(())
+}
+
+fn emit_reduced(expression: &ScalarExpression, prologue: &ReducedPrologue, workspace: u64)
+    -> Result<NativeDeviceTask, String>
+{
+    let reduce_workspace = workspace + expression_bytes(expression).next_multiple_of(256);
+    let reduction = if prologue.square_bf16 {
+        native_reduce::emit_bf16_square_callable(prologue.arguments, reduce_workspace)?
+    } else {
+        native_reduce::emit_callable(prologue.operation, prologue.arguments, reduce_workspace)?
+    };
+    let scalar = emit_expression(expression, workspace)?;
+    let mut a = RngdAssembler::new();
+    let (reduce, evaluate, done) = (a.label(), a.label(), a.label());
+    a.sub_imm64(31, 31, COMPOSITE_FRAME_BYTES as u16)?;
+    a.store(Width::Dword, 30, 31, 0)?;
+    for &(source, destination) in &prologue.moves {
+        a.mov_imm64(1, u64::from(source))?;
+        a.add_reg64(1, 19, 1)?;
+        a.load(Width::Word, 2, 1, 0)?;
+        a.mov_imm64(1, u64::from(destination))?;
+        a.add_reg64(1, 19, 1)?;
+        a.store(Width::Word, 2, 1, 0)?;
+    }
+    a.bl(reduce)?;
+    a.cmp_imm64(0, 0)?;
+    a.b_cond(Condition::Ne, done)?;
+    if let Some(converted) = prologue.converted {
+        a.mov_imm64(1, u64::from(converted.slot) * 8)?;
+        a.add_reg64(1, 19, 1)?;
+        a.load(Width::Dword, 2, 1, 0)?;
+        // scvtf/ucvtf s0, x2
+        a.emit_word(if converted.signed { 0x9e22_0040 } else { 0x9e23_0040 });
+        a.fmov_w_from_s(2, 0)?;
+        a.mov_imm64(1, u64::from(converted.float))?;
+        a.add_reg64(1, 19, 1)?;
+        a.store(Width::Word, 2, 1, 0)?;
+    }
+    a.bl(evaluate)?;
+    a.bind(done)?;
+    a.load(Width::Dword, 30, 31, 0)?;
+    a.add_imm64(31, 31, COMPOSITE_FRAME_BYTES as u16)?;
+    a.ret(30)?;
+    embed(&mut a, &reduction.bytes, reduce)?;
+    embed(&mut a, &scalar.bytes, evaluate)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+fn emit_expression(expression: &ScalarExpression, workspace: u64)
     -> Result<NativeDeviceTask, String>
 {
     let mut a = RngdAssembler::new();

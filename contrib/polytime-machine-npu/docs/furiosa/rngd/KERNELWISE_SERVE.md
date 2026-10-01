@@ -1,33 +1,29 @@
-# Kernelwise artifact serving
+# Kernelwise 계획과 serving 입력
 
-Primary installation: `/mnt/build/claude-npu/b7/furiosa_llm/`.
-`api.py:339` selects the artifact engine through `fxb is None` plus `artifact.json`.
-`api.py:510..575` reads pipeline metadata and calls NativeLLMEngine with the artifact directory.
-`api.py:461..481` passes `fxb_path` to the v3 engine; `cli/serve.py:435` exposes `--fxb`.
-The artifact route retains the original kernelwise public ports and per-layer tensor bindings.
-The explicit FXB route uses the v3 fused tokenwise ABI.
+`polytime-fxb-compiler/src/manifest.rs::KernelwisePlan`은 `config.json`과 checkpoint 이름으로 dense decoder의 역할·bucket·공개 포트를 만든다. layout의 `kernelwise` 항목은 역할별 source 인자 template만 담는다.
 
-The original `artifact.json` has `composition_type=kernelwise`, schema 3.0 and pipeline v0.2.0.
-Its TP4 pipeline device is `npu:0:0-3`; the template owns this topology.
-`artifact/builder.py:459` names each EDF ZIP member `<data_blob>.edf`.
-The original bundle has 23 EDF members and the artifact pipeline references their IDs.
-`artifact_export.rs` pairs source-linked compiled stages with `stage.artifact_blob` IDs.
-`model_binary::write_edf_bundle_file_streaming` writes the same generated EDF payloads into `binary_bundle.zip`.
-The compiler also writes `compiled.fxb` with generated EDF member paths and its own manifest.
-The export preserves artifact scheduler bindings, public port order and dense parameter names.
-`param_files` points to exported `model.safetensors`; metadata identifies the own compiler.
+| 역할 (manifest) | 입력/출력 | bucket |
+|---|---|---|
+| `first_tokenwise` | 9/4 | `{"tokenwise":{"input_size":T}}` |
+| `mid_tokenwise` | 16/4 | 같음 |
+| `last_tokenwise_with_lm_head` | 9/1 | 같음 |
+| `full_attention` prefill | 8/1 | `{"attention":{"batch_size":1,"attention_size":A,"kv_cache_size":0}}` |
+| `full_attention` decode | 10/1 | `batch_size` 128, `kv_cache_size` A−1 |
 
-Deployment options: `pe_object_link.license_file`, `artifact.template`, and each stage's `artifact_blob`.
-`pe_object_link` preserves checkpoint operands; `artifact.template` selects kernelwise export, while the WTL path applies transforms.
-The original checkpoint provides `lm_head.weight` and BF16 RoPE cache `[32768,32,2,2]` alongside weights and biases.
+기본 T = {128,1024,2048,3072,4096}, A = {1024,2048,3072,4096}. cache 포트는 bf16[B·A/block+100, block, kv_heads, head_dim]이고 mutable이다. 포트 이름은 loader handle(`embedding_table`, `attn_Q_proj_weight`, `norm_weight`, `rope_table`, `k_cache`, `output_logits` …)을 쓴다.
 
-Current Qwen compilation command:
+위 포트 수는 artifact 경로(`interface` 기본값 `"artifact"`)의 값이다. `interface = "fxb"`는 `--fxb` 경로가 요구하는 cache-writing tokenwise·gather attention ABI를 만든다. 두 경로의 차이와 로더 operand layout 템플릿은 [FXB_SERVE_PORTS.md](FXB_SERVE_PORTS.md)에 둔다.
+
+`descriptor.rs::kernelwise_stages`는 역할 template을 bucket마다 펼친다. 인자 word: `{"input":이름|번호}`, `{"output":…}`, `{"scratch":식}`, `{"u64":식}`, `{"f32":식}`, `{"constant_tensor":이름}`. 식은 수, config 숫자 필드, `head_dim`, `layers`, `T`·`B`·`Q`·`A`·`K`와 `add`·`mul`·`max`·`min`·`sub`·`div`·`align`·`rsqrt`로 쓴다.
+
+stage의 `entry`는 marker 호출 지점의 callee record를 고른다: `{"callee":"decode_attention"}`(Rust 경로 끝 식별자) 또는 `{"caller":"invoke","call":n}`(해당 caller의 n번째 marker 호출). 모델 함수는 일반 Rust linkage를 유지한다.
+
+`artifact_export.rs::export_kernelwise_artifact`는 `artifact.template = "native"`일 때 같은 계획으로 `artifact.json`(v3.0, stage 0 first, 홀수 attention, 짝수 mid, 마지막 last)과 `binary_bundle.zip`을 쓴다. 가중치 포트는 `param_file_0 = model.safetensors`의 checkpoint 이름에, scheduler 포트는 origin(`input_ids`, `position_ids`, `kv_caches[layer,0|1]`, `attention_metadata__full_cache_{write,load}_block_mapping`, `attention_masks_mask`, `logits`)에 연결된다.
+
 ```sh
-/mnt/build/connected-data-lake/target/release/polytime-fxb compile --polyasm /mnt/build/polytime-goal2-qwen/qwen-final-bf16-whole-dpe.poly --model /mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct --layout /mnt/build/polytime-goal2-qwen/layout-pe-object.json --loader-identity /mnt/build/polytime-goal2-qwen/loader-canonical.json --output /mnt/build/polytime-goal2-qwen/qwen-pe-linked.fxb --export-model /mnt/build/polytime-goal2-qwen/qwen-pe-model
+polytime-fxb compile --polyasm qwen.poly --model MODEL --layout layout.json --loader-identity loader.json --output model.fxb --export-model model
+furiosa-llm serve model --no-enable-jit-compilation --devices npu:0:0-3          # artifact 디렉터리
+furiosa-llm serve model --fxb model.fxb --no-enable-jit-compilation --devices npu:0:0-3   # FXB
 ```
-Serving consumes the exported artifact directory:
-```sh
-furiosa-llm serve /mnt/build/polytime-goal2-qwen/qwen-pe-model --devices npu:0:0-3 --no-enable-jit-compilation
-```
-The goal2 VM launcher selects this route with `RNGD_STAGE2_ENGINE_MODE=artifact` and the exported directory argument.
-Compiler build: release exit 0, 7.36 s. Actual export: exit 0, 0.22 s, 23 EDFs, 289 dense parameters, 996486552B checkpoint.
+
+모델별 포트 표는 [QWEN2_5_0_5B_FXB.md](QWEN2_5_0_5B_FXB.md)에 있다.

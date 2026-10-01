@@ -2,6 +2,7 @@
 default-members = ["crates/wasm-direct"]
 exclude = [
     "3rd",
+    "contrib/polydoom/x11",
     # An eBPF program names a target of its own, and a host build answers for
     # none of it.
     #
@@ -34,6 +35,7 @@ members = [
     "contrib/gstreamer-plugins",
     "contrib/polyasm",
     "contrib/polyasm-format",
+    "contrib/polydoom/*",
     "contrib/polytime",
     "contrib/polytime-backend-aot",
     "contrib/polytime-backend-interpret",
@@ -67,11 +69,13 @@ members = [
     "contrib/poolmap",
     "contrib/staging-mem2reg",
     "contrib/transcriber-rt",
+    "contrib/wasm-direct-x11",
     "crates/*",
     "examples/*/guest",
     "examples/*/runner",
     "examples/ai-inference/*/guest",
     "examples/ai-inference/*/runner",
+    "examples/ai-inference/*/serving",
     "examples/base/runner",
     "examples/web/base",
     "examples/web/*/guest",
@@ -152,6 +156,11 @@ fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
+polydoom-engine = { path = "contrib/polydoom/engine" }
+polydoom-pure = { path = "contrib/polydoom/pure" }
+polydoom-rngd-compile = { path = "contrib/polydoom/rngd-compile" }
+polydoom-rngd-device = { path = "contrib/polydoom/rngd-device" }
+polydoom-rngd-emulate = { path = "contrib/polydoom/rngd-emulate" }
 polytime = { path = "contrib/polytime" }
 polytime-backend-aot = { path = "contrib/polytime-backend-aot" }
 polytime-backend-interpret = { path = "contrib/polytime-backend-interpret" }
@@ -188,6 +197,7 @@ wasm-direct-kernel = { path = "crates/wasm-direct-kernel" }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
 wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
 wasm-direct-utils = { path = "crates/wasm-direct-utils" }
+wasm-direct-x11 = { path = "contrib/wasm-direct-x11" }
 
 openark-core = { path = "3rd/contrib/openark/crates/openark-core", default-features = false }
 string-combiner = { path = "3rd/contrib/string-combiner", default-features = false }
@@ -305,6 +315,13 @@ gst = { package = "gstreamer", version = "=0.25", default-features = false }
 gst-audio = { package = "gstreamer-audio", version = "=0.25", default-features = false }
 gst-base = { package = "gstreamer-base", version = "=0.25", default-features = false }
 gst-plugin-version-helper = { version = "=0.8", default-features = false }
+
+# for contribs :: polydoom
+oplon = { version = "=1.0", default-features = false }
+pollster = { version = "=0.4", default-features = false }
+unicorn-engine = { version = "=2.1", default-features = false }
+wgpu = { version = "=29.0", default-features = false }
+winit = { version = "=0.30", default-features = false }
 
 # for contribs :: whisper
 hound = { version = "=3.5", default-features = false }

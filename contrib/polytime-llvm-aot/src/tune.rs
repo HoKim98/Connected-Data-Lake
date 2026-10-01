@@ -8,12 +8,8 @@
 //! - `POLYTIME_LLVM_AOT_MEMORY`: `1` 이면 선형 메모리 기준 인자에
 //!   `nonnull align 4096 dereferenceable(<스택 꼭대기>)` 를 더한다.
 //! - `POLYTIME_LLVM_AOT_ZERO`: `off` 면 옮긴 프레임을 0 으로 채우는 일을 건너뛴다.
-//! - `POLYTIME_LLVM_AOT_WIDE`: 32 비트 덧셈이 만든 주소를 64 비트 합으로 접근에
-//!   넘긴다 ([`crate::lower`] 의 그림자 레지스터). 기본값은 켬, `0` 이나 `off` 면 끈다.
-//! - `POLYTIME_LLVM_AOT_CHAIN`: 같은 레지스터에 작은 즉치를 더하는 걸음이 그림자를
-//!   64 비트 유도 변수로 잇는다. 기본값은 켬, `0` 이나 `off` 면 끈다.
-//! - `POLYTIME_LLVM_AOT_TAINT`: `1` 이면 프레임 주소를 자기 프레임 고정 칸에 담는
-//!   저장을 받아들여 더 많은 프레임을 옮긴다 ([`crate::frame`]).
+//! - `POLYTIME_LLVM_AOT_TAINT`: 프레임 주소를 자기 프레임 고정 칸에 담는 저장을
+//!   받아들여 더 많은 프레임을 옮긴다 ([`crate::frame`]). 기본값은 켬이고 `0` 이면 끈다.
 
 use ::std::{format, string::String};
 
@@ -35,10 +31,6 @@ pub(crate) struct Tuning {
     pub(crate) memory: bool,
     /// 옮긴 프레임을 진입 때 0 으로 채우는지.
     pub(crate) zero: bool,
-    /// 32 비트 덧셈 주소를 64 비트 합으로 접근에 넘기는지.
-    pub(crate) wide: bool,
-    /// 같은 레지스터 즉치 걸음에서 그림자를 잇는지.
-    pub(crate) chain: bool,
     /// 프레임 주소를 자기 프레임 칸에 담는 저장을 받아들이는지.
     pub(crate) taint: bool,
 }
@@ -61,9 +53,7 @@ pub(crate) fn read() -> Tuning {
             .unwrap_or(0),
         memory: self::var("POLYTIME_LLVM_AOT_MEMORY").is_some_and(|value| value == "1"),
         zero: self::var("POLYTIME_LLVM_AOT_ZERO").is_none_or(|value| value != "off"),
-        wide: self::var("POLYTIME_LLVM_AOT_WIDE").is_none_or(|value| value != "0" && value != "off"),
-        chain: self::var("POLYTIME_LLVM_AOT_CHAIN").is_none_or(|value| value != "0" && value != "off"),
-        taint: self::var("POLYTIME_LLVM_AOT_TAINT").is_some_and(|value| value == "1"),
+        taint: self::var("POLYTIME_LLVM_AOT_TAINT").is_none_or(|value| value != "0"),
     }
 }
 
@@ -71,8 +61,8 @@ impl Tuning {
     /// 캐시 열쇠에 넣는 문장.
     pub(crate) fn describe(&self) -> String {
         format!(
-            "inline={:?}|always={}|memory={}|zero={}|wide={}|chain={}|taint={}",
-            self.inline, self.always, self.memory, self.zero, self.wide, self.chain, self.taint
+            "inline={:?}|always={}|memory={}|zero={}|taint={}",
+            self.inline, self.always, self.memory, self.zero, self.taint
         )
     }
 }

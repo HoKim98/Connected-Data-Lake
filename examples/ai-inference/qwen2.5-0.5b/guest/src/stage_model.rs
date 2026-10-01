@@ -179,7 +179,7 @@ impl StageState {
                     pointer(&buffers.scatter), output(&mut cache.key), pointer(&buffers.scatter),
                     output(&mut cache.value), pointer(&buffers.mask), output(&mut buffers.attended),
                     output(&mut buffers.attention), 1, rows as u64, Q_HEADS as u64,
-                    K_HEADS as u64, HEAD as u64, 0.125_f32.to_bits() as u64, 1];
+                    K_HEADS as u64, HEAD as u64, 0.125_f32.to_bits() as u64, 1, 0];
                 marker::<Accelerator, arch::Npu, _>(serving::prefill_attention)(words.as_ptr());
             } else {
                 let words = [pointer(&buffers.query), pointer(&buffers.key), pointer(&buffers.value),

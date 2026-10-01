@@ -24,15 +24,15 @@
 #   viewer.log          viewer + guest output of the run
 #
 # Knobs: NODE [furiosa-npu-sandbox] NODE_DIR [/mnt/build/polydoom] X11_DISPLAY_NUMBER [92]
-#        X11_GPU_INDEX [0] X11_TICS [840] X11_WARP ["1 1"] X11_SHOTS POLYDOOM_TARGET IWAD
-#        WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-fixed, pairs with the 09bf guest; wasm-direct-production runs with POLYTIME_MACHINE_NATIVE_RESIDENT_BANK=false]
+#        X11_GPU_INDEX [0] X11_TICS [840] X11_WARP ["1 1"] X11_SHOTS POLYDOOM_TARGET POLY [polydoom.sh play-build guest] IWAD
+#        WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-production]
 set -euo pipefail
 
 ROUTE="${1:-nvidia}"
 TARGET="${POLYDOOM_TARGET:-/mnt/build/polydoom/target}"
-WASM_DIRECT="${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-fixed}"
+WASM_DIRECT="${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-production}"
 IWAD="${IWAD:-/mnt/build/polydoom/wad/doom1.wad}"
-POLY="$TARGET/polyasm32-unknown-unknown/release/polydoom_guest.poly"
+POLY="${POLY:-/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly}"
 VIEWER="$TARGET/release/polydoom-viewer"
 NODE="${NODE:-furiosa-npu-sandbox}"
 NODE_DIR="${NODE_DIR:-/mnt/build/polydoom}"
@@ -74,7 +74,6 @@ PY
 chmod +x "$X/bin/Xvfb" "$X/bin/Xorg"
 ln -sfn ../root/usr/bin "$X/xk/bin"
 xdo() { LD_LIBRARY_PATH="$LIBS" "$R/usr/bin/xdotool" "$@"; }
-case "$WD_NAME" in wasm-direct-production) export POLYTIME_MACHINE_NATIVE_RESIDENT_BANK=false ;; esac
 
 N="$X11_DISPLAY_NUMBER"
 while [ -e "/tmp/.X$N-lock" ] || [ -e "/tmp/.X11-unix/X$N" ]; do N=$((N + 1)); done
@@ -145,7 +144,7 @@ fi
 for _ in $(seq 100); do xdo getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.2; done
 [ -n "$XPID" ] || XPID="$(tr -d ' ' <"/tmp/.X$N-lock")"
 echo "x11: $SERVER pid $XPID geometry $(xdo getdisplaygeometry)"
-# X.Org without an input driver starts with XKB rules "base" (xfree86 keycodes, Up = 98); winit reads
+# X.Org with an empty input driver list starts with XKB rules "base" (xfree86 keycodes, Up = 98); winit reads
 # evdev keycodes (Up = 111), so the core keyboard switches to the evdev rules before any key event.
 LD_LIBRARY_PATH="$LIBS" "$R/usr/bin/setxkbmap" -rules evdev -model pc105 -layout us -I"$R/usr/share/X11/xkb"
 echo "x11: xkb $(LD_LIBRARY_PATH="$LIBS" "$R/usr/bin/setxkbmap" -query | tr -s ' \n' ' ')"

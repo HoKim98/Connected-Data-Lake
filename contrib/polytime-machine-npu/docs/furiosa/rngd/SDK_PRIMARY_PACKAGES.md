@@ -1,30 +1,34 @@
-# Ready SDK primary package files
+# 원형 SDK와 드라이버 소스의 입력 위치
 
-2026-09-28 UTC의 지정 package roots에서 ready SDK는2026.3.0과2026.4.0b7 두계열이다.
-b15/RC/newer wheel·METADATA·native `.so` 발견 수는0이다. 이 범위의 package 파일 조회를 완료했다.
-외부 배포 경계는 [SDK_SAMPLER_DISTRIBUTION.md](SDK_SAMPLER_DISTRIBUTION.md)에 이어진다.
+원형 파일은 NPU host `furiosa-npu-sandbox`의 설치 디렉터리에서 읽는다.
+SDK native ELF의 상대 경로는 `lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so`다.
 
-원격은 `furiosa-npu-sandbox`, S=`/mnt/build/venvs/furiosa-llm-<SDK>/lib/python3.12/site-packages`,
-U=`/home/ubuntu/.cache/uv/archive-v0`이다.
+| 설치 root | `PyInit_llm_native` ELF VA |
+|---|---:|
+| `/mnt/build/venvs/furiosa-llm-2026.3.0` | `0x275fc40` |
+| `/mnt/build/venvs/furiosa-llm-2026.4.0b7` | `0x2966a60` |
 
-| SDK | ready native ELF | U의 실제 native package directory |
-|---|---|---|
-| 2026.3.0 | S/`furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `1aXwkVJjChxO58PL` |
-| 2026.4.0b7 | S/`furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `NKRkTdwFC1jUrabI` |
+각 설치의 `*.dist-info/METADATA`는 package 식별자와 Python 의존성을 제공한다.
+`furiosa_llm` Python 본문은 모델·요청·서빙 설정의 원형 입력이다.
+ELF의 정적 명령과 자료 배치는 컴파일러 필드와 PE callback의 원형 입력이다.
 
-각 S의 `furiosa_llm`, `furiosa_llm_native`, `furiosa_native_llm_common`, `furiosa_torch_ext`, `furiosa_tcc` METADATA가 같은SDK 값을 제공한다.
-3.0의kernels=2026.3.0,models/torch=2026.2.0,smi=2026.1.2이다. b7의native/common/torch-ext/tcc pin은==2026.4.0b7이다.
-두native WHEEL의Tag는 `cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64`이다.
-SDK3 ELF의 `PyInit_llm_native`=0x275fc40, b7 ELF=0x2966a60이며 둘다GLOBAL FUNC다.
-실제 engine Python ABI는 [GPT_SDK3_SERVE.md](GPT_SDK3_SERVE.md)의 NativeLLMEngine 인자 순서를 따른다.
+드라이버 원형 root는 `/usr/src/furiosa-driver-rngd-2026.3.1`이다.
+DKMS package가 소스·Makefile·UAPI header를 제공한다.
+자체 드라이버 source root는 `examples/furiosa-npu-driver-rngd/guest/src/kmod`다.
 
-로컬 조회: `/mnt/build/claude-npu`의Furiosa ELF는 `b7/llm_native.cpython-312-x86_64-linux-gnu.so`1개다.
-로컬 wheels/packages/venvs/`/home/h/.cache/uv/archive-v0` 경로 존재수는0이다.
-원격 wheels/packages/claude-npu/`/home/h/.cache/uv/archive-v0` 경로 존재수는0이며 S와U가 실제 package roots다.
-지정 roots의Furiosa wheel/tar/zip 파일 발견수는0이다. U에는위두계열의extracted package가 있다.
+| 원형 파일 | 기술 입력 |
+|---|---|
+| `src/npu_pdma_pci.c`, `src/plda_regs.h` | PLDA register·방향·STATUS·HOST |
+| `src/npu_pdma.c` | 요청 pin·SG descriptor·완료 소유권 |
+| `src/npu_pdma_uring_cmd.c` | 채널 io_uring opcode와 포인터 ABI |
+| `src/npu_pe_ncdev.c`, `src/pe_ipc.c` | PE node·SQ/CQ·callback |
+| `src/npu_mgmt_ncdev.c` | 관리 ioctl과 SQE/CQE |
 
 ```sh
-rg --files --hidden -g '*.whl' -g '*.so' -g 'METADATA' /mnt/build/claude-npu | rg 'furiosa|llm_native'
-ssh furiosa-npu-sandbox 'find /mnt/build/venvs /home/ubuntu/.cache/uv/archive-v0 -type f \( -iname "furiosa*.whl" -o -iname "furiosa*.tar*" -o -iname "furiosa*.zip" -o -name "llm_native*.so" -o -path "*/furiosa_*.dist-info/METADATA" \) -print'
-ssh furiosa-npu-sandbox 'find /mnt/build/venvs /home/ubuntu/.cache/uv/archive-v0 -type f -path "*/furiosa_*.dist-info/METADATA" -exec grep -H -E "^(Name|Version):|^Requires-Dist: furiosa" {} +'
+ssh furiosa-npu-sandbox 'nm -D /mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so | grep PyInit_llm_native'
+ssh furiosa-npu-sandbox 'find /mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages -path "*/furiosa_*.dist-info/METADATA"'
+ssh furiosa-npu-sandbox 'ls /usr/src/furiosa-driver-rngd-2026.3.1/src'
 ```
+
+자체 모듈 빌드는 [OWN_MODULE_KERNEL7.md](OWN_MODULE_KERNEL7.md),
+PE·EDF·FXB 연결은 [PE_OBJECT_LINK.md](PE_OBJECT_LINK.md)에 명시한다.

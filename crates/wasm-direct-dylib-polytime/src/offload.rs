@@ -1,138 +1,70 @@
 //! Module-owned compilation, resident calls and portable tensor arguments.
 
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
-use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
-use polytime_fxb_compiler::compile::{OffloadPlacement, PreparedOffloads, PreparedStage};
+use std::{collections::BTreeMap, path::Path,
+    sync::{Arc, Mutex, atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering}}};
+use polytime_fxb_compiler::{compile::{OffloadPlacement, PreparedOffloads, PreparedStage},
+    hinted::{CallContract, PortFill, PortResidency}};
 use polytime_machine_npu::model_binary::JsonValue;
-use serde::Deserialize;
-use serde_json::Value;
 
 use crate::object::OffloadBinding;
 
-#[derive(Clone, Debug, Deserialize)]
-pub(crate) struct Deployment {
-    pub model: PathBuf,
-    pub layout: PathBuf,
-    pub loader_identity: PathBuf,
-    #[serde(default)]
-    pub calls: BTreeMap<String, CallAbi>,
-    pub calls_file: Option<PathBuf>,
-    pub device: Value,
-}
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod admission;
+mod cache;
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub(crate) struct CallAbi {
-    pub word_count: Option<usize>,
-    #[serde(default)]
-    pub dynamic_words: Vec<usize>,
-    #[serde(default)]
-    pub bucket_words: BTreeMap<usize, Value>,
-    #[serde(default)]
-    pub inputs: Vec<Vec<Value>>,
-    #[serde(default)]
-    pub outputs: Vec<Vec<Value>>,
-    #[serde(default)]
-    pub device_writable_inputs: Vec<usize>,
-    #[serde(default)]
-    pub mutable_indexed_rows: BTreeMap<usize, usize>,
-    #[serde(default)]
-    pub index_inputs: Vec<usize>,
-    #[serde(default)]
-    pub index_padding: i64,
-    #[serde(default)]
-    pub index_padding_overrides: BTreeMap<usize, i64>,
-    #[serde(default)]
-    pub index_base: i32,
-    #[serde(default)]
-    pub input_leading_rows: BTreeMap<usize, usize>,
-    pub mask_input: Option<usize>,
-    pub current_key_column: Option<String>,
-}
+/// Runtime contract of one compiled entry, derived with its EDFs.
+pub(crate) type CallAbi = CallContract;
 
-impl Deployment {
-    pub fn read(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let mut value: Self = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        for field in [&mut value.model, &mut value.layout, &mut value.loader_identity] {
-            if field.is_relative() { *field = parent.join(&*field); }
-        }
-        if let Some(path) = &value.calls_file {
-            let path = if path.is_relative() { parent.join(path) } else { path.clone() };
-            let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            value.calls.extend(serde_json::from_slice::<BTreeMap<String, CallAbi>>(&bytes)
-                .map_err(|error| error.to_string())?);
-        }
-        if let Some(path) = value.device.get_mut("module") {
-            if let Some(text) = path.as_str() {
-                let selected = Path::new(text);
-                if selected.is_relative() { *path = Value::String(parent.join(selected).to_string_lossy().into_owned()); }
-            }
-        }
-        Ok(value)
+/// Compile the NPU-hinted calls of one image from the deployment the image
+/// derives, and answer the runtime contract of each compiled entry. No
+/// hinted call answers nothing.
+pub(crate) fn prepare(bytes: &[u8], output: &Path)
+    -> Result<Option<(PreparedOffloads, BTreeMap<String, CallAbi>)>, String>
+{
+    if !polytime_fxb_compiler::hinted::carries_npu_hint(bytes)? { return Ok(None); }
+    let started = std::time::Instant::now();
+    let (prepared, deployment) = cache::prepare_hinted(bytes, output)?;
+    std::eprintln!("Polytime offload derived {} roles from {} and {} EDF stages in {:.1} s; \
+        {} call sites keep their source bodies by contract", deployment.roles.len(),
+        deployment.model_directory.display(), prepared.stages.len(), started.elapsed().as_secs_f64(),
+        deployment.refused.len());
+    for (call, words) in &deployment.confirmed {
+        std::eprintln!("Polytime call {}:{} -> {} stores {words} contract words", call.caller_record,
+            call.call_pc, call.callee_record);
     }
-
-    pub fn compile(&self, bytes: &[u8], output: &Path) -> Result<PreparedOffloads, String> {
-        let lowerer = polytime_fxb_compiler::descriptor::DescriptorLowering::read(&self.layout)?;
-        let identity = polytime_fxb_compiler::manifest::read_manifest_identity(&self.loader_identity)?;
-        polytime_fxb_compiler::compile::prepare_offloads(bytes, &self.model, output, &identity, &lowerer)
+    for (call, reason) in &deployment.refused {
+        std::eprintln!("Polytime call {}:{} -> {}: {reason}", call.caller_record, call.call_pc,
+            call.callee_record);
     }
+    let calls = prepared.stages.iter().filter_map(|stage| deployment.contracts.get(&stage.root_record)
+        .map(|contract| (stage.entry.clone(), contract.clone()))).collect();
+    Ok(Some((prepared, calls)))
 }
 
 #[cfg(not(all(feature = "npu", target_os = "linux")))]
-pub(crate) fn open(_path: &Path, _bytes: &[u8], _output: &Path) -> Result<OffloadModule, String> {
+pub(crate) fn open(bytes: &[u8], _output: &Path, _lazy: bool)
+    -> Result<Option<OffloadModule>, String> {
+    if !polytime_fxb_compiler::hinted::carries_npu_hint(bytes)? { return Ok(None); }
     Err("resident NPU deployment requires Linux and the npu build feature".into())
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
-pub(crate) fn open(path: &Path, bytes: &[u8], output: &Path) -> Result<OffloadModule, String> {
-    use std::os::fd::AsRawFd;
-    use polytime_machine_npu::runtime::{DriverConfig, RngdSession,
-        edf::FxbArchive, resident::ResidentProgram};
-    let deployment = Deployment::read(path)?;
-    let prepared = deployment.compile(bytes, output)?;
-    if prepared.compilation.is_none() || prepared.stages.is_empty() {
+pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool)
+    -> Result<Option<OffloadModule>, String> {
+    use polytime_machine_npu::runtime::{edf::FxbArchive, resident::ResidentProgram};
+    let Some((prepared, calls)) = prepare(bytes, output)? else { return Ok(None) };
+    if prepared.stages.is_empty() {
         return Err(format!("NPU callable preparation: {:?}", prepared.roots));
     }
-    if !Path::new("/sys/module/furiosa_rngd").exists() {
-        let module = deployment.device.get("module").and_then(Value::as_str)
-            .ok_or("resident deployment requires its own kernel module path")?;
-        let file = std::fs::File::open(module).map_err(|error| format!("kernel module {module}: {error}"))?;
-        let result = unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), c"".as_ptr(), 0) };
-        if result != 0 { return Err(format!("kernel module load: {}", std::io::Error::last_os_error())); }
-    }
     let bootstrap = polytime_machine_npu::runtime::pe_bootstrap::emit_image()?;
-    let chips = deployment.device.get("chips").and_then(Value::as_array)
-        .filter(|chips| !chips.is_empty()).ok_or("resident deployment requires device.chips")?;
-    let mut sessions = Vec::with_capacity(chips.len());
-    for chip in chips {
-        let mut config = DriverConfig::default();
-        let number = |name: &str, default: u64| -> Result<u64, String> {
-            chip.get(name).map_or(Ok(default), |value| value.as_u64()
-                .ok_or_else(|| format!("device {name} requires an unsigned integer")))
-        };
-        config.chip = u32::try_from(number("chip", u64::from(config.chip))?).map_err(|_| "device chip width")?;
-        config.pe_mask = u8::try_from(number("pe_mask", u64::from(config.pe_mask))?).map_err(|_| "device PE mask width")?;
-        config.ring_entries = u32::try_from(number("ring_entries", u64::from(config.ring_entries))?).map_err(|_| "device ring width")?;
-        config.hbm_base = number("hbm_base", config.hbm_base)?;
-        config.hbm_size = number("hbm_size", config.hbm_size)?;
-        config.direct_scatter = chip.get("direct_scatter").and_then(Value::as_bool).unwrap_or(false);
-        config.direct_pe = chip.get("direct_pe").and_then(Value::as_bool).unwrap_or(false);
-        config.cache_programs = chip.get("cache_programs").and_then(Value::as_bool).unwrap_or(false);
-        if let Some(path) = chip.get("devfs").and_then(Value::as_str) { config.devfs = PathBuf::from(path); }
-        if let Some(idle) = chip.get("sq_thread_idle") {
-            config.sq_thread_idle = if idle.is_null() { None } else {
-                Some(u32::try_from(number("sq_thread_idle", 1000)?).map_err(|_| "device idle width")?)
-            };
-        }
-        let mut session = RngdSession::open(config).map_err(|error| format!("device open: {error}"))?;
-        session.configure_window().map_err(|error| format!("device window: {error}"))?;
-        sessions.push(session);
-    }
+    let archive = FxbArchive::open(&prepared.output)?;
+    let members = prepared.stages.iter().map(|stage| stage.edf_path.clone()).collect::<Vec<_>>();
+    let mut sessions = claim_sessions(&archive, &members)?;
     if sessions.len() > 1 {
         let ids = sessions.iter().enumerate().map(|(ordinal, session)| (ordinal as u32, session.config().chip))
             .collect::<Vec<_>>();
-        let ats = deployment.device.get("ats").and_then(Value::as_bool).unwrap_or(false);
+        let ats = false;
         for (ordinal, session) in sessions.iter_mut().enumerate() {
             let mut peers = ids.iter().filter(|(index, _)| *index != ordinal as u32)
                 .map(|&(file_id, npu_id)| polytime_machine_npu::runtime::driver::PeerDescriptor {
@@ -155,10 +87,30 @@ pub(crate) fn open(path: &Path, bytes: &[u8], output: &Path) -> Result<OffloadMo
         }
         Ok::<_, String>(())
     })?;
-    let archive = FxbArchive::open(output)?;
-    let members = prepared.stages.iter().map(|stage| stage.edf_path.clone()).collect::<Vec<_>>();
     let resident = ResidentProgram::load(archive, &members, sessions)?;
-    OffloadModule::new(prepared, deployment.calls, Box::new(resident))
+    let mut module = OffloadModule::new(prepared, calls, Box::new(resident), lazy)?;
+    admission::admit(&mut module, bytes)?;
+    Ok((!module.bindings.is_empty()).then_some(module))
+}
+
+/// Claim free RNGD functions for the compiled EDF placement and open one
+/// session per function. The smallest EDF member supplies the chip count and
+/// PE clusters per chip that every stage shares.
+#[cfg(all(feature = "npu", target_os = "linux"))]
+fn claim_sessions(archive: &polytime_machine_npu::runtime::edf::FxbArchive, members: &[String])
+    -> Result<Vec<polytime_machine_npu::runtime::RngdSession>, String> {
+    use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig};
+    let smallest = members.iter().min_by_key(|member| archive.member(member).map_or(u64::MAX, |span| span.length))
+        .ok_or("NPU placement requires an EDF stage")?;
+    let program = archive.read_stage(smallest)?;
+    let claim = DeviceClaim::acquire(ClaimRequest { chips: program.chip_count,
+        clusters_per_chip: program.clusters_per_chip }).map_err(|error| format!("device claim: {error}"))?;
+    let template = DriverConfig { cache_programs: true, ..DriverConfig::default() };
+    let mut sessions = claim.open_sessions(&template).map_err(|error| format!("device open: {error}"))?;
+    for session in &mut sessions {
+        session.configure_window().map_err(|error| format!("device window: {error}"))?;
+    }
+    Ok(sessions)
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
@@ -172,10 +124,12 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
             ordinal, identity: input.identity, bytes: input.bytes,
             zero_padded_prefix: input.zero_padded_prefix,
             residency: match input.residency { InputResidency::HostUpdated => Residency::HostUpdated,
-                InputResidency::ReadOnly => Residency::ReadOnly, InputResidency::Mutable => Residency::Mutable },
+                InputResidency::ReadOnly => Residency::ReadOnly, InputResidency::Mutable => Residency::Mutable,
+                InputResidency::DeviceResident => Residency::DeviceResident,
+                InputResidency::DeviceResidentMutable => Residency::DeviceResidentMutable },
         }).collect::<Vec<_>>();
-        let mut outputs = outputs.iter_mut().enumerate().map(|(ordinal, output)| OutputPort {
-            ordinal, identity: output.identity, bytes: &mut *output.bytes,
+        let mut outputs = outputs.iter_mut().map(|output| OutputPort {
+            ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
         }).collect::<Vec<_>>();
         self.execute_and_download(stage, &inputs, &mut outputs, targets, ranges)
     }
@@ -188,10 +142,12 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
             ordinal, identity: input.identity, bytes: input.bytes,
             zero_padded_prefix: input.zero_padded_prefix,
             residency: match input.residency { InputResidency::HostUpdated => Residency::HostUpdated,
-                InputResidency::ReadOnly => Residency::ReadOnly, InputResidency::Mutable => Residency::Mutable },
+                InputResidency::ReadOnly => Residency::ReadOnly, InputResidency::Mutable => Residency::Mutable,
+                InputResidency::DeviceResident => Residency::DeviceResident,
+                InputResidency::DeviceResidentMutable => Residency::DeviceResidentMutable },
         }).collect::<Vec<_>>();
-        let mut outputs = outputs.iter_mut().enumerate().map(|(ordinal, output)| OutputPort {
-            ordinal, identity: output.identity, bytes: &mut *output.bytes,
+        let mut outputs = outputs.iter_mut().map(|output| OutputPort {
+            ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
         }).collect::<Vec<_>>();
         self.execute(stage, &inputs, &mut outputs)
     }
@@ -200,8 +156,8 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
         targets: &mut [(usize, &mut [u8])]) -> Result<(), String>
     {
         use polytime_machine_npu::runtime::resident::OutputPort;
-        let mut outputs = outputs.iter_mut().enumerate().map(|(ordinal, output)| OutputPort {
-            ordinal, identity: output.identity, bytes: &mut *output.bytes,
+        let mut outputs = outputs.iter_mut().map(|output| OutputPort {
+            ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
         }).collect::<Vec<_>>();
         self.download_results(stage, &mut outputs, targets)
     }
@@ -211,10 +167,42 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
         -> Result<(), String>
     {
         use polytime_machine_npu::runtime::resident::OutputPort;
-        let mut outputs = outputs.iter_mut().enumerate().map(|(ordinal, output)| OutputPort {
-            ordinal, identity: output.identity, bytes: &mut *output.bytes,
+        let mut outputs = outputs.iter_mut().map(|output| OutputPort {
+            ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
         }).collect::<Vec<_>>();
         self.download_result_spans(stage, &mut outputs, targets, ranges)
+    }
+
+    fn download_output_range(&mut self, stage: usize, output: &mut OutputTensor<'_>,
+        offset: u64, length: u64) -> Result<(), String>
+    {
+        use polytime_machine_npu::runtime::resident::OutputPort;
+        let mut output = OutputPort {
+            ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
+        };
+        self.download_output_range(stage, &mut output, offset, length)
+    }
+
+    fn can_reuse_device_input(&self, stage: usize, port: usize, identity: u64,
+        active_bytes: u64) -> bool
+    {
+        self.can_reuse_device_input(stage, port, identity, active_bytes)
+    }
+
+    fn can_defer_output(&self, stage: usize, port: usize) -> bool {
+        self.can_defer_output(stage, port)
+    }
+
+    fn output_shares_input_block(&self, stage: usize, port: usize) -> bool {
+        self.output_shares_input_block(stage, port)
+    }
+
+    fn holds_output(&self, stage: usize, port: usize, identity: u64) -> bool {
+        self.holds_output(stage, port, identity)
+    }
+
+    fn release(&mut self, released: &dyn Fn(u64) -> bool) {
+        polytime_machine_npu::runtime::resident::ResidentProgram::release(self, released)
     }
 }
 
@@ -226,9 +214,10 @@ pub(crate) struct InputTensor<'a> {
 }
 
 #[derive(Copy, Clone)]
-pub(crate) enum InputResidency { HostUpdated, ReadOnly, Mutable }
+pub(crate) enum InputResidency { HostUpdated, ReadOnly, Mutable, DeviceResident, DeviceResidentMutable }
 
 pub(crate) struct OutputTensor<'a> {
+    pub ordinal: usize,
     pub identity: u64,
     pub bytes: &'a mut [u8],
 }
@@ -251,6 +240,15 @@ pub(crate) trait ResidentExecution: Send {
     {
         self.download_results(stage, outputs, targets)
     }
+    fn download_output_range(&mut self, stage: usize, output: &mut OutputTensor<'_>,
+        offset: u64, length: u64) -> Result<(), String>;
+    fn can_reuse_device_input(&self, _stage: usize, _port: usize, _identity: u64,
+        _active_bytes: u64) -> bool { false }
+    fn can_defer_output(&self, _stage: usize, _port: usize) -> bool { false }
+    fn output_shares_input_block(&self, _stage: usize, _port: usize) -> bool { true }
+    fn holds_output(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
+    /// Drop the host records of the tensor identities `released` selects.
+    fn release(&mut self, _released: &dyn Fn(u64) -> bool) {}
 }
 
 struct Execution {
@@ -258,6 +256,143 @@ struct Execution {
     calls: BTreeMap<String, CallAbi>,
     resident: Mutex<Box<dyn ResidentExecution>>,
     scratch: Mutex<BTreeMap<usize, CallScratch>>,
+    dirty: Mutex<Vec<DirtyOutput>>,
+    guest_base: AtomicU64,
+    guest_bytes: AtomicUsize,
+    page_counts: Mutex<PageMaps>,
+    page_pointer: AtomicPtr<AtomicU32>,
+    page_count: AtomicUsize,
+    lazy: bool,
+}
+
+#[derive(Clone, Copy)]
+struct DirtyOutput {
+    stage: usize,
+    port: usize,
+    port_base: u64,
+    port_bytes: usize,
+    row_bytes: usize,
+    address: u64,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct PageMaps {
+    active: Option<Box<[AtomicU32]>>,
+    retired: Vec<Box<[AtomicU32]>>,
+}
+
+impl Execution {
+    fn establish_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
+        if self.guest_base.load(Ordering::Acquire) == memory as u64
+            && self.guest_bytes.load(Ordering::Acquire) == capacity { return Ok(()); }
+        let mut pages = self.page_counts.lock().map_err(|_| "resident pages require an available lock")?;
+        if self.guest_base.load(Ordering::Acquire) == memory as u64
+            && self.guest_bytes.load(Ordering::Acquire) == capacity { return Ok(()); }
+        let mut dirty = self.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
+        if !dirty.is_empty() {
+            let mut resident = self.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+            self.materialize(&mut dirty, &mut **resident, 0, usize::MAX)?;
+        }
+        let count = capacity.checked_add(4095).ok_or("guest page count")? / 4096;
+        if pages.active.as_ref().is_none_or(|active| active.len() < count) {
+            if let Some(active) = pages.active.take() { pages.retired.push(active); }
+            pages.active = Some((0..count).map(|_| AtomicU32::new(0)).collect::<Vec<_>>()
+                .into_boxed_slice());
+        }
+        let pointer = pages.active.as_ref().ok_or("resident page map")?.as_ptr().cast_mut();
+        self.guest_bytes.store(capacity, Ordering::Release);
+        self.page_count.store(count, Ordering::Release);
+        self.page_pointer.store(pointer, Ordering::Release);
+        self.guest_base.store(memory as u64, Ordering::Release);
+        Ok(())
+    }
+
+    fn change_pages(&self, output: DirtyOutput, add: bool) {
+        let base = self.guest_base.load(Ordering::Acquire);
+        let size = self.guest_bytes.load(Ordering::Acquire) as u64;
+        let Some(start) = output.address.checked_sub(base) else { return; };
+        let Some(end) = start.checked_add(output.bytes as u64) else { return; };
+        if end > size || start == end { return; }
+        let pointer = self.page_pointer.load(Ordering::Acquire);
+        if pointer.is_null() { return; }
+        for page in (start / 4096)..((end - 1) / 4096 + 1) {
+            let count = unsafe { &*pointer.add(page as usize) };
+            if add { count.fetch_add(1, Ordering::Release); }
+            else { count.fetch_sub(1, Ordering::Release); }
+        }
+    }
+
+    fn materialize(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution,
+        address: u64, bytes: usize) -> Result<(), String>
+    {
+        if bytes == 0 { return Ok(()); }
+        let end = address.saturating_add(bytes as u64);
+        let mut index = 0;
+        while index < dirty.len() {
+            let output = dirty[index];
+            let stop = output.address.saturating_add(output.bytes as u64);
+            if bytes != usize::MAX && (address >= stop || output.address >= end) {
+                index += 1;
+                continue;
+            }
+            let mut begin = if bytes == usize::MAX { output.address } else { address.max(output.address) };
+            let mut finish = if bytes == usize::MAX { stop } else { end.min(stop) };
+            if bytes != usize::MAX {
+                let row = output.row_bytes as u64;
+                let relative = begin.checked_sub(output.port_base).ok_or("resident row start")?;
+                begin = output.port_base + (relative / row) * row;
+                let relative = finish.checked_sub(output.port_base).ok_or("resident row end")?;
+                let remainder = relative % row;
+                if remainder != 0 { finish = finish.checked_add(row - remainder)
+                    .ok_or("resident row extent")?; }
+                begin = begin.max(output.address);
+                finish = finish.min(stop);
+            }
+            let offset = begin.checked_sub(output.port_base).ok_or("resident output offset")?;
+            let length = finish.checked_sub(begin).ok_or("resident output extent")?;
+            let host = unsafe { std::slice::from_raw_parts_mut(output.port_base as *mut u8,
+                output.port_bytes) };
+            let mut span = OutputTensor { ordinal: output.port,
+                identity: output.port_base, bytes: host };
+            resident.download_output_range(output.stage, &mut span, offset, length)?;
+            self.change_pages(output, false);
+            dirty.swap_remove(index);
+            if output.address < begin {
+                let left = DirtyOutput { address: output.address,
+                    bytes: (begin - output.address) as usize, ..output };
+                self.change_pages(left, true);
+                dirty.push(left);
+            }
+            if finish < stop {
+                let right = DirtyOutput { address: finish,
+                    bytes: (stop - finish) as usize, ..output };
+                self.change_pages(right, true);
+                dirty.push(right);
+            }
+        }
+        Ok(())
+    }
+}
+
+unsafe extern "C" fn resident_host_access(context: *const CallContext,
+    address: u64, bytes: u64) -> u64
+{
+    let options = crate::global::machine_options();
+    if context.is_null() { return u64::from(options.status_trapped); }
+    let execution = unsafe { &(*context).execution };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
+        if dirty.is_empty() { return Ok::<(), String>(()); }
+        let mut resident = execution.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+        execution.materialize(&mut dirty, &mut **resident, address,
+            usize::try_from(bytes).unwrap_or(usize::MAX))
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) => { std::eprintln!("resident host access: {error}"); u64::from(options.status_trapped) },
+        Err(_) => u64::from(options.status_trapped),
+    }
 }
 
 #[derive(Default)]
@@ -288,10 +423,13 @@ pub(crate) struct OffloadModule {
 
 impl OffloadModule {
     pub fn new(prepared: PreparedOffloads, calls: BTreeMap<String, CallAbi>,
-        resident: Box<dyn ResidentExecution>) -> Result<Self, String>
+        resident: Box<dyn ResidentExecution>, lazy: bool) -> Result<Self, String>
     {
         let execution = Arc::new(Execution { prepared, calls, resident: Mutex::new(resident),
-            scratch: Mutex::new(BTreeMap::new()) });
+            scratch: Mutex::new(BTreeMap::new()), dirty: Mutex::new(Vec::new()),
+            guest_base: AtomicU64::new(0), guest_bytes: AtomicUsize::new(0),
+            page_counts: Mutex::new(PageMaps::default()), page_pointer: AtomicPtr::new(core::ptr::null_mut()),
+            page_count: AtomicUsize::new(0), lazy });
         let mut contexts = Vec::new();
         let mut bindings = Vec::new();
         for call in &execution.prepared.calls {
@@ -300,18 +438,10 @@ impl OffloadModule {
                     let first = stage_ordinals.first().and_then(|&ordinal|
                         execution.prepared.stages.get(ordinal)).ok_or("resident callable stages")?;
                     let arguments = array(&first.arguments)?;
-                    let abi = execution.calls.get(&first.entry);
-                    let word_count = abi.and_then(|abi| abi.word_count).unwrap_or(0).max(arguments.len());
-                    let pointer_words = arguments.iter().enumerate().filter_map(|(index, argument)| {
-                        let argument = fields(argument).ok()?;
-                        if abi.is_some_and(|abi| abi.bucket_words.contains_key(&index)
-                            || abi.inputs.iter().chain(&abi.outputs).flatten()
-                                .chain(abi.bucket_words.values()).any(|value| uses_word(value, index))) {
-                            return None;
-                        }
-                        ["input", "output", "scratch"].iter().any(|key| argument.contains_key(*key))
-                            .then_some(index)
-                    }).collect();
+                    let abi = execution.calls.get(&first.entry)
+                        .ok_or_else(|| format!("resident callable {} requires its call contract", first.entry))?;
+                    let word_count = abi.word_count.max(arguments.len());
+                    let pointer_words = abi.pointer_words.iter().copied().collect();
                     let context = Box::new(CallContext {
                         execution: execution.clone(), stages: stage_ordinals.clone(),
                         word_count, pointer_words, plans: Mutex::new(BTreeMap::new()),
@@ -322,6 +452,12 @@ impl OffloadModule {
                         callee_record: call.call.callee_record,
                         entry: resident_call as *const () as usize as u64,
                         context: (&*context as *const CallContext) as usize as u64,
+                        host_access_entry: if execution.lazy {
+                            resident_host_access as *const () as usize as u64
+                        } else { 0 },
+                        host_access_pages: &execution.page_pointer as *const AtomicPtr<AtomicU32> as u64,
+                        host_access_base: &execution.guest_base as *const AtomicU64 as u64,
+                        host_access_page_count: &execution.page_count as *const AtomicUsize as u64,
                     });
                     contexts.push(context);
                 }
@@ -337,6 +473,18 @@ impl OffloadModule {
 
     pub fn bindings(&self) -> &[OffloadBinding] { &self.bindings }
     pub fn call_count(&self) -> usize { self.contexts.len() }
+
+    pub fn release_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
+        let Some(context) = self.contexts.first() else { return Ok(()); };
+        if !context.execution.lazy { return Ok(()); }
+        let execution = &context.execution;
+        let mut dirty = execution.dirty.lock()
+            .map_err(|_| "resident output state requires an available lock")?;
+        if dirty.is_empty() { return Ok(()); }
+        let mut resident = execution.resident.lock()
+            .map_err(|_| "resident executor requires an available lock")?;
+        execution.materialize(&mut dirty, &mut **resident, memory as u64, capacity)
+    }
 }
 
 fn fields(value: &JsonValue) -> Result<&BTreeMap<String, JsonValue>, String> {
@@ -352,44 +500,6 @@ fn integer(value: &JsonValue) -> Option<u64> {
         JsonValue::Integer(value) => u64::try_from(*value).ok(), _ => None }
 }
 
-fn uses_word(value: &Value, index: usize) -> bool {
-    match value {
-        Value::Object(values) => values.get("word").and_then(Value::as_u64) == Some(index as u64)
-            || values.values().any(|value| uses_word(value, index)),
-        Value::Array(values) => values.iter().any(|value| uses_word(value, index)),
-        _ => false,
-    }
-}
-
-fn extent(value: &Value, words: &[u64]) -> Result<usize, String> {
-    if let Some(value) = value.as_u64() {
-        return usize::try_from(value).map_err(|_| "tensor extent exceeds host width".into());
-    }
-    if let Some(index) = value.get("word").and_then(Value::as_u64) {
-        return words.get(index as usize).copied().and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| format!("tensor extent requires argument {index}"));
-    }
-    if let Some(values) = value.get("if_greater").and_then(Value::as_array) {
-        if values.len() != 4 { return Err("if_greater requires four extents".into()); }
-        let selected = if extent(&values[0], words)? > extent(&values[1], words)? { 2 } else { 3 };
-        return extent(&values[selected], words);
-    }
-    for operator in ["add", "sub", "mul", "ceil_div"] {
-        if let Some(values) = value.get(operator).and_then(Value::as_array) {
-            if values.len() != 2 { return Err(format!("{operator} requires two extents")); }
-            let left = extent(&values[0], words)?;
-            let right = extent(&values[1], words)?;
-            return match operator {
-                "add" => left.checked_add(right), "sub" => left.checked_sub(right),
-                "mul" => left.checked_mul(right),
-                _ => right.checked_sub(1).and_then(|tail| left.checked_add(tail))
-                    .and_then(|value| value.checked_div(right)),
-            }.ok_or_else(|| format!("tensor {operator} exceeds its range"));
-        }
-    }
-    Err(format!("tensor extent requires a scalar expression: {value}"))
-}
-
 struct Port {
     word: usize,
     dimensions: Vec<usize>,
@@ -398,7 +508,11 @@ struct Port {
     residency: InputResidency,
     device_writable: bool,
     padding: i64,
-    final_column: bool,
+    /// Last-axis split: (actual head, compiled head). Elements past the
+    /// actual head land past the compiled head.
+    split: Option<(usize, usize)>,
+    /// Bucket rows past the actual rows repeat the final actual row.
+    repeat: bool,
     mutable_prefix: bool,
     leading_bytes: usize,
     index_base: i32,
@@ -409,21 +523,34 @@ fn count(shape: &[usize]) -> Result<usize, String> {
         .ok_or_else(|| "tensor size exceeds host width".into())
 }
 
-fn ports(stage: &PreparedStage, words: &[u64], abi: &CallAbi,
+/// Cached positions a compiled attention bucket holds.
+fn compiled_cached(stage: &PreparedStage) -> usize {
+    let JsonValue::Object(bucket) = &stage.bucket else { return 0 };
+    let Some(JsonValue::Object(attention)) = bucket.get("attention") else { return 0 };
+    attention.get("kv_cache_size").and_then(integer).and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(0)
+}
+
+fn ports(stage: &PreparedStage, abi: &CallAbi, call: &polytime_fxb_compiler::hinted::ActualPorts,
     output: bool) -> Result<Vec<Port>, String>
 {
     let descriptions = array(if output { &stage.outputs } else { &stage.inputs })?;
     let arguments = array(&stage.arguments)?;
-    let actual = if output { &abi.outputs } else { &abi.inputs };
+    let shapes = if output { &call.outputs } else { &call.inputs };
+    let cached = usize::try_from(call.cached).map_err(|_| "cached length exceeds host width")?;
+    let contracts = if output { &abi.outputs } else { &abi.inputs };
     let key = if output { "output" } else { "input" };
-    descriptions.iter().enumerate().map(|(index, description)| {
+    if shapes.len() != descriptions.len() || contracts.len() != descriptions.len() {
+        return Err(format!("{key} ports require one contract each"));
+    }
+    descriptions.iter().zip(shapes).zip(contracts).enumerate().map(|(index, ((description, shape), contract))| {
         let port = fields(description)?;
         let dimensions = array(port.get("shape").ok_or("tensor requires shape")?)?.iter()
             .map(|value| integer(value).and_then(|value| usize::try_from(value).ok())
                 .ok_or_else(|| "tensor dimension requires a host integer".to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let actual = actual.get(index).map(|values| values.iter().map(|value| extent(value, words))
-            .collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_else(|| dimensions.clone());
+        let actual = shape.iter().map(|&value| usize::try_from(value)
+            .map_err(|_| String::from("tensor dimension exceeds host width"))).collect::<Result<Vec<_>, _>>()?;
         if actual.len() != dimensions.len() || actual.iter().zip(&dimensions).any(|(a,b)| a > b) {
             return Err(format!("{key} {index} exceeds compiled bucket"));
         }
@@ -439,42 +566,32 @@ fn ports(stage: &PreparedStage, words: &[u64], abi: &CallAbi,
                 _ => return Err(format!("tensor element type {dtype} requires a byte width")),
             }, _ => return Err("tensor requires dtype".into()),
         };
-        let device_writable = !output && (abi.device_writable_inputs.contains(&index)
-            || matches!(port.get("mutable"), Some(JsonValue::Bool(true))));
-        let residency = if matches!(port.get("host_updated"), Some(JsonValue::Bool(true))) {
-            InputResidency::HostUpdated
-        } else if device_writable { InputResidency::Mutable } else { InputResidency::ReadOnly };
-        let padding = if !output && abi.index_inputs.contains(&index) {
-            abi.index_padding_overrides.get(&index).copied().unwrap_or(abi.index_padding)
-        } else { 0 };
-        let final_column = !output && abi.mask_input == Some(index)
-            && abi.current_key_column.as_deref() == Some("last");
-        let mutable_prefix = (device_writable || actual != dimensions)
-            && actual.get(1..) == dimensions.get(1..) && padding == 0 && !final_column;
-        let leading_rows = if output { 0 } else {
-            abi.input_leading_rows.get(&index).copied().unwrap_or(0)
+        let device_writable = !output && contract.residency == PortResidency::Mutable;
+        let residency = match contract.residency {
+            PortResidency::ReadOnly => InputResidency::ReadOnly,
+            PortResidency::HostUpdated => InputResidency::HostUpdated,
+            PortResidency::Mutable => InputResidency::Mutable,
         };
-        if leading_rows != 0 && actual.first().and_then(|size| size.checked_add(leading_rows))
-            .is_none_or(|size| dimensions.first().is_none_or(|limit| size > *limit)) {
-            return Err(format!("{key} {index} requires space for leading rows"));
-        }
-        let leading_bytes = count(dimensions.get(1..).unwrap_or(&[]))?
-            .checked_mul(leading_rows).and_then(|bytes| bytes.checked_mul(element_bytes))
-            .ok_or("leading rows exceed host width")?;
-        let index_base = if !output && abi.index_inputs.contains(&index) { abi.index_base } else { 0 };
+        let padding = if !output && contract.fill == PortFill::Index { -1 } else { 0 };
+        let split = (!output && contract.split_last_axis)
+            .then(|| (cached, compiled_cached(stage)))
+            .filter(|(head, compiled)| head != compiled);
+        let repeat = !output && contract.fill == PortFill::RepeatFinalRow && actual != dimensions;
+        let mutable_prefix = (device_writable || actual != dimensions)
+            && actual.get(1..) == dimensions.get(1..) && padding == 0 && split.is_none() && !repeat;
         Ok(Port { word, dimensions, actual, element_bytes, residency,
-            device_writable, padding, final_column, mutable_prefix, leading_bytes, index_base })
+            device_writable, padding, split, repeat, mutable_prefix, leading_bytes: 0, index_base: 0 })
     }).collect()
 }
 
 fn scalar_compatible(stage: &PreparedStage, words: &[u64], abi: &CallAbi) -> bool {
     let Ok(arguments) = array(&stage.arguments) else { return false; };
+    if words.len() < abi.word_count { return false; }
     arguments.iter().zip(words).enumerate().all(|(index, (argument, word))| {
-        if let Some(minimum) = abi.bucket_words.get(&index) {
-            return integer(argument).zip(extent(minimum, words).ok())
-                .is_some_and(|(compiled, minimum)| compiled >= minimum as u64);
+        if abi.pointer_words.contains(&index) || abi.bucket_words.contains(&index) { return true; }
+        if abi.symbol_words.values().any(|&symbol| symbol == index) {
+            return integer(argument).is_some_and(|compiled| compiled >= *word);
         }
-        if abi.dynamic_words.contains(&index) { return true; }
         if let Some(value) = integer(argument) { return value == *word; }
         if let Ok(fields) = fields(argument) {
             if let Some(value) = fields.get("f32") {
@@ -601,26 +718,43 @@ fn copy_tensor(source: &[u8], destination: &mut [u8], port: &Port,
         destination.copy_from_slice(source);
         return Ok(());
     }
-    let contiguous = if port.final_column { 1 } else { *port.actual.last().unwrap_or(&1) };
     if size == 0 { return Ok(()); }
-    let row_bytes = contiguous * port.element_bytes;
-    for linear in (0..size).step_by(contiguous) {
-        let mut remainder = linear;
+    let last = port.actual.len().checked_sub(1).ok_or("tensor requires an axis")?;
+    let width = port.actual[last];
+    // Last-axis runs: [0, head) keeps its place; [head, width) starts at the
+    // compiled head.
+    let (head, compiled_head) = port.split.unwrap_or((width, width));
+    let head = head.min(width);
+    let runs = [(0, 0, head), (head, compiled_head, width - head)];
+    for linear in (0..size).step_by(width.max(1)) {
+        let mut remainder = linear / width.max(1);
         let mut physical = 0usize;
-        let mut stride = 1usize;
-        for axis in (0..port.actual.len()).rev() {
-            let mut coordinate = remainder % port.actual[axis];
+        let mut stride = port.dimensions[last];
+        for axis in (0..last).rev() {
+            let coordinate = remainder % port.actual[axis];
             remainder /= port.actual[axis];
-            if port.final_column && axis + 1 == port.actual.len() && coordinate + 1 == port.actual[axis] {
-                coordinate = port.dimensions[axis] - 1;
-            }
             physical += coordinate * stride;
             stride *= port.dimensions[axis];
         }
-        let actual = linear * port.element_bytes;
-        let compiled = physical * port.element_bytes + port.leading_bytes;
-        let (from, into) = if to_bucket { (actual, compiled) } else { (compiled, actual) };
-        destination[into..into + row_bytes].copy_from_slice(&source[from..from + row_bytes]);
+        for &(from_column, into_column, length) in &runs {
+            if length == 0 { continue; }
+            let actual = (linear + from_column) * port.element_bytes;
+            let compiled = (physical + into_column) * port.element_bytes + port.leading_bytes;
+            let bytes = length * port.element_bytes;
+            let (from, into) = if to_bucket { (actual, compiled) } else { (compiled, actual) };
+            destination[into..into + bytes].copy_from_slice(&source[from..from + bytes]);
+        }
+    }
+    if to_bucket && port.repeat && port.actual.get(1..) == port.dimensions.get(1..) {
+        let rows = port.actual[0];
+        let row = count(&port.dimensions[1..])?.checked_mul(port.element_bytes)
+            .ok_or("tensor row exceeds host width")?;
+        if rows > 0 {
+            let final_row = (rows - 1) * row + port.leading_bytes;
+            for target in rows..port.dimensions[0] {
+                destination.copy_within(final_row..final_row + row, target * row + port.leading_bytes);
+            }
+        }
     }
     Ok(())
 }
@@ -629,8 +763,14 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
     capacity: usize) -> Result<(), String>
 {
     let execution = &context.execution;
+    if execution.lazy { execution.establish_guest_memory(memory, capacity)?; }
     let word_bytes = context.word_count.checked_mul(8).ok_or("argument array exceeds host width")?;
     let offset = span(unsafe { *file }, word_bytes, capacity)?;
+    if execution.lazy {
+        let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
+        let mut resident = execution.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+        execution.materialize(&mut dirty, &mut **resident, memory as u64 + offset as u64, word_bytes)?;
+    }
     let words = (0..context.word_count).map(|index| unsafe {
         memory.add(offset + index * 8).cast::<u64>().read_unaligned()
     }).collect::<Vec<_>>();
@@ -641,12 +781,15 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
         if let Some(plan) = plans.get(&key) { Arc::clone(plan) }
         else {
             let mut selected: Option<(usize, CallPlan)> = None;
+            let mut actual = None;
             for &ordinal in &context.stages {
                 let stage = &execution.prepared.stages[ordinal];
-                let fallback = CallAbi::default();
-                let abi = execution.calls.get(&stage.entry).unwrap_or(&fallback);
+                let abi = execution.calls.get(&stage.entry)
+                    .ok_or_else(|| format!("resident entry {} requires its call contract", stage.entry))?;
                 if !scalar_compatible(stage, &words, abi) { continue; }
-                let (Ok(inputs), Ok(outputs)) = (ports(stage, &words, abi, false), ports(stage, &words, abi, true))
+                if actual.is_none() { actual = Some(abi.actual_ports(&words)?); }
+                let Some(call) = actual.as_ref() else { continue; };
+                let (Ok(inputs), Ok(outputs)) = (ports(stage, abi, call, false), ports(stage, abi, call, true))
                     else { continue; };
                 let cost = inputs.iter().chain(&outputs).try_fold(0usize, |sum, port|
                     count(&port.dimensions)?.checked_mul(port.element_bytes).and_then(|bytes| sum.checked_add(bytes))
@@ -665,11 +808,66 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
     let ordinal = plan.ordinal;
     let inputs = &plan.inputs;
     let outputs = &plan.outputs;
+    let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
+    let mut resident = execution.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+    let mut device_inputs = vec![false; inputs.len()];
+    if execution.lazy {
+        let stage = &execution.prepared.stages[ordinal];
+        let abi = execution.calls.get(&stage.entry).ok_or("resident entry requires its call contract")?;
+        let condition_indices = array(&stage.source_conditions)?.iter().filter_map(|condition|
+            fields(condition).ok()?.get("indices").and_then(|indices| fields(indices).ok())
+                .and_then(|indices| indices.get("input")).and_then(integer))
+            .map(|ordinal| ordinal as usize).collect::<Vec<_>>();
+        for (index, port) in inputs.iter().enumerate() {
+            let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("input byte extent")?;
+            let offset = span(words[port.word], bytes, capacity)?;
+            let address = memory as u64 + offset as u64;
+            let intersects = dirty.iter().any(|output| {
+                let end = address.saturating_add(bytes as u64);
+                address < output.address.saturating_add(output.bytes as u64) && output.address < end
+            });
+            if !intersects { continue; }
+            let needs_host = port.index_base != 0 || condition_indices.contains(&index)
+                || abi.inputs.iter().any(|port| port.written_rows == Some(index));
+            let packed_bytes = if port.mutable_prefix {
+                port.leading_bytes.checked_add(bytes).ok_or("input prefix extent")?
+            } else if port.actual == port.dimensions { bytes }
+            else { count(&port.dimensions)?.checked_mul(port.element_bytes).ok_or("input bucket extent")? };
+            let identity = address;
+            let same_output = dirty.iter().any(|output|
+                output.address == address && output.bytes >= bytes);
+            if !needs_host && !port.device_writable && same_output && resident.can_reuse_device_input(
+                ordinal, index, identity, packed_bytes as u64) {
+                if resident.output_shares_input_block(ordinal, index) {
+                    execution.materialize(&mut dirty, &mut **resident, address, bytes)?;
+                }
+                device_inputs[index] = true;
+            } else {
+                execution.materialize(&mut dirty, &mut **resident, address, bytes)?;
+            }
+        }
+        for output in outputs {
+            let bytes = count(&output.actual)?.checked_mul(output.element_bytes).ok_or("output byte extent")?;
+            let offset = span(words[output.word], bytes, capacity)?;
+            let address = memory as u64 + offset as u64;
+            let end = address.checked_add(bytes as u64).ok_or("output address extent")?;
+            let preserved = dirty.iter().copied().filter(|held| {
+                let held_end = held.address.saturating_add(held.bytes as u64);
+                (held.stage == ordinal || (address < held_end && held.address < end))
+                    && !(address <= held.address && held_end <= end)
+            }).collect::<Vec<_>>();
+            for held in preserved {
+                execution.materialize(&mut dirty, &mut **resident, held.address, held.bytes)?;
+            }
+        }
+    }
     unsafe { source_conditions(&execution.prepared.stages[ordinal], &words, &inputs,
         &outputs, memory, capacity)?; }
     let mut changed = BTreeMap::new();
     if let Some(abi) = execution.calls.get(&execution.prepared.stages[ordinal].entry) {
-        for (&target, &indices) in &abi.mutable_indexed_rows {
+        let written = abi.inputs.iter().enumerate()
+            .filter_map(|(target, port)| port.written_rows.map(|indices| (target, indices)));
+        for (target, indices) in written {
             let port = inputs.get(target).ok_or("indexed mutable input ordinal")?;
             let index = inputs.get(indices).ok_or("mutable row index input ordinal")?;
             if !port.device_writable || !port.mutable_prefix || index.element_bytes != 4 {
@@ -707,7 +905,7 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
     scratch.outputs.resize_with(outputs.len(), Vec::new);
     scratch.mutables.resize_with(inputs.len(), Vec::new);
     let mut input_storage = Vec::with_capacity(inputs.len());
-    for (port, destination) in inputs.iter().zip(&mut scratch.inputs) {
+    for ((port, destination), &device_input) in inputs.iter().zip(&mut scratch.inputs).zip(&device_inputs) {
         let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("input size exceeds host width")?;
         let offset = span(words[port.word], bytes, capacity)?;
         let source = unsafe { std::slice::from_raw_parts(memory.add(offset), bytes) };
@@ -721,6 +919,14 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             }
             Cow::Owned(adjusted)
         } else { Cow::Borrowed(source) };
+        if device_input {
+            destination.resize(if port.mutable_prefix { port.leading_bytes + source.len() }
+                else if port.actual == port.dimensions { source.len() }
+                else { count(&port.dimensions)?.checked_mul(port.element_bytes)
+                    .ok_or("resident input bucket extent")? }, 0);
+            input_storage.push(Cow::Borrowed(destination.as_slice()));
+            continue;
+        }
         if port.mutable_prefix {
             destination.resize(port.leading_bytes + source.len(), 0);
             destination[..port.leading_bytes].fill(0);
@@ -752,12 +958,14 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             .ok_or("output bucket exceeds host width")?;
         storage.resize(bytes, 0);
     }
-    let input_spans = inputs.iter().zip(&input_storage).map(|(port, bytes)| InputTensor {
-        identity: (memory as usize as u64).wrapping_add(words[port.word]), bytes, residency: port.residency,
+    let input_spans = inputs.iter().zip(&input_storage).zip(&device_inputs).map(|((port, bytes), &device)| InputTensor {
+        identity: (memory as usize as u64).wrapping_add(words[port.word]), bytes,
+        residency: if device && port.device_writable { InputResidency::DeviceResidentMutable }
+            else if device { InputResidency::DeviceResident } else { port.residency },
         zero_padded_prefix: port.mutable_prefix,
     }).collect::<Vec<_>>();
-    let mut output_spans = outputs.iter().zip(&mut scratch.outputs).map(|(port, bytes)| OutputTensor {
-        identity: (memory as usize as u64).wrapping_add(words[port.word]), bytes,
+    let mut output_spans = outputs.iter().zip(&mut scratch.outputs).enumerate().map(|(ordinal, (port, bytes))| OutputTensor {
+        ordinal, identity: (memory as usize as u64).wrapping_add(words[port.word]), bytes,
     }).collect::<Vec<_>>();
     for ((port, source), destination) in inputs.iter().zip(&input_storage).zip(&mut scratch.mutables) {
         if port.device_writable {
@@ -768,8 +976,78 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
     let mut mutable_spans = inputs.iter().zip(&mut scratch.mutables).enumerate()
         .filter(|(_, (port, _))| port.device_writable)
         .map(|(index, (_, source))| (index, source.as_mut_slice())).collect::<Vec<_>>();
-    let mut resident = execution.resident.lock().map_err(|_| "resident executor requires an available lock")?;
-    resident.invoke_and_download(ordinal, &input_spans, &mut output_spans, &mut mutable_spans, &changed)?;
+    let mut deferred = vec![false; outputs.len()];
+    if execution.lazy {
+        for (index, (port, output)) in outputs.iter().zip(&output_spans).enumerate() {
+            let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("output byte extent")?;
+            let offset = span(words[port.word], bytes, capacity)?;
+            let address = (memory as u64).checked_add(offset as u64).ok_or("output address extent")?;
+            let stop = address.checked_add(bytes as u64).ok_or("output address extent")?;
+            let alias = outputs.iter().enumerate().any(|(other, port)| {
+                if other == index { return false; }
+                let Ok(size) = count(&port.actual).and_then(|size|
+                    size.checked_mul(port.element_bytes).ok_or_else(|| "output byte extent".to_string())) else {
+                    return true;
+                };
+                let at = (memory as u64).saturating_add(words[port.word]);
+                address < at.saturating_add(size as u64) && at < stop
+            }) || inputs.iter().any(|port| {
+                let Ok(size) = count(&port.actual).and_then(|size|
+                    size.checked_mul(port.element_bytes).ok_or_else(|| "input byte extent".to_string())) else {
+                    return true;
+                };
+                let at = (memory as u64).saturating_add(words[port.word]);
+                address < at.saturating_add(size as u64) && at < stop
+            });
+            let heap_end = (memory as u64).saturating_add(execution.prepared.image.memory_bytes());
+            deferred[index] = execution.prepared.stages[ordinal].guarded_outputs
+                .get(index).copied().unwrap_or(false)
+                && output.bytes.len() == bytes && stop <= heap_end && !alias
+                && resident.can_defer_output(ordinal, index);
+        }
+        resident.invoke(ordinal, &input_spans, &mut output_spans)?;
+        for (index, output) in output_spans.iter().enumerate() {
+            deferred[index] &= resident.holds_output(ordinal, index, output.identity);
+        }
+        let mut eager_spans = output_spans.iter_mut().enumerate()
+            .filter(|(index, _)| !deferred[*index])
+            .map(|(_, output)| OutputTensor {
+                ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
+            }).collect::<Vec<_>>();
+        if !eager_spans.is_empty() || !mutable_spans.is_empty() {
+            resident.download_result_spans(ordinal, &mut eager_spans, &mut mutable_spans, &changed)?;
+        }
+        drop(eager_spans);
+        for port in outputs {
+            let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("output byte extent")?;
+            let offset = span(words[port.word], bytes, capacity)?;
+            let address = (memory as u64).checked_add(offset as u64).ok_or("output address extent")?;
+            let stop = address.checked_add(bytes as u64).ok_or("output address extent")?;
+            let mut held = 0;
+            while held < dirty.len() {
+                let previous = dirty[held];
+                let previous_stop = previous.address.saturating_add(previous.bytes as u64);
+                if address <= previous.address && previous_stop <= stop {
+                    execution.change_pages(previous, false);
+                    dirty.swap_remove(held);
+                } else { held += 1; }
+            }
+        }
+        for (index, port) in outputs.iter().enumerate() {
+            if !deferred[index] { continue; }
+            let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("output byte extent")?;
+            let row_bytes = port.actual.last().copied().unwrap_or(1)
+                .checked_mul(port.element_bytes).ok_or("output row extent")?.max(1);
+            let offset = span(words[port.word], bytes, capacity)?;
+            let address = (memory as u64).checked_add(offset as u64).ok_or("output address extent")?;
+            let output = DirtyOutput { stage: ordinal, port: index,
+                port_base: address, port_bytes: bytes, row_bytes, address, bytes };
+            execution.change_pages(output, true);
+            dirty.push(output);
+        }
+    } else {
+        resident.invoke_and_download(ordinal, &input_spans, &mut output_spans, &mut mutable_spans, &changed)?;
+    }
     drop(input_spans);
     drop(input_storage);
     drop(mutable_spans);
@@ -782,7 +1060,8 @@ unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
             else { copy_tensor(&source, destination, port, false)?; }
         }
     }
-    for (port, source) in outputs.iter().zip(&scratch.outputs) {
+    for ((port, source), &deferred) in outputs.iter().zip(&scratch.outputs).zip(&deferred) {
+        if deferred { continue; }
         let bytes = count(&port.actual)?.checked_mul(port.element_bytes).ok_or("output size exceeds host width")?;
         let offset = span(words[port.word], bytes, capacity)?;
         let destination = unsafe { std::slice::from_raw_parts_mut(memory.add(offset), bytes) };

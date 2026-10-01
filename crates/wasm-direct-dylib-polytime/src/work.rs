@@ -232,6 +232,14 @@ impl JitWork {
     }
 }
 
+/// The two entries stay out of line and off the straight path.
+///
+/// [`crate::PolytimeWork`] answers both lanes through one match. A record
+/// invocation inlined into that match brings its frame, its callee-saved
+/// registers and its branch layout into every entry of the image lane, whose
+/// own entry is a handful of instructions. Behind one cold call, the image
+/// arm falls straight through to the entry the native lane makes, and this
+/// lane pays one jump in front of a whole record invocation.
 impl GuestWorkHandle for JitWork {
     #[inline]
     fn layout(&self) -> &GuestFutureLayout {
@@ -248,13 +256,15 @@ impl GuestWorkHandle for JitWork {
         self.0.ret()
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn start(&mut self) -> GuestPoll {
         let poll = self.0.start();
         self.report(poll)
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn poll(&mut self) -> GuestPoll {
         let poll = self.0.poll();
         self.report(poll)

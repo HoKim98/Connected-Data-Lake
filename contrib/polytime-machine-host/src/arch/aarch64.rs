@@ -299,8 +299,54 @@ impl Assembler<'_> {
         )
     }
 
+    /// Materializes `value` in as few words as it takes: `movz` (or `movn`
+    /// where more halves read all ones than all zeros) for one half, then
+    /// `movk` for every other half the first word leaves wrong.
     #[inline]
     pub(crate) fn immediate(&mut self, placed: Immediate) -> Result<()> {
+        let Immediate { destination, value } = placed;
+        let halves: [u32; 4] = ::core::array::from_fn(|index| {
+            ((value >> (16 * index)) & 0xffff) as u32
+        });
+        let zeros = halves.iter().filter(|half| **half == 0).count();
+        let ones = halves.iter().filter(|half| **half == 0xffff).count();
+        let (filler, first) = if ones > zeros {
+            let first = halves.iter().position(|half| *half != 0xffff).unwrap_or(0);
+            self.word(
+                0x9280_0000
+                    | ((first as u32) << 21)
+                    | ((!halves[first] & 0xffff) << 5)
+                    | destination.bits(),
+            )?;
+            (0xffff, first)
+        } else {
+            let first = halves.iter().position(|half| *half != 0).unwrap_or(0);
+            self.word(
+                0xd280_0000
+                    | ((first as u32) << 21)
+                    | (halves[first] << 5)
+                    | destination.bits(),
+            )?;
+            (0, first)
+        };
+        for (shift, half) in halves.into_iter().enumerate() {
+            if shift == first || half == filler {
+                continue;
+            }
+            self.word(
+                0xf280_0000
+                    | ((shift as u32) << 21)
+                    | (half << 5)
+                    | destination.bits(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Materializes `value` in exactly four words (`movz` and three `movk`),
+    /// the form a later pass may write another value over in place.
+    #[inline]
+    pub(crate) fn immediate_fixed(&mut self, placed: Immediate) -> Result<()> {
         let Immediate { destination, value } = placed;
         self.word(
             0xd280_0000 | (((value & 0xffff) as u32) << 5) | destination.bits(),
@@ -348,6 +394,18 @@ impl Assembler<'_> {
     ) -> Result<Transfer> {
         let patch = self.written;
         self.word(0x5400_0000 | condition.bits())?;
+        Ok(Transfer {
+            patch,
+            after: self.written,
+        })
+    }
+
+    /// A `cbz` on the low word of `tested`, landing where a later
+    /// [`Self::resolve`] says.
+    #[inline]
+    pub(crate) fn pending_zero(&mut self, tested: Register) -> Result<Transfer> {
+        let patch = self.written;
+        self.word(0x3400_0000 | tested.bits())?;
         Ok(Transfer {
             patch,
             after: self.written,

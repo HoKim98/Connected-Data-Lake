@@ -70,6 +70,16 @@ pub const ENTRY_RECORD: u32 = 0;
 pub const HOST_KEYWORD: &str = "host";
 
 /// The fixed symbol a host-owned ePipe command is lowered from.
+///
+/// The symbol names the official eDMA builtin
+/// `wasm-direct::interface::e-pipe::run-host-raw`, which `wasm-direct-core`
+/// declares in `src/builtins/epipe.rs`, serves through
+/// `EPipeModule::__run_host_raw`, and starts with `EDMABuilder::boot`. The
+/// sanctuary crates `wasm-direct-core` and `wasm-direct-http` stay exactly as
+/// written and are the sole authority for every host operation: a dedicated
+/// instruction lives exactly as long as its operation stands there, and an
+/// operation the sanctuary lacks was removed on purpose together with every
+/// instruction, lowering and symbol built on it.
 pub(crate) const EPIPE_RUN_HOST_SYMBOL: &[u8] =
     b"wasm-direct::interface::e-pipe::run-host-raw";
 

@@ -76,6 +76,17 @@ pub enum Callee {
 }
 
 /// Answers the dedicated instruction one linker name selects.
+///
+/// Every name here is an official eDMA builtin of the sanctuary crates, and
+/// `run-host-raw` is the official eDMA builtin
+/// `wasm-direct::interface::e-pipe::run-host-raw`, which `wasm-direct-core`
+/// declares in `src/builtins/epipe.rs`, serves through
+/// `EPipeModule::__run_host_raw`, and starts with `EDMABuilder::boot`. The
+/// sanctuary crates `wasm-direct-core` and `wasm-direct-http` stay exactly as
+/// written and are the sole authority for every host operation: a dedicated
+/// instruction lives exactly as long as its operation stands there, and an
+/// operation the sanctuary lacks was removed on purpose together with every
+/// instruction, lowering and symbol built on it.
 #[inline]
 fn dedicated_callee(name: &str) -> Option<Callee> {
     match name {

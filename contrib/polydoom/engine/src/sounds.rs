@@ -1,7 +1,10 @@
 use crate::fixed_cstr::FixedCStr;
 use crate::w_wad::LumpNum;
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum MusicName {
     MusNone,
     E1m1,
@@ -92,7 +95,6 @@ pub struct MusicInfo {
     pub handle: usize,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
 pub enum SfxName {
     SfxNone,
     Pistol,
@@ -338,11 +340,6 @@ pub struct SoundsState {
 }
 
 impl Default for SoundsState {
-    // Kept out of line: `GameState::new` inlines every state constructor, and once
-    // `init_game_state` passes 256 KB the Xtensa linker fails ("dangerous relocation:
-    // l32r: literal target out of range") building the firmware. (They were the biggest
-    // constructors before their tables became compact rows; not re-measured on the firmware.)
-    #[inline(never)]
     fn default() -> Self {
         let mut s_sfx: [SfxInfo; NUMSFX] = core::array::from_fn(|i| {
             let (name, priority) = SFX_TABLE[i];

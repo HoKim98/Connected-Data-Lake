@@ -2,7 +2,7 @@
 
 use polyasm_format::{
     executable::{AbiParam, ScalarType},
-    ir::{Program as _, Site},
+    ir::Site,
     operands::OpCode,
     register::Register,
 };
@@ -14,6 +14,9 @@ use polytime_machine_host::{
 
 use crate::{native_vector::{UnaryArguments, UnaryOperation, VectorArguments}, source::SourcePlan};
 
+mod structure;
+mod kernel;
+pub use kernel::{Kernel, kernels};
 mod array;
 pub use array::find_array_functions;
 mod binary;
@@ -76,6 +79,12 @@ pub struct ScalarArrayCallable {
     pub arguments: crate::native_binary::ScalarArguments,
     pub operation: crate::native_binary::BinaryOperation,
     pub format: crate::native_binary::BinaryFormat,
+}
+
+/// Byte offset of one floating argument register in the guest register file.
+pub(crate) fn float_offset(register: u8) -> u32 {
+    (Region::Floating.offset()
+        + usize::from(register) * (Region::Floating.bytes() / Register::WIDTH)) as u32
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -156,4 +165,22 @@ pub fn compile_marked_with_replacements(
             .map_err(|error| format!("device callable {} emission: {error:?}", root.root_record))?;
         Ok(NativeCallable { root_record: root.root_record, image: native })
     }).collect()
+}
+
+/// Whether a linked symbol names `item`: plain, v0 `<length><item>` or
+/// legacy `<length><item>17h<16 hex>E`.
+pub(crate) fn names(symbol: &str, item: &str) -> bool {
+    if symbol == item { return true; }
+    let mut body = symbol;
+    if let Some(stripped) = body.strip_suffix('E') {
+        if stripped.len() > 19 {
+            let (head, tail) = stripped.split_at(stripped.len() - 19);
+            if tail.starts_with("17h") && tail[3..].bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                body = head;
+            }
+        }
+    }
+    body.strip_suffix(item)
+        .and_then(|prefix| prefix.strip_suffix(item.len().to_string().as_str()))
+        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_digit()))
 }

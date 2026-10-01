@@ -2,40 +2,256 @@
 
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
 
-use polyasm_format::ir::Program as _;
 use polytime_machine_host::raw::{self, Aarch64Replacement};
 
 use polytime_machine_npu::model_binary::{
-    AxisTag, CopyFragment, CopySlice, DistributedShape, EdfBlock, EdfBytes,
+    AxisTag, CborValue, CopyFragment, CopySlice, DistributedShape, EdfBlock, EdfBytes,
     JsonValue, StackBlock, StridedAxis, StridedShape, TaggedAxis,
     TaskTensorBinding, TensorPlaceholder, TensorSignature, WeightBlock,
-    tagged_tensor_shape,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
+    checkpoint::CheckpointCatalog,
     compile::{DeviceLowering, LoweredModel, SourceCompilation},
     device::{EdfTensorSlice, NativeDeviceTask, NativeGroupedBf16Gemv},
     edf::{ClusterTask, EdfStage, HostTransfer, InputPort, TensorPort},
     isa::RngdAssembler,
-    manifest::{SchedulerVariant, plan_manifest},
+    manifest::{KernelBucket, KernelInterface, KernelPort, KernelStage, KernelwiseOptions, KernelwisePlan,
+        ModelConfig, SchedulerVariant, plan_manifest},
     matrix_idiom::{find_matrix_vectors, subdivided_widths},
-    native_codegen::{NativeCallable, find_argmax_functions, find_array_functions, find_binary_functions, find_matmul_functions,
-        find_pairwise_functions, find_reduction_functions, find_square_sum_functions,
+    native_codegen::{NativeCallable, find_argmax_functions, find_array_functions, find_binary_functions,
+        find_pairwise_functions, find_reduction_functions,
         find_scalar_array_functions, find_scalar_expression_functions,
         find_scalar_comparison_functions, find_array_comparison_functions,
         find_silu_functions, find_unary_functions},
     native_argmax, native_binary, native_compare, native_matrix, native_matmul, native_pairwise, native_reduce, native_scalar, native_vector,
     native_task::{InvocationValue, NativeTaskLayout, emit_callable},
+    source::EntrySelector,
     target_contract::{TargetPort, read_edf},
 };
 
-/// Model-independent deployment ABI. Function names and argument placement
-/// enter through this description, while executable semantics come from PolyASM.
+/// Lead-PE counters of profiled stages in the IPC queues 32..63, which the
+/// host reads through its PE window: 1 KiB per EDF ordinal, 62 pairs each.
+const PROFILE_BASE: u64 = 0x40_8000;
+const PROFILE_STRIDE: u64 = 1024;
+/// Phase counters shared by every profiled stage's matrix bodies (queue 56).
+const PROFILE_PHASES: u64 = 0x40_e000;
+
+/// Model-independent deployment ABI. Marker call sites select entries and
+/// argument placement enters through this description, while executable
+/// semantics come from PolyASM.
 pub struct DescriptorLowering {
     deployment: Value,
     directory: PathBuf,
     source_library: Option<polytime::RuntimeImage>,
+    leaf_lowerings: Vec<Box<dyn LeafLowering>>,
+}
+
+/// Inputs of one leaf lowering for one native stage. Offsets address the
+/// stage's linear memory (EDF weight block, X0 slot 0).
+pub struct LeafContext<'a> {
+    pub image: &'a polytime::RuntimeImage,
+    pub polyasm_bytes: &'a [u8],
+    /// Marked callee record entered by this stage.
+    pub root_record: u32,
+    /// Every record the marked callee reaches through direct calls.
+    pub closure: &'a [u32],
+    /// Expanded stage: role, bucket, ports, argument words, scratch bytes.
+    pub stage: &'a Value,
+    /// Descriptor word array address; word `i` sits at `invocation_offset + 8 * i`.
+    pub invocation_offset: u64,
+    pub scratch_offset: u64,
+    /// First linear-memory byte this lowering owns, 256-byte aligned.
+    pub workspace_offset: u64,
+}
+
+/// Device body that replaces one source record of the closure.
+pub struct LeafBody {
+    pub record: u32,
+    pub task: NativeDeviceTask,
+    /// Native stack of the body and all of its callees.
+    pub native_stack_bytes: usize,
+}
+
+pub struct LeafLowered {
+    pub bodies: Vec<LeafBody>,
+    /// Linear-memory bytes used from `workspace_offset`.
+    pub workspace_bytes: u64,
+}
+
+/// Device lowering for source records of a marked closure. Each lowering
+/// selects the records it implements from the typed PolyASM bodies.
+pub trait LeafLowering: Send + Sync {
+    fn name(&self) -> &str;
+    fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String>;
+}
+
+/// Integration point for device bodies supplied outside the idiom matchers.
+/// Attention bodies from `device_source_attention.rs` join this list; each
+/// entry runs for every native stage after the built-in leaf idioms.
+fn source_leaf_lowerings() -> Vec<Box<dyn LeafLowering>> {
+    vec![crate::device::NativeSplitBf16OnlineAttention::source_leaf_lowering(),
+        Box::new(crate::native_core::NormLeaves), Box::new(crate::native_softmax::SoftmaxLeaves),
+        Box::new(crate::native_softmax::TransposeLeaves)]
+}
+
+impl DescriptorLowering {
+    /// Add one leaf lowering after [`source_leaf_lowerings`].
+    pub fn with_leaf_lowering(mut self, lowering: impl LeafLowering + 'static) -> Self {
+        self.leaf_lowerings.push(Box::new(lowering));
+        self
+    }
+
+    /// Stage descriptions: the explicit `stages` list, or the `kernelwise`
+    /// template expanded over `config.json` roles, ports and buckets.
+    pub fn stages(&self, model_directory: &Path, catalog: &CheckpointCatalog)
+        -> Result<Vec<Value>, String>
+    {
+        match self.deployment.get("kernelwise") {
+            Some(template) => kernelwise_stages(template, model_directory, catalog),
+            None => Ok(array(&self.deployment, "stages")?.to_vec()),
+        }
+    }
+}
+
+/// Evaluate one layout expression: a number, a symbol, or
+/// `{"add"|"mul"|"max"|"min": [..]}`, `{"sub"|"div"|"align": [a, b]}`, `{"rsqrt": e}`.
+fn evaluate(expression: &Value, symbols: &BTreeMap<String, f64>) -> Result<f64, String> {
+    if let Some(number) = expression.as_f64() { return Ok(number); }
+    if let Some(name) = expression.as_str() {
+        return symbols.get(name).copied().ok_or_else(|| format!("layout symbol {name}"));
+    }
+    let object = expression.as_object().filter(|object| object.len() == 1)
+        .ok_or_else(|| format!("layout expression {expression}"))?;
+    let (operation, operand) = object.iter().next().unwrap();
+    let operands = || -> Result<Vec<f64>, String> {
+        operand.as_array().ok_or_else(|| format!("layout {operation} requires an array"))?
+            .iter().map(|value| evaluate(value, symbols)).collect()
+    };
+    let pair = || -> Result<(f64, f64), String> {
+        match operands()?.as_slice() { &[left, right] => Ok((left, right)),
+            _ => Err(format!("layout {operation} requires two operands")) }
+    };
+    let value = match operation.as_str() {
+        "add" => operands()?.into_iter().sum(),
+        "mul" => operands()?.into_iter().product(),
+        "max" => operands()?.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        "min" => operands()?.into_iter().fold(f64::INFINITY, f64::min),
+        "sub" => { let (left, right) = pair()?; left - right }
+        "div" => { let (left, right) = pair()?; left / right }
+        "align" => { let (left, right) = pair()?; (left / right).ceil() * right }
+        "rsqrt" => 1.0 / evaluate(operand, symbols)?.sqrt(),
+        other => return Err(format!("layout operation {other}")),
+    };
+    value.is_finite().then_some(value).ok_or_else(|| format!("layout expression {expression} is not finite"))
+}
+
+fn whole(value: f64) -> Result<u64, String> {
+    (value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64).then_some(value as u64)
+        .ok_or_else(|| format!("layout value {value} requires a nonnegative integer"))
+}
+
+fn port_index(selector: &Value, ports: &[KernelPort], field: &str) -> Result<u64, String> {
+    if let Some(index) = selector.as_u64() {
+        return (index < ports.len() as u64).then_some(index)
+            .ok_or_else(|| format!("{field} port {index} exceeds {} ports", ports.len()));
+    }
+    let name = selector.as_str().ok_or_else(|| format!("{field} port selector {selector}"))?;
+    let mut matches = ports.iter().enumerate().filter(|(_, port)| port.name == name).map(|(index, _)| index);
+    let index = matches.next().ok_or_else(|| format!("{field} port {name}"))?;
+    if let Some(other) = matches.next() {
+        return Err(format!("{field} port {name} names ports {index} and {other}; select it by ordinal"));
+    }
+    Ok(index as u64)
+}
+
+/// Resolve one argument word of a role template against a stage's ports.
+fn kernelwise_argument(word: &Value, stage: &KernelStage, symbols: &BTreeMap<String, f64>)
+    -> Result<Value, String>
+{
+    if word.is_u64() { return Ok(word.clone()); }
+    let object = word.as_object().ok_or_else(|| format!("kernelwise argument {word}"))?;
+    let offset = |mut value: Value| -> Result<Value, String> {
+        if let Some(expression) = object.get("offset") {
+            value["offset"] = Value::from(whole(evaluate(expression, symbols)?)?);
+        }
+        Ok(value)
+    };
+    if let Some(port) = object.get("input") {
+        return offset(json!({"input": port_index(port, &stage.inputs, "input")?}));
+    }
+    if let Some(port) = object.get("output") {
+        return offset(json!({"output": port_index(port, &stage.outputs, "output")?}));
+    }
+    if let Some(expression) = object.get("scratch") {
+        return Ok(json!({"scratch": whole(evaluate(expression, symbols)?)?}));
+    }
+    if let Some(expression) = object.get("u64") {
+        return Ok(Value::from(whole(evaluate(expression, symbols)?)?));
+    }
+    if let Some(expression) = object.get("f32") {
+        return Ok(json!({"f32": evaluate(expression, symbols)?}));
+    }
+    if object.contains_key("constant_tensor") { return Ok(word.clone()); }
+    Err(format!("kernelwise argument {word}"))
+}
+
+fn bucket_value(bucket: KernelBucket) -> Value {
+    match bucket {
+        KernelBucket::Tokenwise { input_size } => json!({"tokenwise": {"input_size": input_size}}),
+        KernelBucket::Attention { batch_size, attention_size, kv_cache_size } =>
+            json!({"attention": {"batch_size": batch_size, "attention_size": attention_size,
+                "kv_cache_size": kv_cache_size}}),
+    }
+}
+
+/// Expand role templates over the dense kernelwise plan of `config.json`.
+/// Template: `{"roles": {role: {"entry", "arguments", "scratch_bytes",
+/// "contraction_widths", "source_conditions"}}}` plus [`KernelwiseOptions`]
+/// fields. Expressions see
+/// every numeric config field, `head_dim`, `layers` and `T`, `B`, `Q`, `A`, `K`.
+pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &CheckpointCatalog)
+    -> Result<Vec<Value>, String>
+{
+    let plan = KernelwisePlan::with_interface(ModelConfig::read(model_directory)?, catalog,
+        KernelwiseOptions::from_json(template)?, KernelInterface::from_json(template)?)?;
+    let roles = template.get("roles").and_then(Value::as_object)
+        .ok_or("kernelwise deployment requires roles")?;
+    let mut config_symbols = plan.config.symbols()?;
+    config_symbols.insert(String::from("layers"), plan.layers as f64);
+    let clusters = template.get("clusters_per_chip").cloned().unwrap_or(Value::from(1));
+    let ports = |ports: &[KernelPort]| ports.iter().map(|port| json!({"name": port.name,
+        "dtype": port.dtype, "shape": port.shape, "mutable": port.mutable})).collect::<Vec<_>>();
+    plan.stages.iter().map(|stage| {
+        let role = roles.get(stage.role.key())
+            .ok_or_else(|| format!("kernelwise role {} requires a template", stage.role.key()))?;
+        let mut symbols = config_symbols.clone();
+        symbols.extend(stage.bucket.symbols().map(|(name, value)| (name.to_owned(), value as f64)));
+        let arguments = array(role, "arguments")?.iter()
+            .map(|word| kernelwise_argument(word, stage, &symbols))
+            .collect::<Result<Vec<_>, _>>()?;
+        let scratch_bytes = role.get("scratch_bytes")
+            .map(|expression| evaluate(expression, &symbols).and_then(whole))
+            .transpose()?.unwrap_or(0);
+        // Contraction widths beyond the port shapes that the stage's matrix
+        // bodies dispatch on.
+        let contraction_widths = role.get("contraction_widths").and_then(Value::as_array)
+            .map(|widths| widths.iter().map(|expression| evaluate(expression, &symbols)
+                .and_then(whole)).collect::<Result<Vec<_>, _>>()).transpose()?
+            .unwrap_or_default();
+        Ok(json!({
+            "entry": role.get("entry").cloned()
+                .ok_or_else(|| format!("kernelwise role {} requires entry", stage.role.key()))?,
+            "role": stage.role.manifest_role(),
+            "bucket": bucket_value(stage.bucket),
+            "inputs": ports(&stage.inputs), "outputs": ports(&stage.outputs),
+            "arguments": arguments, "scratch_bytes": scratch_bytes,
+            "contraction_widths": contraction_widths,
+            "source_conditions": role.get("source_conditions").cloned().unwrap_or(json!([])),
+            "clusters_per_chip": clusters,
+        }))
+    }).collect()
 }
 
 impl DescriptorLowering {
@@ -74,7 +290,8 @@ impl DescriptorLowering {
                 }
             }
         }
-        Ok(Self { deployment, directory: directory.to_path_buf(), source_library })
+        Ok(Self { deployment, directory: directory.to_path_buf(), source_library,
+            leaf_lowerings: source_leaf_lowerings() })
     }
 }
 
@@ -132,6 +349,14 @@ fn shape(axes: &[TaggedAxis]) -> DistributedShape {
     }
 }
 
+/// Host endpoint shape `{"UnlabeledShape": {"inner": {"sizes": [..]}}}`.
+fn unlabeled_shape(axes: &[TaggedAxis]) -> CborValue {
+    let text = |value: &str| CborValue::Text(value.into());
+    CborValue::Map(vec![(text("UnlabeledShape"), CborValue::Map(vec![(text("inner"),
+        CborValue::Map(vec![(text("sizes"), CborValue::Array(axes.iter()
+            .map(|axis| CborValue::Unsigned(axis.size)).collect()))]))]))])
+}
+
 fn port(value: &Value, index: u64)
     -> Result<(TensorPort, EdfBlock), String>
 {
@@ -157,9 +382,12 @@ fn port(value: &Value, index: u64)
     let endpoint = CopySlice {
         axes: vec![StridedAxis { tag: AxisTag::None, size, stride: 1 }], base: 0,
     };
+    let mut host = TensorPlaceholder::host(unlabeled_shape(&axes), element_type);
+    host.name = text(value, "name")?.into();
+    host.buffer_type = String::from("Host");
     let host_transfer = Some(HostTransfer {
         tensor_index: index + 1,
-        placeholder: TensorPlaceholder::host(tagged_tensor_shape(&axes), element_type),
+        placeholder: host,
         fragments_by_chip: vec![vec![CopyFragment {
             source: endpoint.clone(), destination: endpoint,
         }]],
@@ -173,42 +401,79 @@ fn port(value: &Value, index: u64)
 
 impl DeviceLowering for DescriptorLowering {
     fn lower(&self, input: SourceCompilation<'_>) -> Result<LoweredModel, String> {
-        let stages = array(&self.deployment, "stages")?;
+        let stages = self.stages(input.model_directory, input.checkpoint)?;
         let identity = input.loader_identity.ok_or("deployment requires loader identity")?;
         let variants = stages.iter().map(|stage| Ok(SchedulerVariant {
             role: text(stage, "role")?.into(),
             bucket: json(stage.get("bucket").ok_or("deployment stage bucket")?)?,
         })).collect::<Result<Vec<_>, String>>()?;
         let mut manifest = plan_manifest(input.model_directory, &variants, identity)?;
-        let native_entries = stages.iter().filter(|stage| stage.get("pe_object").is_none())
-            .map(|stage| text(stage, "entry"))
-            .collect::<Result<BTreeSet<_>, String>>()?;
-        let callables = input.source.roots().iter().filter(|root|
-            input.image.record_name(root.root_record)
-                .is_some_and(|name| native_entries.contains(name)))
-            .map(|root| Ok(NativeCallable { root_record: root.root_record,
+        // Each native stage enters the callee record of one marker call site.
+        let entries = stages.iter().map(|stage| {
+            if stage.get("pe_object").is_some() { return Ok(None); }
+            let selector = EntrySelector::from_json(stage.get("entry")
+                .ok_or("deployment stage requires entry")?)?;
+            input.source.select_entry(input.image, &selector).map(Some)
+        }).collect::<Result<Vec<_>, String>>()?;
+        let callables = entries.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter()
+            .map(|record| Ok(NativeCallable { root_record: record,
                 image: raw::aarch64_with_replacements(input.polyasm_bytes,
-                    root.root_record, &[], raw::Aarch64GuestStack::Caller)
-                    .map_err(|error| format!("device callable {} emission: {error:?}", root.root_record))?,
+                    record, &[], raw::Aarch64GuestStack::Caller)
+                    .map_err(|error| format!("device callable {record} emission: {error:?}"))?,
             })).collect::<Result<Vec<_>, String>>()?;
+        // Matrix-vector sums keep the source's sequential FP32 order on the
+        // core's vector unit; Qwen's only one is the single-row RMS dot product.
         let matrix_functions = find_matrix_vectors(input.image);
-        let matmul_functions = find_matmul_functions(input.image);
-        let unary_functions = find_unary_functions(input.image);
+        let device_matrix = self.deployment.get("matrix_vectors").and_then(Value::as_bool)
+            .unwrap_or(false);
+        let core_bodies = self.deployment.get("core_elementwise").and_then(Value::as_bool)
+            .unwrap_or(true);
+        // SiLU, the BF16 product and the FP32 + BF16 sum over HBM arrays stream
+        // through the slice vector units of the PE group.
+        let stream_bodies = self.deployment.get("stream_elementwise").and_then(Value::as_bool)
+            .unwrap_or(true);
+        // The long-K stationary shape gives wrong logits on hardware; wider K
+        // runs as split-K wide FP32 parts (bit 3). Layout `stationary_forms`
+        // bit 2 selects the long shape.
+        let stationary_matmul = self.deployment.get("stationary_forms").and_then(Value::as_u64)
+            .unwrap_or(11) as u8;
+        let stream_pes = self.deployment.get("stream_pes").and_then(Value::as_u64)
+            .unwrap_or(4) as usize;
+        let matmul_functions = native_matmul::find_leaves(input.image);
+        // Single-value functions stay on the core: one scalar result costs a
+        // few core instructions against a device round trip of microseconds.
+        let scalar_bodies = self.deployment.get("scalar_bodies").and_then(Value::as_bool)
+            .unwrap_or(false);
+        let unary_functions = find_unary_functions(input.image).into_iter()
+            .filter(|_| scalar_bodies).collect::<Vec<_>>();
         let array_functions = find_array_functions(input.image);
         let mut reduction_functions = find_reduction_functions(input.image);
-        reduction_functions.extend(find_square_sum_functions(input.image));
+        // Ordered BF16 square sums keep one live lane per packet, so the
+        // vector unit adds nothing to the core's sequential FP32 loop; those
+        // reductions and their expression composites stay on the core.
+        let square_sums = self.deployment.get("square_sums").and_then(Value::as_bool)
+            .unwrap_or(false);
+        if square_sums {
+            reduction_functions.extend(crate::native_codegen::find_square_sum_functions(input.image));
+        }
         let mut binary_functions = find_binary_functions(input.image);
         binary_functions.extend(find_silu_functions(input.image));
         let scalar_array_functions = find_scalar_array_functions(input.image);
-        let scalar_expression_functions = find_scalar_expression_functions(input.image);
+        let scalar_expression_functions = find_scalar_expression_functions(input.image)
+            .into_iter().filter(|function| match &function.expression.prologue {
+                Some(prologue) => !prologue.square_bf16 || square_sums,
+                None => scalar_bodies,
+            }).collect::<Vec<_>>();
         let pairwise_functions = find_pairwise_functions(input.image);
         let argmax_functions = find_argmax_functions(input.image);
-        let scalar_comparison_functions = find_scalar_comparison_functions(input.image);
+        let scalar_comparison_functions = find_scalar_comparison_functions(input.image)
+            .into_iter().filter(|_| scalar_bodies).collect::<Vec<_>>();
         let array_comparison_functions = find_array_comparison_functions(input.image);
         let native_stack_bytes = self.deployment.get("native_stack_bytes")
             .and_then(Value::as_u64).unwrap_or(1024 * 1024);
-        let clusters = self.deployment.get("clusters_per_chip")
-            .and_then(Value::as_u64).unwrap_or(2) as u32;
+        let profile = self.deployment.get("profile").and_then(Value::as_bool).unwrap_or(false);
+        let deployment_clusters = self.deployment.get("clusters_per_chip")
+            .and_then(Value::as_u64).unwrap_or(2);
         let mut result = Vec::with_capacity(stages.len());
         let mut object_bindings = Vec::new();
         let mut native_bindings = Vec::new();
@@ -221,12 +486,21 @@ impl DeviceLowering for DescriptorLowering {
                 object_bindings.push(binding);
                 continue;
             }
-            let entry = text(stage, "entry")?;
-            let baseline = callables.iter().find(|callable|
-                input.image.record_name(callable.root_record) == Some(entry))
-                .ok_or_else(|| format!("marked callable {entry}; available symbols: {}",
-                    callables.iter().map(|c| input.image.record_name(c.root_record)
-                        .unwrap_or("<unnamed>")).collect::<Vec<_>>().join(", ")))?;
+            let record = entries[ordinal].ok_or("native stage entry")?;
+            let profile_base = profile.then_some(PROFILE_BASE + PROFILE_STRIDE * ordinal as u64)
+                .filter(|base| base + PROFILE_STRIDE <= 0x41_0000);
+            if let Some(base) = profile_base {
+                eprintln!("{}: profile slot {:#x} stage", variant.edf_path, base - PROFILE_BASE);
+            }
+            let baseline = callables.iter().find(|callable| callable.root_record == record)
+                .ok_or("native stage callable")?;
+            let entry = input.image.record_name(record).filter(|name| !name.is_empty())
+                .map(str::to_owned).unwrap_or_else(|| format!("record {record}"));
+            let entry = entry.as_str();
+            let clusters = stage.get("clusters_per_chip").and_then(Value::as_u64)
+                .unwrap_or(deployment_clusters) as u32;
+            eprintln!("{}: {} {} entry {entry} (record {record})", variant.edf_path,
+                variant.scheduler.role, stage.get("bucket").unwrap_or(&Value::Null));
             let input_values = array(stage, "inputs")?;
             let output_values = array(stage, "outputs")?;
             let argument_values = array(stage, "arguments")?;
@@ -257,6 +531,8 @@ impl DeviceLowering for DescriptorLowering {
                 .filter_map(|value| value.get("shape").and_then(Value::as_array))
                 .filter(|shape| shape.len() >= 2)
                 .filter_map(|shape| shape.last().and_then(Value::as_u64))
+                .chain(stage.get("contraction_widths").and_then(Value::as_array).into_iter()
+                    .flatten().filter_map(Value::as_u64))
                 .filter(|&width| NativeGroupedBf16Gemv::new(width).is_ok())
                 .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
             let closure = input.source.roots().iter()
@@ -267,21 +543,29 @@ impl DeviceLowering for DescriptorLowering {
                 .collect::<Vec<_>>();
             let matrix_tasks = matrix_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
-                .map(|function| Ok((function.record,
+                .filter(|_| device_matrix || core_bodies)
+                .map(|function| Ok((function.record, if device_matrix {
                     native_matrix::emit_callable_output(function.arguments, &widths, matrix_offset,
-                        &read_only, function.output)?)))
+                        &read_only, function.output)?
+                } else {
+                    crate::native_core::emit_matrix_vector(function.arguments, function.output)?
+                })))
                 .collect::<Result<Vec<_>, String>>()?;
-            let matrix_bytes = if matrix_tasks.is_empty() { 0 }
+            let matrix_bytes = if matrix_tasks.is_empty() || !device_matrix { 0 }
                 else { native_matrix::workspace_bytes(&widths)? };
             if !matrix_tasks.is_empty() {
-                eprintln!("{}: {} Tensor/DPE matrix bodies", variant.edf_path, matrix_tasks.len());
+                eprintln!("{}: {} matrix-vector bodies", variant.edf_path, matrix_tasks.len());
             }
             let matmul_offset = (matrix_offset + matrix_bytes).next_multiple_of(256);
             let matmul_tasks = matmul_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
-                    native_matmul::emit_callable_output(function.arguments, &widths,
-                        matmul_offset, &read_only, function.output)?)))
+                    native_matmul::emit_callable_planned(function.arguments, &widths,
+                        matmul_offset, &read_only, function.output, native_matmul::MatmulPlan {
+                            phases: profile.then_some(PROFILE_PHASES),
+                            stationary: stationary_matmul,
+                            ..native_matmul::MatmulPlan::default()
+                        })?)))
                 .collect::<Result<Vec<_>, String>>()?;
             let matmul_bytes = if matmul_tasks.is_empty() { 0 }
                 else { native_matmul::workspace_bytes(&widths)? };
@@ -314,11 +598,45 @@ impl DeviceLowering for DescriptorLowering {
                 eprintln!("{}: {} Tensor/vector array bodies", variant.edf_path, array_tasks.len());
             }
             let binary_offset = (array_offset + array_bytes).next_multiple_of(256);
+            // Products and sums the core's vector unit rounds exactly as the
+            // source does run there; the device keeps the remaining forms.
+            let core_binary = |operation, format, same: bool|
+                -> Option<crate::native_core::Elementwise>
+            {
+                use crate::native_core::Elementwise;
+                use native_binary::{BinaryFormat, BinaryOperation};
+                if !core_bodies { return None; }
+                match (operation, format) {
+                    (BinaryOperation::SigmoidMul, BinaryFormat::F32ToBf16) if same =>
+                        Some(Elementwise::SiluF32ToBf16),
+                    (BinaryOperation::Mul, BinaryFormat::Bf16) => Some(Elementwise::MulBf16),
+                    (BinaryOperation::Mul, BinaryFormat::F32ToBf16) => Some(Elementwise::MulF32ToBf16),
+                    (BinaryOperation::Add, BinaryFormat::F32Bf16ToBf16) =>
+                        Some(Elementwise::AddF32Bf16ToBf16),
+                    _ => None,
+                }
+            };
             let binary_tasks = binary_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
-                    native_binary::emit_callable_format(function.operation, function.arguments,
-                        binary_offset, function.format)?)))
+                    match core_binary(function.operation, function.format,
+                        function.arguments.lhs == function.arguments.rhs) {
+                        Some(operation) if stream_bodies
+                            && crate::native_stream::Stream::for_elementwise(operation).is_some() =>
+                            crate::native_stream::emit_elementwise(operation, function.arguments.lhs,
+                                function.arguments.rhs, function.arguments.output,
+                                function.arguments.length, stream_pes)?,
+                        Some(operation) => crate::native_core::emit_elementwise(operation,
+                            crate::native_core::ElementwiseArguments {
+                                left: function.arguments.lhs,
+                                right: (operation != crate::native_core::Elementwise::SiluF32ToBf16)
+                                    .then_some(function.arguments.rhs),
+                                output: function.arguments.output,
+                                length: function.arguments.length, scalar: 256,
+                            })?,
+                        None => native_binary::emit_callable_format(function.operation,
+                            function.arguments, binary_offset, function.format)?,
+                    })))
                 .collect::<Result<Vec<_>, String>>()?;
             let binary_bytes = if binary_tasks.is_empty() { 0 }
                 else { native_binary::WORKSPACE_BYTES };
@@ -329,8 +647,26 @@ impl DeviceLowering for DescriptorLowering {
             let scalar_array_tasks = scalar_array_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
-                    native_binary::emit_scalar_callable_operation(function.operation,
-                        function.arguments, scalar_array_offset, function.format)?)))
+                    if let Some(operation) = (core_bodies
+                        && function.operation == native_binary::BinaryOperation::Mul)
+                        .then_some(function.format).and_then(|format| match format {
+                            native_binary::BinaryFormat::F32 =>
+                                Some(crate::native_core::Elementwise::ScaleF32),
+                            native_binary::BinaryFormat::Bf16 =>
+                                Some(crate::native_core::Elementwise::ScaleBf16),
+                            _ => None,
+                        }) {
+                        crate::native_core::emit_elementwise(operation,
+                            crate::native_core::ElementwiseArguments {
+                                left: function.arguments.input, right: None,
+                                output: function.arguments.output,
+                                length: function.arguments.length,
+                                scalar: function.arguments.scalar_float,
+                            })?
+                    } else {
+                        native_binary::emit_scalar_callable_operation(function.operation,
+                            function.arguments, scalar_array_offset, function.format)?
+                    })))
                 .collect::<Result<Vec<_>, String>>()?;
             let scalar_array_bytes = if scalar_array_tasks.is_empty() { 0 }
                 else { native_binary::WORKSPACE_BYTES };
@@ -374,8 +710,16 @@ impl DeviceLowering for DescriptorLowering {
             let pairwise_offset = (expression_offset + expression_bytes).next_multiple_of(256);
             let pairwise_tasks = pairwise_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
-                .map(|function| Ok((function.record,
-                    native_pairwise::emit_callable(function.arguments, pairwise_offset)?)))
+                .map(|function| Ok((function.record, if core_bodies {
+                    crate::native_core::emit_pairwise(crate::native_core::PairArguments {
+                        input: function.arguments.input,
+                        coefficients: function.arguments.coefficients,
+                        output: function.arguments.output, pairs: function.arguments.pairs,
+                        groups: function.arguments.groups,
+                    })?
+                } else {
+                    native_pairwise::emit_callable(function.arguments, pairwise_offset)?
+                })))
                 .collect::<Result<Vec<_>, String>>()?;
             let pairwise_bytes = if pairwise_tasks.is_empty() { 0 }
                 else { native_pairwise::WORKSPACE_BYTES };
@@ -420,7 +764,21 @@ impl DeviceLowering for DescriptorLowering {
                 eprintln!("{}: {} Tensor/vector array comparisons", variant.edf_path,
                     array_comparison_tasks.len());
             }
-            let mut memory_bytes = (array_comparison_offset + array_comparison_bytes).next_multiple_of(256);
+            let mut leaf_offset = (array_comparison_offset + array_comparison_bytes).next_multiple_of(256);
+            let mut leaf_bodies = Vec::new();
+            for lowering in &self.leaf_lowerings {
+                let lowered = lowering.lower(&LeafContext {
+                    image: input.image, polyasm_bytes: input.polyasm_bytes,
+                    root_record: record, closure: &closure.reachable_records, stage,
+                    invocation_offset, scratch_offset, workspace_offset: leaf_offset,
+                }).map_err(|error| format!("{} {}: {error}", variant.edf_path, lowering.name()))?;
+                if !lowered.bodies.is_empty() {
+                    eprintln!("{}: {} {} bodies", variant.edf_path, lowered.bodies.len(), lowering.name());
+                }
+                leaf_offset = (leaf_offset + lowered.workspace_bytes).next_multiple_of(256);
+                leaf_bodies.extend(lowered.bodies);
+            }
+            let mut memory_bytes = leaf_offset;
             let mut constant_offsets = BTreeMap::new();
             let mut constant_data = Vec::new();
             for value in argument_values {
@@ -442,11 +800,12 @@ impl DeviceLowering for DescriptorLowering {
                 && scalar_array_tasks.is_empty() && reduction_tasks.is_empty()
                 && expression_tasks.is_empty() && pairwise_tasks.is_empty()
                 && argmax_tasks.is_empty() && scalar_comparison_tasks.is_empty()
-                && array_comparison_tasks.is_empty() { baseline } else {
+                && array_comparison_tasks.is_empty() && leaf_bodies.is_empty() { baseline } else {
                 let replacements = matrix_tasks.iter().map(|(record, task)| Aarch64Replacement {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
-                    native_stack_bytes: Some(native_matrix::STACK_BYTES),
+                    native_stack_bytes: Some(native_matrix::STACK_BYTES
+                        .max(crate::native_core::STACK_BYTES)),
                 }).chain(matmul_tasks.iter().map(|(record, task)| Aarch64Replacement {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
@@ -462,11 +821,14 @@ impl DeviceLowering for DescriptorLowering {
                 })).chain(binary_tasks.iter().map(|(record, task)| Aarch64Replacement {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
-                    native_stack_bytes: Some(native_binary::STACK_BYTES),
+                    native_stack_bytes: Some(native_binary::STACK_BYTES
+                        .max(crate::native_core::STACK_BYTES)
+                        .max(crate::native_stream::STACK_BYTES)),
                 })).chain(scalar_array_tasks.iter().map(|(record, task)| Aarch64Replacement {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
-                    native_stack_bytes: Some(native_binary::STACK_BYTES),
+                    native_stack_bytes: Some(native_binary::STACK_BYTES
+                        .max(crate::native_core::STACK_BYTES)),
                 })).chain(reduction_tasks.iter().map(|(record, task)| Aarch64Replacement {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
@@ -491,14 +853,66 @@ impl DeviceLowering for DescriptorLowering {
                     record: *record, text: &task.bytes,
                     alignment: task.required_load_alignment as usize,
                     native_stack_bytes: Some(native_compare::ARRAY_STACK_BYTES),
+                })).chain(leaf_bodies.iter().map(|body| Aarch64Replacement {
+                    record: body.record, text: &body.task.bytes,
+                    alignment: body.task.required_load_alignment as usize,
+                    native_stack_bytes: Some(body.native_stack_bytes),
                 })).collect::<Vec<_>>();
+                let mut replaced = replacements.iter().map(|replacement| {
+                    let name = input.image.record_name(replacement.record).unwrap_or("");
+                    // A mangled path ends in `<length><identifier>`.
+                    let leaf = (1..name.len()).rev().find(|&length|
+                        name[..name.len() - length].ends_with(&length.to_string()))
+                        .map(|length| &name[name.len() - length..])
+                        .filter(|leaf| leaf.len() > 2 && !leaf.starts_with('_')).unwrap_or(name);
+                    format!("{leaf}#{}", replacement.record)
+                }).collect::<Vec<_>>();
+                if let Some(base) = profile_base {
+                    for (slot, name) in replaced.iter().enumerate() {
+                        eprintln!("{}: profile slot {:#x} {name}", variant.edf_path,
+                            base + 16 * (slot as u64 + 1) - PROFILE_BASE);
+                    }
+                }
+                if profile_base.is_some() && replacements.len() > 61 {
+                    return Err(format!("{}: profile holds 61 bodies", variant.edf_path));
+                }
+                let wrapped = profile_base.map(|base| replacements.iter().enumerate()
+                    .map(|(slot, replacement)| crate::native_task::profiled_body(replacement.text,
+                        replacement.alignment, base + 16 * (slot as u64 + 1)))
+                    .collect::<Vec<_>>()).unwrap_or_default();
+                let replacements = if profile_base.is_some() {
+                    replacements.iter().zip(&wrapped).map(|(replacement, text)| Aarch64Replacement {
+                        record: replacement.record, text, alignment: replacement.alignment,
+                        native_stack_bytes: replacement.native_stack_bytes.map(|bytes| bytes + 32),
+                    }).collect::<Vec<_>>()
+                } else { replacements };
+                replaced.sort();
+                eprintln!("{}: device bodies {}", variant.edf_path, replaced.join(" "));
+                let bulk_copy = crate::native_copy::emit()?;
+                // Profiled layouts time the bulk copies in the stage's last pair.
+                let bulk_copy = match profile_base {
+                    Some(base) => {
+                        eprintln!("{}: profile slot {:#x} bulk_copy", variant.edf_path,
+                            base + 16 * 63 - PROFILE_BASE);
+                        crate::native_task::profiled_service(&bulk_copy, 64, base + 16 * 63)
+                    }
+                    None => bulk_copy,
+                };
                 lowered = NativeCallable { root_record: baseline.root_record,
-                    image: raw::aarch64_with_replacements(input.polyasm_bytes,
-                        baseline.root_record, &replacements, raw::Aarch64GuestStack::Caller)
+                    image: raw::aarch64_with_services(input.polyasm_bytes,
+                        baseline.root_record, &replacements, raw::Aarch64GuestStack::Caller,
+                        raw::Aarch64Services { bulk_copy: Some(raw::Aarch64BulkCopy {
+                            text: &bulk_copy, alignment: 64,
+                            threshold: crate::native_copy::THRESHOLD,
+                            native_stack_bytes: crate::native_copy::STACK_BYTES + 64,
+                        }) })
                         .map_err(|e| format!("Tensor/DPE callable {entry}: {e:?}"))?,
                 };
                 &lowered
             };
+            eprintln!("{}: native stack {:?} bytes, register file {} bytes, text {} bytes",
+                variant.edf_path, callable.image.native_stack_bytes,
+                callable.image.register_file_bytes, callable.image.text.len());
             // X0: weight, reserved, two stack blocks, then I/O allocations.
             let registers = EdfTensorSlice { table_slot: 2, offset: 0,
                 block_bytes: callable.image.register_file_bytes as u64 };
@@ -563,6 +977,7 @@ impl DeviceLowering for DescriptorLowering {
             }).collect::<Result<Vec<_>, String>>()?;
             let task = emit_callable(callable, &NativeTaskLayout {
                 registers, linear_memory, native_stack, invocation_offset, arguments, dirty, invalidate,
+                profile: profile_base,
             })?;
             let mut tasks = vec![ClusterTask { chip: 0, cluster: 0, task }];
             for cluster in 1..clusters {

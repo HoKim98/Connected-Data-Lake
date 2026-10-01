@@ -179,7 +179,23 @@ fn copy_model_assets(source: &Path, destination: &Path) -> Result<(), String> {
 /// exclusive creation. Parameter values retain their original scalar bytes.
 pub fn export_checkpoint(catalog: &CheckpointCatalog, source_model_directory: &Path,
     output_model_directory: &Path, transform_json: &Value) -> Result<ExportedCheckpoint, String> {
-    let plan = CheckpointExportPlan::from_json(transform_json)?;
+    let mut plan = CheckpointExportPlan::from_json(transform_json)?;
+    // Tied input and output embeddings share one table; the exported
+    // checkpoint names it under both conventional names.
+    let tied = fs::read(source_model_directory.join("config.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|config| config.get("tie_word_embeddings").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if tied {
+        for (source, output) in [("lm_head.weight", "model.embed_tokens.weight"),
+            ("model.embed_tokens.weight", "lm_head.weight")] {
+            if catalog.get(source).is_some() && catalog.get(output).is_none() {
+                plan.transforms.push(OperandTransform::Alias {
+                    source: source.into(), output: output.into() });
+                break;
+            }
+        }
+    }
     let tensors = output_tensors(catalog, &plan)?;
     let mut offset = 0_u64;
     let mut header = serde_json::Map::new();

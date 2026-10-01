@@ -1,108 +1,44 @@
-# 관리 CPU를 통한 PE ATU 구성
+# 관리 CPU 명령 채널과 PE ATU
 
-2026-09-29. 관리 펌웨어2026.2.2의 PCI 공유 메모리와 Linux TEE ABI를 사용한다.
-호스트 구현은 `src/runtime/management_atu.rs`, 관리 CPU용 ELF 생성기는
-`src/runtime/pe_bootstrap.rs::emit_management_atu`다.
-장치의 기존 관리 펌웨어가 명령을 수신하며, 자체 ELF는 Linux syscall을 직접 호출한다.
-호스트 SDK와 TEEC 라이브러리의 실행·링크 횟수는0이다.
+`runtime/management_atu.rs`는 관리 명령 100/101로 관리 Linux mailbox를 운용해 ELF64를 실행한다. TEE function 8은 PE ATU, function 10은 PE 실행 상태를 게시한다.
 
-## 원본 추출
+## Mailbox frame
 
-입력 패키지와 Image 추출 명령은 [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md)에 둔다.
-전체 펌웨어에서 gzip offset98f110의 스트림을 풀면25,911,296B newc 자료를 얻는다.
+Mailbox pointer는 `2026.2.2:Image+0x834260`, `2026.3.0:Image+0x833260`이다. 관리 명령 128이 kind4 control(`≥0x62000`B)과 kind5 data(`≥0x1000`B) region을 준다.
 
-```python
-from pathlib import Path
-import zlib, stat
-p=Path('/mnt/build/polytime-own-runtime/management-firmware')
-b=(p/'package-2026.2.2/lib/firmware/furiosa-rngd/rngd_fw_v2026.2.2.bin').read_bytes()
-b=zlib.decompressobj(31).decompress(b[0x98f110:])
-i=0
-while b[i:i+6]==b'070701':
-    v=[int(b[i+6+j*8:i+14+j*8],16) for j in range(13)]
-    name=b[i+110:i+110+v[11]-1].decode()
-    start=(i+110+v[11]+3)&~3
-    data=b[start:start+v[6]]
-    i=(start+v[6]+3)&~3
-    if name in ('bin/pci_ftpd','usr/bin/sdevmem') and stat.S_ISREG(v[1]):
-        out=p/'rootfs'/name
-        out.parent.mkdir(parents=True,exist_ok=True)
-        out.write_bytes(data)
+| control offset | 메모리 형식 |
+|---|---|
+| `0/4` | SQ head/tail u32; index mask `1023` |
+| `8/12` | CQ head/tail u32; index mask `1023` |
+| `0x1000` | SQE `{opcode:u32=12,command_bytes:u32,text:[u8;256]}` |
+| `0x61008` | CQE signed status |
+
+SQ tail은 `(tail+1)&1023`, kind5 data는 magic `0xf2542022`, `+4` byte 수, `+320` UTF-8 본문이다.
+
+## Function 8 인수
+
+`management_atu::prepare(mask,virtual_id)`는 `ManagementBus::atu_fusion_mask(mask)`를 읽어 `pe_bootstrap::emit_management_atu(mask,virtual_id,fusion_mask)`에 전달한다. bank0은 `fusion_mask=mask`, bank1은 `fusion_mask=mask<<4`다. 원형은 `0x36aaa4..0x36aabc`의 `CSEL`이다.
+
+자체 ELF(machine `183`, entry `0x200080`, PT_LOAD `0x200000`)는 `/dev/tee0`에서 UUID `1b291ebe-6684-11ed-9bc1-e73b06831304` session을 연다.
+
+| ioctl | packet |
+|---|---|
+| `0x8010a402` | 16B descriptor가 가리키는 56B open-session |
+| `0x8010a403` | 16B descriptor가 가리키는 152B invoke |
+| `0x8004a405` | session ID로 close |
+
+invoke packet의 function은 `8`, parameter count는 `4`, 각 32B VALUE parameter의 attribute는 `1`이다. 선택 PE `p`의 값은 `{p,fusion_mask,virtual_id,(popcount(mask)>1)}`이다. 자체 emitter는 mask의 set bit를 낮은 PE부터 순회하며 invoke packet `+32`의 첫 value를 `p`로 갱신한다. 원형 caller는 `0x36a9ac..0x36aac0`, invoke 작성은 `0x35d3bc..0x35d3e4`이고, function `7`은 `{physical PE,HBM address,byte length,0}` HBM window다(`0x35d224`). ELF stdout frame은 `PTATU S RRRRRRRR`로 단계 S와 반환값 R을 표현한다.
+
+`pe_bootstrap.rs::emit_management_run(mask,enabled)`은 같은 TEE session·ioctl frame으로 function `10`을 게시한다. 네 parameter attribute는 `[1,1,1,0]`, 값은 `{physical PE,enabled,0,0}`이다. `management_atu::set_run`은 `PTRUN S RRRRRRRR` 응답을 받는다. 관리 Image 2026.2.2의 enable 호출은 `0x370848→0x3730f0→0x35d300→0x35c420`, disable 호출은 `0x370204→0x373150→0x35d300`이다. `start_pe`가 enable, `stop_pe`가 disable을 게시한다.
+
+## ELF 적재
+
+ELF upload는 관리 명령 12의 base64 분할 전송, 관리 Linux의 `base64 -d`, `chmod 700`, 실행, 임시파일 제거로 구성된다. CQ poll 간격은 1 ms다. 순서는 [DEVICE_CLAIM.md](DEVICE_CLAIM.md)에 있다.
+
+정적 조회:
+
+```sh
+rg -n 'atu_fusion_mask|tensor_dma_setup|fn prepare|fn set_run|execute_image_steps' contrib/polytime-machine-npu/src/runtime/{sfr.rs,management_atu.rs}
+rg -n 'emit_management_atu|emit_management_run|0x8010_a403' contrib/polytime-machine-npu/src/runtime/pe_bootstrap.rs
+aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x36a9ac --stop-address=0x36aac4 /mnt/build/polytime-own-runtime/management-firmware/management-arm64-image.bin
 ```
-
-`pci_ftpd`의 ELF 심벌이 command dispatcher와 queue 구조를 제공한다.
-`objdump -d -C`에 아래 PC 범위를 주면 각 필드의 적재·게시 명령을 읽는다.
-
-| PC 범위 | 동작 |
-| --- | --- |
-| `402034..402368` | SQ/CQ 인덱스와 고정 슬롯 |
-| `4036a8..40392c` | 명령 문자열 실행과 출력 포맷 |
-| `40449c..4044c4` | opcode1..107 jump table, table VA40972c |
-| `40496c..4049b4` | opcode12 → command executor |
-
-## PCI 공유 메모리 계약
-
-관리 ioctl248B의 ID128 payload4는 제어 구역, payload5는 데이터 구역을 돌려준다.
-결과3words는 offset low32/high32와 size32다.
-npu3 직접 결과는 제어`04200000/00100000`, 데이터`04300000/02000000`이었다.
-관리 Image base는ffffffc010000000이다.
-Image+834260의 u64는 공유 메모리 가상 base이며 직접 값ffffffc020000000이었다.
-물리 base는c010000000, 호스트 BAR4의 offset은 결과 offset과 같다.
-호스트 구현은 관리 READ32/WRITE32와 동적 base를 사용한다.
-
-| 제어 구역 offset | 배치 |
-| --- | --- |
-| `0,4` | SQ head,tail; 각u32, 증가 후AND1023 |
-| `8,c` | CQ head,tail; 각u32, 증가 후AND1023 |
-| `1000` | 고정 SQE264B: opcode32,count32,문자열256B |
-| `61000` | 고정 CQE272B: opcode32,count32,status32,reserved32,payload256B |
-
-단일 명령을 게시하며 SQ/CQ 각각 head=tail인 상태에서 시작한다.
-SQE를 쓴 뒤 SQ tail을 게시하고, CQ tail 증가를 받은 뒤 status를 읽고 CQ head를 게시한다.
-opcode12의 문자열은 끝0을 포함해256B 안에 둔다. 장치 daemon은1초 간격으로 SQ를 읽는다.
-데이터 구역 header의 +0=`f2542022`, +4=전체 출력 크기, +28=본문 크기다.
-본문은+140에서 시작하며 각 출력 줄 뒤에0바이트를 둔다.
-자체 구현은 이번 명령 완료 뒤의 본문만 읽는다.
-
-2026-09-29 직접 게시한 `ls /dev/tee* /sys/kernel/debug/renegade`가 완료status0을 돌려줬다.
-출력에서 `/dev/tee0`, `/dev/teepriv0`, `secure_iatu`, `secure_oatu`, `secure_pe_atu`를 읽었다.
-`secure_pe_atu` 아래에는 pe0_atu..pe7_atu와 pe_atu_err_report_on이 있다.
-
-## 자체 관리 ELF와 TEE 호출
-
-`polytime-npu-image --kind management-atu --pe-mask 15 --peer 0 --output /tmp/polytime-atu.elf`
-명령이 선택 마스크와 가상 ID를 고정한 AArch64 ELF를 생성한다.
-ELF64 little-endian, machine183, entry200080, PT_LOAD base200000을 사용한다.
-syscall 번호는 openat56, ioctl29, write64, exit93이다.
-TEE UUID는 `1b291ebe-6684-11ed-9bc1-e73b06831304`다.
-UUID의 network byte 배열은 관리 Image+513940에 있고,
-native UUID 배열은 OP-TEE+95b20과 `sdevmem`의400c04..400c30에 있다.
-
-| ioctl | 인수 |
-| --- | --- |
-| `8010a402` | buf_data16B → open_session56B; UUID16, client16, login0, cancel0, session/ret/origin, count0 |
-| `8010a403` | buf_data16B → invoke24B + parameter4×32B |
-| `8004a405` | session ID32 |
-
-invoke header는 func8,session,cancel0,ret,origin,count4다.
-각 parameter는 attr64,a64,b64,c64이며 attr1을 사용한다.
-a값은 순서대로 physical PE,group mask,virtual ID,fused flag다.
-fused flag는 mask의 선택 PE 수가2개 이상이면1이다.
-선택된 physical PE마다 명령8을 호출하고 세션을 닫는다.
-관리 펌웨어의 같은 인수 구성은 Image35d224..35d2a4에 있다.
-
-출력 `PTATU 0 00000000`은 모든 선택 PE의 구성 완료를 뜻한다.
-실패 출력의 첫 숫자는1=openat,2=open session,3=invoke이며 마지막8자리는 반환값이다.
-호스트 prepare는 자체 ELF를 base64 문자열로 `/tmp/polytime-atu-MASK-VID`에 전송하고 실행한다.
-실행 후 임시 파일을 삭제하고 자체 raw PE 업로드와 코어 시작을 이어간다.
-PE의 모델 명령 경로는 [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md)에 둔다.
-
-2026-09-29 자체 gateway의 npu3/mask15/VID0 prepare가 완료 marker를 수용했다.
-이어 자체 커널의 raw90,112B 적재와 PE0 tensor 준비가 시작됐다.
-자체 PE는 core active 뒤4ms에 ready를 게시했고, Init과 후속 EDF 전송이 진행됐다.
-같은 시점의 PE0 ATU conversion/table-invalid/fail0..3 상태는 모두0이었다.
-관리 접근 복구는 PCI 명령12에서 NEC clock21f→reset3de0→idle request0 순서로 진행했다.
-각 물리주소는80140010/80140014/80142008이며32bit 폭을 사용한다.
-이 실행에서 관리 채널 재활성화 후 ID0 시간 초과가 이어졌다.
-PCI 명령12로 관리 CPU에 `reboot -f`를 보낸 뒤 heartbeat39와 물리 PCIe 링크32GT/s×16을 읽었다.
-관리 CPU 재기동은 VM의 해당 PCI endpoint 제거를 동반한다. VM 종료 뒤 같은 구성으로 다시 시작한다.

@@ -1,18 +1,46 @@
 [package]
 name = "polydoom-viewer"
-description = "Native GPU viewer and keyboard host for the polydoom polyasm32 guest"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
-publish = false
 
-[[bin]]
-name = "polydoom-viewer"
-path = "src/main.rs"
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
 
 [dependencies]
-clap = { version = "4.6.6", features = ["derive"] }
-libc = "0.2"
-pollster = "0.4.0"
-wgpu = { version = "29.0.4", default-features = false, features = ["std", "vulkan", "wgsl"] }
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "usage",
+] }
+libc = { workspace = true, features = ["std"] }
+pollster = { workspace = true }
+polydoom-pure = { workspace = true }
+# `std` owns `panic_impl` and the global allocator of this executable.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+wgpu = { workspace = true, features = ["std", "vulkan", "wgsl"] }
+winit = { workspace = true, features = [
+    "rwh_06",
+    "wayland",
+    "wayland-dlopen",
+    "x11",
+] }

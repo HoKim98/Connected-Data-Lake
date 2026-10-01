@@ -1084,17 +1084,6 @@ pub fn encode(image: &Image) -> Result<Section> {
     err(Display),
 ))]
 pub fn decode(section: &Section) -> Result<Image> {
-    decode_with_contract_header(section, true)
-}
-
-/// Read an image emitted by the installed PolyASM compiler and give its
-/// function records to an image producer for re-encoding in this format.
-#[doc(hidden)]
-pub fn decode_compiler_image(section: &Section) -> Result<Image> {
-    decode_with_contract_header(section, false)
-}
-
-fn decode_with_contract_header(section: &Section, contract_header: bool) -> Result<Image> {
     if section.standardized_kind() != SectionKind::PolytimeExecutable {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
@@ -1106,17 +1095,13 @@ fn decode_with_contract_header(section: &Section, contract_header: bool) -> Resu
     if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC {
         return Err(cursor.error(ErrorKind::InvalidMagic));
     }
-    let function_count = cursor.count(if contract_header {
-        FUNCTION_HEADER_BYTES
-    } else {
-        FUNCTION_HEADER_BYTES - 3
-    })?;
+    let function_count = cursor.count(FUNCTION_HEADER_BYTES)?;
     let data_count = cursor.count(DATA_HEADER_BYTES)?;
     let entry = cursor.u32()?;
     let entry = (entry != NO_ENTRY).then_some(entry);
     let mut functions = Vec::with_capacity(function_count);
     for record in 0..function_count {
-        functions.push(decode_function(&mut cursor, record, contract_header)?);
+        functions.push(decode_function(&mut cursor, record)?);
     }
     let mut data = Vec::with_capacity(data_count);
     for _ in 0..data_count {
@@ -1194,7 +1179,6 @@ fn encode_function(
 fn decode_function(
     cursor: &mut Cursor<'_>,
     _record: usize,
-    contract_header: bool,
 ) -> Result<Function> {
     let name_len = usize::from(cursor.u16()?);
     let linkage = Linkage::from_byte(cursor.byte()?)
@@ -1210,11 +1194,8 @@ fn decode_function(
     let architecture = cursor.byte()?;
     let requested = Request::from_requested_bytes([claims, architecture])
         .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
-    let (contract_kind, gamma_exponent, accumulator) = if contract_header {
-        (cursor.byte()?, cursor.byte()?, cursor.byte()?)
-    } else {
-        (0, 0, 0)
-    };
+    let (contract_kind, gamma_exponent, accumulator) =
+        (cursor.byte()?, cursor.byte()?, cursor.byte()?);
     let approximate_dot = match (contract_kind, gamma_exponent, accumulator) {
         (0, 0, 0) => None,
         (1, gamma, 0x17) => ApproximateDot::fp32(gamma)

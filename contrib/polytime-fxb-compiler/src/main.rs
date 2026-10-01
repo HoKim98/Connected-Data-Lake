@@ -49,7 +49,9 @@ fn compile() -> Result<(), String> {
     }
     println!("{}: {} source callables, {} scheduler entries, {} checkpoint tensors",
         output.display(), result.source_roots.len(), result.fx_buckets, result.checkpoint_tensors);
-    Ok(())
+    // The FXB and the exported bundle now hold every EDF member.
+    std::fs::remove_dir_all(&result.scratch_directory)
+        .map_err(|e| format!("{}: {e}", result.scratch_directory.display()))
 }
 
 fn main() -> ExitCode {

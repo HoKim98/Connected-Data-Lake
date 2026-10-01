@@ -1,19 +1,24 @@
 //! Offscreen presentation: the same GPU palette stage renders into an RGBA8
 //! texture, and chosen frames return to the host as PNG screenshots.
 
+use std::time::Duration;
+
 use crate::{
     Play,
     gpu::{self, Gpu, Offscreen, Viewport},
     run::{Injector, Session, Shots, Stats},
 };
-use std::time::Duration;
 
 pub fn run(play: &Play) -> Result<(), String> {
     let mut injector = Injector::parse(&play.inject)?;
     let mut shots = Shots::new(play.shot_dir.clone(), play.shot_every)?;
     let instance = wgpu::Instance::default();
-    let (adapter, device, queue) = pollster::block_on(gpu::open(&instance, None, play.fallback_adapter))?;
-    eprintln!("polydoom-viewer: headless adapter {}", gpu::describe(&adapter));
+    let (adapter, device, queue) =
+        pollster::block_on(gpu::open(&instance, None, play.fallback_adapter))?;
+    eprintln!(
+        "polydoom-viewer: headless adapter {}",
+        gpu::describe(&adapter)
+    );
     let (width, height) = play.target_size();
     let gpu = Gpu::new(device, queue, gpu::OFFSCREEN_FORMAT);
     let offscreen = Offscreen::new(&gpu.device, width, height);
@@ -32,9 +37,11 @@ pub fn run(play: &Play) -> Result<(), String> {
             continue;
         };
         gpu.upload(&frame);
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("polydoom headless") });
+        let mut encoder = gpu.device.create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("polydoom headless"),
+            },
+        );
         gpu.draw(&mut encoder, &offscreen.view, viewport);
         stats.observe(&frame);
         let shoot = shots.due(stats.rendered);
@@ -60,9 +67,11 @@ pub fn run(play: &Play) -> Result<(), String> {
         && shots.dir.is_some()
         && shots.last_seq != Some(frame.seq())
     {
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("polydoom final") });
+        let mut encoder = gpu.device.create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("polydoom final"),
+            },
+        );
         gpu.draw(&mut encoder, &offscreen.view, viewport);
         offscreen.readback.copy(&mut encoder, &offscreen.texture);
         gpu.queue.submit([encoder.finish()]);

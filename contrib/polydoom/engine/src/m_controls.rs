@@ -114,8 +114,10 @@ pub struct MControlsState {
 }
 
 impl Default for MControlsState {
-    // Data, not logic: one default binding per control.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the body holds one default binding per control"
+    )]
     fn default() -> Self {
         Self {
             key_right: KEY_RIGHTARROW,

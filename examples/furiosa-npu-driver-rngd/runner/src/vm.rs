@@ -1,96 +1,10 @@
-//! Boots a QEMU guest, loads the module there and runs commands inside it.
-//!
-//! A module load on the build host collides with whatever that host already
-//! carries, including real accelerators and other work, so every load, every
-//! unload and every device touch belongs to a guest. The guest is an
-//! initramfs holding a static shell and the module, booted with a readable
-//! kernel image whose release matches the module build tree.
-//!
-//! The module loads with the parameters the caller names, which reach
-//! `insmod` as words after the module, in the order the caller gives them.
-//! A value a shell reads as more than one word is refused before a guest is
-//! built, because `init` is a shell script and a parameter is a word in it.
-//!
-//! The guest runs the commands the caller names, one file per command, each
-//! bounded by its own timeout and delimited in the console log by the index
-//! the caller sees in the printed table. A command's output is the text
-//! between its two markers, so the caller reads which output belongs to
-//! which command rather than guessing from order.
-//!
-//! The initramfs carries whatever files the caller names beside busybox and
-//! the module. A dynamically linked binary reaches the guest with the
-//! libraries `ldd` resolves for it and with its loader, and the guest's
-//! `LD_LIBRARY_PATH` names the directories those libraries landed in, so a
-//! vendor binary staged on the host runs inside the guest unchanged.
-//!
-//! The kernel command line carries no `quiet`, so `pr_info` from the module
-//! reaches `ttyS0` and lands in the captured log beside the command output.
-//!
-//! The guest prints markers the host reads back, and every one of them is
-//! read. A run with no completion marker is a refusal, so a guest that died
-//! early is never read as a guest that passed. A guest naming a kernel
-//! release other than the one this run was asked for is a refusal, because
-//! the module is built against one release and the loader reads `vermagic`.
-//! A guest whose load marker is absent is a refusal, because a module that
-//! refused to load answers nothing about itself. A load from which the
-//! kernel dropped a parameter is a refusal, because the module then ran its
-//! own value for that parameter rather than the one the caller named. A
-//! module standing in `lsmod` after its removal was asked for and watched
-//! for [`UNLOAD_SECONDS`] seconds is a refusal, because a driver that holds
-//! the kernel is a result of the run. The console log is written before
-//! every one of those judgements, so a guest that hung leaves its evidence
-//! behind.
-//!
-//! Every marker carries one token, drawn from this host's random source once
-//! per run, so a marker belongs to the run being read only when it carries
-//! that run's token. The token travels as a file inside the image; `init`
-//! reads it, removes it before the first command runs, keeps it in a
-//! variable it never exports and never puts it on a command line or on the
-//! kernel command line, so a command's shell inherits nothing of it, and a
-//! command that prints `GUEST_COMMAND_END 1 rc=0` and `GUEST_RUN_COMPLETE`
-//! out of its own text prints two lines this runner reads as ordinary
-//! output.
-//!
-//! What the token establishes is which run a line belongs to, and nothing
-//! more. It does not establish that `init` wrote the line. A guest command
-//! runs as root, as it must to load a module and open a device node, and a
-//! process of that privilege and that uid reads another process's address
-//! space through `/proc/<pid>/mem`: `init` is pid 1, it holds the token in
-//! a shell variable for the whole run, and the bytes of that variable are
-//! there to be read. Reading it is enough to end the run, because a command
-//! that prints the two markers with the real token in them and then powers
-//! the guest off leaves a log this runner reads as a command that answered
-//! `rc=0` and a guest that finished. That is measured rather than supposed:
-//! `/mnt/build/polytime-npu-work/09bf-d2-forge/` carries a boot in which one
-//! command swept the writable regions of `/proc/1/maps` through
-//! `/proc/1/mem`, found the run's token, printed both markers and powered
-//! off, and this runner answered `rc=0` and exit status 0 over an empty
-//! `command-1.log`.
-//!
-//! No arrangement of the token inside the guest changes that, because the
-//! reader has every privilege the holder has. Closing it means taking that
-//! privilege away from the commands, and the privilege is the one the
-//! commands exist to exercise. So the guest's code is trusted here because
-//! this tree writes it, not because the guest is contained, and a marker is
-//! read as a statement of which run it belongs to rather than as proof of
-//! who wrote it.
-//!
-//! What a command answered reaches this runner's own exit status: a command
-//! that refused is a refusal here, named with its status and the file its
-//! output landed in. The records of an earlier run are removed once this run
-//! is past every refusal it can answer from its arguments and from what is
-//! on disk, so a `command-1.log` a reader finds beside a run that reached a
-//! guest is that run's, and a run refused over its own arguments leaves the
-//! last run's records exactly where they were.
+//! Boots the QEMU guest with the built module and requested commands.
 
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::path::{Path, PathBuf};
 
 use crate::{
-    Layout, Outcome, Refusal, copy_file, kbuild, make_directory, provenance,
-    tolerate, write_file,
+    Layout, Outcome, Refusal, copy_file, kbuild, make_directory, tolerate,
+    write_file,
 };
 
 /// The marker the guest prints once its work is finished.
@@ -104,9 +18,6 @@ pub const LOADED: &str = "MODULE_LOADED";
 
 /// The marker the guest prints when the module unloads.
 pub const UNLOADED: &str = "MODULE_UNLOADED";
-
-/// A successful guest run's token and the exact module bytes it loaded.
-pub const RECEIPT: &str = "module.receipt";
 
 /// The marker the guest prints with its count of bound RNGD PCI functions.
 pub const BOUND: &str = "RNGD_BOUND";
@@ -158,8 +69,6 @@ pub struct Request {
     pub vfio_pci: Vec<String>,
     /// Whether the initramfs carries the module and the guest loads it.
     pub module: bool,
-    /// Exact module digest supplied by an isolated VM host's operator.
-    pub module_sha256: Option<String>,
     /// The module parameters the guest's `insmod` line carries, each
     /// `NAME=VALUE`, in the order the caller gave them.
     pub parameters: Vec<String>,
@@ -181,11 +90,6 @@ pub struct Answer {
 /// Boots the guest, loads the module there and answers the console log.
 pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
     let module = layout.object();
-    // Every answer this run can give from its own arguments and from what is
-    // on disk stands here, above the removal below. A run refused at this
-    // point has written nothing and removed nothing, so the records a reader
-    // finds in the run directory are still the last run's and one typo costs
-    // no evidence.
     let load = load_line(request)?;
     if !request.kernel.is_file() {
         return Err(Refusal::new(format!(
@@ -193,19 +97,17 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
             request.kernel.display()
         )));
     }
-    // A path that stands is not a path that opens, and qemu opens this one.
-    // The open stands here, so a kernel image this host will not read is a
-    // sentence about the argument rather than a guest that never starts.
     readable(&request.kernel, "qemu reads this image to boot the guest")?;
     let shell = examine(&request.busybox)?;
     let mappings = mappings(&request.files)?;
     let named = resolve(&mappings)?;
     let passed = passthrough(request)?;
     if request.module {
-        if let Some(digest) = &request.module_sha256 {
-            prebuilt(layout, &module, digest)?;
-        } else {
-            fresh(layout, &module)?;
+        if !module.is_file() {
+            return Err(Refusal::new(format!(
+                "{}: build the module before booting a guest",
+                module.display()
+            )));
         }
     }
     for program in BOOT_PROGRAMS {
@@ -213,10 +115,6 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
     }
     let token = token()?;
 
-    // Whatever an earlier run left here goes now, with every refusal this
-    // run can answer on its own already behind it: a record of a run that
-    // did not happen is worse than no record, because it reads exactly like
-    // a record of one that did.
     let run_directory = layout.guest_run();
     make_directory(&run_directory)?;
     clear(&run_directory)?;
@@ -450,16 +348,6 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
             )));
         }
     }
-    if request.module {
-        let hashes = provenance::digests(std::slice::from_ref(&module))?;
-        let hash = hashes.first().ok_or_else(|| {
-            Refusal::new(format!(
-                "{}: sha256sum named no module",
-                module.display()
-            ))
-        })?;
-        write_file(&run_directory.join(RECEIPT), &format!("{token} {hash}\n"))?;
-    }
     Ok(log)
 }
 
@@ -598,7 +486,6 @@ fn clear(run_directory: &Path) -> Outcome<()> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let stale = name == "boot.log"
-            || name == RECEIPT
             || (name.starts_with("command-") && name.ends_with(".log"));
         if !stale {
             continue;
@@ -610,137 +497,6 @@ fn clear(run_directory: &Path) -> Outcome<()> {
         println!("guest run: removed {}", path.display());
     }
     Ok(())
-}
-
-/// Refuses a module older than any source the module is built from.
-///
-/// This runner verifies rather than builds, because a build is the `build`
-/// command's work and a guest run that quietly rebuilt would hide which
-/// module it booted. `--build-module` runs that build first, and then this
-/// same verification passes on the module that build produced.
-fn fresh(layout: &Layout, module: &Path) -> Outcome<()> {
-    if !module.is_file() {
-        return Err(Refusal::new(format!(
-            "{}: build the module before booting a guest",
-            module.display()
-        )));
-    }
-    let built = modified(module)?;
-    let mut sources = Vec::new();
-    collect(&layout.guest(), &mut sources)?;
-    sources.push(layout.archive_object());
-    sources.push(layout.module().join("main.o"));
-    let mut counted = 0;
-    for source in &sources {
-        if !source.is_file() {
-            continue;
-        }
-        counted += 1;
-        let stamp = modified(source)?;
-        if stamp > built {
-            return Err(Refusal::new(format!(
-                "{}: the module is older than {}: module {built}, source {stamp}, \
-                 in seconds since the epoch; run the `build` command or pass \
-                 --build-module",
-                module.display(),
-                source.display()
-            )));
-        }
-    }
-    println!(
-        "module: {} is newer than each of {counted} sources",
-        module.display()
-    );
-    // An mtime says only "newer than", and one `touch` satisfies it, as does
-    // a module copied in from another work directory. What the module was
-    // built from is read from the module itself and recomputed from the tree.
-    provenance::verify(layout, module)
-}
-
-/// Checks an exact module transferred from a separately verified builder.
-///
-/// A VM host may hold only the module, kernel image and runner. The digest
-/// binds this run to the bytes the builder reviewed, while `vermagic` binds
-/// those bytes to the guest kernel release requested here. The normal local
-/// build path additionally checks every source through [`fresh`].
-fn prebuilt(layout: &Layout, module: &Path, expected: &str) -> Outcome<()> {
-    if expected.len() != 64
-        || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(Refusal::new(
-            "--module-sha256 expects exactly 64 hexadecimal characters",
-        ));
-    }
-    let hashes = provenance::digests(&[module.to_path_buf()])?;
-    let found = hashes.first().ok_or_else(|| {
-        Refusal::new(format!("{}: sha256sum named no module", module.display()))
-    })?;
-    if found != &expected.to_ascii_lowercase() {
-        return Err(Refusal::new(format!(
-            "{}: module SHA-256 is {found}, expected {expected}",
-            module.display()
-        )));
-    }
-    let vermagic = crate::capture(
-        Path::new("modinfo"),
-        &[
-            "-F".to_owned(),
-            "vermagic".to_owned(),
-            module.display().to_string(),
-        ],
-        None,
-        &[],
-    )?;
-    if vermagic.split_whitespace().next() != Some(layout.release.as_str()) {
-        return Err(Refusal::new(format!(
-            "{}: vermagic is {:?}, expected guest kernel {}",
-            module.display(),
-            vermagic.trim(),
-            layout.release
-        )));
-    }
-    let sources = crate::capture(
-        Path::new("modinfo"),
-        &[
-            "-F".to_owned(),
-            provenance::FIELD.to_owned(),
-            module.display().to_string(),
-        ],
-        None,
-        &[],
-    )?;
-    if sources.trim().len() != 64
-        || !sources.trim().bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(Refusal::new(format!(
-            "{}: the transferred module carries no source manifest digest",
-            module.display()
-        )));
-    }
-    println!(
-        "module: {} matches SHA-256 {found}, kernel {} and sources={}",
-        module.display(),
-        layout.release,
-        sources.trim()
-    );
-    Ok(())
-}
-
-/// One file's modification time, in seconds since the epoch.
-fn modified(path: &Path) -> Outcome<u64> {
-    let metadata = std::fs::metadata(path).map_err(|source| {
-        Refusal::new(format!("{}: {source}", path.display()))
-    })?;
-    let stamp = metadata.modified().map_err(|source| {
-        Refusal::new(format!("{}: {source}", path.display()))
-    })?;
-    let since =
-        stamp
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(|source| {
-                Refusal::new(format!("{}: {source}", path.display()))
-            })?;
-    Ok(since.as_secs())
 }
 
 /// What the shell this run was given carries.

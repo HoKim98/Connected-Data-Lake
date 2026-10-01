@@ -61,7 +61,7 @@ impl RPlaneState {
 impl Default for RPlaneState {
     fn default() -> Self {
         Self {
-            visplanes: core::array::from_fn(|_| VisPlane::EMPTY),
+            visplanes: [VisPlane::EMPTY; 128],
             lastvisplane: 0,
             floorplane: None,
             ceilingplane: None,

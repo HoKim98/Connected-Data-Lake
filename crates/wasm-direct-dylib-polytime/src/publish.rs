@@ -33,7 +33,8 @@ use ::alloc::{string::String, vec::Vec};
 /// Defines one exported entry per registered operation, and states which
 /// numbers were published.
 ///
-/// The name is built with `concat!` from [`host_call_symbol_prefix`] rather
+/// The name is built with `concat!` from
+/// [`::polytime_machine_host::host_call_symbol_prefix`] rather
 /// than written out, so every numeric name has one spelling. Each entry
 /// lives in its own anonymous constant because a `macro_rules!` cannot build
 /// distinct identifiers out of the numeric literals, and an item
@@ -50,7 +51,7 @@ macro_rules! publish_host_calls {
                 /// The caller is emitted code, and the obligation is the one
                 /// [`crate::dispatch::host_call`] states.
                 #[unsafe(export_name = concat!(
-                    host_call_symbol_prefix!(),
+                    ::polytime_machine_host::host_call_symbol_prefix!(),
                     stringify!($named),
                 ))]
                 unsafe extern "C" fn entry(
@@ -74,7 +75,7 @@ macro_rules! publish_host_calls {
 
 publish_host_calls!(
     0, 1, 2, 3, 32, 33, 34, 35, 36, 37, 38, 39, 48, 49, 50, 51, 52, 53, 64, 65,
-    66, 67, 68, 69, 70, 80, 96, 97, 98, 113,
+    66, 67, 68, 69, 70, 71, 72, 73, 80, 96, 97, 98, 113, 128, 129, 131, 132,
 );
 
 /// Names every strong import of one library that this process does not

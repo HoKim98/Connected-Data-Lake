@@ -21,7 +21,10 @@ use alloc::format;
 use alloc::string::String;
 /// Values of the `snd_musicdevice` / `snd_sfxdevice` config variables. Only
 /// `Adlib` and `Sb` are compared against; the rest document the config values.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "the variants carry every `snd_musicdevice` / `snd_sfxdevice` config value"
+)]
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SndDevice {
     SnddeviceNone,

@@ -127,6 +127,9 @@ pub struct GGameState {
     pub sendsave: bool,
     pub usergame: bool,
     pub timingdemo: bool,
+    /// A `-timedemo` run reached its end: `check_demo_status` printed the
+    /// timing line and quit.
+    pub timedemo_finished: bool,
     pub nodrawers: bool,
     pub starttime: i32,
     pub viewactive: bool,
@@ -259,6 +262,7 @@ impl Default for GGameState {
             sendsave: false,
             usergame: false,
             timingdemo: false,
+            timedemo_finished: false,
             nodrawers: false,
             starttime: 0,
             viewactive: false,
@@ -1753,13 +1757,17 @@ pub fn check_demo_status(state: &mut GameState) -> bool {
         let realtics: i32 = endtime - state.game.g_game.starttime;
         let fps: f32 = state.game.d_loop.gametic as f32 * TICRATE as f32 / realtics as f32;
         state.game.g_game.timingdemo = false;
+        state.game.g_game.timedemo_finished = true;
         state.game.g_game.demoplayback = false;
-        error(&format!(
+        doom_println!(
+            state.io.platform,
             "timed {} gametics in {} realtics ({:.6} fps)",
             state.game.d_loop.gametic,
             realtics,
             f64::from(fps),
-        ));
+        );
+        i_quit(state);
+        return true;
     }
     if state.game.g_game.demoplayback {
         release_lump_name(&state.assets.w_wad, &state.game.g_game.defdemoname.as_str());
@@ -1790,7 +1798,8 @@ pub fn check_demo_status(state: &mut GameState) -> bool {
         );
         state.game.g_game.demobuffer = Vec::new();
         state.game.g_game.demorecording = false;
-        error(&format!("Demo {} recorded", state.game.g_game.demoname));
+        doom_println!(state.io.platform, "Demo {} recorded", state.game.g_game.demoname);
+        i_quit(state);
     }
     false
 }

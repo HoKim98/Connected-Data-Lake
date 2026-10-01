@@ -19,11 +19,11 @@ fn main() {
     let section = opened
         .sections
         .iter()
-        .find(|section| section.standardized_kind() == SectionKind::PolytimeExecutable)
+        .find(|section| {
+            section.standardized_kind() == SectionKind::PolytimeExecutable
+        })
         .expect("executable section");
-    let image = executable::decode(section)
-        .or_else(|_| executable::decode_compiler_image(section))
-        .expect("executable image");
+    let image = executable::decode(section).expect("executable image");
     let functions = image.functions();
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut carriers = 0_usize;
@@ -44,8 +44,16 @@ fn main() {
             continue;
         }
         carriers += 1;
-        let listed: Vec<String> = found.iter().map(|(name, count)| format!("{name}x{count}")).collect();
-        println!("{record}\t{}\t{}\t{}", short_name(function.name()), listed.join(","), function.name());
+        let listed: Vec<String> = found
+            .iter()
+            .map(|(name, count)| format!("{name}x{count}"))
+            .collect();
+        println!(
+            "{record}\t{}\t{}\t{}",
+            short_name(function.name()),
+            listed.join(","),
+            function.name()
+        );
     }
     println!("# records with atomics: {carriers} of {}", functions.len());
     if let (Some(flag), Some(list)) = (env::args().nth(2), env::args().nth(3)) {
@@ -58,19 +66,30 @@ fn main() {
         }
     }
     if let Some(wanted) = env::args().nth(2) {
-        // Callers of the named records, walked upward until nothing new appears.
-        let mut frontier: Vec<usize> = wanted.split(',').map(|it| it.parse().expect("record")).collect();
-        let mut seen: std::collections::BTreeSet<usize> = frontier.iter().copied().collect();
+        // Callers of the named records, walked upward until nothing new
+        // appears.
+        let mut frontier: Vec<usize> = wanted
+            .split(',')
+            .map(|it| it.parse().expect("record"))
+            .collect();
+        let mut seen: std::collections::BTreeSet<usize> =
+            frontier.iter().copied().collect();
         let mut depth = 0;
         while !frontier.is_empty() && depth < 12 {
             let mut next = Vec::new();
             for &target in &frontier {
                 for (record, function) in functions.iter().enumerate() {
-                    let named = function.relocations().iter().any(|relocation| {
-                        relocation.target == executable::RelocationTarget::Function && relocation.target_index as usize == target
-                    });
+                    let named =
+                        function.relocations().iter().any(|relocation| {
+                            relocation.target
+                                == executable::RelocationTarget::Function
+                                && relocation.target_index as usize == target
+                        });
                     if named && seen.insert(record) {
-                        println!("@{depth}\t{record} <- calls {target}\t{}", function.name());
+                        println!(
+                            "@{depth}\t{record} <- calls {target}\t{}",
+                            function.name()
+                        );
                         next.push(record);
                     }
                 }
@@ -91,7 +110,9 @@ fn main() {
         .enumerate()
         .filter(|(_, function)| {
             function.is_defined()
-                && function.instructions().any(|instruction| format!("{:?}", instruction.opcode()).starts_with("Atomic"))
+                && function.instructions().any(|instruction| {
+                    format!("{:?}", instruction.opcode()).starts_with("Atomic")
+                })
         })
         .map(|(record, _)| record)
         .collect();
@@ -101,7 +122,8 @@ fn main() {
                 .relocations()
                 .iter()
                 .filter(|relocation| {
-                    relocation.target == executable::RelocationTarget::Function && relocation.target_index as usize == target
+                    relocation.target == executable::RelocationTarget::Function
+                        && relocation.target_index as usize == target
                 })
                 .count();
             if named > 0 {
@@ -114,10 +136,23 @@ fn main() {
             }
         }
         for (record, data) in image.data().iter().enumerate() {
-            let named = data.relocations.iter().filter(|relocation| relocation.target_index as usize == target
-                && matches!(relocation.target, executable::RelocationTarget::Function | executable::RelocationTarget::FunctionOffset)).count();
+            let named = data
+                .relocations
+                .iter()
+                .filter(|relocation| {
+                    relocation.target_index as usize == target
+                        && matches!(
+                            relocation.target,
+                            executable::RelocationTarget::Function
+                                | executable::RelocationTarget::FunctionOffset
+                        )
+                })
+                .count();
             if named > 0 {
-                println!("# data holding {}: data {record} x{named}", short_name(functions[target].name()));
+                println!(
+                    "# data holding {}: data {record} x{named}",
+                    short_name(functions[target].name())
+                );
             }
         }
     }

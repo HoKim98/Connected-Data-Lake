@@ -1050,12 +1050,10 @@ pub struct InfoState {
 }
 
 impl Default for InfoState {
-    // Kept out of line: `GameState::new` inlines every state constructor, and once
-    // `init_game_state` passes 256 KB the Xtensa linker fails ("dangerous relocation:
-    // l32r: literal target out of range") building the firmware. These are the biggest.
-    #[inline(never)]
-    // Data, not logic: the states and mobj info tables (one row per entry).
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the body is the states and mobj info tables, one row per entry"
+    )]
     fn default() -> Self {
         Self {
             sprnames: [

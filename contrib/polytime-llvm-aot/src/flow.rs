@@ -14,21 +14,36 @@ use ::polyasm_format::executable::Opcode;
 use ::polytime_backend_jit::analysis::{Bodies, steps::Body};
 use ::wasm_direct_core::{error::bail, result::Result};
 
-/// 게스트 스택 포인터 레지스터 번호.
-pub(crate) const STACK_REGISTER: u8 = 30;
+/// 게스트 스택 포인터 레지스터 번호 ([`polyasm_format::executable::STACK_POINTER`]).
+pub(crate) const STACK_REGISTER: u8 = ::polyasm_format::executable::STACK_POINTER.number();
 
-/// 호출 너머로 보존되는 레지스터: x16..x29, x31.
+/// 호출 너머로 보존되는 레지스터: 프레임 저장 뱅크 ([`polyasm_format::saved`]),
+/// 곧 x16..x29 와 x31.
 ///
 /// 호출된 쪽이 이 레지스터의 들어온 값을 읽는 일은 스택에 저장했다가 돌아가기
 /// 전에 되돌려 놓는 일뿐이다. SSA 모델에서는 호출자의 값이 호출자 쪽에 그대로
 /// 남으므로, 이 레지스터는 인자 집합 밖에 두고 호출된 쪽에서 0 으로 시작한다.
-pub(crate) const PRESERVED_MASK: u64 = 0xbfff_0000;
+pub(crate) const PRESERVED_MASK: u64 = {
+    let mut mask = 0_u64;
+    let mut bit = 0_u32;
+    while bit < u32::BITS {
+        if let Some(register) = ::polyasm_format::saved::named(bit) {
+            mask |= 1_u64 << register.number();
+        }
+        bit += 1;
+    }
+    mask
+};
 
-/// 호출이 바꾸는 레지스터: 호출자 저장 레지스터 x0..x15 와 f0..f31.
+/// 호출이 바꾸는 레지스터: 보존 뱅크와 스택 포인터를 뺀 정수 레지스터 전부
+/// (x0..x15) 와 실수 레지스터 전부 (f0..f31).
 ///
-/// x16..x29, x31 은 ABI 가 호출 너머로 보존하므로 호출자의 SSA 값이 그대로
-/// 남는다.
-pub(crate) const ANSWER_MASK: u64 = 0xffff | (0xffff_ffff << 32);
+/// 보존 뱅크는 ABI 가 호출 너머로 지키므로 호출자의 SSA 값이 그대로 남는다.
+pub(crate) const ANSWER_MASK: u64 = {
+    let integer = u64::MAX >> (u64::BITS as usize - ::polyasm_format::executable::INTEGER_REGISTERS);
+    let float = u64::MAX >> (u64::BITS as usize - ::polyasm_format::executable::FLOATING_REGISTERS);
+    (integer & !PRESERVED_MASK & !(1_u64 << STACK_REGISTER)) | (float << 32)
+};
 
 /// 한 호출이 들어가는 곳.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -175,6 +190,9 @@ pub(crate) fn define(
 fn pure(step: &::polytime_backend_jit::analysis::steps::Step) -> bool {
     use ::polyasm_format::access::{AddressFamily, Direction};
     let opcode = step.opcode;
+    if crate::lower::barrier(step) {
+        return false;
+    }
     if opcode.banks().slots().iter().any(|bank| *bank == Some(::polyasm_format::bank::Bank::Vector)) {
         return false;
     }
@@ -495,7 +513,7 @@ pub(crate) struct Plan {
     /// 몸체마다 쓰기 전에 읽는 레지스터.
     pub(crate) live_in: Vec<u64>,
     /// 몸체마다 돌려주는 레지스터: 호출자가 호출 뒤에 읽고 몸체가 바꿀 수
-    /// 있는 레지스터.
+    /// 있는 레지스터, 그리고 간접 호출 대상이면 분배 함수가 돌려주는 선언된 답.
     pub(crate) used_answers: Vec<u64>,
     /// 몸체마다 어느 한 길에서라도 바꾸는 호출자 저장 레지스터.
     pub(crate) modified: Vec<u64>,
@@ -662,8 +680,10 @@ pub(crate) fn solve(
         let mut dispatch_in = plan.dispatch_in;
         for index in addressed {
             dispatch_in |= plan.live_in.get(*index).copied().unwrap_or(0);
+            // 분배 함수는 대상이 답하지 않는 비트를 0 으로 채운다. 그래서 간접 호출
+            // 대상은 바꾸지 않고 돌려주는 인자 레지스터까지 선언한 답을 모두 돌려준다
+            // (`fn as_any(&self) -> &dyn Any { self }` 의 x0).
             let wanted = plan.dispatch_answers
-                & plan.modified.get(*index).copied().unwrap_or(0)
                 & plan.declared_returns.get(*index).copied().unwrap_or(0);
             if let Some(slot) = plan.used_answers.get_mut(*index)
                 && (*slot | wanted) != *slot

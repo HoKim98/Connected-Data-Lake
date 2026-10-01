@@ -13,8 +13,14 @@ use polytime_core::portable::{
 fn main() {
     let path = env::args().nth(1).expect("usage: pcs IN.poly");
     let bytes = fs::read(&path).expect("read container");
-    let container::ExecutableContainer { header, sections } = container::decode(&bytes).expect("container");
-    let linked = link(Linkable { sections: &sections, header, heap_end: None }).expect("link");
+    let container::ExecutableContainer { header, sections } =
+        container::decode(&bytes).expect("container");
+    let linked = link(Linkable {
+        sections: &sections,
+        header,
+        heap_end: None,
+    })
+    .expect("link");
     let addressed: BTreeSet<u32> = linked.addressed.iter().copied().collect();
     for function in &linked.functions {
         println!(
@@ -25,5 +31,9 @@ fn main() {
             function.name
         );
     }
-    eprintln!("# functions {} addressed {}", linked.functions.len(), addressed.len());
+    eprintln!(
+        "# functions {} addressed {}",
+        linked.functions.len(),
+        addressed.len()
+    );
 }

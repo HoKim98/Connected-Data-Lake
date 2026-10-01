@@ -127,12 +127,12 @@ impl Completion<'_> {
         } else {
             text(output, self.content)?;
         }
-        if let Some(reasoning) = reasoning {
-            output.write_str(",\"reasoning\":")?;
-            if reasoning.is_empty() { output.write_str(VALUE_NULL)?; }
-            else { text(output, reasoning)?; }
-            output.write_str(",\"tool_calls\":[]")?;
+        output.write_str(",\"reasoning\":")?;
+        match reasoning {
+            Some(value) if !value.is_empty() => text(output, value)?,
+            _ => output.write_str(VALUE_NULL)?,
         }
+        output.write_str(",\"tool_calls\":[]")?;
         output.write_str("},\"finish_reason\":")?;
         text(output, self.finish.name())?;
         if let Some(ids) = token_ids {
@@ -154,7 +154,7 @@ impl Completion<'_> {
             }
             output.write_str("]}")?;
         }
-        output.write_str("}]")?;
+        output.write_str("}],\"prompt_logprobs\":null")?;
         if let Some(ids) = prompt_token_ids {
             output.write_str(",\"prompt_token_ids\":")?;
             write_ids(output, ids)?;
@@ -164,8 +164,12 @@ impl Completion<'_> {
             ",\"usage\":{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{total}",
             self.prompt_tokens, self.completion_tokens
         )?;
-        if let Some(cached) = cached_prompt_tokens {
-            write!(output, ",\"prompt_tokens_details\":{{\"cached_tokens\":{cached}}}")?;
+        write!(output,
+            ",\"prompt_tokens_details\":{{\"cached_tokens\":{},\"audio_tokens\":0}}",
+            cached_prompt_tokens.unwrap_or(0)
+        )?;
+        if reasoning.is_none_or(|value| value.is_empty()) {
+            output.write_str(",\"completion_tokens_details\":{\"accepted_prediction_tokens\":0,\"audio_tokens\":0,\"reasoning_tokens\":0,\"rejected_prediction_tokens\":0}")?;
         }
         output.write_str("}}")
     }

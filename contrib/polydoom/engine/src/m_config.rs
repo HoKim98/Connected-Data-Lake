@@ -19,8 +19,10 @@ pub enum DefaultType {
 /// Where a bound configuration variable lives: an accessor that projects the
 /// variable out of the game state.
 type StrAccessor = Rc<dyn Fn(&mut GameState) -> &mut Option<&'static str>>;
-// The bound accessors are stored but nothing loads or saves the defaults yet.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "the table stores one bound accessor per default ahead of the config file load and save"
+)]
 #[derive(Clone)]
 pub enum DefaultLocation {
     Int(Rc<dyn Fn(&mut GameState) -> &mut i32>),
@@ -262,11 +264,6 @@ fn unbound_variables(table: &[(&'static str, DefaultType)]) -> Vec<ConfigVariabl
 }
 
 impl Default for MConfigState {
-    // Kept out of line: `GameState::new` inlines every state constructor, and once
-    // `init_game_state` passes 256 KB the Xtensa linker fails ("dangerous relocation:
-    // l32r: literal target out of range") building the firmware. (They were the biggest
-    // constructors before their tables became compact rows; not re-measured on the firmware.)
-    #[inline(never)]
     fn default() -> Self {
         Self {
             configdir: String::new(),

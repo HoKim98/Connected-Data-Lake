@@ -6,7 +6,7 @@ fn emit() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut options = BTreeMap::new();
     while let Some(key) = args.next() {
-        if !["--output", "--chip", "--lead-pe", "--peer", "--peers", "--pe-mask", "--kind"].contains(&key.as_str()) {
+        if !["--output", "--chip", "--lead-pe", "--peer", "--peers", "--pe-mask", "--fusion-mask", "--kind"].contains(&key.as_str()) {
             return Err(format!("unknown image option: {key}"));
         }
         let value = args.next().ok_or_else(|| format!("missing value for {key}"))?;
@@ -21,9 +21,10 @@ fn emit() -> Result<(), String> {
     if lead >= 8 { return Err("lead PE range".to_owned()); }
     let mask = u8::try_from(number("--pe-mask", 1 << lead)?).map_err(|_| "PE mask range")?;
     let image = match options.get("--kind").map(String::as_str).unwrap_or("pe") {
-        "management-atu" => pe_bootstrap::emit_management_atu(mask, number("--peer", 0)?)?,
+        "management-atu" => pe_bootstrap::emit_management_atu(mask, number("--peer", 0)?,
+            number("--fusion-mask", u32::from(mask))?)?,
         "pe" => pe_bootstrap::bind_image(&pe_bootstrap::emit_image()?, number("--chip", 0)?, lead,
-            number("--peer", 0)?, number("--peers", 1)?, mask)?,
+            number("--peer", 0)?, number("--peers", 1)?, mask, &pe_bootstrap::PeControls::default())?,
         _ => return Err("image kind".to_owned()),
     };
     if let Some(parent) = output.parent().filter(|value| !value.as_os_str().is_empty()) {

@@ -29,6 +29,7 @@ use ::inkwell::{
         TargetMachine, TargetTriple,
     },
 };
+use ::polytime_machine_host::library::{LINKER_ARGUMENTS, LINKER_ENVIRONMENT, LINKER_PROGRAM};
 use ::wasm_direct_core::{error::bail, error::error, result::Result};
 
 use crate::split::Layout;
@@ -38,20 +39,28 @@ const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
 /// 조각 객체 열쇠에 넣는 코드 생성 규칙 판. 링크한 LLVM, 명령줄 기본값, 객체를
 /// 만드는 방식이 바뀌면 이 문장을 바꾼다.
-pub(crate) const REVISION: &str = "llvm-21.1|parts-1|align-all-functions=6|inlinecold=inline|pic";
+pub(crate) const REVISION: &str =
+    "llvm-21.1|parts-1|align-all-functions=6|x86-innermost-loop-align=6|inlinecold=inline|pic|two-entry-phi-fold=2";
 
-/// 링크 인자. machine-host 방출기와 같은 인자를 쓴다.
-const LINKER_ARGUMENTS: &[&str] = &[
-    "-shared",
-    "-nostdlib",
-    "-Wl,-Bsymbolic",
-    "-Wl,-z,noexecstack",
-    "-Wl,-z,now",
-];
+/// 두 갈래가 만나는 phi 를 `select` 로 접는 SimplifyCFG 비용 상한 (LLVM 기본값 4).
+///
+/// 프레임 칸이 레지스터로 올라가면 반복자 상태의 "다 썼음" 표시 같은 값이 반복을
+/// 건너는 phi 가 된다. 기본 상한은 그 갈래를 `select`, `and`, `or` 사슬로 접어 반복마다
+/// 도는 의존 사슬을 만들고, 가지 예측으로 끝나던 반복이 사슬의 지연만큼 느려진다.
+/// 상한 2 는 작은 갈래만 접는다.
+const TWO_ENTRY_PHI_FOLDING: &str = "-two-entry-phi-node-folding-threshold";
 
-/// 정적으로 넣는 컴파일러 내장 함수 보관소.
-const BUILTINS: &str =
-    "/usr/lib/llvm-21/lib/clang/21/lib/linux/libclang_rt.builtins-x86_64.a";
+/// 가장 안쪽 반복의 머리 정렬(2 의 거듭제곱 지수)을 정하는 LLVM X86 명령줄 선택지.
+const INNERMOST_LOOP_ALIGNMENT: &str = "-x86-experimental-pref-innermost-loop-alignment";
+
+/// 객체 뒤에 링크하는 실행 시간 라이브러리.
+///
+/// LLVM 코드 생성은 몸체의 연산 일부를 라이브러리 호출로 낸다. `-lc` 는 크기를
+/// 실행 때 정하는 `memcpy`, `memmove`, `memcmp` 와 트랩 자리의 `write` 를 C
+/// 라이브러리의 기본 기호 판에 묶는다. `-lgcc` 는 128 비트 정수와 부동소수점
+/// 변환 같은 컴파일러 도움 함수를 정적으로 넣는다. 둘 다 `cc` 가 링크하는 모든
+/// 호스트에 있다.
+const RUNTIME_LIBRARIES: &[&str] = &["-lc", "-lgcc"];
 
 /// 코드 생성 대상 CPU.
 #[derive(Clone, Debug)]
@@ -141,6 +150,14 @@ pub(crate) struct Summary {
 /// 나누든 함수 안 반복의 캐시 줄 위치가 같아서, 같은 코드는 같은 속도를 낸다.
 /// 선택지에 `-align-all-functions` 가 있으면 그 값을 쓴다.
 ///
+/// 가장 안쪽 반복의 머리도 64 바이트에 맞춘다
+/// (`-x86-experimental-pref-innermost-loop-alignment=6`). 64 바이트 이하의 뜨거운
+/// 반복은 64 바이트 창 하나에 들어가므로, 주변 코드 크기가 바뀌어도 같은 속도를
+/// 낸다. LLVM 기본값인 16 바이트 정렬은 반복 머리를 창의 네 자리에 고루 흩고, 48
+/// 바이트 자리에 놓인 반복은 창 경계를 넘어 반복마다 0.2~0.4 주기를 더 쓴다. 정적으로
+/// 링크한 LLVM 에서 반복 정렬을 정하는 선택지는 이 X86 선택지다. 선택지에 같은
+/// 이름이 있으면 그 값을 쓴다.
+///
 /// 인라인 문턱은 조각마다 [`Pipeline::inline`] 으로 건다. 명령줄
 /// `-inline-threshold` 는 모든 조각의 문턱을 덮으므로 쓰지 않고, 대신
 /// `-inlinecold-threshold` 를 뜨거운 문턱과 같게 둔다. 명령줄로 문턱을 주면 차가운
@@ -159,6 +176,12 @@ pub(crate) fn command_line(inline: Option<u32>, options: Option<&str>) {
         }
         if !listed.iter().any(|word| word.starts_with("-align-all-functions")) {
             listed.insert(0, String::from("-align-all-functions=6"));
+        }
+        if !listed.iter().any(|word| word.starts_with(INNERMOST_LOOP_ALIGNMENT)) {
+            listed.insert(0, ::std::format!("{INNERMOST_LOOP_ALIGNMENT}=6"));
+        }
+        if !listed.iter().any(|word| word.starts_with(TWO_ENTRY_PHI_FOLDING)) {
+            listed.insert(0, ::std::format!("{TWO_ENTRY_PHI_FOLDING}=2"));
         }
         if listed.is_empty() {
             return;
@@ -383,19 +406,15 @@ pub(crate) fn compile_parts(
 /// 객체들을 공유 객체로 링크한다.
 pub(crate) fn link(objects: &[PathBuf], out: &Path) -> Result<Duration> {
     let started = Instant::now();
-    let linker: OsString = ::std::env::var_os("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER")
-        .unwrap_or_else(|| OsString::from("cc"));
-    let builtins = ::std::env::var_os("POLYTIME_LLVM_AOT_BUILTINS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(BUILTINS));
-    let mut command = Command::new(&linker);
-    command.args(LINKER_ARGUMENTS).arg("-o").arg(out).args(objects);
-    if builtins.exists() {
-        command.arg(&builtins);
-    } else {
-        command.arg("-lgcc");
-    }
-    let status = command.status()?;
+    let linker: OsString = ::std::env::var_os(LINKER_ENVIRONMENT)
+        .unwrap_or_else(|| OsString::from(LINKER_PROGRAM));
+    let status = Command::new(&linker)
+        .args(LINKER_ARGUMENTS)
+        .arg("-o")
+        .arg(out)
+        .args(objects)
+        .args(RUNTIME_LIBRARIES)
+        .status()?;
     if !status.success() {
         bail!(
             InvalidData,

@@ -232,7 +232,10 @@ impl PSetupState {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // mirrors a C index table; variant order must stay
+#[expect(
+    dead_code,
+    reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
+)]
 pub enum MapLump {
     Label,
     Things,

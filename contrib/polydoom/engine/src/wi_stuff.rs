@@ -77,12 +77,10 @@ pub struct WiStuffState {
 }
 
 impl Default for WiStuffState {
-    // Kept out of line: `GameState::new` inlines every state constructor, and once
-    // `init_game_state` passes 256 KB the Xtensa linker fails ("dangerous relocation:
-    // l32r: literal target out of range") building the firmware. These are the biggest.
-    #[inline(never)]
-    // Data, not logic: the intermission animation tables (one literal per animation).
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the body is the intermission animation tables, one literal per animation"
+    )]
     fn default() -> Self {
         Self {
             epsd0animinfo: [

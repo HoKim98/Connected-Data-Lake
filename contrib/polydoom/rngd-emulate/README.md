@@ -11,6 +11,11 @@ AArch64 Furiosa RNGD PE emulator (Unicorn 2.1.5, bundled C build). It runs the e
 | TUC MMIO | `0x0c000000` (4 KiB) | head (`+0x20`) reads return tail (`+0x28`); other words keep writes |
 | HBM | `0xc0_0000_0000` | RW (RWX with `hbm_executable`), every load/store counted, Device alignment rule with `strict_alignment` (default on) |
 | exit sentinel | `0x0fff_f000` | a branch here (trampoline tail call or `ret` through LR) ends `run()` |
+| HBM write-back alias | `HBM_BASE + 0x10_0000_0000` | same host bytes as HBM, mapped from the start as the own bootstrap's tables map it (1 GiB Normal write-back blocks, preloaded at `0x212a00`) |
+
+Task state: EL1h, D, A and I masked, F unmasked (`PSTATE = 0x385`), as the own bootstrap's `enter_task` runs `DAIFClr #1` before `blr`.
+The emulator runs a flat memory model: every load and store reaches the host bytes at once, so cache maintenance ranges (`dc civac`, `dc ivac`, `ic iallu`) matter on the PE alone.
+The Device hook sees a 128-bit access as two 8-byte halves, and exclusives and atomics run as plain accesses.
 
 ## API
 
@@ -34,8 +39,9 @@ pub struct PeExit { pub x0: u64, pub instructions: u64, pub reason: String, pub 
 ## Commands
 
 ```sh
-cd /home/h/Library/Connected-Data-Lake/contrib/polydoom
-env CARGO_TARGET_DIR=/mnt/build/polydoom/target cargo build --release -p polydoom-rngd-emulate
+cd /home/h/Library/Connected-Data-Lake
+env CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+    cargo build --release --target-dir /mnt/build/polydoom/target -p polydoom-rngd-emulate
 B=/mnt/build/polydoom/target/release/rngd-emulate
 $B routine 10000000              # asm/pe_loop.S: SCM + HBM loop, TUC tail/head, exit via [0xfffc0]
 $B routine 100000 --misalign     # HBM buffer at +4: reason=alignment at the first ldr

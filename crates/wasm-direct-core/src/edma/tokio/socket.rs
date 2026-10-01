@@ -1,4 +1,4 @@
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 
 use crate::{fd, net, result::Result};
 
@@ -18,12 +18,36 @@ impl crate::builtins::socket::Socket for super::LocalTokio {
     }
 
     #[inline]
+    async unsafe fn bind_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::socket::bind_unix_raw(path_ptr, path_len)
+        })
+        .await
+    }
+
+    #[inline]
     async fn connect_tcp_raw(
         &self,
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         super::spawn_local(crate::edma::blocking::socket::connect_tcp_raw(addr))
             .await
+    }
+
+    #[inline]
+    async unsafe fn connect_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::socket::connect_unix_raw(path_ptr, path_len)
+        })
+        .await
     }
 
     #[inline]

@@ -222,31 +222,7 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
         header,
         heap_end,
     } = linkable;
-    let mut executable_section = None;
-    for section in sections {
-        if section.standardized_kind() == SectionKind::PolytimeExecutable {
-            set_once(Claimed {
-                section,
-                slot: &mut executable_section,
-            })?;
-        }
-    }
-    let section =
-        executable_section.ok_or_else(|| module(ErrorKind::InvalidModule))?;
-    // The installed PolyASM compiler still emits the original function
-    // header, while the current executable codec also accepts three contract
-    // bytes. Both readers validate the whole image. A section has authority
-    // only when they yield one unique executable interpretation.
-    let executable = match (
-        executable::decode(section),
-        executable::decode_compiler_image(section),
-    ) {
-        (Ok(current), Ok(compiler)) if current == compiler => current,
-        (Ok(_), Ok(_)) => return Err(module(ErrorKind::InvalidModule)),
-        (Ok(current), Err(_)) => current,
-        (Err(_), Ok(compiler)) => compiler,
-        (Err(_), Err(_)) => return Err(module(ErrorKind::InvalidModule)),
-    };
+    let executable = self::executable_image(sections)?;
     let image = &executable;
     let function_count = u32::try_from(image.functions().len())
         .map_err(|_| module(ErrorKind::InvalidModule))?;
@@ -266,6 +242,36 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
     })?;
     linked.lifecycle = lifecycle;
     Ok(linked)
+}
+
+/// Decodes the one executable section a module carries.
+///
+/// A module with no executable section, or with two, has no single image to
+/// place and is refused here, before any placement starts.
+pub fn executable_image(sections: &[Section]) -> Result<Image> {
+    let mut executable_section = None;
+    for section in sections {
+        if section.standardized_kind() == SectionKind::PolytimeExecutable {
+            set_once(Claimed {
+                section,
+                slot: &mut executable_section,
+            })?;
+        }
+    }
+    let section =
+        executable_section.ok_or_else(|| module(ErrorKind::InvalidModule))?;
+    executable::decode(section).map_err(|_| module(ErrorKind::InvalidModule))
+}
+
+/// Answers the width every guest address of a module is spelled at.
+///
+/// The width [`link`] settles in [`LinkedImage::pointer_width`], read ahead of
+/// the link: the heap extent a caller hands [`link`] in [`Linkable::heap_end`]
+/// is the host's answer for this width.
+pub fn pointer_width(sections: &[Section]) -> Result<PointerWidth> {
+    self::executable_image(sections)?
+        .pointer_width()
+        .ok_or_else(|| module(ErrorKind::InvalidModule))
 }
 
 /// One section claiming a slot only one section may hold.

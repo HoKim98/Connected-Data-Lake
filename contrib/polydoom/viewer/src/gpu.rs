@@ -1,8 +1,9 @@
 //! The GPU stage: 8-bit indices in an R8Uint texture, the palette in a
 //! 256x1 RGBA texture, and a WGSL fragment shader that performs the lookup.
 
-use crate::frame::{self, Frame};
 use std::sync::mpsc;
+
+use crate::frame::{self, Frame};
 
 pub const SHADER: &str = r#"
 @group(0) @binding(0) var screen: texture_2d<u32>;
@@ -60,7 +61,10 @@ pub async fn open(
 
 pub fn describe(adapter: &wgpu::Adapter) -> String {
     let info = adapter.get_info();
-    format!("{} ({:?}, {:?}, driver {})", info.name, info.device_type, info.backend, info.driver_info)
+    format!(
+        "{} ({:?}, {:?}, driver {})",
+        info.name, info.device_type, info.backend, info.driver_info
+    )
 }
 
 fn extent(width: u32, height: u32) -> wgpu::Extent3d {
@@ -81,9 +85,11 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    /// The largest centered rectangle of `aspect` (width / height) inside the target.
+    /// The largest centered rectangle of `aspect` (width / height) inside the
+    /// target.
     pub fn fit(target_width: u32, target_height: u32, aspect: f32) -> Self {
-        let (tw, th) = (target_width.max(1) as f32, target_height.max(1) as f32);
+        let (tw, th) =
+            (target_width.max(1) as f32, target_height.max(1) as f32);
         let (width, height) = if tw / th > aspect {
             (th * aspect, th)
         } else {
@@ -108,7 +114,11 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let screen = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("polydoom indices"),
             size: extent(frame::WIDTH, frame::HEIGHT),
@@ -116,10 +126,12 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::R8Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        // An sRGB target re-encodes shader output, so the palette decodes on load.
+        // An sRGB target re-encodes shader output, so the palette decodes on
+        // load.
         let palette_format = if format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
@@ -132,38 +144,41 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: palette_format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("polydoom palette shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("polydoom palette pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vertex_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fragment_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("polydoom palette shader"),
+                source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            });
+        let pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("polydoom palette pipeline"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vertex_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fragment_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
         let layout = pipeline.get_bind_group_layout(0);
         let screen_view = screen.create_view(&Default::default());
         let palette_view = palette.create_view(&Default::default());
@@ -225,7 +240,12 @@ impl Gpu {
         );
     }
 
-    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, viewport: Viewport) {
+    pub fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        viewport: Viewport,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("polydoom frame"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -239,7 +259,14 @@ impl Gpu {
             })],
             ..Default::default()
         });
-        pass.set_viewport(viewport.x, viewport.y, viewport.width, viewport.height, 0.0, 1.0);
+        pass.set_viewport(
+            viewport.x,
+            viewport.y,
+            viewport.width,
+            viewport.height,
+            0.0,
+            1.0,
+        );
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -276,7 +303,11 @@ impl Readback {
         (self.width, self.height)
     }
 
-    pub fn copy(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) {
+    pub fn copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) {
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -298,7 +329,11 @@ impl Readback {
 
     /// Maps the buffer after the copy's submission and returns packed RGB8.
     /// `bgra` swaps the red and blue channels of BGRA targets.
-    pub fn read_rgb(&self, device: &wgpu::Device, bgra: bool) -> Result<Vec<u8>, String> {
+    pub fn read_rgb(
+        &self,
+        device: &wgpu::Device,
+        bgra: bool,
+    ) -> Result<Vec<u8>, String> {
         let slice = self.buffer.slice(..);
         let (sender, receiver) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -311,10 +346,14 @@ impl Readback {
             .recv()
             .map_err(|error| format!("map: {error}"))?
             .map_err(|error| format!("map: {error}"))?;
-        let mut rgb = Vec::with_capacity((self.width * self.height * 3) as usize);
+        let mut rgb =
+            Vec::with_capacity((self.width * self.height * 3) as usize);
         {
             let view = slice.get_mapped_range();
-            for row in view.chunks_exact(self.padded_row as usize).take(self.height as usize) {
+            for row in view
+                .chunks_exact(self.padded_row as usize)
+                .take(self.height as usize)
+            {
                 for texel in row[..(self.width * 4) as usize].chunks_exact(4) {
                     if bgra {
                         rgb.extend_from_slice(&[texel[2], texel[1], texel[0]]);
@@ -336,7 +375,8 @@ pub struct Offscreen {
     pub readback: Readback,
 }
 
-pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const OFFSCREEN_FORMAT: wgpu::TextureFormat =
+    wgpu::TextureFormat::Rgba8Unorm;
 
 impl Offscreen {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
@@ -347,7 +387,8 @@ impl Offscreen {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: OFFSCREEN_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());

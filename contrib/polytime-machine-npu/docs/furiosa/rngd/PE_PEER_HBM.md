@@ -1,31 +1,9 @@
-# PE-originated peer DMA source address
+# PE 발행 HBM peer 전송
 
-The2026.3.1 PF driver applies two successive address operations.
-Let S be the PE's source address and A the HBM base supplied to ioctl3.
-With an active ATU window, the physical PLDA source is
-`A + S - 0xc020000000 + 0x10000000`.
-With the direct address path, it is `S + 0x10000000`.
-The final256MiB term owns the PF reservation.
+`guest/src/kmod/peer.rs::transfer_checked`는 PE opcode `0x80`의 `{source:u64,destination:u64,size:u64}`를 해석한다. `destination`의 상위 비트는 peer BAR4 항목을, 하위 32bit는 항목 offset을 지정한다. PLDA 목적지 주소는 `group.entries[entry]+(destination&0xffffffff)`이다.
 
-The installed primary source on `furiosa-npu-sandbox` is
-`/usr/src/furiosa-driver-rngd-2026.3.1/src/`.
-`pe_pdma.c:155..159` performs the ATU subtraction and base addition.
-Its request enters `npu_pdma_submit` through the pending-task loop.
-`npu_pdma_remote.c:138..146` then adds `NPU_DRAM_BASE` to the source.
-`npu_address_map.h:56..60` defines that base as256MiB for PF and0 for VF.
-Read these three ranges together to recover the complete transformation.
+PE별 ATU base가 설정된 경우 source 변환식은 `source−(PE_BASE+512MiB)+atu_base`다. ATU base가 0이면 source word가 PLDA source로 전달된다. `transfer_checked`는 두 경우 모두 `PE_BASE..PE_BASE+48GiB`의 범위와 byte 길이를 확인한다. `peer.rs::program_atu`는 base와 extent를 PE별로 기록한다. PF의 HBM 예약 offset `0x10000000`은 host channel의 사용자 주소 변환에 쓰인다.
 
-The destination uses its peer BAR4 mapping plus the encoded low32-bit
-offset. That mapping already includes its own256MiB BAR reservation.
-Thus the source and destination each carry their respective PF offset.
-`peer.rs::transfer_checked` now applies the source offset after ATU
-translation and before passing the address to `Bridge::copy_device`.
-The source bound is checked on the resulting physical address.
+`admin::with_bridge`는 channel bridge를 소유하고 `Bridge::copy_device(0,inward,remote,size)`로 복사를 게시한다. `peer::lease_transfer`는 IOVA와 inflight 참조를, `peer_pdma.rs::PendingPeerDma`는 mapping·channel lease를 보유한다. `pe.rs::advance_peer_dma`가 결과를 같은 ID의 PE SQ reply에 연결한다. PE CQ record 형식과 Linux 요청 소유권은 [PE CQ 소유권](PE_CQE_OWNERSHIP.md)에 있다.
 
-Current authored paths:
-`examples/furiosa-npu-driver-rngd/guest/src/kmod/peer.rs` and
-`guest/src/kmod-profiles/gpt-host70-v4a-cdev-resched/module/peer.rs`
-under the same example directory. The Linux7 build uses the latter's
-native-starting configuration with the small-scatter channel implementation.
-The preceding source implementation applied only the ATU operation,
-so its peer source selected bytes256MiB before the requested data.
+소스 좌표: `examples/furiosa-npu-driver-rngd/guest/src/kmod/{peer,peer_pdma,transfer,admin,pe}.rs`; 핵심 구현 `peer.rs::transfer_checked`.

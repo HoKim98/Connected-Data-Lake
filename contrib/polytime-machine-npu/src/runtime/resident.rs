@@ -7,10 +7,10 @@ use rayon::prelude::*;
 
 use crate::model_binary::{CopyFragment, CopySlice, TaskTensorBinding};
 use super::{driver::{DeviceBuffer, DmaDirection, DmaTransfer, RngdSession},
-    edf::{EdfProgram, FxbArchive, PublicPort}};
+    edf::{EdfProgram, FxbArchive, PublicPort}, write_watch::WriteWatch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputResidency { HostUpdated, ReadOnly, Mutable }
+pub enum InputResidency { HostUpdated, ReadOnly, Mutable, DeviceResident, DeviceResidentMutable }
 
 pub struct InputPort<'a> {
     pub ordinal: usize,
@@ -125,6 +125,10 @@ pub struct ResidentProgram {
     zeroes: Vec<u8>,
     zero_buffers: Vec<Option<DeviceBuffer>>,
     timing: Option<ResidentTiming>,
+    /// Host write tracking that keeps read-only inputs device resident until
+    /// their host bytes change. Without it every read-only input compares its
+    /// host bytes on each call.
+    watch: Option<WriteWatch>,
 }
 
 #[derive(Default)]
@@ -133,6 +137,10 @@ struct ResidentTiming {
     inputs: Duration,
     input_transfer: Duration,
     cleared_bytes: u64,
+    /// Host-to-device bytes; a resident tensor contributes on change only.
+    uploaded_bytes: u64,
+    /// Read-only inputs whose host pages were written since their last call.
+    written_inputs: u64,
     tasks: Duration,
     outputs: Duration,
     mutable: Duration,
@@ -141,9 +149,9 @@ struct ResidentTiming {
 
 impl ResidentTiming {
     fn report(&self) {
-        eprintln!("Polytime resident timing calls={} input_us={} input_transfer_us={} cleared_bytes={} task_us={} output_us={} mutable_us={} total_us={}",
+        eprintln!("Polytime resident timing calls={} input_us={} input_transfer_us={} cleared_bytes={} uploaded_bytes={} written_inputs={} task_us={} output_us={} mutable_us={} total_us={}",
             self.calls, self.inputs.as_micros(), self.input_transfer.as_micros(),
-            self.cleared_bytes, self.tasks.as_micros(),
+            self.cleared_bytes, self.uploaded_bytes, self.written_inputs, self.tasks.as_micros(),
             self.outputs.as_micros(), self.mutable.as_micros(), self.total.as_micros());
     }
 }
@@ -251,12 +259,65 @@ impl ResidentProgram {
         let workers = rayon::ThreadPoolBuilder::new().num_threads(sessions.len())
             .thread_name(|index| format!("rngd-{index}"))
             .build().map_err(|error| error.to_string())?;
+        let watch = WriteWatch::open().map_err(|error| eprintln!(
+            "Polytime resident write watch: {error}; read-only inputs compare host bytes on each call")).ok();
         Ok(Self { archive, stages, sessions, workers, tensors: BTreeMap::new(), generations: BTreeMap::new(),
             host_contents: BTreeMap::new(), zeroes, zero_buffers,
-            timing: std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| ResidentTiming::default()) })
+            timing: std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| ResidentTiming::default()),
+            watch })
     }
 
     pub fn chip_count(&self) -> usize { self.sessions.len() }
+
+    /// Drop the host records of every tensor identity `released` selects.
+    /// Their device allocations stay with the program's sessions.
+    pub fn release(&mut self, released: &dyn Fn(u64) -> bool) {
+        self.tensors.retain(|&identity, _| !released(identity));
+        self.generations.retain(|&identity, _| !released(identity));
+        self.host_contents.retain(|&identity, _| !released(identity));
+    }
+
+    pub fn can_reuse_device_input(&self, stage_ordinal: usize, port_ordinal: usize,
+        identity: u64, active_bytes: u64) -> bool
+    {
+        let Some(stage) = self.stages.get(stage_ordinal) else { return false; };
+        let Some(plan) = stage.input_plans.get(port_ordinal) else { return false; };
+        if identity == 0 || !plan.reusable { return false; }
+        let generation = self.generations.get(&identity).copied().unwrap_or(0);
+        self.tensors.get(&identity).into_iter().flatten().any(|allocation|
+            allocation.initialized && allocation.output_padding
+                && allocation.generation == generation
+                && allocation.buffers[allocation.current].iter()
+                    .all(|buffer| buffer.size >= plan.layout.size)
+                && allocation.layout.covers_prefix(&plan.layout, active_bytes))
+    }
+
+    pub fn can_defer_output(&self, stage_ordinal: usize, port_ordinal: usize) -> bool {
+        self.stages.get(stage_ordinal).and_then(|stage| stage.output_plans.get(port_ordinal))
+            .is_some_and(|plan| plan.reusable)
+    }
+
+    pub fn output_shares_input_block(&self, stage_ordinal: usize, port_ordinal: usize) -> bool {
+        let Some(stage) = self.stages.get(stage_ordinal) else { return true; };
+        let Some(input) = stage.input_plans.get(port_ordinal) else { return true; };
+        stage.output_plans.iter().any(|output|
+            output.binding.block_index == input.binding.block_index)
+    }
+
+    pub fn holds_output(&self, stage_ordinal: usize, port_ordinal: usize,
+        identity: u64) -> bool
+    {
+        let Some(stage) = self.stages.get(stage_ordinal) else { return false; };
+        let Some(plan) = stage.output_plans.get(port_ordinal) else { return false; };
+        let block = plan.binding.block_index as usize;
+        let generation = self.generations.get(&identity).copied().unwrap_or(0);
+        identity != 0 && plan.reusable && self.tensors.get(&identity).into_iter().flatten()
+            .any(|allocation| allocation.initialized && allocation.generation == generation
+                && allocation.layout.accepts(&plan.layout)
+                && allocation.buffers[allocation.current].iter().enumerate().all(|(chip, buffer)|
+                    stage.active_blocks.get(chip).and_then(|blocks| blocks.get(block))
+                        .is_some_and(|active| active.address == buffer.address)))
+    }
 
     /// Public bytes hold the selected bucket's padded tensor extent.
     /// Mutable inputs keep their device state until download_mutables is called.
@@ -297,6 +358,17 @@ impl ResidentProgram {
         let mut clears = vec![Vec::new(); chips];
         let mut task_clears = vec![Vec::new(); chips];
         let mut occupied = BTreeSet::new();
+        // Host writes since each read-only input's last call, observed for
+        // the whole call at once.
+        let watched = inputs.iter().filter(|input| input.identity != 0
+            && input.residency == InputResidency::ReadOnly && input_plans[input.ordinal].reusable)
+            .map(|input| (input.ordinal, (input.bytes.as_ptr() as u64, input.bytes.len() as u64)))
+            .collect::<Vec<_>>();
+        let written = match &self.watch {
+            Some(watch) => watch.take_written_many(&watched.iter().map(|(_, range)| *range).collect::<Vec<_>>()),
+            None => vec![true; watched.len()],
+        };
+        let written = watched.iter().map(|(ordinal, _)| *ordinal).zip(written).collect::<BTreeMap<_, _>>();
         for input in inputs {
             let plan = &input_plans[input.ordinal];
             let mutable_prefix = input.zero_padded_prefix;
@@ -304,9 +376,14 @@ impl ResidentProgram {
             let block_index = usize::try_from(binding.block_index).map_err(|error| error.to_string())?;
             let layout = &plan.layout;
             let reusable = input.identity != 0 && plan.reusable;
+            // A read-only input whose host bytes were written since its last
+            // call joins the host-updated comparison.
+            let residency = if written.get(&input.ordinal).copied().unwrap_or(false) {
+                InputResidency::HostUpdated
+            } else { input.residency };
             let (buffers, upload, clear_padding, initialize, previous_prefix) = if reusable {
                 let generation = self.generations.entry(input.identity).or_default();
-                if matches!(input.residency, InputResidency::HostUpdated | InputResidency::Mutable) {
+                if matches!(residency, InputResidency::HostUpdated | InputResidency::Mutable) {
                     let contents = self.host_contents.entry(input.identity).or_default();
                     let common = contents.len().min(input.bytes.len());
                     let same = if mutable_prefix {
@@ -323,17 +400,23 @@ impl ResidentProgram {
                     }
                 }
                 let generation = *generation;
-                let resident_view = if input.residency == InputResidency::HostUpdated {
+                let resident_view = if matches!(residency,
+                    InputResidency::HostUpdated | InputResidency::DeviceResident
+                        | InputResidency::DeviceResidentMutable) {
                     self.tensors.get(&input.identity).and_then(|layouts| layouts.iter().find(|allocation|
                         allocation.initialized && allocation.output_padding && allocation.generation == generation
                             && allocation.buffers[allocation.current].iter().all(|buffer| buffer.size >= layout.size)
                             && allocation.layout.covers_prefix(layout, input.bytes.len() as u64)))
                 } else { None };
+                if matches!(residency, InputResidency::DeviceResident
+                    | InputResidency::DeviceResidentMutable) && resident_view.is_none() {
+                    return Err("resident input requires matching device tensor layout".into());
+                }
                 if let Some(allocation) = resident_view {
                     (allocation.buffers[allocation.current].clone(), false,
                         mutable_prefix && allocation.output_padding, false, allocation.zero_tail_after)
                 } else {
-                let storage_layout = if !layout.shared && input.residency == InputResidency::HostUpdated
+                let storage_layout = if !layout.shared && residency == InputResidency::HostUpdated
                     && self.tensors.get(&input.identity).into_iter().flatten().any(|allocation|
                         allocation.initialized && allocation.output_padding && allocation.layout.shared
                             && allocation.generation == generation
@@ -535,7 +618,8 @@ impl ResidentProgram {
                 elapsed.2 = elapsed.2.max(duration.2);
             }
         }
-        for input in inputs.iter().filter(|input| input.residency == InputResidency::Mutable && input.identity != 0) {
+        for input in inputs.iter().filter(|input| matches!(input.residency,
+            InputResidency::Mutable | InputResidency::DeviceResidentMutable) && input.identity != 0) {
             let layout = &input_plans[input.ordinal].layout;
             let generation = self.generations.entry(input.identity).or_default();
             *generation = generation.checked_add(1).ok_or("resident tensor generation")?;
@@ -547,17 +631,20 @@ impl ResidentProgram {
         stage.active_blocks = blocks;
         stage.active_inputs.resize(inputs.len(), 0);
         for input in inputs { stage.active_inputs[input.ordinal] = input.identity; }
+        self.record_device_outputs(stage_ordinal, outputs)?;
         if let (Some(timing), Some(started)) = (&mut self.timing, started) {
             timing.calls += 1;
             timing.inputs += prepared_at.unwrap() - started + elapsed.0;
             timing.input_transfer += elapsed.0;
             timing.cleared_bytes += clears.iter().chain(&task_clears).flatten().map(|transfer| transfer.2).sum::<u64>();
+            timing.uploaded_bytes += uploads.iter().flatten().map(|transfer| transfer.len).sum::<u64>();
+            timing.written_inputs += written.values().filter(|&&written| written).count() as u64;
             timing.tasks += elapsed.1;
             timing.outputs += elapsed.2;
             timing.total += started.elapsed();
         }
         if let Some((targets, _)) = completion {
-            self.record_downloads(stage_ordinal, outputs, targets)?;
+            self.record_host_contents(stage_ordinal, outputs, targets)?;
             if let Some(timing) = &self.timing {
                 if timing.calls % 512 == 0 { timing.report(); }
             }
@@ -590,7 +677,7 @@ impl ResidentProgram {
                 submit_transfers(session, DmaDirection::DeviceToHost, transfers)?;
             }
         }
-        self.record_downloads(stage_ordinal, outputs, targets)?;
+        self.record_host_contents(stage_ordinal, outputs, targets)?;
         if let (Some(timing), Some(started)) = (&mut self.timing, started) {
             let elapsed = started.elapsed();
             timing.outputs += elapsed;
@@ -600,8 +687,50 @@ impl ResidentProgram {
         Ok(())
     }
 
-    fn record_downloads(&mut self, stage_ordinal: usize, outputs: &[OutputPort<'_>],
-        targets: &[(usize, &mut [u8])]) -> Result<(), String>
+    pub fn download_output_range(&mut self, stage_ordinal: usize, output: &mut OutputPort<'_>,
+        offset: u64, length: u64) -> Result<(), String>
+    {
+        let start = usize::try_from(offset).map_err(|error| error.to_string())?;
+        let count = usize::try_from(length).map_err(|error| error.to_string())?;
+        let end = start.checked_add(count).ok_or("resident output range extent")?;
+        if end > output.bytes.len() { return Err("resident output range exceeds public bytes".into()); }
+        if count == 0 { return Ok(()); }
+        let started = self.timing.as_ref().map(|_| Instant::now());
+        let stage = self.stages.get(stage_ordinal).ok_or("resident result stage ordinal")?;
+        let plan = stage.output_plans.get(output.ordinal).ok_or("resident output ordinal")?;
+        let binding = &plan.binding;
+        let index = usize::try_from(binding.block_index).map_err(|error| error.to_string())?;
+        output.bytes[start..end].fill(0);
+        let mut downloads = Vec::with_capacity(self.sessions.len());
+        for (chip, session) in self.sessions.iter().enumerate() {
+            let buffer = stage.active_blocks.get(chip).and_then(|blocks| blocks.get(index))
+                .ok_or("resident result download follows execution")?;
+            let selected = clip_host_spans(&plan.downloads[chip], &[(offset, length)],
+                plan.ordered_downloads[chip])?;
+            let mut transfers = Vec::new();
+            host_transfers(session, *buffer, binding.offset, &selected, &[],
+                Some(&mut *output.bytes), true, &mut transfers)?;
+            downloads.push(transfers);
+        }
+        if plan.disjoint_downloads {
+            sessions_parallel(&self.workers, &mut self.sessions, |chip, session|
+                submit_transfers(session, DmaDirection::DeviceToHost, &downloads[chip]))?;
+        } else {
+            for (session, transfers) in self.sessions.iter_mut().zip(&downloads) {
+                submit_transfers(session, DmaDirection::DeviceToHost, transfers)?;
+            }
+        }
+        self.host_contents.remove(&output.identity);
+        if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+            let elapsed = started.elapsed();
+            timing.outputs += elapsed;
+            timing.total += elapsed;
+        }
+        Ok(())
+    }
+
+    fn record_device_outputs(&mut self, stage_ordinal: usize,
+        outputs: &[OutputPort<'_>]) -> Result<(), String>
     {
         let stage = self.stages.get(stage_ordinal).ok_or("resident result stage ordinal")?;
         let output_plans = &stage.output_plans;
@@ -624,6 +753,16 @@ impl ResidentProgram {
                     allocation.zero_tail_after = None;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn record_host_contents(&mut self, stage_ordinal: usize, outputs: &[OutputPort<'_>],
+        targets: &[(usize, &mut [u8])]) -> Result<(), String>
+    {
+        let stage = self.stages.get(stage_ordinal).ok_or("resident result stage ordinal")?;
+        for output in outputs.iter() {
+            if output.identity == 0 { continue; }
             let contents = self.host_contents.entry(output.identity).or_default();
             contents.clear();
             contents.extend_from_slice(output.bytes);

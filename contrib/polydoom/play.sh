@@ -6,22 +6,25 @@
 #
 # The game process is exactly
 #   POLYTIME_EMITTER=llvm wasm-direct-llvm run --namespace polydoom --name play polydoom_guest.poly
-# (default eDMA kind io-uring) started with exec in a fresh run directory under /tmp. The guest reads DISPLAY and XAUTHORITY
-# from its environment, connects to the forwarded X server (ssh -Y: localhost:10.0 = TCP 6010),
+# (default eDMA kind io-uring) started with exec in a fresh run directory under /tmp. RUN/polydoom.args carries
+# -display $DISPLAY -xauth ${XAUTHORITY:-$HOME/.Xauthority}; the guest connects to the forwarded X server (ssh -Y: localhost:10.0 = TCP 6010),
 # opens a window "polydoom (wasm-direct run)" and reads the keyboard and the mouse from it.
 # --npu emulate|device runs DOOM on an RNGD PE (polydoom-rngd, emulated here or a real card in a VM on the
 # NPU node) and the same window as the guest's watch mode; play-npu.sh holds that path.
 #
 # Runtime: wasm-direct-llvm = current tree + the LLVM AOT emitter (contrib/polytime-llvm-aot, cargo feature
 # wasm-direct-dylib-polytime/llvm). POLYTIME_EMITTER=llvm, exported here, compiles the guest with LLVM 21 into the
-# shared object the AOT lane loads (W1 1.04x, W2 1.02x the native executable, 35 frames/s at 1% cpu). The first run of a new .poly or a new
+# shared object the AOT lane loads (W1 1.10x, W2 1.05x the native executable in
+# benchmarks/bench-llvmaot-recheck-20260930T015920, 35 frames/s at 1% cpu). The first run of a new .poly or a new
 # runtime binary compiles in parallel parts in about 4.5 s (workstation) or 1.8 s (node) and stores the .so in
 # POLYTIME_LLVM_AOT_CACHE; later runs load it in about a millisecond. The guest is the polyasm-stage1-current (cranelift) build of guest/ (polydoom.sh play-build).
-# WASM_DIRECT=.../wasm-direct-fixed selects the machine-host AOT lane with the 09bf guest in POLY, and
-# WASM_DIRECT=.../wasm-direct-production gets POLYTIME_MACHINE_NATIVE_RESIDENT_BANK=false exported here.
+# WASM_DIRECT=.../wasm-direct-production selects the machine-host AOT lane for the same guest.
 # Host paths: next to this script when it sits in a staged directory with wasm-direct-llvm
 # and polydoom_guest.poly (the NPU node: /mnt/build/polydoom), the workstation build tree otherwise.
-# Knobs: WASM_DIRECT, POLY, WAD_DIR, POLYDOOM_PLAY_TMP [/tmp], POLYTIME_LLVM_AOT_CACHE [<host dir>/llvmaot-cache].
+# Saves: every run directory links .savegame (the engine's savegame directory, guest/src/lib.rs SAVE_DIR) to
+# POLYDOOM_SAVES, one persistent directory per user, so F2 saves of one session load with F3 in the next.
+# Knobs: WASM_DIRECT, POLY, WAD_DIR, POLYDOOM_PLAY_TMP [/tmp], POLYTIME_LLVM_AOT_CACHE [<host dir>/llvmaot-cache],
+#   POLYDOOM_SAVES [/mnt/build/polydoom/saves/$USER].
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,17 +33,19 @@ if [ -x "$HERE/wasm-direct-llvm" ] && [ -f "$HERE/polydoom_guest.poly" ]; then
     POLY="${POLY:-$HERE/polydoom_guest.poly}"
     WAD_DIR="${WAD_DIR:-$HERE}"
     AOT_CACHE="$HERE/llvmaot-cache"
+    SAVES_ROOT="$HERE/saves"
 else
     WASM_DIRECT="${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-llvm}"
     POLY="${POLY:-/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly}"
     WAD_DIR="${WAD_DIR:-/mnt/build/polydoom/wad}"
     AOT_CACHE=/mnt/build/polydoom/llvmaot-cache
+    SAVES_ROOT=/mnt/build/polydoom/saves
 fi
+SAVES="${POLYDOOM_SAVES:-$SAVES_ROOT/$(id -un)}"
 case "$(basename "$WASM_DIRECT")" in
 wasm-direct-llvm*)
     export POLYTIME_EMITTER=llvm
     export POLYTIME_LLVM_AOT_CACHE="${POLYTIME_LLVM_AOT_CACHE:-$AOT_CACHE}" ;;
-wasm-direct-production) export POLYTIME_MACHINE_NATIVE_RESIDENT_BANK=false ;;
 esac
 
 usage() {
@@ -97,6 +102,9 @@ EOF
     exit 1
 fi
 
+# The guest reads its display and Xauthority file from RUN/polydoom.args.
+X11_ARGS="-display $DISPLAY -xauth ${XAUTHORITY:-$HOME/.Xauthority}"
+
 [ -z "$NPU" ] || . "$HERE/play-npu.sh"
 
 TMP_ROOT="${POLYDOOM_PLAY_TMP:-/tmp}/polydoom-play-$(id -un)"
@@ -104,7 +112,9 @@ mkdir -p "$TMP_ROOT"
 find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
 RUN="$(mktemp -d "$TMP_ROOT/run.XXXXXX")"
 ln -s "$IWAD" "$RUN/$(basename "$IWAD")"
-echo "-iwad $(basename "$IWAD") ${WARP[*]} ${SKILL[*]} -polydoom-scale $SCALE -polydoom-fps $FPS ${FLAGS[*]} ${EXTRA[*]}" \
+mkdir -p "$SAVES"
+ln -s "$SAVES" "$RUN/.savegame"
+echo "-iwad $(basename "$IWAD") ${WARP[*]} ${SKILL[*]} $X11_ARGS -polydoom-scale $SCALE -polydoom-fps $FPS ${FLAGS[*]} ${EXTRA[*]}" \
     | tr -s ' ' >"$RUN/polydoom.args"
 
 cat <<EOF
@@ -115,9 +125,10 @@ polydoom on $(hostname): window "polydoom (wasm-direct run)" on DISPLAY $DISPLAY
   Enter       select               Y / N       answer prompts  Backspace menu back
   F1 help  F2 save  F3 load  F4 volume  F6 quicksave  F9 quickload  F10 quit  F11 gamma
   - =         screen size          Pause       pause           letters   cheats, save names
-  mouse       left fire, right strafe, middle forward, drag to turn (--mouse: turn without a button)
+  mouse       left fire, right strafe, middle forward, drag to turn (--mouse: pointer motion alone turns)
   quit        F10 then Y, Esc > Quit Game > Y, or close the window
 run dir $RUN
+saves   $SAVES (RUN/.savegame, $(find "$SAVES" -maxdepth 1 -name 'doomsav*.dsg' | wc -l) of 8 slots filled)
 args    $(cat "$RUN/polydoom.args")
 exec    $WASM_DIRECT run --namespace polydoom --name play $POLY
 lane    POLYTIME_EMITTER=${POLYTIME_EMITTER:-machine-host}${POLYTIME_LLVM_AOT_CACHE:+, LLVM AOT cache $POLYTIME_LLVM_AOT_CACHE (a new .poly or runtime compiles once: about 4.5 s on the workstation, 1.8 s on the node)}

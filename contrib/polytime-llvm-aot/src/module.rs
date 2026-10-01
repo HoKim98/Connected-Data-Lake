@@ -16,12 +16,17 @@ use ::std::{
 
 use ::polyasm_format::{
     syscall::PointerWidth,
-    work::{NO_FUNCTION, Role, Work},
+    work::{MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND, NO_FUNCTION, Role, Work, work_label},
+};
+use ::polytime_machine_host::library::{
+    EPIPE_RUN_HOST_SYMBOL, HOST_CALL_SYMBOL_PREFIX, LINEAR_MEMORY_BASE_SYMBOL,
+    RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
+    RUNTIME_WORK_WAKE_SYMBOL,
 };
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{
-    flow::{self, Flow, Plan},
+    flow::{self, Event, Flow, Plan},
     image::Image,
     lower::{Lowering, answer_part, answer_return, answer_type, bits, quoted, record_symbol},
 };
@@ -38,9 +43,6 @@ use crate::{
 pub(crate) fn stops() -> bool {
     ::std::env::var("POLYTIME_LLVM_AOT_TRAP").map_or(true, |mode| mode != "status")
 }
-
-/// 선형 메모리 기준을 담은 스레드 지역 변수.
-const LINEAR_MEMORY_BASE: &str = "wasm-direct::polytime::linear-memory-base";
 
 /// 상태 값: 방출된 코드가 정상 반환과 트랩을 알리는 수.
 #[derive(Copy, Clone, Debug)]
@@ -97,6 +99,8 @@ pub(crate) fn build(
             tuning,
             offloads,
             returned: statuses.returned,
+            twins: &[],
+            vectors: false,
         };
         let mut recorded = Vec::with_capacity(bodies.len());
         for own in 0..bodies.len() {
@@ -104,10 +108,13 @@ pub(crate) fn build(
         }
         recorded
     };
+    let mut vector_events = Vec::with_capacity(bodies.len());
     for (flow, lowered) in flows.iter_mut().zip(recorded) {
         flow.events = lowered.events;
         flow.offsets = lowered.offsets;
+        vector_events.push(lowered.vectors);
     }
+    let vectors = self::local_vectors(&flows, &vector_events);
 
     let mut by_pc = BTreeMap::new();
     for (index, body) in bodies.iter().enumerate() {
@@ -134,31 +141,24 @@ pub(crate) fn build(
             seeds.extend(image.by_record.get(&work.function(role)).copied());
         }
     }
-    let mut entry = image.declared_params.clone();
-    for seed in &seeds {
-        if let Some(slot) = entry.get_mut(*seed) {
-            *slot |= 0b111;
-        }
-    }
-    for work in &lifecycle.works {
-        for role in [Role::Drop, Role::Dealloc] {
-            if let Some(slot) = image
-                .by_record
-                .get(&work.function(role))
-                .and_then(|index| entry.get_mut(*index))
-            {
-                *slot |= 0b1;
-            }
-        }
-    }
-    flow::define(&mut flows, &entry, &image.declared_returns, &addressed_bodies);
+    flow::define(&mut flows, &image.declared_params, &image.declared_returns, &addressed_bodies);
     let plan = flow::solve(&flows, &addressed_bodies, &seeds);
+    // 레코드 진입 스택 포인터는 이 실행의 스택 창 [스택 바닥, 스택 꼭대기] 안에 있다.
+    // 프레임 분석은 `sp + t` 가 32 비트 안에 머무는 오프셋 범위 [-바닥, 2^32 - 1 - 꼭대기] 를 쓴다.
+    let stack_base = ::polytime_core::geometry::stack_base_for(image.width).unwrap_or(0);
+    let stack_room = (
+        i64::try_from(stack_base).map_or(0, |base| -base),
+        i64::try_from(0xffff_ffff_u64.saturating_sub(image.stack)).unwrap_or(0),
+    );
     let frames = crate::frame::plan_frames(
-        image, &flows, &plan, &addressed_bodies, tuning.taint, offloads);
+        image, &flows, &plan, &addressed_bodies, tuning.taint, offloads, stack_room);
+    let twins = crate::twin::plan(&image.bodies, &flows, threads.max(1));
     let promoted = frames.values().filter(|frame| frame.promoted).count();
     let specials = frames.keys().filter(|instance| instance.outer != 0).count();
+    // 레코드 진입 스택 포인터는 이 실행의 스택 창 [스택 바닥, 스택 꼭대기] 안에 있다.
+    // 창의 크기는 RLIMIT_STACK 이 정하므로 바닥을 geometry 에서 읽는다.
     let stack_range = (
-        image.stack.saturating_sub(1 << 24),
+        ::polytime_core::geometry::stack_base_for(image.width).unwrap_or(0),
         image.stack.saturating_add(1),
     );
 
@@ -173,6 +173,8 @@ pub(crate) fn build(
         tuning,
         offloads,
         returned: statuses.returned,
+        twins: &twins,
+        vectors,
     };
     let instances: Vec<crate::frame::Instance> = frames.keys().copied().collect();
     let texts = self::lower_all(&lowering, &plan, &instances, threads.max(1))?;
@@ -189,7 +191,7 @@ pub(crate) fn build(
     for variant in variants {
         self::dispatch(&mut text, image, &plan, &addressed, variant);
     }
-    let works = self::entries(&mut text, image, &plan, statuses)?;
+    let works = self::entries(&mut text, image, &plan, statuses, offloads)?;
     Ok(Built {
         text,
         records: bodies.len(),
@@ -197,6 +199,77 @@ pub(crate) fn build(
         promoted,
         specials,
     })
+}
+
+/// 벡터 레지스터를 함수마다 지역 `alloca` 로 둘 수 있는지.
+///
+/// 스레드 지역 뱅크의 벡터 레지스터는 함수 경계를 건너 값을 나를 수 있다. 몸체마다 진입과
+/// 호출 뒤에서 시작하는 전방 자료 흐름으로, 모든 길이 쓴 벡터 레지스터 집합을 따라간다.
+/// 모든 몸체의 모든 벡터 읽기가 그 집합 안의 레지스터를 읽으면 벡터 값은 한 함수의 진입과
+/// 호출 사이에서 태어나고 끝난다. 그때 레지스터마다 함수 지역 `alloca` 를 두면 같은
+/// 프로그램이고, LLVM 이 그 `alloca` 를 레지스터로 올려 단계마다 남던 뱅크 저장이 사라진다.
+/// 한 몸체라도 집합 밖을 읽으면 모든 몸체가 뱅크를 쓴다.
+pub(crate) fn local_vectors(flows: &[Flow], events: &[Vec<(u32, u8, bool)>]) -> bool {
+    for (flow, recorded) in flows.iter().zip(events) {
+        if recorded.is_empty() {
+            continue;
+        }
+        let steps = flow.control.len();
+        let blocks = flow.starts.len();
+        let mut by_step: Vec<Vec<(u8, bool)>> = ::std::vec![Vec::new(); steps];
+        for (step, register, write) in recorded {
+            if let Some(held) = by_step.get_mut(*step as usize) {
+                held.push((*register, *write));
+            }
+        }
+        let calls = |step: usize| {
+            let from = flow.offsets.get(step).copied().unwrap_or(0) as usize;
+            let to = flow.offsets.get(step + 1).copied().unwrap_or(0) as usize;
+            flow.events
+                .get(from..to)
+                .is_some_and(|held| held.iter().any(|event| matches!(event, Event::Call(_))))
+        };
+        let mut predecessors: Vec<Vec<usize>> = ::std::vec![Vec::new(); blocks];
+        for (block, next) in flow.successors.iter().enumerate() {
+            for to in next {
+                if let Some(held) = predecessors.get_mut(*to as usize) {
+                    held.push(block);
+                }
+            }
+        }
+        let mut out = ::std::vec![u32::MAX; blocks];
+        let mut moved = true;
+        while moved {
+            moved = false;
+            for block in 0..blocks {
+                let mut written = if block == 0 {
+                    0
+                } else {
+                    predecessors[block].iter().fold(u32::MAX, |held, from| held & out[*from])
+                };
+                let start = flow.starts.get(block).copied().unwrap_or(0) as usize;
+                let end = flow.starts.get(block + 1).map_or(steps, |end| *end as usize);
+                for step in start..end.min(steps) {
+                    for (register, write) in &by_step[step] {
+                        let bit = 1_u32 << (register & 31);
+                        if *write {
+                            written |= bit;
+                        } else if written & bit == 0 {
+                            return false;
+                        }
+                    }
+                    if calls(step) {
+                        written = 0;
+                    }
+                }
+                if written != out[block] {
+                    out[block] = written;
+                    moved = true;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// 몸체들을 여러 스레드에 나눠 옮긴다.
@@ -242,12 +315,15 @@ fn lower_all(
 
 /// 선언, 메타데이터, 속성.
 fn header(out: &mut String) {
-    let base = quoted(LINEAR_MEMORY_BASE);
+    // 호스트 실행 파일이 이 스레드 지역 변수를 정의하므로 변수는 정적 TLS 블록에
+    // 선다. 선언에 `initialexec` 모델을 붙인다: 진입점은 GOT 의 TLS 오프셋 한 칸과
+    // `%fs` 기준 적재 한 번으로 기준을 읽는다.
+    let base = quoted(LINEAR_MEMORY_BASE_SYMBOL);
     let _ = writeln!(
         out,
         "source_filename = \"polytime-llvm-aot\"\n\
          target triple = \"x86_64-unknown-linux-gnu\"\n\n\
-         {base} = external thread_local global i64, align 8\n\n\
+         {base} = external thread_local(initialexec) global i64, align 8\n\n\
          @polytime.vectors = internal thread_local global [32 x i128] zeroinitializer, align 16\n\
          declare ptr @llvm.threadlocal.address.p0(ptr)\n\
          declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n\
@@ -294,41 +370,29 @@ fn header(out: &mut String) {
         "declare i32 {}()\n\
          declare void {}(i32)\n\
          declare void {}(i32)\n\
-         declare void {}()",
-        quoted("wasm-direct::runtime::current::id"),
-        quoted("wasm-direct::runtime::abort"),
-        quoted("wasm-direct::runtime::wake"),
-        quoted("wasm-direct::runtime::current::wake"),
+         declare void {}()\n\
+         declare i32 {}(ptr, ptr, i64)",
+        quoted(RUNTIME_WORK_READ_SYMBOL),
+        quoted(RUNTIME_WORK_ABORT_SYMBOL),
+        quoted(RUNTIME_WORK_WAKE_SYMBOL),
+        quoted(RUNTIME_WORK_WAKE_CURRENT_SYMBOL),
+        quoted(EPIPE_RUN_HOST_SYMBOL),
     );
     for descriptor in ::polyasm_format::syscall::DESCRIPTORS {
         let named = descriptor.id().to_byte();
         let _ = writeln!(
             out,
             "declare i64 {}(ptr, ptr)",
-            quoted(&format!("wasm-direct::polytime::host-call::{named}"))
+            quoted(&format!("{HOST_CALL_SYMBOL_PREFIX}{named}"))
         );
     }
-    // 코드 생성은 크기를 실행 때 정하는 `llvm.memcpy` 를 `memcpy` 호출로 낸다.
-    // 이 공유 객체는 `-nostdlib` 로 링크하므로 그 호출은 판 이름이 빠진 참조가
-    // 되고, 동적 링커는 가장 오래된 판 `memcpy@GLIBC_2.2.5` 에 잇는다. 그 판은
-    // 모든 x86_64 CPU 에서 같은 SSE2 복사다. 공유 객체 안에 숨은 `memcpy` 를 두어
-    // 호출을 `memmove` 로 넘긴다: `memmove` 는 판이 하나이고 CPU 에 맞는 복사를
-    // 고르며, 서로 떨어진 두 영역의 복사에서 `memcpy` 와 같은 바이트를 쓴다. 몸체의
-    // `no-builtins` 는 이 `memmove` 를 `memmove` 로 그대로 둔다.
-    let _ = writeln!(
-        out,
-        "declare ptr @memmove(ptr, ptr, i64)\n\
-         define hidden ptr @memcpy(ptr %d, ptr %s, i64 %n) #4 {{\n\
-         entry:\n  %r = tail call ptr @memmove(ptr %d, ptr %s, i64 %n)\n  ret ptr %r\n}}"
-    );
     let _ = writeln!(
         out,
         "\n!0 = !{{!\"branch_weights\", i32 1, i32 1048575}}\n\
          attributes #0 = {{ nounwind }}\n\
          attributes #1 = {{ nounwind }}\n\
          attributes #2 = {{ noinline }}\n\
-         attributes #3 = {{ nounwind alwaysinline }}\n\
-         attributes #4 = {{ nounwind \"no-builtins\" }}\n"
+         attributes #3 = {{ nounwind alwaysinline }}\n"
     );
 }
 
@@ -487,13 +551,14 @@ fn prologue(out: &mut String) {
     let _ = writeln!(
         out,
         "entry:\n  %bp = call ptr @llvm.threadlocal.address.p0(ptr {})\n  %bi = load i64, ptr %bp, align 8\n  %m = inttoptr i64 %bi to ptr",
-        quoted(LINEAR_MEMORY_BASE)
+        quoted(LINEAR_MEMORY_BASE_SYMBOL)
     );
 }
 
 /// 역할 진입점, 매니페스트, 힙 진입점.
 #[allow(clippy::too_many_lines)]
-fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses) -> Result<usize> {
+fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses,
+    offloads: &[crate::OffloadBinding]) -> Result<usize> {
     let lifecycle = &image.lifecycle;
     let stack = image.stack;
     let heap = lifecycle.heap_alloc;
@@ -514,7 +579,7 @@ fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses) -> 
                 work.id
             )
         };
-        let Some((namespace, name)) = self::work_label(&label, Role::Start) else {
+        let Some((namespace, name)) = work_label(&label, Role::Start) else {
             bail!(
                 InvalidData,
                 "the record work {:#010x} begins at lacks a namespace and name",
@@ -522,12 +587,9 @@ fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses) -> 
             )
         };
         published += 1;
-        let symbol_of = |kind: &str| quoted(&format!("wasm-direct::guest::{namespace}::{name}::{kind}"));
+        let symbol_of = |kind: &str| quoted(&::wasm_direct_core::dylib::get_symbol(namespace, name, kind));
 
-        let mut manifest = work.manifest.clone();
-        if manifest.last() != Some(&0) {
-            manifest.push(0);
-        }
+        let manifest = work.published_manifest();
         let mut literal = String::new();
         for byte in &manifest {
             if (0x20..0x7f).contains(byte) && *byte != b'"' && *byte != b'\\' {
@@ -543,8 +605,8 @@ fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses) -> 
              define ptr {}() #1 {{\nentry:\n  ret ptr {held}\n}}\n\
              define i64 {}() #1 {{\nentry:\n  ret i64 {}\n}}\n",
             manifest.len(),
-            symbol_of("manifest-ptr"),
-            symbol_of("manifest-len"),
+            symbol_of(MANIFEST_POINTER_KIND),
+            symbol_of(MANIFEST_LENGTH_KIND),
             manifest.len(),
         );
 
@@ -579,6 +641,11 @@ fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses) -> 
                         "  %rok = icmp eq i32 {status}, 0\n  br i1 %rok, label %copy, label %fail\ncopy:\n  %state = add i64 {zero}, 0"
                     );
                     let _ = writeln!(out, "  %lb = getelementptr i8, ptr %m, i64 %block");
+                    if let Some(binding) = offloads.iter().find(|binding| binding.host_access_entry != 0) {
+                        let _ = writeln!(out,
+                            "  %ha = inttoptr i64 {} to ptr\n  %hc = inttoptr i64 {} to ptr\n  %hb = ptrtoint ptr %lb to i64\n  %hs = call i64 %ha(ptr %hc, i64 %hb, i64 {})\n  %hok2 = icmp eq i64 %hs, 0\n  br i1 %hok2, label %fields, label %fail\nfields:",
+                            binding.host_access_entry, binding.context, fields * field_bytes);
+                    }
                     for field in 0..fields {
                         let _ = writeln!(
                             out,
@@ -651,18 +718,4 @@ fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses) -> 
         );
     }
     Ok(published)
-}
-
-/// 레코드 이름 `wasm-direct::guest::<ns>::<name>::<role>` 에서 작업 이름을 읽는다.
-fn work_label(record: &str, role: Role) -> Option<(&str, &str)> {
-    let label = record.strip_prefix("wasm-direct::guest::")?;
-    let (label, held) = label.rsplit_once("::")?;
-    if held != Work::kind(role) {
-        return None;
-    }
-    let (namespace, name) = label.split_once("::")?;
-    if namespace.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some((namespace, name))
 }

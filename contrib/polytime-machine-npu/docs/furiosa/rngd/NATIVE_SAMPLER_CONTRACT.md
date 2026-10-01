@@ -1,123 +1,60 @@
-# Installed-engine native sampler contract
+# Decoder logits, kernel roles, and token selection
 
-2026-09-28. Primary b7 ELF: `/mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so`.
-SDK3 primary ELF/API: `/mnt/build/polytime-goal2-gpt/sdk-2026.3-primary/{llm_native.so,api.py}`.
-ELF rodata file offset=VA; text file offset=VA−0x1000; data.rel.ro file offset=VA−0x2000.
-The installed b7 role parser accepts `argmax=0` and its bucket parser accepts `tokenwise.input_size`.
-The current ordinary temperature-zero frontend selects the final BF16 logits row and computes host Argmax.
-The [official 2026.4 release](https://developer.furiosa.ai/v2026.4.0/en/whatsnew/release-2026.4.0.html#engine-core-performance) lists NPU sampler compilation for selected GPT-OSS/Qwen3-MoE presets and schedules execution integration as subsequent work.
-The mixed compiler's source binding, EDF arithmetic and serving counts are recorded in [PE_OBJECT_NATIVE_GREEDY.md](PE_OBJECT_NATIVE_GREEDY.md).
+The public decoder output is a BF16 logits tensor. The serving engine splits its row axis by request, selects each request's final row, and produces a vocabulary index. A kernel role controls EDF lookup; the sampling caller controls the operation submitted for that role. These are separate interfaces with separate source locations.
 
-## Kernel-role enum and serde
+## Public row and result ABI
 
-The primary pointer table is RELATIVE relocation `0xa556868+8*i`; lengths are u64 `RO0x5e65e0+8*i`.
-Formatter `0x27ed2a0` reads the role byte, indexes `RO0x5e7164`, and returns the corresponding text.
-JSON parser `0x28a0279..0x28a028e` compares `argm` and `ax`; `0x28a0725` stores tag0 and `0x28a080b` calls `0x2c456a0`.
+The Qwen artifact declares BF16 logits tensors `[T,151936]` for tokenwise buckets `T=128,1024,2048,3072,4096`; the last-tokenwise EDF has the same public dtype. The GPT legacy FXB declares BF16 logits from its last-tokenwise role. `split_logits_per_request` at b7 ELF `0x29ef100` receives the produced row extent, uses each request's row-count map (`0x26c3450→0x2775580`) and calls tensor slicing at `0x278ef60`. Request record `+0x290` supplies the request ID; the split result retains that ID beside its tensor. This relation separates a bucket extent from a request's actual row count.
 
-| i | Literal | RO pointer | Length |
-|---|---|---|---|
-|0|argmax|5e8678|6|
-|1|first_tokenwise|5e867e|15|
-|2|full_attention|5e868d|14|
-|3|last_tokenwise_dense_with_lm_head|5e869b|33|
-|4|last_tokenwise_moe_with_lm_head|5e86bc|31|
-|5|last_tokenwise_no_lm_head|5e86db|25|
-|6|last_tokenwise_with_lm_head|5e86f4|27|
-|7|last_tokenwise_with_seq_cls_heads|5e1ac0|32|
-|8|mid_tokenwise|5e870f|13|
-|9|mid_tokenwise_dense_mlp_nope|5e871c|28|
-|10|mid_tokenwise_dense_mlp_rope|5e8738|28|
-|11|mid_tokenwise_moe|5e8754|17|
-|12|mid_tokenwise_moe_nope|5e8765|22|
-|13|mid_tokenwise_moe_rope|5e877b|22|
-|14|sliding_window_attention|5e8791|24|
-|15|txt_first_tokenwise|5e87a9|19|
-|16|txt_full_attention|5e87bc|18|
-|17|txt_last_tokenwise_with_lm_head|5e87ce|31|
-|18|txt_mid_tokenwise|5e87ed|17|
-|19|txt_mid_tokenwise_with_deepstack|5dff20|32|
-|20|txt_text_pre|5e87fe|12|
-|21|vis_first_block|5e880a|15|
-|22|vis_last_block|5e8819|14|
-|23|vis_mid_block|5e8827|13|
-|24|vis_mid_block_with_deepstack|5e8834|28|
+The rank-two sampler `0x2c37c90` constructs row `Single(-1)` and vocabulary `All` at `0x2c37cb9..cdd`. Tensor slicing at `0x26e9390` computes `(rows-1)×row_stride_elements×2` bytes and sets the selected row count to one. The rank-three sampler `0x2c5b7c0` selects batch zero, final row and all vocabulary cells through `0x2c5b85e→0x26e95e0`. Both paths address the request's final valid logits row. The result stores a vocabulary index as an integer at `result+8`; `result+0xc/+0xd` carry status and termination fields.
 
-SDK3's corresponding table starts at relocation `0x9f31630→RO0x5be39c="argmax"`; its schema-consumer edge is a separate item.
+## SDK 2026.3 BF16 probability arithmetic
 
-## Bucket and own public ABI
+For BF16 logits `L[0..V)`, the native FP32 vector is `e_i=expf(FP32(L_i)−max_j FP32(L_j))`. The 16 FP32 lanes accumulate `a_r=Σ e_i` over positions `i mod 16=r`; an ascending FP32 fold of `a_0..a_15` plus a scalar tail forms `S`. The probability stored for position `i` is `BF16_RNE(FP32(BF16_RNE(e_i))/S)`. These two BF16 stores and the unrounded exponential input to the lane sum match `services/ai-inference/protocol/src/sampling.rs::bf16_with_maximum` for finite logits. The Qwen artifact declares `V=151936`, while the portable tokenizer restricts token selection to its 151665 IDs.
 
-RawBucketMetadata parser `0x2b48370..0x2b484e0` accepts tokenwise0, attention1 and vision_encoder2.
-Tokenwise comparison is `0x2b4842a..0x2b48442`; tag0 is selected at `0x2b484a3`.
-Expected variants table `0xa57cdd8` holds RO pointers `0x60057c`, `0x600585`, `0x60058e`.
-`0x2b484a7..0x2b484ae` passes this table and count3 to unknown-variant handling.
-The mixed stages use `role:"argmax",bucket:{"tokenwise":{"input_size":T}}`.
-Their portable entry exposes BF16 logits[T,V], i32 row indices[1] and i32 result[1], with five words `[logits,indices,result,N,V]`.
-The own EDF graph exposes two inputs and one output; the installed engine's role0 public-port binding remains an open direct-call item.
-GPT also retains its TP32 model mesh, while the native sampler currently executes on chip0/cluster0.
+In the SDK 2026.3 native ELF, `0x290243b..0x2902463` performs the BF16 exponential conversion, and `0x2902475` adds the FP32 exponential to its lane. The constants at RO `0x5821e4` and `0x582e3c` are `1` and `0x7fff`, the round-to-nearest-even increment. `0x29025d2..0x2902665` folds the 16 lanes; `0x290268f..0x2902733` expands BF16 exponentials, divides by `S` and stores BF16 probabilities. The selected-token report is the FP32 natural logarithm of the stored BF16 probability. [BF16_ORDERED_SELECTION.md](BF16_ORDERED_SELECTION.md) gives the portable top-k ordering and probability expression.
 
-## Current model and greedy call boundaries
+The b7 BF16 sampling view has 2-byte elements. `0x273daf0` processes that view, with NaN classification at `0x273dc97` (`0x7f80`) and FP32→BF16 stores at `0x273dd26..dd46`. The greedy backend `0x2cefa70→0x26f1840→0x2f99070` compares ordered 16-bit keys and updates its winner on strict greater values, retaining the first index for equal finite BF16 scores. Its returned vocabulary index reaches `0x2c37ecc`. Source code implements the same first-maximum rule at `examples/ai-inference/gpt-oss-120b/serving/src/model.rs::gpt_first_argmax` and the five-word wrapper `gpt_greedy_sample`.
 
-Kernel resolvers directly read role maps through `0x2c38b00`, `0x2c38d70`, `0x2c37fc0`, `0x2c385f0`.
-Their directly observed caller roles are1/2/3/4/5/6/7/8/9/10/11/12/13/14/16/20/21.
-The dynamic wrapper `0x2780b70` reads future+0x269 and calls `0x2c38b00` at `0x2780be2`.
-Its constructor `0x28c00c4..0x28c00d4` chooses2/14 and `0x28c01d9` stores that role at+0x269.
-The role0 submission edge remains open in this observed model-caller scope.
+## Installed engine dispatch
 
-Rank3 ordinary sampling: `0x2d21685→0x288a9b0→0x288aa60→0x2a0f220→0x2a0f42c→0x2c5b7c0`.
-`0x2c5b85e→0x26e95e0` selects batch0,row−1,vocabulary All from BF16 logits.
-`0x2c5b9cd→0x273daf0` computes softmax; `0x2c5ba5a` reads temperature at params+0x1f4.
-Temperature<RO0x5d74f4(1e−5) takes `0x2c5ba6e→0x2cefa70→0x26f1840→0x2f99070` host greedy.
-The rank2 path is `0x2c37d7d/0x2c37d85→0x2c37da3→0x2cefa70`.
-[SAMPLING_RUNTIME.md](SAMPLING_RUNTIME.md) records row addressing, BF16 comparison and token-result stores.
+| Engine | Primary native extension | Greedy caller and selected row |
+|---|---|---|
+| SDK 2026.3 | `/mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `0x282c89f→0x27f4c90`; `0x27f4cb9..cfd` selects row `-1` |
+| SDK 2026.4b7 | `/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `0x2d21685→0x288a9b0→0x288aa60→0x2a0f220→0x2a0f42c→0x2c5b7c0` |
 
-## Hidden SchedulerConfig field and in-flight work
+SDK 2026.3 reads the sampling temperature at params `+0x144` in `0x27f4d87`; a value below its FP32 `1e-5` scalar selects `0x27f4dec→0x28d1c50→0x27634d0→0x2c3f7b0`. The scalar backend reads each 2-byte vocabulary element, forms a signed order key, and returns the first strict maximum at `0x2c3f90b..912`. The chosen index reaches the request token array at `0x282c8ed`. Positive-temperature control reaches `0x290e1a0` and `0x28630e0` from `0x27f4e60/0x27f4e8f`.
 
-RO0x6004e7/22B names `should_sample_inflight` in native SchedulerConfig serde.
-`0x2b299e0..0x2b29a15` matches the field using RO0x523320 and RO0x51f840.
-`0x2b2a14c→0x2b487b0` reads its bool; `0x2b2a161` stores the value at stack+0x1a.
-Initial missing-field byte is2 (`0x2b294ae`); `0x2b2aa2e` masks it with1, yielding default0.
-`0x2b2a431..0x2b2a436` stores the result at native config+0x86.
-The direct constructor caller `0x2af5f13` places this 0x90B config at stack+0xa58.
-`0x2af5f2a..0x2af5fdd` copies it to stack+0x510; its sampling byte then resides at stack+0x596.
-`0x2af6864..0x2af686c` stores a config pointer at constructor future+0x88; `0x2af768c..0x2af7694` stores the alternative future's config pointer at+0x340.
-The first constructor's poll wrapper `0x29fe6a9..0x29fe6bd` reads its shifted frame+0xa0 pointer and copies 0x90B into stack+0x180.
-b7 Python `metadata/config_types.py:165` declares14 public fields and `:248..278` copies these declared fields from CLI arguments.
-`cli/serve.py:205..294` exposes individual scheduling flags; native hidden-field injection remains a separate public-API item.
-`api.py:471` serializes the public SchedulerConfig for NativeLLMEngine; SDK3 uses `api.py:437`.
+The b7 rank-three sampler reads temperature at params `+0x1f4` in `0x2c5ba5a`. Its FP32 `1e-5` comparison selects the greedy chain `0x2c5ba6e→0x2cefa70`. The rank-two caller reaches the same greedy routine from `0x2c37da3`. The in-flight callback chain `0x29f91ff→0x2d23410→0x2692350→0x2b37f40→0x2b44b80→0x2b44c19→0x2d215d0→0x2d21685` joins the rank-three host sampler.
 
-The distinct `sample_inflight` span label is RO0x5f80f8, reached through metadata `0xa570698`/GOT0xa8f9608.
-Function `0x29f8ae0` enters that span at `0x29f8b3a..0x29f8c43`.
-`0x29f8d55→0x27922d0` constructs a BF16 rank3 Tensor view from byte storage and shape.
-`0x29f8eb1→0x29ef100` splits logits by request; `0x29f8ef6→0x2d23360` creates the request-ID map.
-`0x29f9180→0x26c3220→0x2d29b80` builds sampling records using request+0x268 IDs and corresponding logits.
-`0x29f91ff→0x2d23410` collects their results into state+0xb8.
-That collector's mapper `0x2692350→0x2b37f40` calls `0x2b44b80` at `0x2b37fc3`.
-`0x2b44c19` calls `0x2d215d0`, whose `0x2d21685` reaches the ordinary rank3 host-sampling chain above.
-Thus the observed in-flight work evaluates request sampling through the host callback; the native role0 kernel binding remains the additional execution contract.
-Caller `0x2b1454b` requires future+0x240=true and an active state before `0x2b14591→0x29f8ae0`.
-The second caller requires future+0x158=true at `0x2b14bd1`, then calls it at `0x2b14c11`.
-Connecting native config+0x86 to these future predicate bytes remains the field-consumer item.
-The observed work operates on request logits and sampling records; role0 kernel selection remains the additional submission item.
+## Kernel-role and bucket metadata
 
-IO descriptor+0x3e has a separate identity: formatter `0x85279a5..0x85279bf` prints `mem_type` from RO0x5dcc60.
-Copies at `0x2a4cfb1/0x2a4d018` and queue `0x8527252/0x85273a4` follow this memory descriptor.
-This exact label keeps byte-offset aliases distinct from the hidden SchedulerConfig bool.
+The b7 role parser assigns `argmax` tag zero at `0x28a0279..28e`; the corresponding name is RO `0x5e8678` through RELATIVE pointer table `0xa556868`. SDK 2026.3 assigns the same role tag through `0x2612683..694`; its name table starts at `0x9f31630→0x5be39c`. The b7 bucket parser `0x2b48370..2b484e0` accepts `tokenwise`, `attention` and `vision_encoder` variants. A native greedy stage therefore uses `role="argmax"` with `bucket={"tokenwise":{"input_size":T}}`.
 
-## Primary reproduction
+SDK 2026.3's role/bucket resolver `0x29d0400` compares a registry entry's role at `0x29d048c`, selects a bucket at `0x29d054d→0x26d86a0`, and returns the entry at `0x29d055c..561`. The decoder's dynamic attention role producer `0x263e6c7..6d7` chooses full-attention tag two or sliding-attention tag thirteen and stores its choice in the future at `+0x269`. The future poll `0x26066f9..6735` passes that role to the resolver. Greedy callers above consume the BF16 tensor view directly; the kernel-role parser supplies a lookup vocabulary for compiled stages.
+
+The SDK 2026.3 role table at RELATIVE `0x9f31630` has 24 names. Tags 0..13 are `argmax`, `first_tokenwise`, `full_attention`, `last_tokenwise_dense_with_lm_head`, `last_tokenwise_moe_with_lm_head`, `last_tokenwise_no_lm_head`, `last_tokenwise_with_lm_head`, `mid_tokenwise`, `mid_tokenwise_dense_mlp_nope`, `mid_tokenwise_dense_mlp_rope`, `mid_tokenwise_moe`, `mid_tokenwise_moe_nope`, `mid_tokenwise_moe_rope`, `sliding_window_attention`. Tags14..23 name text/vision blocks. The resolver's direct literal callers supply model roles1..23; the dynamic attention caller supplies tag2 or13. This table distinguishes the parser's accepted role0 from the concrete host greedy caller.
+
+The b7 SchedulerConfig JSON field `should_sample_inflight` enters native serde through RO `0x6004e7` and `0x2b299e0..a15`. The bool occupies native config byte `+0x86`; constructors at `0x2af5f13..fdd` and poll wrapper `0x29fe6a9..6bd` transfer the config into the request future. The public Python scheduler fields and this native byte use distinct serialization surfaces. The callback chain above identifies the sampling operation reached by that future.
+
+## Compiler-owned greedy entry
+
+The portable leaf `gpt_first_argmax(&[u16]) -> usize` compares BF16 scores with strict greater and carries the first winning index. `gpt_greedy_sample` accepts five words: BF16 logits pointer, optional i32 row-index pointer, i32 result pointer, sample count and vocabulary width. `contrib/polytime-fxb-compiler/src/native_codegen/argmax.rs` recognizes the typed leaf, `src/native_argmax.rs` emits its PE body, and `src/descriptor.rs` assembles its EDF. [PE_OBJECT_NATIVE_GREEDY.md](PE_OBJECT_NATIVE_GREEDY.md) gives the device packet, stack and DMA fields. The licensed GPT 297-stage schedule binds the first/middle/last/attention functions; the native greedy entry uses an explicit additional scheduler role when its layout includes that stage.
+
+The [Furiosa release notes](https://developer.furiosa.ai/v2026.4.0/en/whatsnew/release-2026.4.0.html#engine-core-performance) describe compiled NPU sampler presets. The [installation guide](https://developer.furiosa.ai/v2026.4.0/en/get_started/furiosa_llm.html) and [package index](https://pypi.org/simple/furiosa-llm/) supply distribution coordinates. Role registration, public tensor ABI and host/device invocation retain the separate addresses above.
+
+The Python 3.12/x86_64 distribution set uses matching `furiosa-llm`, `furiosa-llm-native` and `furiosa-native-llm-common` releases. The public b7 package metadata lists [432937 B for the Python distribution](https://pypi.org/pypi/furiosa-llm/2026.4.0b7/json), [62300971 B for its native extension](https://pypi.org/pypi/furiosa-llm-native/2026.4.0b7/json) and [52280667 B for the common native package](https://pypi.org/pypi/furiosa-native-llm-common/2026.4.0b7/json). Its declared dependency set includes torch 2.10.0 and torchvision 0.25. The installed model package carries its own 2026.2.0 identifier. The package metadata chooses files; the call chains above identify the executed sampler.
+
+## Source coordinates
 
 ```sh
-task_elf=/mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-readelf -rW "$task_elf" | rg '000000000a5568|000000000a5569'
-od -An -tu8 -j $((0x5e65e0)) -N200 "$task_elf"
-objdump -d -M intel --start-address=0x28a0270 --stop-address=0x28a0298 "$task_elf"
-objdump -d -M intel --start-address=0x2b48370 --stop-address=0x2b484e0 "$task_elf"
-objdump -d -M intel --start-address=0x2b299e0 --stop-address=0x2b29a18 "$task_elf"
-objdump -d -M intel --start-address=0x2b2a128 --stop-address=0x2b2a168 "$task_elf"
-objdump -d -M intel --start-address=0x2af5f03 --stop-address=0x2af5fe5 "$task_elf"
-objdump -d -M intel --start-address=0x29fe6a9 --stop-address=0x29fe6c3 "$task_elf"
-objdump -d -M intel --start-address=0x29f8ae0 --stop-address=0x29f9460 "$task_elf"
-objdump -d -M intel --start-address=0x2b37fb3 --stop-address=0x2b37fc8 "$task_elf"
-objdump -d -M intel --start-address=0x2b44bff --stop-address=0x2b44c1e "$task_elf"
-objdump -d -M intel --start-address=0x2b14531 --stop-address=0x2b14596 "$task_elf"
-objdump -d -M intel --start-address=0x2c5ba4c --stop-address=0x2c5ba88 "$task_elf"
+sdk3=/mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so
+b7=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so
+objdump -d -M intel --start-address=0x27f4c90 --stop-address=0x27f4f90 "$sdk3"
+objdump -d -M intel --start-address=0x290243b --stop-address=0x2902739 "$sdk3"
+od -Ax -tx4 -j$((0x5821e4)) -N4 "$sdk3"
+od -Ax -tx4 -j$((0x582e3c)) -N4 "$sdk3"
+objdump -d -M intel --start-address=0x29d0400 --stop-address=0x29d056c "$sdk3"
+objdump -d -M intel --start-address=0x2c5b7c0 --stop-address=0x2c5ba9d "$b7"
+objdump -d -M intel --start-address=0x2b48370 --stop-address=0x2b484e0 "$b7"
 ```

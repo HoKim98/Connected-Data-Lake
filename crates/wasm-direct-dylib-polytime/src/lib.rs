@@ -45,25 +45,6 @@ macro_rules! portable_host_override {
     };
 }
 
-/// Answers what every host operation of an emitted guest is named under,
-/// as the one literal both sides of the boundary are spelled from.
-///
-/// A `macro_rules!` and not a constant, because the defining side spells the
-/// name inside `#[unsafe(export_name = ...)]`, which takes a literal and never
-/// a `const`. The importing side reads
-/// [`crate::consts::HOST_CALL_SYMBOL_PREFIX`], which is this call, so the
-/// undefined symbol an object leaves and the symbol this process defines are
-/// one text.
-///
-/// It stands here for the reason [`portable_host_override`] does: a
-/// `macro_rules!` is in scope only after its own declaration, and both
-/// `consts` and `publish` are declared below.
-macro_rules! host_call_symbol_prefix {
-    () => {
-        "wasm-direct::polytime::host-call::"
-    };
-}
-
 /// Breaks the procedure with a refusal that states its words and its place.
 ///
 /// The one place forty-one refusals of this crate are stated from. It answers

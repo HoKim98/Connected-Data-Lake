@@ -6,6 +6,7 @@
 //! uploads and PE opens share a per-function lock so an open sees either the
 //! complete new image and its metadata or the previous image and metadata.
 
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -31,6 +32,139 @@ const DEVICE: i32 = -19;
 const INVALID: i32 = -22;
 const IO: i32 = -5;
 const TIMEOUT: i32 = -110;
+
+#[repr(transparent)]
+struct RequestTimeout(UnsafeCell<u32>);
+
+unsafe impl Sync for RequestTimeout {}
+
+static IPC_TIMEOUT_MS: RequestTimeout = RequestTimeout(UnsafeCell::new(60_000));
+static IPC_TIMEOUT_CONFIGURED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn set_ipc_timeout(
+    value: *const kernel::ffi::c_char,
+    parameter: *const bindings::kernel_param,
+) -> core::ffi::c_int {
+    let result = unsafe { bindings::param_set_uint(value, parameter) };
+    if result == 0 {
+        IPC_TIMEOUT_CONFIGURED.store(true, Ordering::Relaxed);
+    }
+    result
+}
+
+static IPC_TIMEOUT_OPS: bindings::kernel_param_ops = bindings::kernel_param_ops {
+    flags: 0,
+    set: Some(set_ipc_timeout),
+    get: Some(bindings::param_get_uint),
+    free: None,
+};
+
+#[repr(transparent)]
+struct RequestParameter(bindings::kernel_param);
+
+unsafe impl Sync for RequestParameter {}
+
+#[used]
+#[link_section = "__param"]
+static IPC_TIMEOUT_PARAMETER: RequestParameter = RequestParameter(bindings::kernel_param {
+    name: b"ipc_timeout_ms\0".as_ptr().cast(),
+    mod_: ptr::null_mut(),
+    ops: &IPC_TIMEOUT_OPS,
+    perm: 0,
+    level: -1,
+    flags: 0,
+    __bindgen_anon_1: bindings::kernel_param__bindgen_ty_1 {
+        arg: IPC_TIMEOUT_MS.0.get().cast::<c_void>(),
+    },
+});
+
+/// Task-side counters: a compiled task accumulates `{count:u64, ticks:u64}`
+/// pairs in the lead PE's unused IPC queues 32..63.
+const PROFILE_BASE: usize = 0x40_8000;
+const PROFILE_BYTES: usize = 0x8000;
+static PROFILE_BARS: [AtomicPtr<c_void>; FUNCTIONS] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; FUNCTIONS];
+static TRACE_REQUESTS: RequestTimeout = RequestTimeout(UnsafeCell::new(0));
+
+unsafe extern "C" fn read_profile(
+    target: *mut kernel::ffi::c_char,
+    _parameter: *const bindings::kernel_param,
+) -> core::ffi::c_int {
+    let mut printed = 0u32;
+    for (chip, bar) in PROFILE_BARS.iter().enumerate() {
+        let bar = bar.load(Ordering::Acquire);
+        if bar.is_null() { continue; }
+        let mut offset = PROFILE_BASE;
+        while offset < PROFILE_BASE + PROFILE_BYTES {
+            let word = |at: usize| -> u64 {
+                let low = unsafe { bindings::readl(bar.cast::<u8>().add(at).cast()) } as u64;
+                let high = unsafe { bindings::readl(bar.cast::<u8>().add(at + 4).cast()) } as u64;
+                low | (high << 32)
+            };
+            let count = word(offset);
+            let ticks = word(offset + 8);
+            if count != 0 || ticks != 0 {
+                pr_info!("pe_profile chip={chip} slot={:#x} count={count} ticks={ticks}\n",
+                    offset - PROFILE_BASE);
+                printed += 1;
+                for at in (offset..offset + 16).step_by(4) {
+                    unsafe { bindings::writel(0, bar.cast::<u8>().add(at).cast()) };
+                }
+            }
+            offset += 16;
+        }
+    }
+    let mut length = 0;
+    let text = target.cast::<u8>();
+    for byte in b"printed=" { unsafe { ptr::write(text.add(length), *byte) }; length += 1; }
+    let mut digits = [0u8; 10];
+    let mut count = 0;
+    let mut value = printed;
+    loop { digits[count] = b'0' + (value % 10) as u8; count += 1; value /= 10; if value == 0 { break; } }
+    while count != 0 { count -= 1; unsafe { ptr::write(text.add(length), digits[count]) }; length += 1; }
+    unsafe { ptr::write(text.add(length), b'\n'); ptr::write(text.add(length + 1), 0); }
+    (length + 1) as core::ffi::c_int
+}
+
+static PROFILE_OPS: bindings::kernel_param_ops = bindings::kernel_param_ops {
+    flags: 0,
+    set: None,
+    get: Some(read_profile),
+    free: None,
+};
+
+#[used]
+#[link_section = "__param"]
+static PROFILE_PARAMETER: RequestParameter = RequestParameter(bindings::kernel_param {
+    name: b"pe_profile\0".as_ptr().cast(),
+    mod_: ptr::null_mut(),
+    ops: &PROFILE_OPS,
+    perm: 0o444,
+    level: -1,
+    flags: 0,
+    __bindgen_anon_1: bindings::kernel_param__bindgen_ty_1 { arg: ptr::null_mut() },
+});
+
+static TRACE_OPS: bindings::kernel_param_ops = bindings::kernel_param_ops {
+    flags: 0,
+    set: Some(bindings::param_set_uint),
+    get: Some(bindings::param_get_uint),
+    free: None,
+};
+
+#[used]
+#[link_section = "__param"]
+static TRACE_PARAMETER: RequestParameter = RequestParameter(bindings::kernel_param {
+    name: b"pe_trace\0".as_ptr().cast(),
+    mod_: ptr::null_mut(),
+    ops: &TRACE_OPS,
+    perm: 0o644,
+    level: -1,
+    flags: 0,
+    __bindgen_anon_1: bindings::kernel_param__bindgen_ty_1 {
+        arg: TRACE_REQUESTS.0.get().cast::<c_void>(),
+    },
+});
 
 unsafe extern "C" {
     fn dma_alloc_attrs(
@@ -72,6 +206,7 @@ unsafe extern "C" {
     fn wake_up_process(task: *mut bindings::task_struct) -> i32;
     fn kthread_should_stop() -> bool;
     fn kthread_stop(task: *mut bindings::task_struct) -> i32;
+    fn __cond_resched() -> i32;
     fn furiosa_pe_idle_wait(outstanding: *const u32);
 }
 
@@ -84,19 +219,21 @@ struct IoTwState { cancel: bool }
 struct Pending {
     id: u32,
     opcode: u8,
+    started_ns: u64,
     command: *mut bindings::io_uring_cmd,
     user: u64,
     capacity: usize,
     deadline: u64,
     result: i32,
     bytes: usize,
-    output: core::mem::MaybeUninit<[u8; MAX_REPLY_BYTES]>,
+    output: [u8; MAX_REPLY_BYTES],
     done: AtomicBool,
 }
 
 struct Firmware {
     address: AtomicU64,
     size: AtomicU32,
+    raw: AtomicBool,
 }
 
 impl Firmware {
@@ -104,6 +241,7 @@ impl Firmware {
         Self {
             address: AtomicU64::new(0),
             size: AtomicU32::new(0),
+            raw: AtomicBool::new(false),
         }
     }
 }
@@ -155,13 +293,17 @@ fn take_sq(chip: u32, pe: usize) -> Result<Guard<'static>, i32> {
     take_lock(slot, lock)
 }
 
-fn take_lock(slot: &'static Slot, lock: &'static AtomicBool) -> Result<Guard<'static>, i32> {
-    if lock
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_ok()
-    {
-        return Ok(Guard(slot, lock));
+fn try_take_sq(chip: u32, pe: usize) -> Result<Option<Guard<'static>>, i32> {
+    let slot = SLOTS.get(usize::try_from(chip).map_err(|_| DEVICE)?).ok_or(DEVICE)?;
+    let lock = slot.sq.get(pe).ok_or(INVALID)?;
+    if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+        Ok(Some(Guard(slot, lock)))
+    } else {
+        Ok(None)
     }
+}
+
+fn take_lock(slot: &'static Slot, lock: &'static AtomicBool) -> Result<Guard<'static>, i32> {
     let deadline = unsafe { ktime_get_mono_fast_ns() }.saturating_add(WAIT_NS);
     loop {
         if lock
@@ -252,6 +394,7 @@ pub(crate) fn stage(
         if affected & (1 << pe) != 0 {
             guard.0.firmware[pe].size.store(0, Ordering::Release);
             guard.0.firmware[pe].address.store(0, Ordering::Release);
+            guard.0.firmware[pe].raw.store(false, Ordering::Release);
         }
     }
     let transferred = match copy() {
@@ -270,6 +413,50 @@ pub(crate) fn stage(
         if mask & (1 << pe) != 0 {
             guard.0.firmware[pe].address.store(address, Ordering::Release);
             guard.0.firmware[pe].size.store(size, Ordering::Release);
+            guard.0.firmware[pe].raw.store(false, Ordering::Release);
+        }
+    }
+    Ok(transferred)
+}
+
+/// Places a self-authored PE image at each selected SRAM reset vector.
+pub(crate) fn stage_raw(
+    chip: u32,
+    mask: u32,
+    size: u32,
+    copy: impl FnOnce() -> Result<usize, i32>,
+) -> Result<usize, i32> {
+    if mask == 0 || mask & !0xff != 0 || size == 0 || size as usize > PE_MAP_BYTES {
+        return Err(INVALID);
+    }
+    let guard = take(chip).map_err(|code| {
+        pr_err!("pe: npu{chip} raw stage mask={mask:#x} lock returned {code}\n");
+        code
+    })?;
+    if guard.0.uncertain.load(Ordering::Acquire) & mask != 0 {
+        return Err(IO);
+    }
+    let held = crate::node::held(chip);
+    if held & mask != 0 {
+        pr_err!("pe: npu{chip} raw stage mask={mask:#x} occupied elements={held:#x}\n");
+        return Err(BUSY);
+    }
+    for pe in 0..PES {
+        if mask & (1 << pe) != 0 {
+            guard.0.firmware[pe].size.store(0, Ordering::Release);
+            guard.0.firmware[pe].address.store(0, Ordering::Release);
+            guard.0.firmware[pe].raw.store(false, Ordering::Release);
+        }
+    }
+    let transferred = copy()?;
+    if transferred != size as usize {
+        return Err(IO);
+    }
+    for pe in 0..PES {
+        if mask & (1 << pe) != 0 {
+            guard.0.firmware[pe].address.store(1, Ordering::Release);
+            guard.0.firmware[pe].size.store(size, Ordering::Release);
+            guard.0.firmware[pe].raw.store(true, Ordering::Release);
         }
     }
     Ok(transferred)
@@ -284,6 +471,7 @@ pub(crate) struct Running {
     bus: u64,
     chip: u32,
     mask: u32,
+    raw: bool,
     pe: usize,
     queue: usize,
     next_ipc_id: AtomicU32,
@@ -292,6 +480,8 @@ pub(crate) struct Running {
     sq_tail: AtomicU32,
     sq_ready: AtomicBool,
     pending: [AtomicPtr<Pending>; PENDING_SLOTS],
+    peer_dma: UnsafeCell<Option<KBox<crate::peer_pdma::PendingPeerDma>>>,
+    peer_dma_count: AtomicU32,
     worker: *mut bindings::task_struct,
 }
 
@@ -338,6 +528,7 @@ pub(crate) unsafe fn start(
     let pe = mask.trailing_zeros() as usize;
     let address = guard.0.firmware[pe].address.load(Ordering::Acquire);
     let size = guard.0.firmware[pe].size.load(Ordering::Acquire);
+    let raw = guard.0.firmware[pe].raw.load(Ordering::Acquire);
     if address == 0 || size == 0 {
         pr_err!("pe: npu{chip} mask {mask:#x} missing staged bootloader pe={pe} address={address:#x} size={size}\n");
         return Err(INVALID);
@@ -345,7 +536,8 @@ pub(crate) unsafe fn start(
     for other in 0..PES {
         if mask & (1 << other) != 0
             && (guard.0.firmware[other].address.load(Ordering::Acquire) != address
-                || guard.0.firmware[other].size.load(Ordering::Acquire) != size)
+                || guard.0.firmware[other].size.load(Ordering::Acquire) != size
+                || guard.0.firmware[other].raw.load(Ordering::Acquire) != raw)
         {
             pr_err!("pe: npu{chip} mask {mask:#x} staged bootloader mismatch pe={other}\n");
             return Err(INVALID);
@@ -365,11 +557,13 @@ pub(crate) unsafe fn start(
     let mut running = KBox::new(
         Running {
             dev, function, cq: ptr::null_mut(), pe_bar: ptr::null_mut(),
-            bus: 0, chip, mask, pe, queue, next_ipc_id: AtomicU32::new(1),
+            bus: 0, chip, mask, raw, pe, queue, next_ipc_id: AtomicU32::new(1),
             outstanding: AtomicU32::new(0),
             sq_head: AtomicU32::new(0), sq_tail: AtomicU32::new(0),
             sq_ready: AtomicBool::new(false),
             pending: [const { AtomicPtr::new(ptr::null_mut()) }; PENDING_SLOTS],
+            peer_dma: UnsafeCell::new(None),
+            peer_dma_count: AtomicU32::new(0),
             worker: ptr::null_mut(),
         },
         GFP_KERNEL,
@@ -399,6 +593,7 @@ pub(crate) unsafe fn start(
         return Err(DEVICE);
     }
     running.pe_bar = pe_bar;
+    if let Some(slot) = PROFILE_BARS.get(chip as usize) { slot.store(pe_bar, Ordering::Release); }
     // Command ID 1 registers PE physical ID, host IOVA and PF function ID.
     if let Err(code) = crate::admin::exchange(
         chip,
@@ -435,7 +630,9 @@ pub(crate) unsafe fn start(
     unsafe { wake_up_process(worker) };
     // Command ID 102 starts the PE group from the PE-visible FW address.
     let init = [mask, vid, size, address as u32, (address >> 32) as u32];
-    let started = match crate::admin::exchange(chip, 102, &init) {
+    let started = if raw {
+        crate::native_boot::start(chip, mask)
+    } else { match crate::admin::exchange(chip, 102, &init) {
         Err(BUSY) => {
             // An earlier owner can leave firmware's PE state active after
             // its host process goes away. One deinit is the observed
@@ -446,7 +643,7 @@ pub(crate) unsafe fn start(
             }
         }
         other => other,
-    };
+    }.map(|_| ())};
     if let Err(code) = started {
         pr_err!("pe: npu{chip} mask {mask:#x} NPU_INIT returned {code}\n");
         // ID 1 already gave firmware this IOVA. Keep its DMA pages mapped
@@ -505,9 +702,8 @@ unsafe fn poll_one(state: &Running, guard: &Guard<'_>) -> Result<bool, i32> {
     let opcode = (header >> 56) as u8;
     let count = ((header >> 48) & 0xff) as u32;
     let id = header as u32;
-    // Firmware can publish an unaddressed status as a zero header followed
-    // by one signed result word. Both entries belong to the completion queue
-    // once its tail reports them; consuming them preserves later progress.
+    // A zero header and its signed status occupy two published CQ entries.
+    // Consume the complete orphan response so the queue can keep moving.
     if header == 0 {
         if available < 2 { return Ok(false); }
         let status = unsafe {
@@ -552,8 +748,7 @@ unsafe fn poll_one(state: &Running, guard: &Guard<'_>) -> Result<bool, i32> {
                 if opcode == 0 && index == 0 && (value as i64) < 0 {
                     result = i32::try_from(value as i64).unwrap_or(IO);
                 }
-                unsafe { ptr::write_unaligned((*pending).output.as_mut_ptr().cast::<u64>()
-                    .add(index as usize), value.to_le()) };
+                unsafe { (&mut (*pending).output)[index as usize * 8..index as usize * 8 + 8].copy_from_slice(&value.to_le_bytes()) };
             }
         }
         fence(Ordering::Release);
@@ -576,16 +771,93 @@ unsafe fn poll_one(state: &Running, guard: &Guard<'_>) -> Result<bool, i32> {
     }
     fence(Ordering::Release);
     unsafe { ptr::write_volatile(state.cq.cast::<u32>().add(1), (head + 4) % CQ_ENTRIES) };
-    let result = crate::peer::transfer(state.chip, state.pe, &words).to_le_bytes();
-    let sq_guard = take_sq(state.chip, state.pe)?;
-    unsafe { submit(state, &sq_guard, id, 0x80, &result) }?;
+    let mut task = crate::peer_pdma::PendingPeerDma::new(state.chip, state.pe, id, words)?;
+    let tasks = unsafe { &mut *state.peer_dma.get() };
+    task.next = tasks.take();
+    *tasks = Some(task);
+    state.peer_dma_count.fetch_add(1, Ordering::Release);
     Ok(true)
 }
 
+/// Publishes one PE DMA reply when its SQ has two free entries.
+unsafe fn try_peer_reply(state: &Running, id: u32, result: i64) -> Result<bool, i32> {
+    let Some(guard) = try_take_sq(state.chip, state.pe)? else { return Ok(false); };
+    let tail_reg = 0x800800 + state.queue * 4;
+    let head_reg = 0x800900 + state.queue * 4;
+    let cached = state.sq_ready.load(Ordering::Acquire);
+    let tail = if cached { state.sq_tail.load(Ordering::Relaxed) }
+        else { unsafe { mmio_read32(state, tail_reg) } };
+    let head = unsafe { mmio_read32(state, head_reg) };
+    if head >= SQ_ENTRIES || tail >= SQ_ENTRIES {
+        guard.0.uncertain.fetch_or(state.mask, Ordering::AcqRel);
+        return Err(IO);
+    }
+    if cached { state.sq_head.store(head, Ordering::Relaxed); }
+    if (head + SQ_ENTRIES - tail - 1) % SQ_ENTRIES < 2 { return Ok(false); }
+    let sq = 0x400000 + state.queue * 1024;
+    let header = u64::from(id) | (1u64 << 48) | (0x80u64 << 56);
+    unsafe { mmio_write64(state, sq + tail as usize * 8, header) };
+    unsafe { mmio_write64(state, sq + ((tail + 1) % SQ_ENTRIES) as usize * 8, result as u64) };
+    fence(Ordering::Release);
+    let next = (tail + 2) % SQ_ENTRIES;
+    unsafe { mmio_write32(state, tail_reg, next) };
+    if cached { state.sq_tail.store(next, Ordering::Relaxed); }
+    Ok(true)
+}
+
+/// A single worker owns the list and advances every PE DMA once per CQ poll.
+unsafe fn advance_peer_dma(state: &Running, guard: &Guard<'_>) -> Result<(), i32> {
+    let mut link = unsafe { &mut *state.peer_dma.get() };
+    loop {
+        let complete = match link.as_mut() {
+            Some(task) => {
+                if let Err(code) = task.advance() {
+                    guard.0.uncertain.fetch_or(state.mask, Ordering::AcqRel);
+                    return Err(code);
+                }
+                match task.result() {
+                    Some(result) => unsafe { try_peer_reply(state, task.id, result)? },
+                    None => false,
+                }
+            }
+            None => break,
+        };
+        if complete {
+            let mut task = link.take().ok_or(IO)?;
+            *link = task.next.take();
+            state.peer_dma_count.fetch_sub(1, Ordering::AcqRel);
+        } else {
+            link = &mut link.as_mut().ok_or(IO)?.next;
+        }
+    }
+    Ok(())
+}
+
+/// Joins channel ownership before the coherent CQ and peer mappings leave.
+unsafe fn drain_peer_dma(state: &Running) -> Result<(), i32> {
+    let tasks = unsafe { &mut *state.peer_dma.get() };
+    while let Some(task) = tasks.as_mut() {
+        task.cancel()?;
+        let _sent = unsafe { try_peer_reply(state, task.id, task.result().unwrap_or(-125)) }?;
+        let mut finished = tasks.take().ok_or(IO)?;
+        *tasks = finished.next.take();
+        state.peer_dma_count.fetch_sub(1, Ordering::AcqRel);
+    }
+    Ok(())
+}
+
 unsafe fn finish_pending(pending: *mut Pending, result: i32, bytes: usize) {
-    let command = unsafe { (*pending).command };
+    if result == 0 && matches!(unsafe { (*pending).opcode }, 0 | 1) {
+        let elapsed = unsafe { ktime_get_mono_fast_ns() }
+            .saturating_sub(unsafe { (*pending).started_ns });
+        crate::transfer::record_pe_request(elapsed);
+        if unsafe { *TRACE_REQUESTS.0.get() } != 0 {
+            pr_info!("pe_trace id={} op={} ns={elapsed}\n", unsafe { (*pending).id }, unsafe { (*pending).opcode });
+        }
+    }
     unsafe { (*pending).result = result; (*pending).bytes = bytes; }
     unsafe { (*pending).done.store(true, Ordering::Release) };
+    let command = unsafe { (*pending).command };
     if !command.is_null() {
         // The callback runs in the submitter's task, where its user buffer
         // remains available to copy before the io_uring CQE is posted.
@@ -627,31 +899,44 @@ unsafe fn expire_pending(state: &Running) {
 }
 
 /// # Safety
-/// `data` points at the Running allocation until `kthread_stop` joins this
-/// worker. The PE guard protects CQ, SQ and peer group operations.
+/// `data` and its coherent CQ remain live until `kthread_stop` joins this
+/// worker. Admission reads the DMA-published indices; the PE guard owns CQ
+/// consumption, pending completion and peer DMA transitions.
 unsafe extern "C" fn poll_pe_tasks(data: *mut c_void) -> i32 {
     if data.is_null() { return INVALID; }
     let state = unsafe { &*data.cast::<Running>() };
     let mut timeout_check = 0;
-    let mut poll_count = 0u32;
     loop {
         if unsafe { kthread_should_stop() } { return 0; }
-        let Ok(guard) = take_ipc(state.chip, state.pe) else { return BUSY; };
-        if unsafe { kthread_should_stop() } { return 0; }
-        let result = unsafe { poll_one(state, &guard) };
-        poll_count = poll_count.wrapping_add(1);
-        if poll_count & 127 == 0 {
+        // The joined worker owns the coherent CQ's allocation lifetime.
+        // Empty admission reads both indices before touching the IPC gate.
+        let tail = unsafe { ptr::read_volatile(state.cq.cast::<u32>()) };
+        let head = unsafe { ptr::read_volatile(state.cq.cast::<u32>().add(1)) };
+        fence(Ordering::Acquire);
+        let now = unsafe { ktime_get_mono_fast_ns() };
+        let cq_work = tail != head || tail >= CQ_ENTRIES || head >= CQ_ENTRIES;
+        let peer_work = state.peer_dma_count.load(Ordering::Acquire) != 0;
+        let timeout_due = now.wrapping_sub(timeout_check) >= 1_000_000;
+        let result = if cq_work || peer_work || timeout_due {
+            let Ok(guard) = take_ipc(state.chip, state.pe) else { return BUSY; };
+            if unsafe { kthread_should_stop() } { return 0; }
+            let result = unsafe { poll_one(state, &guard) };
+            if let Err(code) = unsafe { advance_peer_dma(state, &guard) } { return code; }
             let now = unsafe { ktime_get_mono_fast_ns() };
-            if now.wrapping_sub(timeout_check) >= 1_000_000_000 {
+            if now.wrapping_sub(timeout_check) >= 1_000_000 {
                 unsafe { expire_pending(state) };
                 timeout_check = now;
             }
-        }
-        drop(guard);
+            drop(guard);
+            result
+        } else {
+            Ok(false)
+        };
         match result {
-            Ok(true) => continue,
-            Ok(false) if state.outstanding.load(Ordering::Acquire) != 0 => {
-                core::hint::spin_loop();
+            Ok(true) => { unsafe { __cond_resched() }; continue; }
+            Ok(false) if state.outstanding.load(Ordering::Acquire) != 0
+                || state.peer_dma_count.load(Ordering::Acquire) != 0 => {
+                unsafe { __cond_resched() };
             }
             Ok(false) if state.sq_ready.load(Ordering::Acquire) => unsafe {
                 furiosa_pe_idle_wait(state.outstanding.as_ptr());
@@ -676,6 +961,29 @@ unsafe fn mmio_write64(running: &Running, offset: usize, value: u64) {
     // SAFETY: the offset is eight-byte aligned in the mapped PE submission
     // region. Volatile x86-64 MMIO writes carry the same width as writeq.
     unsafe { ptr::write_volatile(running.pe_bar.cast::<u8>().add(offset).cast::<u64>(), value) };
+}
+
+fn init_timeout_field(request: &[u8]) -> Option<usize> {
+    if request.get(6).copied()? != 0 {
+        return None;
+    }
+    let leaf = match request.get(11).copied()? {
+        0 => 11usize,
+        1 => 18usize,
+        _ => return None,
+    };
+    let prefix = request.get(leaf..leaf + 6)?;
+    if prefix[0] != 0 || prefix[5] != 0x80 {
+        return None;
+    }
+    let size = u32::from_le_bytes([prefix[1], prefix[2], prefix[3], prefix[4]]) as usize;
+    let end = leaf.checked_add(size)?;
+    request.get(leaf..end)?;
+    if size < 50 {
+        return None;
+    }
+    // Inst::Init ends with the u64 `ipc_timeout_secs`.
+    Some(end - 8)
 }
 
 /// Writes one PE IPC message, including a reply to a PE-initiated task.
@@ -728,12 +1036,27 @@ unsafe fn submit(running: &Running, guard: &Guard<'_>, id: u32, opcode: u8, requ
     }
     let header = u64::from(id) | (u64::from(count) << 48) | (u64::from(opcode) << 56);
     let sq = 0x400000 + running.queue * 1024;
+    let timeout_field = if opcode == 1 && IPC_TIMEOUT_CONFIGURED.load(Ordering::Relaxed) {
+        init_timeout_field(request)
+    } else {
+        None
+    };
+    let timeout_seconds = ((u64::from(unsafe { *IPC_TIMEOUT_MS.0.get() }) + 999) / 1000)
+        .to_le_bytes();
     unsafe { mmio_write64(running, sq + tail as usize * 8, header) };
     for index in 0..count as usize {
         let mut bytes = [0u8; 8];
         let start = index * 8;
         let end = request.len().min(start + 8);
         bytes[..end - start].copy_from_slice(&request[start..end]);
+        if let Some(field) = timeout_field {
+            let first = start.max(field);
+            let last = end.min(field + 8);
+            if first < last {
+                bytes[first - start..last - start]
+                    .copy_from_slice(&timeout_seconds[first - field..last - field]);
+            }
+        }
         let entry = (tail + 1 + index as u32) % SQ_ENTRIES;
         unsafe { mmio_write64(running, sq + entry as usize * 8, u64::from_le_bytes(bytes)) };
     }
@@ -764,12 +1087,14 @@ unsafe fn enqueue(
     let state = unsafe { &*running };
     let id = state.next_ipc_id.fetch_add(1, Ordering::AcqRel);
     if id == 0 || id == u32::MAX { return Err(IO); }
-    let deadline = unsafe { ktime_get_mono_fast_ns() }.saturating_add(WAIT_NS);
-    let pending = KBox::init(init!(Pending {
+    let wait_ns = u64::from(unsafe { *IPC_TIMEOUT_MS.0.get() }) * 1_000_000;
+    let deadline = unsafe { ktime_get_mono_fast_ns() }.saturating_add(wait_ns);
+    let pending = KBox::new(Pending {
         id, opcode,
+        started_ns: unsafe { ktime_get_mono_fast_ns() },
         command, user, capacity, deadline, result: 0, bytes: 0,
-        output: core::mem::MaybeUninit::uninit(), done: AtomicBool::new(false),
-    }), GFP_KERNEL).map_err(|_| -12)?;
+        output: [0u8; MAX_REPLY_BYTES], done: AtomicBool::new(false),
+    }, GFP_KERNEL).map_err(|_| -12)?;
     let guard = take_sq(state.chip, state.pe)?;
     if guard.0.uncertain.load(Ordering::Acquire) & state.mask != 0 { return Err(IO); }
     let slot = &state.pending[id as usize % PENDING_SLOTS];
@@ -780,7 +1105,7 @@ unsafe fn enqueue(
         unsafe { ptr::write_unaligned(command.cast::<u8>().add(24).cast::<usize>(), raw as usize) };
     }
     slot.store(raw, Ordering::Release);
-    let was_idle = state.outstanding.fetch_add(1, Ordering::AcqRel) == 0;
+    state.outstanding.fetch_add(1, Ordering::AcqRel);
     if id <= 8 {
         pr_info!("pe: npu{} mask={:#x} IPC enqueue id={id} opcode={opcode} in={} cap={}\n",
             state.chip, state.mask, request.len(), capacity);
@@ -794,9 +1119,7 @@ unsafe fn enqueue(
         unsafe { drop(KBox::from_raw(raw)) };
         return Err(code);
     }
-    if was_idle && (opcode == 0 || !command.is_null()) {
-        unsafe { wake_up_process(state.worker) };
-    }
+    unsafe { wake_up_process(state.worker) };
     Ok(raw)
 }
 
@@ -816,49 +1139,6 @@ pub(crate) unsafe fn send_uring_async(
     if command.is_null() || user == 0 || capacity < request.len() { return Err(INVALID); }
     unsafe { enqueue(running, 1, request, command, user, capacity) }?;
     Ok(IO_URING_QUEUED)
-}
-
-/// Completes one framed request with the caller holding the CQ reader guard.
-///
-/// # Safety
-/// The open node retains `running`; `user` spans `capacity` writable bytes.
-pub(crate) unsafe fn send_direct(running: *mut Running, request: &[u8],
-    user: u64, capacity: usize) -> Result<usize, i32>
-{
-    if running.is_null() || user == 0 || capacity < request.len() { return Err(INVALID); }
-    let state = unsafe { &*running };
-    let guard = take_ipc(state.chip, state.pe)?;
-    let raw = unsafe { enqueue(running, 1, request, ptr::null_mut(), user, capacity) }?;
-    let mut timeout_check = unsafe { ktime_get_mono_fast_ns() };
-    let spinning = timeout_check.saturating_add(1_000_000);
-    while !unsafe { (*raw).done.load(Ordering::Acquire) } {
-        match unsafe { poll_one(state, &guard) } {
-            Ok(true) => continue,
-            Ok(false) => {},
-            Err(code) => {
-                let slot = &state.pending[unsafe { (*raw).id } as usize % PENDING_SLOTS];
-                if slot.load(Ordering::Acquire) == raw {
-                    slot.store(ptr::null_mut(), Ordering::Release);
-                    state.outstanding.fetch_sub(1, Ordering::AcqRel);
-                    unsafe { finish_pending(raw, code, 0) };
-                }
-                break;
-            },
-        }
-        let now = unsafe { ktime_get_mono_fast_ns() };
-        if now.wrapping_sub(timeout_check) >= 1_000_000 {
-            unsafe { expire_pending(state) };
-            timeout_check = now;
-        }
-        if now < spinning { core::hint::spin_loop(); }
-        else { unsafe { usleep_range_state(1, 5, 2) }; }
-    }
-    drop(guard);
-    let pending = unsafe { KBox::from_raw(raw) };
-    if pending.result < 0 { return Err(pending.result); }
-    if unsafe { bindings::copy_to_user(ptr::with_exposed_provenance_mut::<c_void>(user as usize),
-        pending.output.as_ptr().cast(), pending.bytes) } != 0 { return Err(-14); }
-    Ok(pending.bytes)
 }
 
 /// Sends one default IPC message and waits while the worker routes replies.
@@ -902,14 +1182,27 @@ pub(crate) unsafe fn stop(running: *mut Running) -> Result<(), i32> {
     // SAFETY: the caller owns this live Running pointer.
     let state = unsafe { &*running };
     let worker = state.worker;
+    if let Some(slot) = PROFILE_BARS.get(state.chip as usize) {
+        let _ = slot.compare_exchange(state.pe_bar, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
+    }
     if !worker.is_null() {
         unsafe { kthread_stop(worker) };
         // SAFETY: stop joined the worker, and this pointer is uniquely owned
         // by the PE file being closed.
         unsafe { (*running).worker = ptr::null_mut() };
     }
+    if let Err(code) = unsafe { drain_peer_dma(state) } {
+        let guard = take(state.chip)?;
+        guard.0.uncertain.fetch_or(state.mask, Ordering::AcqRel);
+        return Err(code);
+    }
     let guard = take(state.chip)?;
-    if let Err(code) = crate::admin::exchange(state.chip, 103, &[state.mask]) {
+    let stopped = if state.raw {
+        crate::native_boot::stop(state.chip, state.mask)
+    } else {
+        crate::admin::exchange(state.chip, 103, &[state.mask]).map(|_| ())
+    };
+    if let Err(code) = stopped {
         guard.0.uncertain.fetch_or(state.mask, Ordering::AcqRel);
         return Err(code);
     }
@@ -924,6 +1217,7 @@ pub(crate) fn forget(chip: u32) {
         for firmware in &guard.0.firmware {
             firmware.address.store(0, Ordering::Release);
             firmware.size.store(0, Ordering::Release);
+            firmware.raw.store(false, Ordering::Release);
         }
     }
 }

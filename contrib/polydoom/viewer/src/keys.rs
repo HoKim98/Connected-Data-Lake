@@ -2,7 +2,7 @@
 //!
 //! winit logical keys (layout-aware) come first, winit physical key codes
 //! (evdev scan codes) second. The guest's X11 client
-//! (`guest/src/x11/keymap.rs`) maps X11 keysyms onto the same values.
+//! (`guest/src/keys.rs`) maps X11 keysyms onto the same values.
 
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
@@ -202,7 +202,9 @@ pub fn from_name(name: &str) -> Option<u8> {
         "backspace" => BACKSPACE,
         "pause" => PAUSE,
         _ => {
-            if let Some(number) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+            if let Some(number) =
+                lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+            {
                 return function(number);
             }
             if let Some(code) = lower.strip_prefix("0x") {

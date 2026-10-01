@@ -28,6 +28,7 @@ default = ["std"]
 # refusal that names what is missing is not a knob a measurement may turn off.
 std = [
     "dep:libc",
+    "dep:ring",
     "dep:tempfile",
     "dep:polytime-fxb-compiler",
     "polytime-machine-npu/std",
@@ -82,6 +83,7 @@ tracing-debug = [
 tempfile = { workspace = true }
 wasm-direct-core = { workspace = true, features = [
     "builtins-full",
+    "builtins-process",
     "edma-blocking",
     "runtime",
 ] }
@@ -96,6 +98,8 @@ wasm-direct-core = { workspace = true, features = ["alloc", "dylib-native"] }
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
 libc = { workspace = true, optional = true }
 object = { workspace = true, features = ["elf", "read", "write_std"] }
+# sha256 of the `.poly` bytes names the compiled FXB cache directory.
+ring = { workspace = true, optional = true, features = ["std"] }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-backend-aot = { workspace = true }

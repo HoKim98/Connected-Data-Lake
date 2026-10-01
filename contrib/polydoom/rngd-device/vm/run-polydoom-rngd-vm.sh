@@ -15,15 +15,18 @@ set -Eeuo pipefail
 #            PNGs of the last frame after the VM exits
 #   watch    (node, ssh -Y) the guest's own X11 client (wasm-direct run with
 #            -polydoom-watch) shows the NPU frames from the trace share and
-#            sends keys and mouse back into the run's input ring
+#            sends keys and mouse back into the run's input ring; the staged
+#            runtime ($stage/wasm-direct, a link to the file `stage` copied)
+#            runs the staged .poly, so the runner and the window run one guest
 #   snap     (node) PNG of the current trace frame
 #
 # The VM mounts the node stage read-only at its node path and the trace
 # directory read-write at /trace. The runner command line inside the VM:
-#   polydoom-rngd --backend device --poly $stage/polydoom_guest.poly --cache $stage/program
+#   polydoom-rngd --backend device --poly $stage/polydoom_guest.poly --program $stage/program
 #     --iwad $stage/doom.wad --args '-warp 1 1' --tics 350 --run-dir /trace/run
-# The program cache key (path, size, mtime of the .poly) matches because the
-# stage keeps the same path and whole-second mtime on every host.
+# The program cache key (path, size, mtime of the .poly; size, mtime of
+# polydoom-rngd) matches on the node because the stage keeps the same path and
+# whole-second mtimes on every host.
 
 remote=${POLYDOOM_RNGD_REMOTE:-furiosa-npu-sandbox}
 node_root=${POLYDOOM_RNGD_ROOT:-/mnt/build/polydoom-rngd-vm}
@@ -34,7 +37,7 @@ run_dir=$trace/run
 
 # Workstation inputs for `stage`.
 local_rngd=${POLYDOOM_RNGD_LOCAL_BINARY:-/mnt/build/polydoom/target/release/polydoom-rngd}
-local_poly=${POLY:-/mnt/build/polydoom/target/polyasm32-unknown-unknown/release/polydoom_guest.poly}
+local_poly=${POLY:-/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly}
 local_viewer=${POLYDOOM_VIEWER:-/mnt/build/polydoom/target/release/polydoom-viewer}
 local_wasm_direct=${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-production}
 local_wad_dir=${POLYDOOM_WAD_DIR:-/mnt/build/polydoom/wad}
@@ -52,7 +55,8 @@ wad=${POLYDOOM_RNGD_WAD:-$stage/doom.wad}
 bootloader=$stage/bootloader.signed
 firmware=$stage/firmware.bin
 viewer=$stage/polydoom-viewer
-wasm_direct=$stage/wasm-direct-production
+# `stage` copies $WASM_DIRECT under its own name and links wasm-direct to it.
+wasm_direct=$stage/wasm-direct
 
 kernel_release=${POLYDOOM_RNGD_KERNEL_RELEASE:-7.0.0-30-generic}
 kernel=${POLYDOOM_RNGD_KERNEL:-$stage/vmlinuz-$kernel_release}
@@ -66,8 +70,14 @@ doom_args=${POLYDOOM_RNGD_ARGS:--warp 1 1}
 memory=${POLYDOOM_RNGD_MEMORY:-cached}
 png_every=${POLYDOOM_RNGD_PNG_EVERY:-70}
 extra=${POLYDOOM_RNGD_EXTRA:-}
-guest_mem=${POLYDOOM_RNGD_GUEST_MEM:-4G}
+guest_mem=${POLYDOOM_RNGD_GUEST_MEM:-2G}
 run_seconds=${POLYDOOM_RNGD_RUN_SECONDS:-900}
+# serve keeps this much MemAvailable free beside the VM (the node also runs
+# another session's large VM), in MiB.
+mem_margin_mib=${POLYDOOM_RNGD_MEM_MARGIN_MIB:-2048}
+# play.sh passes its PID: serve stops the VM and restores the card once that
+# process is gone.
+owner_pid=${POLYDOOM_RNGD_OWNER_PID:-}
 
 cards=(0000:9d:00.0 0000:9e:00.0 0000:e3:00.0 0000:e4:00.0)
 host_driver=/sys/bus/pci/drivers/furiosa_rngd
@@ -77,14 +87,16 @@ vfio_driver=/sys/bus/pci/drivers/vfio-pci
 
 stage_remote() {
   local mirror=$stage file
-  for file in "$local_rngd" "$local_poly" "$local_viewer" "$local_wasm_direct" "$local_wad_dir/doom1.wad" \
-      "$local_firmware/furiosa-opt-bootloader.signed" "$local_firmware/furiosa-opt-firmware.bin" "$local_module"; do
+  for file in "$local_rngd" "$local_poly" "$local_viewer" "$local_wasm_direct" "$local_wad_dir/doom1.wad"; do
     [ -r "$file" ] || { printf 'stage input %s is absent\n' "$file" >&2; exit 1; }
   done
   # The workstation mirror keeps the node path, so the program cache key
   # (canonical .poly path, size, mtime) is the key the VM computes.
+  local runtime_name
+  runtime_name=$(basename "$local_wasm_direct")
   mkdir -p "$mirror"
   cp "$local_rngd" "$mirror/polydoom-rngd"
+  touch -d "@$(stat -c %Y "$local_rngd")" "$mirror/polydoom-rngd"
   cp "$local_poly" "$mirror/polydoom_guest.poly"
   touch -d "@$(stat -c %Y "$local_poly")" "$mirror/polydoom_guest.poly"
   "$mirror/polydoom-rngd" --poly "$mirror/polydoom_guest.poly" --cache "$mirror/program" --compile-only
@@ -95,16 +107,24 @@ stage_remote() {
   for file in freedoom-0.13.0/freedoom1.wad freedoom-0.13.0/freedoom2.wad; do
     if [ -r "$local_wad_dir/$file" ]; then scp -q -p "$local_wad_dir/$file" "$remote:$stage/"; fi
   done
-  scp -q -p "$local_firmware/furiosa-opt-bootloader.signed" "$remote:$stage/bootloader.signed"
-  scp -q -p "$local_firmware/furiosa-opt-firmware.bin" "$remote:$stage/firmware.bin"
-  scp -q -p "$local_module" "$remote:$stage/furiosa_rngd.ko"
+  # The firmware pair and the own module go up when the workstation holds
+  # them; otherwise the node stage keeps the copies an earlier stage placed.
+  if [ -r "$local_firmware/furiosa-opt-bootloader.signed" ] && [ -r "$local_firmware/furiosa-opt-firmware.bin" ]; then
+    scp -q -p "$local_firmware/furiosa-opt-bootloader.signed" "$remote:$stage/bootloader.signed"
+    scp -q -p "$local_firmware/furiosa-opt-firmware.bin" "$remote:$stage/firmware.bin"
+  fi
+  if [ -r "$local_module" ]; then scp -q -p "$local_module" "$remote:$stage/furiosa_rngd.ko"; fi
   scp -q -p "$0" "$remote:$node_root/run-polydoom-rngd-vm.sh"
   ssh -o BatchMode=yes "$remote" "set -e
+    for name in bootloader.signed firmware.bin furiosa_rngd.ko; do
+      [ -r '$stage/'\$name ] || { echo \"stage $stage/\$name is absent: set RNGD_FIRMWARE_DIR / RNGD_MODULE on the workstation\" >&2; exit 1; }
+    done
     [ -r '$stage/vmlinuz-$kernel_release' ] || cp '$kernel_stage/vmlinuz-$kernel_release' '$stage/'
     for name in netfs 9pnet 9pnet_virtio 9p; do
       [ -r '$stage/modules/'\$name.ko ] || cp '$kernel_stage/stage/modules/'\$name.ko '$stage/modules/'
     done
-    chmod 755 '$node_root/run-polydoom-rngd-vm.sh' '$stage/polydoom-rngd' '$stage/polydoom-viewer' '$stage/wasm-direct-production'
+    chmod 755 '$node_root/run-polydoom-rngd-vm.sh' '$stage/polydoom-rngd' '$stage/polydoom-viewer' '$stage/$runtime_name'
+    ln -sfn '$runtime_name' '$stage/wasm-direct'
     ls -la '$stage' '$stage/program' '$stage/modules'"
   printf 'POLYDOOM_RNGD_STAGED remote=%s stage=%s\n' "$remote" "$stage"
   printf 'serve: ssh %s sudo %s/run-polydoom-rngd-vm.sh serve\n' "$remote" "$node_root"
@@ -121,13 +141,16 @@ copy_dynamic_libraries() {
   done < <(ldd "$target" 2>/dev/null | awk '$3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' | sort -u)
 }
 
-# The staged program answers the runner's cache key for the staged .poly.
+# The staged program answers the runner's cache key for the staged .poly and
+# the staged polydoom-rngd (whole-second mtimes on the stage).
 program_matches() {
   local text=$program/program.txt
   [ -r "$text" ] &&
     grep -qx "source=$poly" "$text" &&
     grep -qx "source_bytes=$(stat -c %s "$poly")" "$text" &&
-    grep -qx "source_mtime_ns=$(stat -c %Y "$poly")000000000" "$text"
+    grep -qx "source_mtime_ns=$(stat -c %Y "$poly")000000000" "$text" &&
+    grep -qx "compiler_bytes=$(stat -c %s "$binary")" "$text" &&
+    grep -qx "compiler_mtime_ns=$(stat -c %Y "$binary")000000000" "$text"
 }
 
 prepare() {
@@ -138,13 +161,11 @@ prepare() {
   done
   [[ $(modinfo -F vermagic "$module") == "$kernel_release "* ]]
 
-  local source_args
-  if program_matches; then
-    source_args="--poly $poly --cache $program"
-  else
-    printf 'program key differs from %s: the VM runs the stored program (--program)\n' "$poly" >&2
-    source_args="--poly $poly --program $program"
-  fi
+  # The stage is read-only inside the VM, so the runner takes the stored
+  # program as it stands (--program); the key lines name what it came from.
+  local source_args="--poly $poly --program $program"
+  program_matches ||
+    printf 'program key differs from %s and %s: the VM runs the stored program as it stands\n' "$poly" "$binary" >&2
 
   local root=$work/root module_name source
   mkdir -p "$work" "$trace"
@@ -214,24 +235,50 @@ lock_fd=
 owned=0
 vm_pid=
 tail_pid=
+owner_watch_pid=
 
+# Stops the VM and returns the card to furiosa_rngd. It runs to its end with
+# INT, TERM, HUP and PIPE ignored, keeps set +e, and a repeated call returns
+# at once, so the normal path, the EXIT trap and every signal trap call it.
+# The status is 0 when the card sits on furiosa_rngd.
 restore_card() {
-  local status=$? device group
-  trap - EXIT INT TERM
+  trap '' INT TERM HUP PIPE
   set +e
-  if [[ -n $vm_pid ]] && kill -0 "$vm_pid" 2>/dev/null; then
-    kill -TERM "$vm_pid"
-    wait "$vm_pid"
+  local status=0 device group i
+  if [[ -n $owner_watch_pid ]]; then
+    kill "$owner_watch_pid" 2>/dev/null
+    wait "$owner_watch_pid" 2>/dev/null
+    owner_watch_pid=
   fi
-  [[ -n $tail_pid ]] && kill "$tail_pid" 2>/dev/null
+  if [[ -n $vm_pid ]]; then
+    # timeout forwards TERM to qemu and sends KILL 10 s later.
+    kill -0 "$vm_pid" 2>/dev/null && kill -TERM "$vm_pid" 2>/dev/null
+    wait "$vm_pid" 2>/dev/null
+    vm_pid=
+  fi
+  if [[ -n $tail_pid ]]; then
+    kill "$tail_pid" 2>/dev/null
+    wait "$tail_pid" 2>/dev/null
+    tail_pid=
+  fi
   rm -f "$work/serving"
   if [[ $owned == 1 && -n $card ]]; then
     device=/sys/bus/pci/devices/$card
     group=$(basename "$(readlink -f "$device/iommu_group")")
-    for _ in $(seq 1 50); do
-      { ! [ -e "/dev/vfio/$group" ]; } || ! fuser "/dev/vfio/$group" >/dev/null 2>&1 && break
+    # The vfio-pci unbind waits for every holder of the group; qemu gets 5 s,
+    # then KILL and 5 s more. A group still open after that stays on vfio-pci
+    # for manual recovery (HOST_VFIO_GROUP_BUSY), so serve itself ends.
+    for i in $(seq 1 100); do
+      if [[ ! -e /dev/vfio/$group ]] || ! fuser "/dev/vfio/$group" >/dev/null 2>&1; then
+        break
+      fi
+      ((i == 50)) && fuser -k -KILL "/dev/vfio/$group" >/dev/null 2>&1
       sleep 0.1
     done
+    if [[ -e /dev/vfio/$group ]] && fuser "/dev/vfio/$group" >/dev/null 2>&1; then
+      printf 'HOST_VFIO_GROUP_BUSY %s %s\n' "$card" "$group" >&2
+      return 1
+    fi
     if [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]; then
       printf '%s' "$card" >"$vfio_driver/unbind"
     fi
@@ -239,13 +286,23 @@ restore_card() {
     if [[ ! -L $device/driver ]]; then
       printf '%s' "$card" >"$host_driver/bind"
     fi
-    if [[ $(readlink -f "$device/driver") == "$host_driver" ]]; then
+    if [[ $(readlink -f "$device/driver") == "$host_driver" && $(<"$device/driver_override") == '(null)' ]]; then
+      owned=0
       printf 'HOST_DRIVER_RESTORED %s\n' "$card"
     else
       printf 'HOST_DRIVER_RESTORE_FAILED %s\n' "$card" >&2
       status=1
     fi
   fi
+  return "$status"
+}
+
+# Trap handler: restore, then exit with the signal's status (or the exit's).
+serve_exit() {
+  local status=${1:-$?}
+  trap '' INT TERM HUP PIPE
+  trap - EXIT
+  restore_card || status=1
   exit "$status"
 }
 
@@ -269,14 +326,18 @@ select_card() {
   return 1
 }
 
-# Fresh run files the VM writes (frame) and the watcher writes (input).
+# Fresh run files the VM writes (frame with its end word) and the watcher
+# writes (input), owned by the account that called sudo.
 reset_run_dir() {
   rm -rf "$run_dir" "$trace/shots" "$trace"/*.png "$trace/polydoom-rngd.log"
   mkdir -p "$run_dir" "$trace/shots"
-  head -c 65032 /dev/zero >"$run_dir/frame"
+  head -c 65036 /dev/zero >"$run_dir/frame"
   head -c 516 /dev/zero >"$run_dir/input"
   chmod 755 "$trace" "$run_dir" "$trace/shots"
   chmod 666 "$run_dir/frame" "$run_dir/input"
+  if [[ ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_GID:-} =~ ^[0-9]+$ ]]; then
+    chown "$SUDO_UID:$SUDO_GID" "$run_dir/frame" "$run_dir/input"
+  fi
 }
 
 snap() {
@@ -284,57 +345,110 @@ snap() {
   "$viewer" snap "$run_dir/frame" "$out"
 }
 
+# Guest memory in MiB from qemu's -m syntax (4G, 2048M, 2048).
+guest_mem_mib() {
+  case $guest_mem in
+    *[Gg]) echo $((${guest_mem%?} * 1024)) ;;
+    *[Mm]) echo "${guest_mem%?}" ;;
+    *) echo "$guest_mem" ;;
+  esac
+}
+
+# One serve (or prepare) per work directory: root/, the initramfs, trace/run
+# and serve.log belong to the lock holder (and its qemu, which inherits fd 21).
+take_serve_lock() {
+  mkdir -p "$work" "$trace"
+  exec 21>>"$work/serve.lock"
+  if ! flock -n 21; then
+    printf 'Another serve runs from %s (serving: %s); the VM stays off.\n' "$work" \
+      "$(cat "$work/serving" 2>/dev/null || echo 'preparing')" >&2
+    exit 1
+  fi
+}
+
 serve() {
   [ "$(id -u)" = 0 ]
-  prepare
+  take_serve_lock
   [ -r "$kernel" ]
+  local need_mib avail_mib
+  need_mib=$(($(guest_mem_mib) + mem_margin_mib))
+  avail_mib=$(($(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024))
+  if ((avail_mib < need_mib)); then
+    printf 'MemAvailable %s MiB is below guest memory %s + %s MiB margin: the VM stays off.\n' \
+      "$avail_mib" "$guest_mem" "$mem_margin_mib" >&2
+    exit 1
+  fi
   if ! select_card; then
-    printf 'Every RNGD card is locked by another VM (/run/lock/polytime-rngd-*-vm.lock).\n' >&2
+    printf 'Every RNGD card is locked by another VM (/run/lock/polytime-rngd-*-vm.lock) or sits outside furiosa_rngd.\n' >&2
     exit 1
   fi
   if fuser /dev/rngd/* >/dev/null 2>&1; then
     printf 'A host process owns an RNGD node.\n' >&2
     exit 1
   fi
+  prepare
   local device=/sys/bus/pci/devices/$card group status=0
   group=$(basename "$(readlink -f "$device/iommu_group")")
   modprobe vfio-pci
-  trap restore_card EXIT INT TERM
-  printf 'vfio-pci' >"$device/driver_override"
+  trap 'serve_exit' EXIT
+  trap 'serve_exit 129' HUP
+  trap 'serve_exit 130' INT
+  trap 'serve_exit 141' PIPE
+  trap 'serve_exit 143' TERM
+  if [[ $owner_pid =~ ^[0-9]+$ ]]; then
+    (
+      exec 20>&- 21>&- </dev/null >/dev/null 2>&1
+      while kill -0 "$owner_pid" 2>/dev/null; do sleep 2; done
+      kill -TERM $$
+    ) &
+    owner_watch_pid=$!
+  fi
   owned=1
+  printf 'vfio-pci' >"$device/driver_override"
   printf '%s' "$card" >"$host_driver/unbind"
   printf '%s' "$card" >"$vfio_driver/bind"
   [ "$(readlink -f "$device/driver")" = "$vfio_driver" ]
   [ -e "/dev/vfio/$group" ]
-  printf 'POLYDOOM_RNGD_CARD=%s GROUP=%s KERNEL=%s\n' "$card" "$group" "$kernel_release"
+  printf 'POLYDOOM_RNGD_CARD=%s GROUP=%s KERNEL=%s GUEST_MEM=%s\n' "$card" "$group" "$kernel_release" "$guest_mem"
 
   reset_run_dir
   : >"$work/serve.log"
   printf '%s %s\n' "$card" "$(date -u +%FT%TZ)" >"$work/serving"
-  timeout -k 10 "$run_seconds" qemu-system-x86_64 \
-    -machine q35,accel=kvm,kernel-irqchip=split -cpu host \
-    -m "$guest_mem" -smp 4 -nographic -no-reboot -nic none \
-    -kernel "$kernel" -initrd "$initramfs" \
-    -device intel-iommu,intremap=on,caching-mode=on \
-    -device pcie-root-port,id=rngd-port-0,chassis=1,slot=1,port=1,pref64-reserve=128G \
-    -device "vfio-pci,host=$card,bus=rngd-port-0" \
-    -virtfs "local,path=$trace,mount_tag=trace,security_model=none,id=trace" \
-    -virtfs "local,path=$stage,mount_tag=stage,security_model=none,readonly=on,id=stage" \
-    -append 'console=ttyS0 panic=-1 rdinit=/init intel_iommu=on' \
-    >"$work/serve.log" 2>&1 &
+  # qemu and timeout take oom_score_adj 1000, so an OOM ends this VM first;
+  # stdin is /dev/null, so qemu in timeout's process group stays off the tty.
+  (
+    echo 1000 >/proc/self/oom_score_adj
+    exec timeout -k 10 "$run_seconds" qemu-system-x86_64 \
+      -machine q35,accel=kvm,kernel-irqchip=split -cpu host \
+      -m "$guest_mem" -smp 4 -nographic -no-reboot -nic none \
+      -kernel "$kernel" -initrd "$initramfs" \
+      -device intel-iommu,intremap=on,caching-mode=on \
+      -device pcie-root-port,id=rngd-port-0,chassis=1,slot=1,port=1,pref64-reserve=128G \
+      -device "vfio-pci,host=$card,bus=rngd-port-0" \
+      -virtfs "local,path=$trace,mount_tag=trace,security_model=none,id=trace" \
+      -virtfs "local,path=$stage,mount_tag=stage,security_model=none,readonly=on,id=stage" \
+      -append 'console=ttyS0 panic=-1 rdinit=/init intel_iommu=on'
+  ) >"$work/serve.log" 2>&1 </dev/null &
   vm_pid=$!
-  tail -n +1 -f --pid="$vm_pid" "$work/serve.log" &
+  tail -n +1 -f --pid="$vm_pid" "$work/serve.log" </dev/null &
   tail_pid=$!
   wait "$vm_pid" || status=$?
   vm_pid=
-  wait "$tail_pid" 2>/dev/null || true
-  tail_pid=
-  rm -f "$work/serving"
+  # The card goes back before serve writes anything more.
+  local restore_status=0
+  restore_card || restore_status=$?
+  set -e
+  trap 'serve_exit' EXIT
+  trap 'serve_exit 129' HUP
+  trap 'serve_exit 130' INT
+  trap 'serve_exit 141' PIPE
+  trap 'serve_exit 143' TERM
   grep -a '^POLYDOOM_RNGD_EXIT rc=' "$work/serve.log" || printf 'POLYDOOM_RNGD_EXIT rc=absent (qemu status %s)\n' "$status"
   # PNGs after the VM exits: the last RUN/frame, plus the runner's shots.
   snap "$trace/rngd-last.png" || true
   chmod -R a+rX "$trace"
   ls -la "$trace" "$trace/shots"
+  [ "$restore_status" = 0 ]
   grep -aq '^POLYDOOM_RNGD_EXIT rc=0' "$work/serve.log"
   printf 'POLYDOOM_RNGD_SERVED log=%s frames=%s\n' "$work/serve.log" "$trace"
 }
@@ -346,6 +460,16 @@ watch() {
     printf 'DISPLAY is empty: log in with ssh -Y -C %s and run watch again.\n' "$remote" >&2
     exit 1
   fi
+  [ -x "$wasm_direct" ] || {
+    printf '%s is absent: stage it with polydoom.sh rngd-stage.\n' "$wasm_direct" >&2
+    exit 1
+  }
+  # The runtime's lane settings, as play.sh sets them.
+  case $(basename "$(readlink -f "$wasm_direct")") in
+    wasm-direct-llvm*)
+      export POLYTIME_EMITTER=llvm
+      export POLYTIME_LLVM_AOT_CACHE=${POLYTIME_LLVM_AOT_CACHE:-$stage/llvmaot-cache} ;;
+  esac
   local wait_s=${POLYDOOM_RNGD_WATCH_WAIT:-600} i dir
   if [ ! -e "$work/serving" ]; then
     printf 'waiting up to %s s for serve (sudo %s serve) ...\n' "$wait_s" "$0"
@@ -359,16 +483,16 @@ watch() {
     exit 1
   }
   dir=$(mktemp -d "/tmp/polydoom-watch-${USER:-user}.XXXXXX")
-  printf '%s\n' "-polydoom-watch $run_dir -polydoom-scale ${POLYDOOM_WATCH_SCALE:-2} ${POLYDOOM_WATCH_ARGS:-}" >"$dir/polydoom.args"
-  printf 'watch: %s serving %s; keys and mouse go to the NPU run (F10 then Y quits the game)\n' \
-    "$(cat "$work/serving" 2>/dev/null || echo 'no card')" "$run_dir"
+  printf '%s\n' "-polydoom-watch $run_dir -display ${DISPLAY:-} -xauth ${XAUTHORITY:-$HOME/.Xauthority} -polydoom-scale ${POLYDOOM_WATCH_SCALE:-2} ${POLYDOOM_WATCH_ARGS:-}" >"$dir/polydoom.args"
+  printf 'watch: %s serving %s with %s; keys and mouse go to the NPU run (F10 then Y quits the game)\n' \
+    "$(cat "$work/serving" 2>/dev/null || echo 'no card')" "$run_dir" "$(readlink -f "$wasm_direct")"
   cd "$dir"
   exec "$wasm_direct" run --namespace polydoom --name play "$poly"
 }
 
 case ${1:-} in
   stage) stage_remote ;;
-  prepare) prepare ;;
+  prepare) [ "$(id -u)" = 0 ]; take_serve_lock; prepare ;;
   serve) serve ;;
   watch) watch ;;
   snap) snap "${2:-}" ;;

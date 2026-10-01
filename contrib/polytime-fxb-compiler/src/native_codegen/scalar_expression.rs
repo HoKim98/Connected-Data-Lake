@@ -10,7 +10,9 @@ use polytime_machine_host::file::Region;
 
 use super::{UnaryCallable, find_unary_functions};
 use crate::{
-    native_scalar::{ScalarExpression, ScalarInstruction, ScalarOperation, ScalarValue},
+    native_reduce::ReduceArguments,
+    native_scalar::{ConvertedInteger, ReducedPrologue, ScalarExpression, ScalarInstruction,
+        ScalarOperation, ScalarValue},
     native_vector::UnaryOperation,
 };
 
@@ -88,14 +90,37 @@ fn select(image: &RuntimeImage, record: u32, unary: &[UnaryCallable])
     }
     if instructions.len() < 2 { return None; }
     Some(ScalarExpressionCallable { record, expression: ScalarExpression {
-        instructions, result: result?, output_float: float_offset(0),
+        instructions, result: result?, output_float: float_offset(0), prologue: None,
     } })
 }
 
-/// Collect expressions from floating-point operations and typed unary callees.
+/// Collect expressions from floating-point operations and typed unary callees,
+/// and expressions over one array reduction, which run the reduction first.
 pub fn find_scalar_expression_functions(image: &RuntimeImage)
     -> Vec<ScalarExpressionCallable>
 {
     let unary = find_unary_functions(image);
-    image.program().records().filter_map(|record| select(image, record, &unary)).collect()
+    let mut found = image.program().records().filter_map(|record| select(image, record, &unary))
+        .collect::<Vec<_>>();
+    let plain = found.iter().map(|callable| callable.record).collect::<Vec<_>>();
+    found.extend(super::kernels(image).into_iter().filter_map(|(record, kernel)| match kernel {
+        super::Kernel::ReducedExpression { operation, square_bf16, input, length, converted,
+            instructions, result, floats } => {
+            if plain.contains(&record) { return None; }
+            Some(ScalarExpressionCallable { record, expression: ScalarExpression {
+                instructions, result, output_float: super::float_offset(0),
+                prologue: Some(ReducedPrologue {
+                    operation, square_bf16,
+                    arguments: ReduceArguments { input: input.into(), length: length.into(),
+                        output_float: super::float_offset(0) },
+                    moves: (0..floats).rev().map(|register|
+                        (super::float_offset(register), super::float_offset(8 + register))).collect(),
+                    converted: converted.map(|(slot, signed)| ConvertedInteger {
+                        slot: slot.into(), signed, float: super::float_offset(1) }),
+                }),
+            } })
+        }
+        _ => None,
+    }));
+    found
 }

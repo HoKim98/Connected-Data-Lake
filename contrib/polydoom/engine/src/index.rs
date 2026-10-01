@@ -15,7 +15,10 @@ macro_rules! to_index {
     ($($t:ty),*) => {$(
         impl ToIndex for $t {
             #[inline(always)]
-            #[allow(clippy::cast_sign_loss)]
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "`debug_assert!` holds the index at zero or above before the cast"
+            )]
             fn idx(self) -> usize {
                 debug_assert!(self >= 0, "negative index {self}");
                 self as usize

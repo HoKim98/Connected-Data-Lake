@@ -1081,8 +1081,8 @@ fn a_register_past_the_file_is_refused() {
 /// An unmapped atomic is refused, and so is a vector step wider than the one
 /// this target has.
 ///
-/// The atomic row has no emitter in this target even though three other rows
-/// map exactly to threads instructions. The wide vector is a property of the
+/// Negated conjunction has no threads instruction, so its row has no emitter
+/// in this target even though the other little-endian folds map exactly. The wide vector is a property of the
 /// *format*:
 /// `simd128` is a hundred and twenty-eight bits and there is no second width,
 /// so a two-hundred-and-fifty-six-bit step is refused rather than expanded
@@ -1095,8 +1095,8 @@ fn an_unmapped_atomic_and_a_wide_vector_are_refused() {
     assert!(
         Emitter::emit(
             &mut machine,
-            &::polyasm_format::operands::OpCode::AtomicAddI64Little(
-                carried::AtomicAddI64Little {
+            &::polyasm_format::operands::OpCode::AtomicNandI64Little(
+                carried::AtomicNandI64Little {
                     into: I0,
                     base: I1,
                     displacement: 0,

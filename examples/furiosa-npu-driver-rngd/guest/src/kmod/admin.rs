@@ -36,7 +36,15 @@ const TIMEOUT: i32 = -110;
 unsafe extern "C" {
     /// Exported Linux scheduler sleep; all callers run in process context.
     fn msleep(msecs: u32);
+    fn usleep_range_state(min: usize, max: usize, state: u32);
+    fn ktime_get_mono_fast_ns() -> u64;
 }
+
+/// Completion polls before the wait yields; firmware answers most commands
+/// within this span, so a command costs microseconds instead of a jiffy.
+const COMPLETION_SPINS: u32 = 256;
+/// Bound on one command's completion in monotonic time.
+const COMPLETION_NS: u64 = 5_000_000_000;
 
 struct Slot {
     bar: AtomicPtr<c_void>,
@@ -87,6 +95,46 @@ impl Drop for ChannelGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+/// Owns one channel and the BAR lifetime through an asynchronous transfer.
+pub(crate) struct BridgeLease {
+    bridge: *mut crate::transfer::Bridge,
+    channel: usize,
+    _channel: ChannelGuard<'static>,
+    _active: TransferUse<'static>,
+}
+
+impl BridgeLease {
+    pub(crate) fn bridge(&self) -> &crate::transfer::Bridge {
+        // The active reference joins PCI removal after this lease drops.
+        unsafe { &*self.bridge }
+    }
+
+    pub(crate) fn channel(&self) -> usize { self.channel }
+}
+
+/// Admits an available DMA channel with one attempt at each short lock.
+pub(crate) fn try_bridge(chip: u32) -> Result<Option<BridgeLease>, i32> {
+    let slot = slot(chip)?;
+    if slot.lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return Ok(None);
+    }
+    let _guard = Guard(slot);
+    let bridge = slot.bridge.load(Ordering::Acquire);
+    if bridge.is_null() || slot.bar.load(Ordering::Acquire).is_null() {
+        return Err(NO_DEVICE);
+    }
+    if slot.faulted.load(Ordering::Acquire) { return Err(IO); }
+    for (channel, lock) in slot.channel_locks.iter().enumerate() {
+        if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            slot.transfers.fetch_add(1, Ordering::AcqRel);
+            return Ok(Some(BridgeLease {
+                bridge, channel, _channel: ChannelGuard(lock), _active: TransferUse(slot),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 fn take_channel(slot: &Slot, channel: usize) -> Result<ChannelGuard<'_>, i32> {
@@ -297,12 +345,22 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
         // rejects fatal PLL/HBM bits; power-sense bit 2 is diagnostic and
         // leaves admin commands usable. `slot.faulted` above carries this
         // implementation's unresolved queue errors.
-        let head = read(bar, SQ_HEAD);
-        let tail = read(bar, SQ_TAIL);
-        if head != tail || head >= WORDS {
-            return Err(BUSY);
+        let mut head = read(bar, SQ_HEAD);
+        let mut tail = read(bar, SQ_TAIL);
+        let mut cq_head = read(bar, CQ_HEAD);
+        let mut cq_tail = read(bar, CQ_TAIL);
+        for _ in 0..TIMEOUT_MS {
+            if head == tail && head < WORDS && cq_head == cq_tail {
+                break;
+            }
+            msleep(1);
+            head = read(bar, SQ_HEAD);
+            tail = read(bar, SQ_TAIL);
+            cq_head = read(bar, CQ_HEAD);
+            cq_tail = read(bar, CQ_TAIL);
         }
-        if read(bar, CQ_HEAD) != read(bar, CQ_TAIL) {
+        if head != tail || head >= WORDS || cq_head != cq_tail {
+            pr_err!("admin: npu{chip} command {raw:#x} occupied SQ={head}/{tail} CQ={cq_head}/{cq_tail}\n");
             return Err(BUSY);
         }
         write(bar, SQE, raw);
@@ -312,7 +370,9 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
         }
         fence(Ordering::SeqCst);
         write(bar, SQ_TAIL, (tail + 2 + payload.len() as u32) % WORDS);
-        for _ in 0..TIMEOUT_MS {
+        let deadline = ktime_get_mono_fast_ns().saturating_add(COMPLETION_NS);
+        let mut spins = 0u32;
+        loop {
             if read(bar, CQ_HEAD) != read(bar, CQ_TAIL) {
                 let answer_raw = read(bar, CQE);
                 let count = read(bar, CQE + 4) as usize;
@@ -337,7 +397,14 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
                 }
                 return Ok(Reply { raw: answer_raw, count, data });
             }
-            msleep(1);
+            if ktime_get_mono_fast_ns() >= deadline { break; }
+            if spins < COMPLETION_SPINS {
+                spins += 1;
+                core::hint::spin_loop();
+            } else {
+                // TASK_UNINTERRUPTIBLE, as msleep.
+                usleep_range_state(10, 20, 2);
+            }
         }
         let sq_head = read(bar, SQ_HEAD);
         let sq_tail = read(bar, SQ_TAIL);

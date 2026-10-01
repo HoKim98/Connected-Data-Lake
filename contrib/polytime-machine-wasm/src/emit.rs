@@ -12402,11 +12402,14 @@ impl<
             base,
             displacement,
         } = *operands;
-        let _ = (into, base, displacement);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicLoadI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD8_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12419,11 +12422,14 @@ impl<
             base,
             displacement,
         } = *operands;
-        let _ = (into, base, displacement);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicLoadI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD16_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12453,11 +12459,14 @@ impl<
             base,
             displacement,
         } = *operands;
-        let _ = (into, base, displacement);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicLoadI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD32_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12487,11 +12496,14 @@ impl<
             base,
             displacement,
         } = *operands;
-        let _ = (into, base, displacement);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicLoadI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12521,11 +12533,14 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicStoreI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE8))?;
+            assembler.memory_argument(1, placed)
+        })
     }
 
     #[inline]
@@ -12540,11 +12555,14 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicStoreI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE16))?;
+            assembler.memory_argument(2, placed)
+        })
     }
 
     #[inline]
@@ -12576,11 +12594,14 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicStoreI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE32))?;
+            assembler.memory_argument(4, placed)
+        })
     }
 
     #[inline]
@@ -12612,11 +12633,14 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicStoreI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE))?;
+            assembler.memory_argument(8, placed)
+        })
     }
 
     #[inline]
@@ -12649,11 +12673,16 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicCompareAndSwapI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, into.register, Kind::I64)?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_COMPARE_EXCHANGE_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12663,11 +12692,16 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little { into, base, displacement, operand } =
             *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicCompareAndSwapI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, into.register, Kind::I64)?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_COMPARE_EXCHANGE_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12733,11 +12767,16 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little { into, base, displacement, operand } =
             *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicCompareAndSwapI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, into.register, Kind::I64)?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_COMPARE_EXCHANGE))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12769,11 +12808,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAddI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_ADD_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12787,11 +12830,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAddI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_ADD_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12823,11 +12870,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAddI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_ADD_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12859,11 +12910,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAddI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_ADD))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12895,11 +12950,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicSubI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_SUB_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12913,11 +12972,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicSubI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_SUB_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12949,11 +13012,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicSubI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_SUB_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12985,11 +13052,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicSubI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_SUB))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13021,11 +13092,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAndI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_AND_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13039,11 +13114,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAndI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_AND_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13075,11 +13154,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAndI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_AND_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13111,11 +13194,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicAndI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_AND))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13273,11 +13360,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicOrI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_OR_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13291,11 +13382,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicOrI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_OR_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13367,11 +13462,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicOrI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_OR))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13403,11 +13502,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicXorI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_XOR_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13421,11 +13524,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicXorI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_XOR_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13457,11 +13564,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicXorI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_XOR_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13493,11 +13604,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicXorI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_XOR))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13529,11 +13644,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicExchangeI8"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_EXCHANGE_U))?;
+            assembler.memory_argument(1, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13549,11 +13668,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicExchangeI16Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_EXCHANGE_U))?;
+            assembler.memory_argument(2, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -13633,11 +13756,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicExchangeI64Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_EXCHANGE))?;
+            assembler.memory_argument(8, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -14194,10 +14321,11 @@ impl<
         operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::AtomicFence {} = *operands;
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicFence"
-        )
+        self.assemble(|assembler| {
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_FENCE))?;
+            assembler.put(0x00)
+        })
     }
 
     #[inline]

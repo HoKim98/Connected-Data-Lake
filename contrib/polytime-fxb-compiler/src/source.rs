@@ -114,6 +114,49 @@ pub fn bind_source_contract(image: &RuntimeImage, root: u32,
     Ok(SourceContract { record_pairs: forward.into_iter().collect(), instruction_count })
 }
 
+/// Deployment selector for one marker call site's callee record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntrySelector<'a> {
+    /// The `ordinal`-th marked call in (caller record, call PC) order,
+    /// optionally within one named caller.
+    Call { caller: Option<&'a str>, ordinal: usize },
+    /// The marked callee whose Rust path ends in this identifier.
+    Callee(&'a str),
+}
+
+impl<'a> EntrySelector<'a> {
+    /// Read `"name"`, `{"callee": "name"}` or `{"caller": "name", "call": n}`.
+    pub fn from_json(value: &'a serde_json::Value) -> Result<Self, String> {
+        if let Some(name) = value.as_str() { return Ok(Self::Callee(name)); }
+        if let Some(name) = value.get("callee").and_then(serde_json::Value::as_str) {
+            return Ok(Self::Callee(name));
+        }
+        let ordinal = value.get("call").and_then(serde_json::Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| format!("stage entry {value} requires callee or call"))?;
+        let caller = match value.get("caller") {
+            None => None,
+            Some(name) => Some(name.as_str().ok_or("stage entry caller requires a string")?),
+        };
+        Ok(Self::Call { caller, ordinal })
+    }
+}
+
+/// Final identifier of a Rust symbol: an unmangled name, a v0 path
+/// (`..24first_tokenwise_separate`), or a legacy path (`..17h<hash>E`).
+fn record_named(image: &RuntimeImage, record: u32, name: &str) -> bool {
+    let Some(symbol) = image.record_name(record) else { return false };
+    if symbol == name { return true; }
+    let suffix = format!("{}{}", name.len(), name);
+    let path = symbol.strip_suffix('E').and_then(|path| {
+        let (head, hash) = path.split_at_checked(path.len().checked_sub(19)?)?;
+        (hash.starts_with("17h") && hash[3..].bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(head)
+    }).unwrap_or(symbol);
+    (symbol.starts_with("_R") || symbol.starts_with("_ZN") || symbol.starts_with("__ZN"))
+        && path.ends_with(&suffix)
+}
+
 #[derive(Clone, Debug)]
 pub struct SourcePlan {
     marked_calls: Vec<MarkedCallsite>,
@@ -125,7 +168,7 @@ fn direct_call(opcode: Opcode) -> bool {
         | Opcode::Call3 | Opcode::Call4)
 }
 
-fn direct_edges(image: &RuntimeImage, record: u32)
+fn direct_edges(image: &RuntimeImage, record: u32, architecture: Architecture)
     -> Result<Vec<MarkedCallsite>, String>
 {
     let program = image.program();
@@ -136,7 +179,7 @@ fn direct_edges(image: &RuntimeImage, record: u32)
         let step = function.first.checked_add(index)
             .and_then(|at| program.at(at))
             .ok_or_else(|| format!("PolyASM record {record} instruction {index} is absent"))?;
-        let hinted = step.requested.architecture() == Some(Architecture::Npu);
+        let hinted = step.requested.architecture() == Some(architecture);
         if !direct_call(step.opcode) { continue; }
         let callee_record = program.callee(Site { record, index })
             .ok_or_else(|| format!("PolyASM call {record}:{} has no callee", step.pc))?;
@@ -146,13 +189,13 @@ fn direct_edges(image: &RuntimeImage, record: u32)
     Ok(edges)
 }
 
-fn visit_closure(image: &RuntimeImage, record: u32,
+fn visit_closure(image: &RuntimeImage, record: u32, architecture: Architecture,
     visited: &mut BTreeSet<u32>, calls: &mut BTreeMap<(u32,u32,u32), MarkedCallsite>)
     -> Result<(), String> {
     if !visited.insert(record) { return Ok(()); }
-    for call in direct_edges(image, record)? {
+    for call in direct_edges(image, record, architecture)? {
         calls.insert((call.caller_record,call.call_pc,call.callee_record),call);
-        visit_closure(image,call.callee_record,visited,calls)?;
+        visit_closure(image,call.callee_record,architecture,visited,calls)?;
     }
     Ok(())
 }
@@ -161,28 +204,38 @@ impl SourcePlan {
     pub fn marked_calls(&self) -> &[MarkedCallsite] { &self.marked_calls }
     pub fn roots(&self) -> &[MarkedRoot] { &self.roots }
 
-    /// Discover marked functions and exact direct-call closures from request
-    /// bits and executable call edges.
+    /// Discover NPU-marked functions and exact direct-call closures from
+    /// request bits and executable call edges.
     pub fn discover(image: &RuntimeImage) -> Result<Self, String> {
+        Self::discover_for(image, Architecture::Npu)
+    }
+
+    /// Discover the call sites whose hint names `architecture`. The hint is
+    /// the only input that selects a target; `arch::Gpu` selects GPU roots.
+    pub fn discover_for(image: &RuntimeImage, architecture: Architecture)
+        -> Result<Self, String>
+    {
         let program = image.program();
         let mut roots = BTreeSet::new();
         let mut hints = BTreeMap::<(u32, u32, u32), MarkedCallsite>::new();
         for record in program.records() {
             program.function_by_record(record)
                 .ok_or_else(|| format!("PolyASM record {record} is absent"))?;
-            for edge in direct_edges(image, record)? {
+            for edge in direct_edges(image, record, architecture)? {
                 if edge.carries_hint {
                     roots.insert(edge.callee_record);
                     hints.insert((edge.caller_record, edge.call_pc, edge.callee_record), edge);
                 }
             }
         }
-        if roots.is_empty() { return Err(String::from("PolyASM contains no NPU-marked call")); }
+        if roots.is_empty() {
+            return Err(format!("PolyASM contains no {architecture:?}-marked call"));
+        }
         let mut all_calls = hints;
         let mut marked_roots = Vec::new();
         for root_record in roots {
             let mut visited = BTreeSet::new();
-            visit_closure(image, root_record, &mut visited, &mut all_calls)?;
+            visit_closure(image, root_record, architecture, &mut visited, &mut all_calls)?;
             marked_roots.push(MarkedRoot { root_record,
                 reachable_records: visited.into_iter().collect() });
         }
@@ -197,20 +250,54 @@ impl SourcePlan {
 
     /// Read every instruction reached by each marked root. The request only
     /// selects this walk; the code and the lowerer's products decide placement.
+    /// The portability scan names every opcode, host call and closure edge
+    /// that a device copy of the closure cannot reproduce: indirect and host
+    /// calls, runtime and packet services, atomics, function addresses,
+    /// writable static data and nested accelerator requests.
     pub fn admissions(&self, image: &RuntimeImage)
         -> Result<Vec<RootAdmission>, String>
     {
         let program = image.program();
+        let read_only = image.read_only();
         self.roots.iter().map(|root| {
             let mut issues = Vec::new();
             let mut guarded_exits = Vec::new();
             for &record in &root.reachable_records {
                 let function = program.function_by_record(record)
                     .ok_or_else(|| format!("PolyASM closure record {record} is absent"))?;
+                if record != root.root_record && function.architecture.is_some() {
+                    issues.push(ClosureIssue { record, pc: function.start, opcode: Opcode::Call,
+                        reason: format!("nested {:?} request requires a host scheduler",
+                            function.architecture) });
+                }
                 for index in 0..function.count {
                     let step = function.first.checked_add(index)
                         .and_then(|at| program.at(at))
                         .ok_or_else(|| format!("PolyASM closure instruction {record}:{index} is absent"))?;
+                    if let Some(architecture) = step.requested.architecture() {
+                        issues.push(ClosureIssue { record, pc: step.pc, opcode: step.opcode,
+                            reason: format!("nested {architecture:?} call request requires a host scheduler") });
+                    }
+                    let name = format!("{:?}", step.opcode);
+                    let reason = match step.opcode {
+                        // A linked DataAddress operand carries the placed
+                        // address in its first relocation word.
+                        Opcode::DataAddress if !read_only.iter().any(|range|
+                            range.contains(&(step.address_target_index as usize))) => Some(format!(
+                            "static data {:#x} is writable; the device holds a compile-time copy",
+                            step.address_target_index)),
+                        Opcode::FunctionAddress => Some(String::from(
+                            "function address requires the host code space")),
+                        _ if name.starts_with("Atomic") => Some(String::from(
+                            "atomic access requires coherence with host threads")),
+                        _ if name.starts_with("Packet") => Some(String::from(
+                            "packet context requires a host service")),
+                        _ => None,
+                    };
+                    if let Some(reason) = reason {
+                        issues.push(ClosureIssue { record, pc: step.pc,
+                            opcode: step.opcode, reason });
+                    }
                     let reason = match step.opcode {
                         Opcode::Trap if function.count == 1 => Some(String::from(
                             "source closure reaches an opaque trapping body")),
@@ -240,9 +327,461 @@ impl SourcePlan {
         }).collect()
     }
 
+    /// Resolve one deployment entry to the callee record of a marker call
+    /// site. The callee record is the device entry; its symbol spelling is
+    /// optional, so model functions keep ordinary Rust linkage.
+    pub fn select_entry(&self, image: &RuntimeImage, selector: &EntrySelector<'_>)
+        -> Result<u32, String>
+    {
+        let record = match selector {
+            EntrySelector::Call { caller, ordinal } => {
+                let calls = self.hint_calls().filter(|call| caller.is_none_or(|name|
+                    record_named(image, call.caller_record, name))).collect::<Vec<_>>();
+                let call = calls.get(*ordinal).ok_or_else(|| format!(
+                    "marked call {ordinal}{} selects one of {} marked calls",
+                    caller.map(|name| format!(" in {name}")).unwrap_or_default(), calls.len()))?;
+                call.callee_record
+            }
+            EntrySelector::Callee(name) => {
+                let mut matches = self.hint_calls().map(|call| call.callee_record)
+                    .filter(|&record| record_named(image, record, name))
+                    .collect::<BTreeSet<_>>().into_iter();
+                let record = matches.next().ok_or_else(|| format!(
+                    "marked callee {name}; marked callees: {}", self.hint_calls()
+                        .map(|call| call.callee_record).collect::<BTreeSet<_>>().into_iter()
+                        .map(|record| image.record_name(record).unwrap_or("<unnamed>").to_owned())
+                        .collect::<Vec<_>>().join(", ")))?;
+                if let Some(other) = matches.next() {
+                    return Err(format!("marked callee {name} names records {record} and {other}"));
+                }
+                record
+            }
+        };
+        if !self.roots.iter().any(|root| root.root_record == record) {
+            return Err(format!("marked callee record {record} is outside the admitted roots"));
+        }
+        Ok(record)
+    }
+
     pub(crate) fn retaining_roots(&self, admitted: &BTreeSet<u32>) -> Self {
         Self { marked_calls: self.marked_calls.clone(),
             roots: self.roots.iter().filter(|root|
                 admitted.contains(&root.root_record)).cloned().collect() }
+    }
+}
+
+/// Differential run of one marked callee. The runtime executes generated
+/// cases through the compiled EDF; this module supplies the cases, the CPU
+/// body of the same callee on the PolyASM interpreter, and the agreement rule.
+/// One disagreement keeps every call site of that callee on its CPU body.
+pub mod differential {
+    use std::collections::BTreeMap;
+
+    use polytime_machine_npu::model_binary::JsonValue;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Element {
+        Bfloat16,
+        Float16,
+        Float32,
+        Float64,
+        Integer { bytes: usize, signed: bool },
+        Bool,
+    }
+
+    impl Element {
+        pub fn read(name: &str) -> Result<Self, String> {
+            Ok(match name {
+                "Bfloat16" | "BFloat16" | "bf16" => Self::Bfloat16,
+                "Float16" | "f16" => Self::Float16,
+                "Float32" | "f32" => Self::Float32,
+                "Float64" | "f64" => Self::Float64,
+                "Bool" | "bool" => Self::Bool,
+                "Int8" | "RawInt8" | "i8" => Self::Integer { bytes: 1, signed: true },
+                "Uint8" | "RawUint8" | "u8" => Self::Integer { bytes: 1, signed: false },
+                "Int16" | "RawInt16" | "i16" => Self::Integer { bytes: 2, signed: true },
+                "Uint16" | "RawUint16" | "u16" => Self::Integer { bytes: 2, signed: false },
+                "Int32" | "RawInt32" | "i32" => Self::Integer { bytes: 4, signed: true },
+                "Uint32" | "RawUint32" | "u32" => Self::Integer { bytes: 4, signed: false },
+                "Int64" | "RawInt64" | "i64" => Self::Integer { bytes: 8, signed: true },
+                "Uint64" | "RawUint64" | "u64" => Self::Integer { bytes: 8, signed: false },
+                other => return Err(format!("port element {other} requires a byte encoding")),
+            })
+        }
+
+        pub const fn bytes(self) -> usize {
+            match self {
+                Self::Bfloat16 | Self::Float16 => 2,
+                Self::Float32 => 4,
+                Self::Float64 => 8,
+                Self::Integer { bytes, .. } => bytes,
+                Self::Bool => 1,
+            }
+        }
+
+        pub const fn floating(self) -> bool {
+            matches!(self, Self::Bfloat16 | Self::Float16 | Self::Float32 | Self::Float64)
+        }
+
+        fn decode(self, bytes: &[u8]) -> f64 {
+            match self {
+                Self::Bfloat16 => f64::from(f32::from_bits(
+                    u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) << 16)),
+                Self::Float16 => half_value(u16::from_le_bytes([bytes[0], bytes[1]])),
+                Self::Float32 => f64::from(f32::from_le_bytes(bytes[..4].try_into().unwrap())),
+                Self::Float64 => f64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                Self::Integer { .. } | Self::Bool => 0.0,
+            }
+        }
+
+        fn encode(self, value: f64, output: &mut [u8]) {
+            match self {
+                Self::Bfloat16 => output.copy_from_slice(&bfloat16(value as f32).to_le_bytes()),
+                Self::Float16 => output.copy_from_slice(&half_bits(value as f32).to_le_bytes()),
+                Self::Float32 => output.copy_from_slice(&(value as f32).to_le_bytes()),
+                Self::Float64 => output.copy_from_slice(&value.to_le_bytes()),
+                Self::Integer { bytes, .. } => output.copy_from_slice(&(value as i64).to_le_bytes()[..bytes]),
+                Self::Bool => output[0] = u8::from(value != 0.0),
+            }
+        }
+    }
+
+    fn bfloat16(value: f32) -> u16 {
+        let bits = value.to_bits();
+        if value.is_nan() { return ((bits >> 16) as u16) | 0x40; }
+        let rounding = 0x7fff + ((bits >> 16) & 1);
+        (bits.wrapping_add(rounding) >> 16) as u16
+    }
+
+    fn half_value(bits: u16) -> f64 {
+        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exponent = i32::from((bits >> 10) & 0x1f);
+        let fraction = f64::from(bits & 0x3ff);
+        sign * match exponent {
+            0 => fraction * 2f64.powi(-24),
+            31 => if fraction == 0.0 { f64::INFINITY } else { f64::NAN },
+            _ => (1.0 + fraction / 1024.0) * 2f64.powi(exponent - 15),
+        }
+    }
+
+    fn half_bits(value: f32) -> u16 {
+        let sign = if value.is_sign_negative() { 0x8000 } else { 0 };
+        let magnitude = f64::from(value.abs());
+        if value.is_nan() { return 0x7e00; }
+        if magnitude >= 65520.0 { return sign | 0x7c00; }
+        if magnitude < 2f64.powi(-14) {
+            return sign | (magnitude / 2f64.powi(-24)).round_ties_even() as u16;
+        }
+        let exponent = magnitude.log2().floor() as i32;
+        let fraction = ((magnitude / 2f64.powi(exponent) - 1.0) * 1024.0).round_ties_even() as u16;
+        if fraction == 1024 { return sign | (((exponent + 16) as u16) << 10); }
+        sign | (((exponent + 15) as u16) << 10) | fraction
+    }
+
+    /// One public port of a lowered stage.
+    #[derive(Clone, Debug)]
+    pub struct StagePort {
+        pub element: Element,
+        pub dimensions: Vec<usize>,
+        pub mutable: bool,
+        pub host_updated: bool,
+    }
+
+    fn unsigned(value: &JsonValue) -> Option<u64> {
+        match value {
+            JsonValue::Unsigned(value) => Some(*value),
+            JsonValue::Integer(value) => u64::try_from(*value).ok(),
+            _ => None,
+        }
+    }
+
+    fn fields(value: &JsonValue) -> Option<&BTreeMap<String, JsonValue>> {
+        match value { JsonValue::Object(fields) => Some(fields), _ => None }
+    }
+
+    fn items(value: &JsonValue) -> Result<&[JsonValue], String> {
+        match value { JsonValue::Array(items) => Ok(items), _ => Err(String::from("stage binding requires an array")) }
+    }
+
+    impl StagePort {
+        pub fn read(value: &JsonValue) -> Result<Self, String> {
+            let port = fields(value).ok_or("stage port requires an object")?;
+            let element = match port.get("dtype") {
+                Some(JsonValue::String(name)) => Element::read(name)?,
+                _ => return Err(String::from("stage port requires dtype")),
+            };
+            let dimensions = items(port.get("shape").ok_or("stage port requires shape")?)?.iter()
+                .map(|value| unsigned(value).and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(|| String::from("stage port dimension requires a host integer")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let flag = |key: &str| matches!(port.get(key), Some(JsonValue::Bool(true)));
+            Ok(Self { element, dimensions, mutable: flag("mutable"), host_updated: flag("host_updated") })
+        }
+
+        pub fn elements(&self) -> Result<usize, String> {
+            self.dimensions.iter().try_fold(1usize, |count, &dimension| count.checked_mul(dimension))
+                .ok_or_else(|| String::from("stage port exceeds host width"))
+        }
+
+        pub fn bytes(&self) -> Result<usize, String> {
+            self.elements()?.checked_mul(self.element.bytes())
+                .ok_or_else(|| String::from("stage port exceeds host width"))
+        }
+    }
+
+    pub fn stage_ports(value: &JsonValue) -> Result<Vec<StagePort>, String> {
+        items(value)?.iter().map(StagePort::read).collect()
+    }
+
+    /// One argument word of a lowered stage, as the source callee reads it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum StageWord {
+        Immediate(u64),
+        Input { port: usize, offset: u64 },
+        Output { port: usize, offset: u64 },
+        Scratch(u64),
+        Constant(String),
+    }
+
+    pub fn stage_words(arguments: &JsonValue) -> Result<Vec<StageWord>, String> {
+        items(arguments)?.iter().map(|word| {
+            if let Some(value) = unsigned(word) { return Ok(StageWord::Immediate(value)); }
+            let word = fields(word).ok_or("stage word requires an integer or an object")?;
+            let offset = word.get("offset").and_then(unsigned).unwrap_or(0);
+            let port = |key: &str| word.get(key).and_then(unsigned)
+                .and_then(|value| usize::try_from(value).ok());
+            if let Some(port) = port("input") { return Ok(StageWord::Input { port, offset }); }
+            if let Some(port) = port("output") { return Ok(StageWord::Output { port, offset }); }
+            if let Some(value) = word.get("scratch").and_then(unsigned) {
+                return Ok(StageWord::Scratch(value));
+            }
+            if let Some(value) = word.get("f32") {
+                let number = match value {
+                    JsonValue::Decimal(value) => *value,
+                    JsonValue::Unsigned(value) => *value as f64,
+                    JsonValue::Integer(value) => *value as f64,
+                    _ => return Err(String::from("stage f32 word requires a number")),
+                };
+                return Ok(StageWord::Immediate(u64::from((number as f32).to_bits())));
+            }
+            if let Some(JsonValue::String(name)) = word.get("constant_tensor") {
+                return Ok(StageWord::Constant(name.clone()));
+            }
+            Err(format!("stage word {word:?} names no source value"))
+        }).collect()
+    }
+
+    /// Every extent above one that a lowered bucket names.
+    pub fn bucket_extents(bucket: &JsonValue) -> Vec<usize> {
+        let mut extents = Vec::new();
+        let mut pending = vec![bucket];
+        while let Some(value) = pending.pop() {
+            match value {
+                JsonValue::Object(fields) => pending.extend(fields.values()),
+                JsonValue::Array(values) => pending.extend(values),
+                value => if let Some(extent) = unsigned(value)
+                    .and_then(|value| usize::try_from(value).ok()).filter(|&value| value > 1) {
+                    extents.push(extent);
+                },
+            }
+        }
+        extents
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CaseStyle { Random, Edge }
+
+    /// Bucket-row ports carry `distinct_rows` independent leading rows and
+    /// repeat the last of them, so every bucket of a stage runs at full EDF
+    /// extent while repeated rows exercise the callee's row reuse.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DifferentialCase {
+        pub seed: u64,
+        pub style: CaseStyle,
+        pub distinct_rows: usize,
+    }
+
+    /// Random rows, edge values, then a second random draw that the runtime
+    /// writes over the first draw's host buffers and tensor identities.
+    pub const DIFFERENTIAL_CASES: [DifferentialCase; 3] = [
+        DifferentialCase { seed: 0x9e37_79b9_7f4a_7c15, style: CaseStyle::Random, distinct_rows: 2 },
+        DifferentialCase { seed: 0xd1b5_4a32_d192_ed03, style: CaseStyle::Edge, distinct_rows: 2 },
+        DifferentialCase { seed: 0x8cb9_2ba7_2f3d_8dd7, style: CaseStyle::Random, distinct_rows: 1 },
+    ];
+
+    /// Finite values whose reductions stay finite over every Qwen-sized
+    /// contraction: signed zeros, unit values, binade edges and subnormals.
+    const EDGE_VALUES: [f64; 12] = [0.0, -0.0, 1.0, -1.0, 0.5, -2.0, 1.0e-30, -1.0e-30,
+        64.0, -64.0, 1.1754942e-38, 3.0];
+
+    struct Stream(u64);
+
+    impl Stream {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut value = self.0;
+            value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            value ^ (value >> 31)
+        }
+
+        fn unit(&mut self) -> f64 { (self.next() >> 11) as f64 / (1u64 << 52) as f64 - 1.0 }
+    }
+
+    /// Input bytes of one case for every input port of one stage. Integer
+    /// ports hold row indices below the smallest leading extent of the
+    /// floating and boolean inputs, each row a distinct permutation prefix,
+    /// so every gather and scatter stays inside the tensors it addresses.
+    pub fn case_inputs(ports: &[StagePort], bucket: &JsonValue, case: DifferentialCase)
+        -> Result<Vec<Vec<u8>>, String>
+    {
+        let extents = bucket_extents(bucket);
+        // Rows run along the first axis wider than one.
+        let row_axis = |port: &StagePort| port.dimensions.iter().position(|&extent| extent != 1);
+        let limit = ports.iter().filter(|port| !matches!(port.element, Element::Integer { .. }))
+            .filter_map(|port| row_axis(port).map(|axis| port.dimensions[axis]))
+            .min().unwrap_or(1);
+        ports.iter().enumerate().map(|(ordinal, port)| {
+            let mut stream = Stream(case.seed ^ (ordinal as u64 + 1).wrapping_mul(0xa076_1d64_78bd_642f));
+            let elements = port.elements()?;
+            let width = port.element.bytes();
+            let axis = row_axis(port);
+            let rows = axis.map_or(1, |axis| port.dimensions[axis]).max(1);
+            let row_elements = elements / rows;
+            let row_indexed = axis.is_some_and(|axis| extents.contains(&port.dimensions[axis]));
+            let distinct = if row_indexed { case.distinct_rows.clamp(1, rows) } else { rows };
+            let mut bytes = vec![0u8; elements.checked_mul(width).ok_or("case bytes exceed host width")?];
+            let generated = distinct.checked_mul(row_elements).ok_or("case rows exceed host width")?;
+            let mut order = (0..limit).collect::<Vec<_>>();
+            for element in 0..generated {
+                let row = element / row_elements.max(1);
+                let column = element % row_elements.max(1);
+                let value = match (port.element, case.style) {
+                    (Element::Integer { .. }, CaseStyle::Random) => {
+                        let at = column % limit;
+                        if at == 0 {
+                            for index in (1..limit).rev() {
+                                order.swap(index, (stream.next() % (index as u64 + 1)) as usize);
+                            }
+                        }
+                        order[at] as f64
+                    }
+                    (Element::Integer { .. }, CaseStyle::Edge) =>
+                        if (row + column) % 2 == 0 { 0.0 } else { (limit - 1) as f64 },
+                    (Element::Bool, CaseStyle::Random) => f64::from(u8::from(stream.next() % 4 != 0)),
+                    (Element::Bool, CaseStyle::Edge) => f64::from(u8::from(row % 2 == 1)),
+                    (_, CaseStyle::Random) => stream.unit(),
+                    (_, CaseStyle::Edge) => EDGE_VALUES[(element + ordinal) % EDGE_VALUES.len()],
+                };
+                port.element.encode(value, &mut bytes[element * width..(element + 1) * width]);
+            }
+            let row_bytes = row_elements * width;
+            if distinct < rows && distinct > 0 {
+                let (head, tail) = bytes.split_at_mut(distinct * row_bytes);
+                let last = &head[(distinct - 1) * row_bytes..];
+                for row in tail.chunks_exact_mut(row_bytes.max(1)) { row.copy_from_slice(last); }
+            }
+            Ok(bytes)
+        }).collect()
+    }
+
+    /// The CPU body of one callee on the PolyASM interpreter over a guest
+    /// memory the caller lays out. Guest addresses equal the offsets the
+    /// runtime's call words carry, so one layout serves both executions.
+    pub struct CpuReference {
+        capture: polytime::RuntimeRecordCapture<polytime_machine_host::UnsupportedPortableHost>,
+    }
+
+    impl CpuReference {
+        pub fn open(polyasm: &[u8]) -> Result<Self, String> {
+            let capture = polytime::RuntimeWorkModule::decode_for_wide_record_capture(polyasm)
+                .map_err(|error| format!("PolyASM reference interpreter: {error:?}"))?;
+            Ok(Self { capture })
+        }
+
+        pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
+            for (index, chunk) in bytes.chunks(1 << 26).enumerate() {
+                self.capture.write_guest_wide(address + (index << 26) as u64, chunk)
+                    .map_err(|error| format!("PolyASM reference write at {address:#x}: {error:?}"))?;
+            }
+            Ok(())
+        }
+
+        pub fn read(&mut self, address: u64, bytes: usize) -> Result<Vec<u8>, String> {
+            let mut result = Vec::with_capacity(bytes);
+            while result.len() < bytes {
+                let amount = (bytes - result.len()).min(1 << 26);
+                result.extend(self.capture.read_guest_wide(address + result.len() as u64, amount)
+                    .map_err(|error| format!("PolyASM reference read at {address:#x}: {error:?}"))?);
+            }
+            Ok(result)
+        }
+
+        /// Enter `record` with the guest address of its argument words.
+        pub fn call(&mut self, record: u32, words: u64) -> Result<(), String> {
+            self.capture.invoke(record, &[words]).map(|_| ())
+                .map_err(|error| format!("CPU body of record {record}: {error:?}"))
+        }
+    }
+
+    /// Agreement of one compiled-EDF port with the CPU body. Integer and
+    /// boolean ports agree byte for byte. Floating ports agree in value class
+    /// and, for finite references, within 2^-4 of the element magnitude plus
+    /// 2^-5 of the port's RMS, with relative L2 error at most 2^-6: rounding
+    /// order and fused products stay inside it, while a wrong row, stale
+    /// residency or a misplaced tensor leaves it.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Agreement {
+        pub elements: usize,
+        pub largest_error: f64,
+        pub relative_l2: f64,
+    }
+
+    pub fn agreement(element: Element, reference: &[u8], device: &[u8]) -> Result<Agreement, String> {
+        if reference.len() != device.len() {
+            return Err(format!("{} reference bytes against {} device bytes", reference.len(), device.len()));
+        }
+        let width = element.bytes();
+        let elements = reference.len() / width;
+        if !element.floating() {
+            if let Some(index) = (0..elements).find(|&index|
+                reference[index * width..(index + 1) * width] != device[index * width..(index + 1) * width]) {
+                return Err(format!("element {index}: CPU {:?} device {:?}",
+                    &reference[index * width..(index + 1) * width], &device[index * width..(index + 1) * width]));
+            }
+            return Ok(Agreement { elements, ..Agreement::default() });
+        }
+        let value = |bytes: &[u8], index: usize| element.decode(&bytes[index * width..(index + 1) * width]);
+        let mut square = 0.0;
+        let mut finite = 0usize;
+        for index in 0..elements {
+            let expected = value(reference, index);
+            if expected.is_finite() { square += expected * expected; finite += 1; }
+        }
+        let rms = (square / finite.max(1) as f64).sqrt();
+        let mut error_square = 0.0;
+        let mut largest = 0.0f64;
+        for index in 0..elements {
+            let expected = value(reference, index);
+            let actual = value(device, index);
+            let same_class = if expected.is_nan() { actual.is_nan() }
+                else if expected.is_infinite() { actual == expected }
+                else { actual.is_finite() };
+            if !same_class {
+                return Err(format!("element {index}: CPU {expected} device {actual}"));
+            }
+            if !expected.is_finite() { continue; }
+            let error = (actual - expected).abs();
+            if error > expected.abs() / 16.0 + rms / 32.0 + f64::from(f32::MIN_POSITIVE) {
+                return Err(format!("element {index}: CPU {expected} device {actual} (port RMS {rms})"));
+            }
+            largest = largest.max(error);
+            error_square += error * error;
+        }
+        let relative_l2 = if square > 0.0 { (error_square / square).sqrt() } else { error_square.sqrt() };
+        if relative_l2 > 1.0 / 64.0 {
+            return Err(format!("relative L2 error {relative_l2} over {elements} elements"));
+        }
+        Ok(Agreement { elements, largest_error: largest, relative_l2 })
     }
 }

@@ -27,7 +27,7 @@ use ::core::cell::Cell;
 /// in, so no mapping answers zero and the number stands for nothing a mapping
 /// could be.
 #[thread_local]
-#[unsafe(export_name = "wasm-direct::polytime::linear-memory-base")]
+#[unsafe(export_name = crate::linear_memory_base_symbol!())]
 static GUEST_MEMORY_BASE: Cell<usize> = Cell::new(0);
 
 /// Opens the window on `base`.

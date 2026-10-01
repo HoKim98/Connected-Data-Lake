@@ -1,21 +1,19 @@
 //! polydoom-bench: the polydoom workloads as a plain x86_64 executable.
 //!
 //! The executable links `polydoom-engine` directly and drives it through the
-//! guest's own mailbox platform (`platform.rs`, `memfs.rs`, `args.rs`,
-//! `mailbox.rs`, `protocol.rs`, copied from `guest/src`). The boot, tic and
-//! render steps below follow `polydoom_boot`, `polydoom_tic` and
-//! `polydoom_render` of `guest/src/lib.rs` call for call: `init_game_state`,
-//! `doomgeneric_create` with the same `Options`, then `doomgeneric_tic` and
-//! `doomgeneric_render` per step. Native pointers are 64 bits wide, so the
-//! executable keeps the game state and the IWAD slice beside the mailbox
-//! instead of in its u32 fields.
+//! guest's own host-free layer, `polydoom-pure`: the mailbox platform, the
+//! in-memory file system, the argument parser and the entry bodies
+//! [`polydoom_pure::boot`] and [`polydoom_pure::frame`] that the guest's
+//! `polydoom_boot` and `polydoom_frame` wrap. Native pointers are 64 bits
+//! wide, so the executable keeps the game state and the IWAD slice beside
+//! the mailbox instead of in its u32 fields.
 //!
 //! Workloads (one per process run):
 //!
 //! - `w1`: `-iwad doom1.wad -warp 1 1 -skill 3`, no input, until `gametic`
 //!   reaches the tic limit (2100). Every step sets the mailbox clock to the
-//!   moment DOOM's next tic falls due, so every step runs exactly one tic
-//!   and renders one frame.
+//!   moment DOOM's next tic falls due, so every step runs exactly one tic and
+//!   renders one frame.
 //! - `w2`: `-iwad doom1.wad -timedemo demo1` to the demo's end, with the
 //!   mailbox clock on the wall clock as the guest's unpaced run sets it; the
 //!   console carries DOOM's `timed N gametics in M realtics` line.
@@ -25,141 +23,19 @@
 //! clock. The loop body touches memory alone: console text moves into a
 //! memory log, and the frame file and the console file follow the loop.
 
-#![allow(dead_code)]
-
-extern crate alloc;
-
-mod args;
-mod mailbox;
-mod memfs;
-mod platform;
-mod protocol;
-
 use std::{io::Write, path::PathBuf, time::Instant};
 
-use polydoom_engine::{
-    doomgeneric_create, doomgeneric_render, doomgeneric_tic, init_game_state, GameState,
-};
-
-use crate::{
-    args::{Launch, DEFAULT_IWAD},
-    mailbox::{Mailbox, OFF_FRAME_SEQ, STATUS_QUIT, STATUS_RUNNING, STATUS_TIC_LIMIT},
-    memfs::{MemFs, Store},
+use polydoom_engine::GameState;
+use polydoom_pure::{
+    args::Launch,
+    mailbox::{Mailbox, OFF_FRAME_SEQ, STATUS_RUNNING},
+    memfs,
     platform::GuestPlatform,
     protocol::FRAME_BYTES,
 };
 
-/// The demo stream's end marker.
-const DEMOMARKER: u8 = 0x80;
-
 const W1_ARGS: &str = "-iwad doom1.wad -warp 1 1 -skill 3";
 const W2_ARGS: &str = "-iwad doom1.wad -timedemo demo1";
-
-/// `polydoom_boot` over native memory: parses the arguments, serves the IWAD
-/// bytes in place, stages the preloaded extra files, then `init_game_state`
-/// and `doomgeneric_create`.
-fn boot(mailbox: *mut Mailbox, wad: &'static [u8], launch: Launch) -> &'static mut GameState {
-    unsafe {
-        (*mailbox).state = 0;
-        (*mailbox).status = STATUS_RUNNING;
-    }
-    if let Some(limit) = launch.tic_limit.filter(|&limit| limit > 0) {
-        unsafe { (*mailbox).tic_limit = limit as u32 };
-    }
-    let platform = GuestPlatform::new(mailbox);
-    let mut store = Store::default();
-    let iwad = launch.options.iwad.as_deref().unwrap_or(DEFAULT_IWAD);
-    store.insert_linear(iwad, wad);
-    for (name, data) in memfs::take_staged() {
-        store.insert(&name, data);
-    }
-    let state = init_game_state(Box::new(platform), Box::new(MemFs::new(store)));
-    doomgeneric_create(state, launch.options);
-    let gametic = state.game.d_loop.gametic;
-    unsafe { (*mailbox).gametic = gametic as u32 };
-    state
-}
-
-/// `polydoom_tic`: clock pull, quit prompt, timedemo end, then the due tics.
-fn tic(mailbox: *mut Mailbox, state: &mut GameState) -> u32 {
-    let status = unsafe { (*mailbox).status };
-    if status != STATUS_RUNNING {
-        return status;
-    }
-    GuestPlatform::of(state).begin_frame();
-    if quit_confirmed(state, mailbox) {
-        unsafe { (*mailbox).status = STATUS_QUIT };
-        return STATUS_QUIT;
-    }
-    if timedemo_ends(state) {
-        report_timedemo(state);
-        unsafe { (*mailbox).status = STATUS_TIC_LIMIT };
-        return STATUS_TIC_LIMIT;
-    }
-    doomgeneric_tic(state);
-    let gametic = state.game.d_loop.gametic;
-    unsafe { (*mailbox).gametic = gametic as u32 };
-    STATUS_RUNNING
-}
-
-/// `polydoom_render`: draws the screen, publishes a drawn frame and applies
-/// the tic limit.
-fn render(mailbox: *mut Mailbox, state: &mut GameState) -> u32 {
-    let status = unsafe { (*mailbox).status };
-    if status != STATUS_RUNNING {
-        return status;
-    }
-    doomgeneric_render(state);
-    let gametic = state.game.d_loop.gametic;
-    let platform = GuestPlatform::of(state);
-    unsafe {
-        if platform.dirty {
-            platform.dirty = false;
-            (*mailbox).frame_tic = gametic as u32;
-            (*mailbox).frame_seq = (*mailbox).frame_seq.wrapping_add(1);
-        }
-        (*mailbox).gametic = gametic as u32;
-        let limit = (*mailbox).tic_limit;
-        if limit != 0 && gametic >= limit as i32 {
-            (*mailbox).status = STATUS_TIC_LIMIT;
-        }
-        (*mailbox).status
-    }
-}
-
-/// `polydoom_frame`: the tic half, then the render half while the run goes on.
-fn frame(mailbox: *mut Mailbox, state: &mut GameState) -> u32 {
-    let status = tic(mailbox, state);
-    if status != STATUS_RUNNING {
-        return status;
-    }
-    render(mailbox, state)
-}
-
-fn timedemo_ends(state: &GameState) -> bool {
-    let g = &state.game.g_game;
-    g.timingdemo && g.demoplayback && g.demobuffer.get(g.demo_p) == Some(&DEMOMARKER)
-}
-
-fn quit_confirmed(state: &GameState, mailbox: *mut Mailbox) -> bool {
-    let menu = &state.ui.m_menu;
-    if !(menu.menuactive && menu.message_to_print && menu.message_is_quit_prompt) {
-        return false;
-    }
-    let confirm = state.game.m_controls.key_menu_confirm;
-    unsafe { (*mailbox).first_pending_press() }.is_some_and(|key| i32::from(key) == confirm)
-}
-
-/// `timed N gametics in M realtics (F fps)`, worded as `G_CheckDemoStatus` words it.
-fn report_timedemo(state: &mut GameState) {
-    let starttime = state.game.g_game.starttime;
-    let gametic = state.game.d_loop.gametic;
-    let platform = GuestPlatform::of(state);
-    let realtics = platform.engine_tics() - starttime;
-    let fps = gametic as f32 * 35.0 / realtics as f32;
-    let line = format!("timed {gametic} gametics in {realtics} realtics ({:.6} fps)\n", f64::from(fps));
-    platform.console(line.as_bytes());
-}
 
 /// Moves the console text into the memory log.
 fn drain(mailbox: *mut Mailbox, log: &mut Vec<u8>) {
@@ -216,9 +92,11 @@ fn main() {
     };
 
     // The IWAD, read once before any timing; extra preload files (a demo
-    // lump file) come from the working directory as the guest reads them from RUN.
+    // lump file) come from the working directory as the guest reads them from
+    // RUN.
     let read_start = Instant::now();
-    let wad: &'static [u8] = Vec::leak(std::fs::read(&wad_path).expect("polydoom-bench: IWAD read"));
+    let wad: &'static [u8] =
+        Vec::leak(std::fs::read(&wad_path).expect("polydoom-bench: IWAD read"));
     let wad_read_ms = ms(read_start.elapsed());
     let launch = Launch::parse(text);
     for name in launch.preload.iter().skip(1) {
@@ -236,7 +114,19 @@ fn main() {
     // W0: boot.
     let origin = Instant::now();
     unsafe { (*mailbox).clock_ms = 0 };
-    let state = boot(mailbox, wad, launch);
+    // SAFETY: the mailbox stays alive, and in place, for the whole process.
+    let state = match unsafe { polydoom_pure::boot(mailbox, text.as_bytes(), wad) } {
+        Ok(state) => state,
+        Err(code) => {
+            let mut console = Vec::new();
+            drain(mailbox, &mut console);
+            eprintln!(
+                "polydoom-bench: boot failed ({code}): {}",
+                String::from_utf8_lossy(&console)
+            );
+            std::process::exit(1);
+        }
+    };
     let boot_ms = ms(origin.elapsed());
     drain_all(mailbox, state, &mut log);
     let first_gametic = unsafe { (*mailbox).gametic };
@@ -246,15 +136,16 @@ fn main() {
     let loop_start = Instant::now();
     let status = loop {
         let clock = if timedemo {
-            origin.elapsed().as_millis() as u32
+            u32::try_from(origin.elapsed().as_millis()).unwrap_or(u32::MAX)
         } else {
             match GuestPlatform::of(state).next_tic_clock_ms() {
-                Some(target) => target as u32,
+                Some(target) => u32::try_from(target).unwrap_or(u32::MAX),
                 None => unsafe { (*mailbox).clock_ms },
             }
         };
         unsafe { (*mailbox).clock_ms = clock };
-        let status = frame(mailbox, state);
+        // SAFETY: `state` booted over this mailbox.
+        let status = unsafe { polydoom_pure::frame(mailbox, state) };
         steps += 1;
         drain(mailbox, &mut log);
         if status != STATUS_RUNNING {
@@ -264,18 +155,28 @@ fn main() {
     let loop_ms = ms(loop_start.elapsed());
     drain_all(mailbox, state, &mut log);
 
-    let (gametic, seq, frame_tic) =
-        unsafe { ((*mailbox).gametic, (*mailbox).frame_seq, (*mailbox).frame_tic) };
+    let (gametic, seq, frame_tic) = unsafe {
+        (
+            (*mailbox).gametic,
+            (*mailbox).frame_seq,
+            (*mailbox).frame_tic,
+        )
+    };
     let tics_run = gametic.saturating_sub(first_gametic);
     let key = if timedemo { "w2" } else { "w1" };
 
     // Files after the timed region: the final frame and the console log.
     std::fs::create_dir_all(&out).expect("polydoom-bench: output directory");
     let image = unsafe {
-        core::slice::from_raw_parts(mailbox.cast::<u8>().add(OFF_FRAME_SEQ), FRAME_BYTES)
+        core::slice::from_raw_parts(
+            mailbox.cast::<u8>().add(OFF_FRAME_SEQ),
+            FRAME_BYTES,
+        )
     };
-    std::fs::write(out.join(format!("{key}-final.frame")), image).expect("polydoom-bench: frame write");
-    std::fs::write(out.join(format!("{key}-rep{rep}.console")), &log).expect("polydoom-bench: console write");
+    std::fs::write(out.join(format!("{key}-final.frame")), image)
+        .expect("polydoom-bench: frame write");
+    std::fs::write(out.join(format!("{key}-rep{rep}.console")), &log)
+        .expect("polydoom-bench: console write");
 
     let timed_line = String::from_utf8_lossy(&log)
         .lines()

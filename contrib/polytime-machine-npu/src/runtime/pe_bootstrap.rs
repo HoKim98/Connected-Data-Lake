@@ -6,7 +6,8 @@ use super::wire;
 
 const BASE: u64 = 0x20_0000;
 const CONFIG: usize = 0x400;
-const TABLES: usize = 0x1_0000;
+/// Identity translation tables the PE builds in its own SPM before enabling the MMU.
+const TABLES: u64 = 0x21_0000;
 const INPUT: u64 = 0x2a_0000;
 const STATE: u64 = 0x2b_0000;
 const TASKS: u64 = 0x2c_0000;
@@ -17,13 +18,25 @@ const PROGRAM_CACHE_LIMIT: u64 = 0x38_0000;
 const CACHED_TASKS: u64 = TASKS + 0x1_0000;
 const COMMAND_CACHE: u64 = INPUT - wire::COMMAND_CACHE_BYTES as u64;
 const CQ: u64 = 0x50_0020_0000;
+/// HBM as the PE sees it: 48 GiB from [`super::driver::HBM_BASE`].
+const HBM_GIB: u64 = 48;
+/// Offset of the write-back cacheable HBM alias: the translation tables map
+/// VA `PA + HBM_WRITE_BACK_ALIAS` to every HBM GiB with MAIR index 1 (Normal
+/// write-back), beside the identity Device map every GiB keeps. A task reads
+/// and writes HBM through its PE caches at the alias.
+pub const HBM_WRITE_BACK_ALIAS: u64 = 0x10_0000_0000;
 const TUC: u64 = 0x0c00_0000;
+const SLICES: u64 = 0x0e00_0000;
+const SLICE_CONTROL: u64 = 0x0eff_0000;
+/// Boot stage and exception words in the PE's IPC tail, readable through BAR2.
+pub const BOOT_REPORT: u64 = 0x40_ffc0;
 const EVENTS: u64 = TUC + 0x50;
 
 /// Emit the host-independent image; each cluster lead receives its bound queue ID.
 pub fn emit_image() -> Result<Vec<u8>, String> {
     let mut a = Image::default();
     a.label("start");
+    boot_stage(&mut a, 0x10);
     a.mov(0, BASE); a.mov(1, 0); a.addr(2, "image_end");
     a.label("relocate");
     a.cmp(1, 2); a.cond(2, "relocated_jump");
@@ -32,6 +45,8 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.label("relocated_jump");
     a.addr(0, "el3"); a.mov(1, BASE); a.add(0, 0, 1); a.br(0);
     a.label("el3");
+    boot_stage(&mut a, 1);
+    a.bl("publish_controls");
     a.mov(0, 0x480); a.word(0xd51e_1100); // SCR_EL3
     a.mov(0, BASE + 0x800); a.word(0xd518_c000); // VBAR_EL1
     a.mov(0, 0x30_0000); a.word(0xd518_1040); // CPACR_EL1
@@ -49,16 +64,24 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     }
 
     a.label("main");
+    boot_stage(&mut a, 2);
     // Relocation leaves the low SPM arena available for compiled task storage.
     a.mov(0, 0); a.mov(1, PROGRAM_CACHE);
     a.label("clear_task_spm");
     a.str(31, 0, 0, 8); a.addi(0, 0, 8); a.cmp(0, 1);
     a.cond(3, "clear_task_spm"); a.dsb();
-    a.mov(0, BASE + TABLES as u64); a.word(0xd518_2000); a.word(0xd518_2020);
+    build_tables(&mut a);
+    a.mov(0, TABLES); a.word(0xd518_2000); a.word(0xd518_2020); // TTBR0/1
     a.mov(0, 0xff44); a.word(0xd518_a200); // MAIR_EL1
     a.mov(0, 0x2_b598_3518); a.word(0xd518_2040); // TCR_EL1, 40-bit VA
     a.dsb(); a.word(0xd508_871f); a.isb(); // TLBI VMALLE1
     a.mov(0, 0x1005); a.word(0xd518_1000); a.isb();
+    boot_stage(&mut a, 3);
+    a.mov(8, TUC + 8); a.ldr(9, 8, 0, 4); a.cbz(9, "lead_pe");
+    boot_stage(&mut a, 4);
+    a.label("fused_sibling"); a.word(0xd503_205f); a.b("fused_sibling");
+    a.label("lead_pe");
+    boot_stage(&mut a, 5);
     a.word(0xd51b_441f); a.word(0xd51b_443f); // FPCR/FPSR = 0
     a.mov(0, STACK); a.word(0x9100_001f); // SP
     a.mov(0, STATE); a.mov(1, CACHED_TASKS + u64::from(wire::TASK_LIMIT) * 4);
@@ -91,6 +114,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(8, CQ); a.str(8, 10, 0x98, 8);
     a.mov(8, 1); a.str(8, 10, 0xa0, 8); // PE DMA request ID
     a.bl("install_callbacks");
+    boot_stage(&mut a, 6);
     a.label("event_loop");
     a.bl("tuc_events"); a.bl("receive"); a.cbz(0, "event_loop");
     a.copy(19, 0); a.copy(20, 1);
@@ -206,7 +230,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.word(0xd53b_e03a); a.sub(25, 26, 25);
     a.mov(8, STATE); a.str(25, 8, 0xc0, 8);
     a.bl("install_callbacks"); a.addi(0, 21, 24); a.ldr(1, 24, 12, 4);
-    a.add(1, 1, 28);
+    a.add(16, 1, 28); a.ldr(1, 21, 16, 4); a.mov(2, 0);
     a.word(0xd53b_e039); a.bl("enter_task");
     a.word(0xd53b_e03a); a.sub(25, 26, 25);
     a.mov(8, STATE); a.str(25, 8, 0xc8, 8); a.b("reply");
@@ -291,7 +315,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.ldr(11, 9, 0, 4); a.ldr(12, 10, 0, 4); a.cmp(11, 12); a.cond(0, "empty_sq");
     a.ldr(13, 8, 0x90, 8); a.lsl(14, 12, 3); a.add(14, 13, 14); a.ldr(0, 14, 0, 8);
     a.lsr(1, 0, 48); a.mov(15, 255); a.and(1, 1, 15);
-    a.sub(14, 11, 12); a.cmpi(11, 12); a.cond(2, "sq_available"); a.addi(14, 14, 127);
+    a.sub(14, 11, 12); a.cmp(11, 12); a.cond(2, "sq_available"); a.addi(14, 14, 127);
     a.label("sq_available"); a.addi(15, 1, 1); a.cmp(14, 15); a.cond(3, "empty_sq");
     a.cmpi(1, 125); a.cond(8, "empty_sq"); a.mov(16, INPUT); a.copy(17, 1);
     a.label("sq_copy");
@@ -348,7 +372,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(9, 1); a.str(9, 8, 8, 8);
     a.word(0xd51b_441f); a.word(0xd51b_443f);
     a.mov(8, 0xe8000); a.word(0x9100_011f);
-    a.word(0xd503_41ff); a.blr(1); a.b("task_exit"); // DAIFClr F
+    a.word(0xd503_41ff); a.blr(16); a.b("task_exit"); // DAIFClr F
     a.label("yield_task");
     a.cmpi(0, 0x200); a.cond(0, "yield_tuc");
     a.lsr(8, 0, 8); a.cmpi(8, 3); a.cond(0, "yield_peer"); a.b("task_exit");
@@ -433,37 +457,38 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
 
     a.label("exception");
     a.mov(8, STATE); a.word(0xd538_5209); a.str(9, 8, 0xb0, 8); // ESR_EL1
+    a.mov(10, BOOT_REPORT); a.str(9, 10, 0, 8);
     a.word(0xd538_6009); a.str(9, 8, 0xb8, 8); // FAR_EL1
+    a.str(9, 10, 8, 8); a.word(0xd538_4029); a.str(9, 10, 24, 8); a.dsb(); // ELR_EL1
     a.ldr(9, 8, 8, 8); a.cbz(9, "exception_idle");
     a.mov(0, (-5i64) as u64); a.b("task_exit");
     a.label("exception_idle"); a.word(0xd503_205f); a.b("exception_idle");
+    publish_controls(&mut a);
 
-    a.pad(TABLES)?;
-    let table_address = BASE + TABLES as u64;
-    let mut tables = vec![0u64; 6 * 512];
-    tables[0] = table_address + 4096 | 3;
-    tables[1] = table_address + 8192 | 3;
-    for index in 0..1024usize {
-        tables[512 + index] = ((index as u64) << 30) | 0x409;
-    }
-    tables[512] = table_address + 3 * 4096 | 3;
-    for index in 0..512usize { tables[3 * 512 + index] = ((index as u64) << 21) | 0x409; }
-    tables[3 * 512] = table_address + 4 * 4096 | 3;
-    tables[3 * 512 + 1] = table_address + 5 * 4096 | 3;
-    for index in 0..1024usize {
-        let cached = (index < 0x200 && !(0xe8..0xeb).contains(&index))
-            || (0x300..0x380).contains(&index);
-        let attributes = if cached { 0x407 } else { 0x403 };
-        tables[4 * 512 + index] = ((index as u64) << 12) | attributes;
-    }
-    for word in tables { a.bytes.extend_from_slice(&word.to_le_bytes()); }
     a.label("image_end");
     a.finish()
 }
 
-pub fn bind_image(image: &[u8], chip: u32, pe: u8, peer: u32, peers: u32, mask: u8) -> Result<Vec<u8>, String> {
-    if image.len() < TABLES || chip >= 8 || pe >= 8 || peer >= peers || peers > 8
-        || mask == 0 || mask.trailing_zeros() != u32::from(pe) {
+/// Fused-group words a PE publishes into its own slice, TUC and tensor-DMA
+/// resources at EL3, before any other code runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PeControls {
+    /// Physical slice the board reserves as the spare.
+    pub reserved_slice: u32,
+    /// Slice-control `+8`.
+    pub control_word: u64,
+    /// TUC and tensor-DMA `+8`.
+    pub fusion_word: u64,
+    /// PE address of the tensor-DMA endpoint resource.
+    pub dma_base: u64,
+    /// Mode-one tensor DMA: tensor-DMA `+16 = 1`.
+    pub dma_enable: bool,
+}
+
+pub fn bind_image(image: &[u8], chip: u32, pe: u8, peer: u32, peers: u32, mask: u8,
+    controls: &PeControls) -> Result<Vec<u8>, String> {
+    if image.len() < CONFIG + 64 || chip >= 8 || pe >= 8 || peer >= peers || peers > 8
+        || mask == 0 || mask & (1 << pe) == 0 {
         return Err("PE bootstrap image and topology geometry".to_owned());
     }
     let mut result = image.to_vec();
@@ -473,12 +498,33 @@ pub fn bind_image(image: &[u8], chip: u32, pe: u8, peer: u32, peers: u32, mask: 
         let offset = CONFIG + index * 4;
         result[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
+    if controls.reserved_slice > 64 { return Err("PE spare slice index".to_owned()); }
+    result[CONFIG + 28..CONFIG + 32].copy_from_slice(&controls.reserved_slice.to_le_bytes());
+    for (offset, value) in [(32, controls.control_word), (40, controls.fusion_word), (48, controls.dma_base)] {
+        result[CONFIG + offset..CONFIG + offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    result[CONFIG + 56..CONFIG + 60].copy_from_slice(&u32::from(controls.dma_enable).to_le_bytes());
     Ok(result)
 }
 
 /// Linux AArch64 program that configures the selected PE ATUs through tee0.
-pub fn emit_management_atu(mask: u8, virtual_id: u32) -> Result<Vec<u8>, String> {
+pub fn emit_management_atu(mask: u8, virtual_id: u32, fusion_mask: u32) -> Result<Vec<u8>, String> {
     if mask == 0 || virtual_id >= 16 { return Err("management ATU geometry".to_owned()); }
+    emit_management_tee(mask, 8, [
+        (1, 0), (1, u64::from(fusion_mask)), (1, u64::from(virtual_id)),
+        (1, u64::from(mask.count_ones() > 1)),
+    ], b"PTATU 0 00000000\n")
+}
+
+/// Linux AArch64 program that publishes the selected PE's secure run state.
+pub fn emit_management_run(mask: u8, enabled: bool) -> Result<Vec<u8>, String> {
+    if mask == 0 { return Err("management PE run mask".to_owned()); }
+    emit_management_tee(mask, 10, [(1, 0), (1, u64::from(enabled)), (1, 0), (0, 0)],
+        b"PTRUN 0 00000000\n")
+}
+
+fn emit_management_tee(mask: u8, command: u32, values: [(u64, u64); 4],
+    message: &[u8]) -> Result<Vec<u8>, String> {
     let mut a = Image::default();
     a.pad(128)?;
     a.mov(25, 1); a.mov(0, (-100i64) as u64); a.addr(1, "device");
@@ -513,12 +559,85 @@ pub fn emit_management_atu(mask: u8, virtual_id: u32) -> Result<Vec<u8>, String>
         0x9b, 0xc1, 0xe7, 0x3b, 0x06, 0x83, 0x13, 0x04]);
     a.bytes.extend_from_slice(&[0; 40]);
     a.label("invoke");
-    for word in [8u32, 0, 0, 0, 0, 4] { a.word(word); }
-    for value in [0u64, u64::from(mask), u64::from(virtual_id), u64::from(mask.count_ones() > 1)] {
-        for word in [1u64, value, 0, 0] { a.bytes.extend_from_slice(&word.to_le_bytes()); }
+    for word in [command, 0, 0, 0, 0, 4] { a.word(word); }
+    for (attribute, value) in values {
+        for word in [attribute, value, 0, 0] { a.bytes.extend_from_slice(&word.to_le_bytes()); }
     }
     a.label("device"); a.bytes.extend_from_slice(b"/dev/tee0\0");
-    a.label("message"); a.bytes.extend_from_slice(b"PTATU 0 00000000\n");
+    a.label("message"); a.bytes.extend_from_slice(message);
+    management_elf(a)
+}
+
+/// Publish the group words from `CONFIG` at EL3 in the management firmware's
+/// order: slice-control, mode-one tensor DMA, slice remap, slice enables, TUC
+/// and tensor-DMA fusion. Own resources use PE-local addresses.
+fn publish_controls(a: &mut Image) {
+    a.label("publish_controls");
+    a.mov(19, BASE + CONFIG as u64);
+    a.ldr(9, 19, 32, 8); a.mov(8, SLICE_CONTROL); a.str(9, 8, 8, 8);
+    a.ldr(10, 19, 56, 4); a.cbz(10, "controls_remap");
+    a.ldr(8, 19, 48, 8); a.mov(9, 1); a.str(9, 8, 16, 8);
+    a.label("controls_remap");
+    a.ldr(11, 19, 28, 4); a.mov(8, SLICES); a.mov(12, 0); a.mov(13, 0); a.mov(14, 0x1_0000);
+    a.label("controls_slice");
+    a.cmp(12, 11); a.cond(0, "controls_spare");
+    a.str(13, 8, 0, 8); a.addi(13, 13, 1); a.b("controls_slice_next");
+    a.label("controls_spare"); a.mov(9, 64); a.str(9, 8, 0, 8);
+    a.label("controls_slice_next");
+    a.add(8, 8, 14); a.addi(12, 12, 1); a.cmpi(12, 65); a.cond(3, "controls_slice");
+    a.mov(8, SLICES); a.mov(12, 0); a.mov(9, 3); a.mov(10, 0xffff);
+    a.label("controls_enable");
+    a.cmp(12, 11); a.cond(0, "controls_enable_next");
+    a.str(9, 8, 0x308, 8); a.str(31, 8, 0x308, 8); a.str(10, 8, 0x300, 8);
+    a.label("controls_enable_next");
+    a.add(8, 8, 14); a.addi(12, 12, 1); a.cmpi(12, 65); a.cond(3, "controls_enable");
+    a.ldr(9, 19, 40, 8); a.mov(8, TUC); a.str(9, 8, 8, 8);
+    a.ldr(8, 19, 48, 8); a.str(9, 8, 8, 8);
+    a.dsb(); a.ret();
+}
+
+/// Identity tables at `TABLES`, written by the PE with the MMU off; x0..x2, x9..x12 are scratch.
+/// L0 page: two L1 pointers. L1 pages: 1 GiB device blocks, the write-back HBM alias and
+/// the L2 pointer. L2 page: 2 MiB device blocks and two L3 pointers. L3 pages: local 4 KiB
+/// pages, Normal write-back for task storage and non-cacheable for the runtime.
+fn build_tables(a: &mut Image) {
+    let fill = |a: &mut Image, label: &str, entry: u64, first: u64, end: u64, shift: u32, attributes: u64| {
+        a.mov(0, entry); a.mov(1, first); a.mov(2, end); a.mov(10, attributes);
+        a.label(label);
+        a.lsl(9, 1, shift); a.or(9, 9, 10); a.str(9, 0, 0, 8);
+        a.addi(0, 0, 8); a.addi(1, 1, 1); a.cmp(1, 2); a.cond(3, label);
+    };
+    a.mov(0, TABLES); a.mov(1, 512);
+    a.label("tables_l0");
+    a.str(31, 0, 0, 8); a.addi(0, 0, 8); a.subi(1, 1, 1); a.cbnz(1, "tables_l0");
+    fill(a, "tables_l1", TABLES + 0x1000, 0, 1024, 30, 0x409);
+    let hbm_gib = super::driver::HBM_BASE >> 30;
+    fill(a, "tables_alias", TABLES + 0x1000 + 8 * (hbm_gib + (HBM_WRITE_BACK_ALIAS >> 30)),
+        hbm_gib, hbm_gib + HBM_GIB, 30, 0x405);
+    fill(a, "tables_l2", TABLES + 0x3000, 0, 512, 21, 0x409);
+    fill(a, "tables_l3", TABLES + 0x4000, 0, 1024, 12, 0x403);
+    for (label, first, end) in [("tables_task_low", 0u64, 0xe8u64), ("tables_task_high", 0xeb, 0x200),
+        ("tables_task_extra", 0x300, 0x380)] {
+        fill(a, label, TABLES + 0x4000 + 8 * first, first, end, 12, 0x407);
+    }
+    a.mov(0, TABLES);
+    for (offset, next) in [(0u32, 0x1000u64), (8, 0x2000)] {
+        a.mov(9, (TABLES + next) | 3); a.str(9, 0, offset, 8);
+    }
+    a.mov(0, TABLES + 0x1000); a.mov(9, (TABLES + 0x3000) | 3); a.str(9, 0, 0, 8);
+    a.mov(0, TABLES + 0x3000);
+    for (offset, next) in [(0u32, 0x4000u64), (8, 0x5000)] {
+        a.mov(9, (TABLES + next) | 3); a.str(9, 0, offset, 8);
+    }
+    a.dsb();
+}
+
+/// Publish boot stage `stage` at `BOOT_REPORT+16`; x8 and x9 are scratch.
+fn boot_stage(a: &mut Image, stage: u64) {
+    a.mov(8, BOOT_REPORT + 16); a.mov(9, stage); a.str(9, 8, 0, 8); a.dsb();
+}
+
+fn management_elf(a: Image) -> Result<Vec<u8>, String> {
     let mut bytes = a.finish()?;
     let size = bytes.len() as u64;
     bytes[..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);

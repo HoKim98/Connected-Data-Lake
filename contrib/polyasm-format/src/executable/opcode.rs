@@ -95,6 +95,8 @@ pub enum OperandLayout {
     U32,
     TwoU16,
     SyscallId,
+    /// Operands of the official eDMA builtin `e-pipe::run-host-raw`; the
+    /// `EpipeRunHost` opcode row states the rule it follows.
     EpipeRunHost,
     RuntimeWorkRead,
     RuntimeWorkAbort,
@@ -2475,6 +2477,19 @@ macro_rules! opcode_registry {
                     => Some(Unsigned);
                 Xand64U32 = 5145 => AccumulateU32 => [Integer]
                     => Some(Unsigned);
+                // `EpipeRunHost` enters the official eDMA builtin
+                // `wasm-direct::interface::e-pipe::run-host-raw`, which
+                // `wasm-direct-core` declares in `src/builtins/epipe.rs`,
+                // serves through `EPipeModule::__run_host_raw`, and starts with
+                // `EDMABuilder::boot`. The sanctuary crates `wasm-direct-core`
+                // and `wasm-direct-http` stay exactly as written and are the
+                // sole authority for every host operation: a dedicated
+                // instruction lives exactly as long as its operation stands
+                // there, and an operation the sanctuary lacks was removed on
+                // purpose together with every instruction, lowering and symbol
+                // built on it.
+                // Every backend lowers this row to the C ABI
+                // `fn(*mut Return, *const u8, u64) -> WorkId`.
                 EpipeRunHost = 5146 => EpipeRunHost
                     => [Integer Integer Integer Integer] => None;
                 RuntimeWorkRead = 5147 => RuntimeWorkRead => [Integer]

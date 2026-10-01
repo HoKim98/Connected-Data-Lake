@@ -77,7 +77,10 @@ pub fn mark_rect(v_video: &mut VVideoState, dest: Screen, x: i32, y: i32, width:
         );
     }
 }
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`copy_rect` keeps the argument list of `V_CopyRect` from the DOOM source"
+)]
 pub fn copy_rect(
     state: &mut GameState,
     dest: Screen,

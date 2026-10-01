@@ -1,194 +1,67 @@
-# GPT sampler threshold operands and equality
+# GPT sampler temperature, top-k, top-p and min-p arithmetic
 
-2026-09-28. This document connects public scalar owners, original sampler4 PE fields and conditional replacement rules.
-The supplied372-entry body preserves the complete physical sampler arithmetic.
-The equations below distinguish closed local operations from the remaining global prefix/cache joins.
-[SAMPLER_POLICY.md](SAMPLER_POLICY.md) gives probability storage, prefix carry and terminal noise selection.
+The licensed `random_sample` EDF consumes public temperature, top-k, top-p and min-p scalars in Float32/RawInt32 form. Its PE branch descriptors and integer key paths specify cutoff equality and the final score mask. The ordinary source policy is `examples/ai-inference/gpt-oss-120b/serving/src/model.rs::gpt_random_sample`; [SAMPLER_EDF_ABI.md](SAMPLER_EDF_ABI.md) gives the ten-input/two-output port order and BF16 probability storage.
 
-## 1. Primary files and public words
+## Comparator and scalar domains
 
-Original FXB: `/mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb`.
-Original ZIP member: `edfs/random_sample_sampler4.edf`; model `LICENSE` supplies Apache2 terms.
-Original PE: `/mnt/build/polytime-goal2-gpt/original-sampler4-ch0-pe-primary.bin`.
-Original ELF: `/mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so`.
-EDF CBOR begins at8; chip0/cluster0 PE begins at file60 and contains162200 actual bytes.
-Main/SPM field b+f occupies EDF bytes60+b+f. ELF text file offsets subtract0x1000 from virtual addresses.
-The private argv reserves four words; public input i occupies32+8i.
+The EDF sampler4 member begins its chip0/cluster0 PE stream at file byte60. Public top-k is argv+88→SRAM FE00, top-p is argv+96→EA00 and min-p is argv+104→E600. Public temperature is argv+80. A PE Main image at SPM b stores Branch mode at `b+0x230`, Logic mode at `b+0x258`, FXP mode at `b+0x2d8` and FPU mode at `b+0x360`.
 
-| Public input | dtype / per-chip scalar | argv byte | DMA destination / PE |
-|---|---|---:|---|
-|7 top_k|RawInt32 /4B|88|FE00,5d10/5d24/5d48, phase62|
-|8 top_p|Float32 /4B|96|EA00,8ab4/8afc/8b14/8b18, phase206|
-|9 min_p|Float32 /4B|104|E600,765c/7690, phase262|
+The native Branch formatter `0x82ea580` assigns raw comparator2 to Less and raw3 to Greater; the Logic formatter assigns its own raw2 to Equal. Branch words `0x201/0x211` compare integer/FP32 `input<scalar`, and `0x301/0x311` compare integer/FP32 `input>scalar`. Calculator `0x7e049d0` reads descriptor scalar RHS at `+4/+8`; its FP32 Greater path uses UCOMISS/SETA on input and scalar. Caller `0x6c5a980..995` stores the bool through `0x82e3020`. Conditional iterator `0x687b4b8..4d1` admits cells based on that log, and the logic arithmetic store `0x686d08d→0x686cfc6` updates admitted cells.
 
-Phase IDs come from `Edf.nodes[0].Npu.task_binaries_map.binary_info.chip0_cluster0[0].backtraces.inner`.
-Each record includes profile_uid, input_tensors, output_tensors and the original LIR path/index.
+The temperature floor is FP32 raw `0x2edbe6ff`. The conditional source computes `divisor = temperature` for temperature greater than the floor and `divisor = floor` for the other branch. Score division consumes this selected divisor. Its binary mode uses Equal2/ID0/mask1 for the comparison-false admission. The raw temperature copy maps input argv+80 through FD00 and FB00; Main1 applies the comparison and scalar selection. The public `gpt_random_sample` source carries the same floor literal and division.
 
-## 2. Branch and Logic comparison domains
+Sampler4 PE PC `0x5ccc` reads argv+80; `0x5ce0..5d04` copies the scalar into SRAM FD00. PC `0xaa4c..aa68` loads the 352-byte Main0 prefix at SPM `0x13340`; `0xaa70` selects FD00; Main0 EXEC `0x20000023` activates fetch/commit and writes FB00. Main1 `0x1e160` carries scalar `0x2edbe6ff` at `+0x238/+0x260`, Branch311 at `+0x230`, Logic `0x10000231` at `+0x258`, and Equal2/ID0/mask1. Main1 EXEC `0x2001002b` computes comparison log0 and the selected divisor. Main `0x1eed0` receives FB00 through opcode5 `LoadSfr` at SFR `+0x368`; its FPU word `+0x360=0xf0000101` performs FP32 score division. The source `temperature > floor` predicate directly matches the native Greater calculator's `UCOMISS input,scalar; SETA` at `0x7e04bf7..bfe`.
 
-The Branch formatter82ea580 reads lengths at9e94e8 and relative name pointers at9e9520.
-Its raw comparator2 names `Less` at5d459c, length4; comparator3 names `Greater` at9e91bc, length7.
-The Logic comparator has its own enum: raw2 names `Equal`.
-Keeping these two domains separate determines the threshold equality rule.
+`LoadSfr` uses opcode5 (`word>>25`). Its Arg0 packs fetch base bits0..23, fetch limit bits24..47 and SFR destination bits48..63. Arg1 packs topology, slice/dimension log sizes, offset, size and words/packet in consecutive bytes. PE `0xaa9c` uses Arg0 `0x106000002000c840` to move 32B at C840 into Main0 SFR1060; PC `0xaf14` uses `0x136800000800fb00` for FB00→FPU scalar1368. Native formatters `0x82ee390/0x82ee470` name these two operands.
 
-| Runtime Branch word | comparison | value domain |
-|---|---|---|
-|201|input<scalar|signed integer|
-|211|input<scalar|FP32|
-|301|input>scalar|signed integer|
-|311|input>scalar|FP32|
+## BF16 score key and top-k
 
-The comparison descriptor calculator is7e049d0, reached through GOTa8eef98.
-Its software Less1 path7e04a5f/7e04c21 extracts scalar RHS atdescriptor+4/+8.
-7e04c9f moves that scalar into xmm1;7e04bfb compares scalar against input with UCOMISS/SETA.
-Equality yields false. The signed integer Less path7e04b5e uses CMP/SETL.
-Software Greater2 uses7e04a3c→7e04bf7..bfe and compares input against scalar.
-The condition-log caller6c5a980..995 stores the comparison result through82e3020.
-The conditional stream iterator687b4b8..4d1 selects accepted cells; AND686d08d→store686cfc6 updates only those cells.
-
-## 3. Closed min-p scalar and equality chain
-
-The public min_p DMA is phase262:1232→863. PE76bc/76c0/76c8 calls helper4874 with E600 input/E700 output.
-This copies the public scalar into E700 before the later maximum and multiplication.
-The first softmax stores BF16 probabilities atMain21b50; prefix22078 expands them to FP32.
-Thus the compared p_i values retain the physical BF16 probability round.
-
-| Phase | tensor IDs | Main / exact operation |
-|---:|---|---|
-|352|1153→913|221d8, FloatMax, Reducec8440125, initial−inf|
-|354|1483→1484|Sub ParallelCopy, helperE68's final opcode14000000|
-|356|595/596/1321/595→597|22700, MulF0088000000020023|
-|358|1153/1046/1485→1047|22c28, FP32 SubFf0000102|
-|360|1047→1306|215a8, runtimeBranch211, scalar0|
-|362|1114/1306/1488→725|11ce0, Logic11000231, scalarff800000|
-
-PEbca4..bcb4 patches Main1fetch1818 withE700. Main22700+108 has commitbase offset0, preserving the E700 scalar destination.
-PEbcdc/bcf8 patches common RFreader4/writer5 basec80/c80; Main22700 modules10/10 and indexers23/02 use OperandRead/OperandWrite.
-Main22700+1c0=8821 selects Conditional mode1/Equal comparator2/executionID8/mask8.
-PEbd34 saves Main22c28; bd88..bdb0 loads E7008B into Main0FMA scalar1348 and executes phase358.
-Let theta denote that E700 FP32 threshold word. The directly closed local equations are:
+The score stream rounds to BF16. Main `0x16af0` preserves its upper sixteen bits; Main `0x17018` maps the sign to a sortable 16-bit key:
 
 ```text
-d_i = round_FP32(expand_BF16(p_i) - theta)
-log0 = (d_i < 0)
-score_out_i = -infinity when log0=1; score_in_i when log0=0
+u_i   = BF16_bits(score_i)
+key_i = (u_i XOR 0xffff) for a negative score
+key_i = (u_i OR  0x8000) for a nonnegative score
 ```
 
-For ordered finite probabilities, p_i==theta produces zero and retains its score; p_i<theta receives−inf.
-Main11ce0 Logic11000231 uses Equal2/ID1/mask1 and scalar/scalar argument mode3.
-This writes−inf exactly for comparison-true cells.
+Source `sampler_score_key` uses this mapping. Equal BF16 encodings share a key. The top-k source accepts a positive k below V, chooses a 16-bit cutoff through candidate counts `count(key_i>=candidate)`, and retains every key at or above that cutoff. Equal cutoff keys remain in the accepted set. For nonpositive k, Main `0x1e688` uses Branch301 and scalar `204800` to supply the padded vocabulary extent as the effective rank bound. PE `0xab2c` copies input k from FE00 to FC00; `0xac34..ac5c` loads the comparison. The 16-pass key loop occupies PE `0x8784..8a1c`, with its cutoff in SRAM6500.
 
-The paired operands directly connect theta=round_FP32(min_p*max_i(expand_BF16(p_i))).
-Main22700 fetchlimits[1,2] and signed strides[32,−768] read runtimeE700 thenE400.
-E700 owns public min_p;E400 receives FloatMax221d8's commit. Raw bytes22730 are2000000000fdffff.
-Its G8 Conditional/common RFOperandRead atc80 joins the two streamed cells before the MulF result returns toE700.
-The paired noise path FloatMax261d8→MulF26700 fetches runtimeE300 thenE400 with strides[32,+256].
-That pair owns public noise and the final prefix maximum; [SAMPLER_POLICY.md](SAMPLER_POLICY.md) closes its selection use.
-221d8 and261d8 use VRUsource0000080000001543 and RFoperations0; the two-cell consumer supplies the capture coordinate.
-HelperE68 emits phase354 with encoded operands3fc0fb780000ef00 and000408080000d600 after the maximum EXEC.
-Those exact words preserve the remaining copy/cache coordinate for the next producer read.
+Main `0x134a0` applies signed saturating subtraction to `key_i−cutoff`; the 16-bit key difference lies within signed32 range. Main `0x19430` Branch201 computes the `<0` predicate, and Main `0x11ce0` writes BF16 `−inf` for a true predicate. Equality `key_i=cutoff` retains the input score. The primitive name at native RO `0x9d6bea` is `-_fxp_sat`; lowering `0x3aea4b4→0x3aec392→0x3ac7010` maps it to the Main FXP mode `0xf0000104`.
 
-## 4. Closed nonpositive top-k policy
+## Q30 probability and top-p boundary
 
-PEab2c/helper1de4 copies public top_k fromFE00 toFC00 using a352B Main prefix, phase160.
-PEac34 builds fullMain1e688 from1e000+410+278;ac58 supplies runtimeBranch301 andac5c calls helper2874, phase166.
-Main1e688+258=10000231 uses Equal2/ID0/mask1 and scalar/scalar argument mode3.
-Its scalar+260=00032000 is the padded vocabulary extent204800.
-The IntegerGreater comparison uses scalar0. Accepted comparison-false cells receive204800; comparison-true cells preserve k.
+The sampler softmax produces FP32 probabilities and a Q30 integer mass for each. Converter raw word3 at Main `+0x3f1` enables width1; calculator `0x82e20d0` scales an FP32 value by `2^30`, rounds finite halves away from zero and clamps to signed32 range. The same converter handles public top-p and probability masses. Let `q_i=Q30(probability_i)` and `P=Q30(top_p)`.
+
+The PE's sixteen-pass mass/key path stores the candidate key in E500 and boundary key in E400; Main `0x17f90` fetches their paired scalar cells with signed stride `−256`. Main `0x134a0` subtracts key and candidate; Main `0x14fc8` sums selected Q30 masses. Main `0x1b3a0` pairs selected mass with public P from EA00. Main `0x1b8c8` writes the candidate on its comparison-false condition; Main `0x189e0` retains the E400 boundary on its comparison-true condition. The corresponding source computes cutoff c from the mass at or above each key and these post-cutoff quantities:
 
 ```text
-k_effective = k when k > 0; padded_vocabulary_extent when k <= 0
+strong_i = I[key_i > c]
+tie_i    = I[key_i = c]
+H        = wrapping_I32_sum(q_i × strong_i)
+B        = saturating_I32(P − H)
+W_i      = q_i × tie_i
+Z_i      = wrapping_I32_sum(W_j for j < i)
+keep_i   = strong_i OR (tie_i AND Z_i < B)
 ```
 
-The dimension204800 comes from this supplied sampler's field; a general lowering takes its padded vocabulary extent from the target shape.
-## 5. Positive top-k score keys and cutoff equality
+Profile292 Main `0x139c8` Branch301 produces the strict-stronger flag, profile294 Main `0x14aa0` multiplies that flag by q, profile296 Main `0x14fc8` reduces H into E500, and profile304 Main `0x154f0` fetches EA00 and E500 with signed stride `−1280` to form budget B in E300. Profile278 Main `0x139c8` Branch101 produces tie flag 669. Profile282 Main `0x14aa0` multiplies q by tie; [SAMPLER_PREFIX.md](SAMPLER_PREFIX.md) connects its physical transpose, local carry and exclusive group offset to Z.
 
-Phase178 Typecast802→1245 stores the BF16 score. Phase180 consumes1245 alone under Main16af0:
-LogicAndf0000101 with scalarFFFF0000 preserves the expanded score's upper16 bits.
-Phase182 consumes805 twice and produces key806 under Main17018, runtimeBranch201/sign<0.
-Main17018's Logicroute360250 connects Rshift16→conditionalOr8000→conditionalXorFFFF→IO.
-Or10000201 accepts sign-log0;Xor11000201 accepts sign-log1. Their constants are8000/FFFF.
+Profile320 Main `0x1fbe0` pairs inclusive tied mass Y_i with W_i and computes `Z_i=Y_i−W_i`. Profile322 Main `0x20108` uses FXP mode `0xf0000124` and scalar E300 to compute `B−Z_i`; profile324 Branch301 identifies positive values. Profile326 Main `0x20630` multiplies that flag by tie. Profile332 Main `0x20b58` combines strict-stronger flag990 and accepted-tie flag1303; profile334 Main `0x21080` yields `eligible_i=I[strong_i OR accepted_tie_i]`. Profile338 Branch101 writes this flag to RFc80; profile340 Main `0x11ce0` substitutes BF16 `−inf` for `eligible_i=0` and preserves the original score for `eligible_i=1`. The mask input is F900 and selected score output is7500. Its full Main1 LOAD descriptor is `ff001800a5011ce0`; helper `0x2684` places the image, and `0x2004` issues EXEC `0x2001002b`.
 
-```text
-u_i = raw_BF16_bits(score_i)
-key_i = (u_i XOR FFFF) when signbit=1; (u_i OR 8000) when signbit=0
-```
+Main `0x20b58` Logic mode `0x0011000010020231` selects scalar1 when stronger flag990 is set and the tied-prefix flag1303 for other cells. Main `0x21080` maps the union to a 0/1 eligibility bit. Main `0x11ce0` uses Logic mode `0x11000231`, scalar `0xff800000`, Branch `0x01900c8000000003` and RF comparison-log base `c80`/limit `190`; its accepted cells receive BF16 `−inf`. Main `0x19958` consumes the selected score stream at7500 for FP32 max. VRU Compaction field `+0x1c0` packs mode bits0..1, comparator bits4..5, execution ID bits8..11 and mask bits12..15; raw `0x8821` selects Conditional/Equal/ID8/mask8. Main `+0x248` is the RF condition-log writer; mode1 names WriteLog, base `c80`, limit `190`, comparison False0. Native formatters `0x8313f90..83140f0` and `0x82e8e30..82e8f82` decode these fields.
 
-The key occupies0..65535 and depends on the BF16 score alone. Equal score bits produce equal keys.
-PE8668/8664 loads Main16af0/Main17018;86a0/86d8 places the key stream inDD00.
-The sixteen-pass loop8784..8a1c carries lower/upper candidate keys and rank counts.
-Phase192 subtracts the candidate from the key,194 applies IntegerLess0,198 reduces selected1 values and200 updates the scalar boundary.
-The final boundary occupies6500. Its exact rank invariant is the remaining loop-owner interpretation.
-PE8cf0 loads saved Main134a0 through helper3434: fetchDD00, commitEB00.
-PE8d40..64 sends6500's8B scalar toMain0+2e0;8da4 executes Main0/2000002b, phase218.
-Main134a0 FXProute10005 and modef0000104 apply signed saturating subtraction.
-Primitive formatter7e08940 reads raw12's name froma7fad80→9d6bea, length9: `-_fxp_sat`.
-Lowering3aea4b4/table782f4c[3]→3aec392 supplies operation4→3ac7010/family9→83081c0, preserving4.
-The16bit key difference lies within the signed32 range, so the ordinary integer subtraction expresses this local operation.
-Main19430 uses runtimeBranch201;PE8e54/8e5c executes phase220 with scalar0.
-The following Main11ce0/phase222 uses Logic11000231 and−inf on the original BF16 scoresF900→D600.
+Main `0x20630` and `0x14aa0` share integer Mul mode `0x0088000000020022`, common reader4/writer5 modules8/8, operations23/02 and paired-stream compaction `0x8821`. Main `0x20b58` uses Logic mode `0x0011000010020231`, scalar1 and RF reader0. Main `0x21080` uses complementary scalar constants zero and one. These fields connect the source Boolean expression to the PE's integer mask.
 
-```text
-d_i = key_i - boundary_key
-score_out_i = -infinity when d_i < 0; score_in_i when d_i >= 0
-```
+## Min-p and equality
 
-Every key equal to the selected boundary survives. The physical rule preserves all cutoff ties, including more than k survivors.
-The current portable source selects exactly k positions; its future top-k lowering applies a value threshold and preserves tied values.
+The selected top-p score stream enters another softmax. Main `0x21b50` stores its normalized probabilities as BF16, and prefix `0x22078` expands those BF16 values to FP32. Main `0x221d8` reduces their maximum with `Reduce=0xc8440125` and `−inf` seed. Public min-p moves E600→E700. Main `0x22700` fetches E700 and E400 with signed strides `[32,−768]`, multiplies min-p by that expanded-BF16 maximum and stores threshold theta in E700. Raw bytes at Main `0x22730` are `2000000000fdffff`.
 
-## 6. Top-p Q30 mass and tied-prefix coordinates
+Main `0x22c28` computes `d_i=FP32(expand_BF16(p_i)−theta)`. Branch211 compares `d_i<0`; Main `0x11ce0` replaces scores with `−inf` on that true branch. Equality gives d=0 and retains the score. The retained scores feed the final FP32 softmax and public log-probability output described in [SAMPLER_PREFIX.md](SAMPLER_PREFIX.md).
 
-Public top_p arrives inEA00 atphase206. Main18f08+3f1=03 and softmaxMain1a428+3f1=03 share the numeric converter.
-Formatter82e9110 reads bit0 as enable and bits1..7 as integer_width: raw3 enables width1.
-Calculator82e20d0 converts FP32 to FP64, multiplies by2^(31−width), rounds, clamps to the signed32 range and truncates the rounded integer.
-For width1 the scale is2^30. The public threshold and each softmax probability use this same Q30 conversion.
-GOTa8eef88 reaches82e20d0; GOTa8df970 reaches the power function7bac070; GOTa8dd5a8 reaches rounding7bab6a0.
-The latter adds copysign(0.49999999999999994,z), then clears fractional bits. RO51df40 has bits3fdfffffffffffff; RO528200 supplies the sign mask.
-Finite FP32 values scaled by2^30 round to nearest integer with half ties away from zero. NaN sign maps to signed32 max/min at82e2156.
-
-| Phase | Main / source connection | Direct arithmetic or owner |
-|---:|---|---|
-|236|17540|Rshift1 of key-search step|
-|240|17f90;E400→E300 stride−256|paired FxpSub, candidate key|
-|242/244|134a0;5900→6800|key/candidate subtraction, IntegerLess0|
-|246/248|1ae78/14fc8|integer probability×selection mask, integer mass sum|
-|250|1b3a0;E300→EA00 stride1792|paired FxpSub between selected Q30 mass and public Q30 threshold|
-|252/254|1b8c8/189e0|comparison-false selects candidate; comparison-true preserves prior boundary|
-|274/278|134a0/139c8|key−cutoff in6800; Equal0 yields the0/1 tie stream669 inEB00|
-|312|165c8|integer local tie prefix1189→1190|
-|314/316|StoVRF/1f558|E500→RFc80; integer preceding-group offset added to1190|
-
-PEloop939c..9758 repeats sixteen passes. Weight record+3ac0 supplies32768; phase214 copies that initial step into6600.
-Main1b8c8 scalar+260 receives candidateE500 through96e0; Main189e0 scalar+260 receives prior boundaryE400 through9714.
-The paired-cell operand admission/order closes the signed mass/candidate equations beyond these direct owners.
-The tie stream uses Main139c8 Logic1011000a31/scalars[1,0] and runtimeBranch101; PE78dc..79ac gives its full LOAD and EB00 Commit.
-Main1eed0 belongs tophase256. Helper73a8's final helper934 loads full165c8 into Main0 after that earlier EXEC.
-Main165c8 has FxpAdd00d1000000020002 and common RFreader4/writer5 modules6/6,indexers23/02.
-PEb078 patches their numeric RF basesf80/f80. Main1 prefix1f3f8, loaded atafc4, separately carries Float32ToBfloat16 fetch000a0080.
-Phase258 seed1409→1192 uses StoVRF rowbase0/count100; phase312 reads ConditionByLog RFbase0/limitc80.
-Main1f558 FxpAdd00f0000000010002 broadcasts numeric RFc80 to the800-cell integer prefix.
-[SAMPLER_TOPP_MASK.md](SAMPLER_TOPP_MASK.md) closes the final union of strictly stronger keys and accepted cutoff ties, then flag0→−inf on scoresF900→7500.
-The remaining scalar budget and tie-rank permutation determine how many boundary-score tokens enter that union.
-
-## 7. Portable next arithmetic and direct commands
-
-Ordinary Rust `examples/ai-inference/gpt-oss-120b/serving/src/model.rs::gpt_random_sample` carries FP32 probabilities and a descending selection sort.
-Its min-p local comparison already retains equality; physical probability BF16 storage precedes that comparison in the supplied body.
-Positive-k equality and min-p maximum ownership have direct operand paths in sections3–5; section6 gives the Q30 top-p scalar and prefix boundaries.
-The terminal noise selector has a closed strict boundary: IntMin returns the first eligible index with prefix_i>scaled_noise.
-Exact prefix_i==scaled_noise advances to the following eligible index; [SAMPLER_POLICY.md](SAMPLER_POLICY.md) records its raw Branch311/Logic fields.
-The source changes proceed after the remaining policy joins, preserving the currently linked licensed body and its public ABI.
+## Source coordinates
 
 ```sh
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0xbb7c --stop-address=0xbea8 /mnt/build/polytime-goal2-gpt/original-sampler4-ch0-pe-primary.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0xab08 --stop-address=0xac60 /mnt/build/polytime-goal2-gpt/original-sampler4-ch0-pe-primary.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0xaf14 --stop-address=0xb170 /mnt/build/polytime-goal2-gpt/original-sampler4-ch0-pe-primary.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x85fc --stop-address=0x8e60 /mnt/build/polytime-goal2-gpt/original-sampler4-ch0-pe-primary.bin
-xxd -s 0x22730 -l16 /mnt/build/polytime-goal2-gpt/original-sampler4-ch0-pe-primary.bin
-objdump -d --start-address=0x82ea580 --stop-address=0x82ea5d0 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d --start-address=0x7e04c21 --stop-address=0x7e04cca /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d --start-address=0x82e20d0 --stop-address=0x82e2163 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d --start-address=0x7bab6a0 --stop-address=0x7bab706 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
+python3 examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py /mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb --entry edfs/random_sample_sampler4.edf --depth 8
 ```
 
-The existing reader `examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py` supplies the framed CBOR decode used for phase IDs.
+The EDF `Npu.task_binaries_map.binary_info.chip0_cluster0[0].backtraces.inner` maps the profile numbers above to tensor IDs. `contrib/polytime-fxb-compiler/src/target_contract.rs::read_edf` maps the same public ports to device Copy fragments. `SAMPLER_EDF_ABI.md` records the PE Blob offset and argv table.

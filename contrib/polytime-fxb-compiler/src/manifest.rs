@@ -6,6 +6,8 @@ use polytime_machine_npu::model_binary::{
     FxbManifest, FxbVersion, JsonValue, KernelVariant, ParallelConfig,
 };
 
+use crate::checkpoint::CheckpointCatalog;
+
 
 /// Loader identity and topology supplied by the serving environment. Model
 /// dimensions always come from the model's own `config.json`.
@@ -223,4 +225,514 @@ fn json_value(value: &serde_json::Value, depth: usize) -> Result<JsonValue, Stri
             .map(|(name, value)| Ok((name.clone(), json_value(value, depth + 1)?)))
             .collect::<Result<BTreeMap<_, _>, String>>()?),
     })
+}
+
+/// Hugging Face `config.json` values with the derived attention head width.
+#[derive(Clone, Debug)]
+pub struct ModelConfig {
+    values: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ModelConfig {
+    pub fn read(model_directory: impl AsRef<Path>) -> Result<Self, String> {
+        let path = model_directory.as_ref().join("config.json");
+        let bytes = fs::read(&path)
+            .map_err(|error| format!("model config {}: {error}", path.display()))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("model config {}: {error}", path.display()))?;
+        let values = value.as_object().cloned()
+            .ok_or("model config root requires an object")?;
+        Ok(Self { values })
+    }
+
+    pub fn values(&self) -> &serde_json::Map<String, serde_json::Value> { &self.values }
+
+    pub fn positive(&self, key: &str) -> Result<u64, String> {
+        if key == "head_dim" && !self.values.contains_key(key) {
+            let hidden = positive_u64(&self.values, "hidden_size")?;
+            let heads = positive_u64(&self.values, "num_attention_heads")?;
+            return (hidden % heads == 0).then_some(hidden / heads)
+                .ok_or_else(|| String::from("model config hidden_size requires whole attention heads"));
+        }
+        positive_u64(&self.values, key)
+    }
+
+    /// Every numeric configuration field plus `head_dim`.
+    pub fn symbols(&self) -> Result<BTreeMap<String, f64>, String> {
+        let mut symbols = self.values.iter().filter_map(|(key, value)|
+            value.as_f64().map(|number| (key.clone(), number))).collect::<BTreeMap<_, _>>();
+        symbols.insert(String::from("head_dim"), self.positive("head_dim")? as f64);
+        Ok(symbols)
+    }
+}
+
+/// Kernelwise serving roles of a dense decoder. Tokenwise stages carry one
+/// layer boundary each; attention stages carry one layer's cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KernelRole { First, Mid, Last, Prefill, Decode }
+
+impl KernelRole {
+    pub const ALL: [Self; 5] = [Self::First, Self::Mid, Self::Last, Self::Prefill, Self::Decode];
+
+    /// Deployment template key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::First => "first_tokenwise",
+            Self::Mid => "mid_tokenwise",
+            Self::Last => "last_tokenwise_with_lm_head",
+            Self::Prefill => "prefill_attention",
+            Self::Decode => "decode_attention",
+        }
+    }
+
+    /// Serving-loader role in `manifest.kernels`.
+    pub fn manifest_role(self) -> &'static str {
+        match self {
+            Self::Prefill | Self::Decode => "full_attention",
+            role => role.key(),
+        }
+    }
+
+    pub fn attention(self) -> bool { matches!(self, Self::Prefill | Self::Decode) }
+}
+
+/// Activation passed from one kernelwise stage to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Activation { Query, Key, Value, Hidden, WeightedValue }
+
+/// Where the serving loader obtains one public port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortSource {
+    /// Checkpoint tensor. `{layer}` is the stage layer, `{next}` the following one.
+    Parameter(String),
+    /// Scheduler tensor named by its artifact origin. `layer` prefixes the
+    /// stage layer to `indices`.
+    Runtime { origin: &'static str, layer: bool, indices: Vec<u64> },
+    Activation(Activation),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelPort {
+    pub name: &'static str,
+    /// EDF element type (`Bfloat16`, `RawInt32`, `Bool`).
+    pub dtype: &'static str,
+    pub shape: Vec<u64>,
+    pub mutable: bool,
+    pub source: PortSource,
+}
+
+impl KernelPort {
+    fn new(name: &'static str, dtype: &'static str, shape: Vec<u64>, source: PortSource) -> Self {
+        Self { name, dtype, shape, mutable: false, source }
+    }
+
+    /// Stage-local checkpoint name, or the scheduler origin with its indices.
+    pub fn parameter(&self, layer: u64) -> Option<String> {
+        match &self.source {
+            PortSource::Parameter(name) => Some(name.replace("{layer}", &layer.to_string())
+                .replace("{next}", &(layer + 1).to_string())),
+            _ => None,
+        }
+    }
+
+    /// Artifact tensor dtype spelling.
+    pub fn artifact_dtype(&self) -> &'static str {
+        match self.dtype { "Bfloat16" => "bf16", "RawInt32" => "i32", "Bool" => "bool",
+            "Float32" => "f32", other => other }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KernelBucket {
+    Tokenwise { input_size: u64 },
+    Attention { batch_size: u64, attention_size: u64, kv_cache_size: u64 },
+}
+
+impl KernelBucket {
+    pub fn to_json(self) -> JsonValue {
+        let entry = |key: &str, value: u64| (String::from(key), JsonValue::Unsigned(value));
+        match self {
+            Self::Tokenwise { input_size } => JsonValue::Object(BTreeMap::from([(
+                String::from("tokenwise"), JsonValue::Object(BTreeMap::from([
+                    entry("input_size", input_size)])))])),
+            Self::Attention { batch_size, attention_size, kv_cache_size } =>
+                JsonValue::Object(BTreeMap::from([(String::from("attention"),
+                    JsonValue::Object(BTreeMap::from([entry("batch_size", batch_size),
+                        entry("attention_size", attention_size),
+                        entry("kv_cache_size", kv_cache_size)])))])),
+        }
+    }
+
+    /// Artifact task key: `T`, or `B,Q,A` with Q = A - K.
+    pub fn task_key(self) -> String {
+        match self {
+            Self::Tokenwise { input_size } => input_size.to_string(),
+            Self::Attention { batch_size, attention_size, kv_cache_size } =>
+                format!("{batch_size},{},{attention_size}", attention_size - kv_cache_size),
+        }
+    }
+
+    /// Bucket symbols: `T` rows, `B` batch, `Q` query length, `A` attention
+    /// length and `K` cached length.
+    pub fn symbols(self) -> [(&'static str, u64); 5] {
+        match self {
+            Self::Tokenwise { input_size } =>
+                [("T", input_size), ("B", 1), ("Q", input_size), ("A", input_size), ("K", 0)],
+            Self::Attention { batch_size, attention_size, kv_cache_size } => {
+                let query = attention_size - kv_cache_size;
+                [("T", batch_size * query), ("B", batch_size), ("Q", query),
+                    ("A", attention_size), ("K", kv_cache_size)]
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelStage {
+    pub role: KernelRole,
+    pub bucket: KernelBucket,
+    pub inputs: Vec<KernelPort>,
+    pub outputs: Vec<KernelPort>,
+}
+
+/// Bucket sets the kernelwise serving scheduler selects from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelwiseOptions {
+    pub tokenwise_sizes: Vec<u64>,
+    pub attention_sizes: Vec<u64>,
+    pub prefill_batch: u64,
+    pub decode_batch: u64,
+    /// Cache blocks beyond `B * A / cache_block_size`.
+    pub cache_margin_blocks: u64,
+    pub cache_block_size: u64,
+}
+
+impl Default for KernelwiseOptions {
+    fn default() -> Self {
+        Self { tokenwise_sizes: vec![128, 1024, 2048, 3072, 4096],
+            attention_sizes: vec![1024, 2048, 3072, 4096], prefill_batch: 1,
+            decode_batch: 128, cache_margin_blocks: 100, cache_block_size: 1 }
+    }
+}
+
+impl KernelwiseOptions {
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
+        let mut options = Self::default();
+        let list = |key: &str, target: &mut Vec<u64>| -> Result<(), String> {
+            let Some(values) = value.get(key) else { return Ok(()) };
+            *target = values.as_array().ok_or_else(|| format!("kernelwise {key} requires an array"))?
+                .iter().map(|size| size.as_u64().filter(|size| *size > 0)
+                    .ok_or_else(|| format!("kernelwise {key} requires positive integers")))
+                .collect::<Result<_, _>>()?;
+            Ok(())
+        };
+        list("tokenwise_sizes", &mut options.tokenwise_sizes)?;
+        list("attention_sizes", &mut options.attention_sizes)?;
+        for (key, target) in [("prefill_batch", &mut options.prefill_batch),
+            ("decode_batch", &mut options.decode_batch),
+            ("cache_margin_blocks", &mut options.cache_margin_blocks),
+            ("cache_block_size", &mut options.cache_block_size)]
+        {
+            if let Some(number) = value.get(key) {
+                *target = number.as_u64().filter(|number| *number > 0 || key == "cache_margin_blocks")
+                    .ok_or_else(|| format!("kernelwise {key} requires a positive integer"))?;
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// Serving-loader ABI that the kernelwise EDF ports follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KernelInterface {
+    /// `artifact.json` pipeline: tokenwise stages emit Q, K and V rows and
+    /// attention stages write the cache through per-tensor write mappings.
+    #[default]
+    Artifact,
+    /// `--fxb` kernel table: tokenwise stages write K and V rows into the
+    /// cache through one `kv_scatter_index`, and attention stages read every
+    /// attended position through one `kv_gather_index`.
+    Fxb,
+}
+
+impl KernelInterface {
+    /// The layout's `kernelwise.interface`: `"artifact"` (default) or `"fxb"`.
+    pub fn from_json(template: &serde_json::Value) -> Result<Self, String> {
+        match template.get("interface") {
+            None => Ok(Self::Artifact),
+            Some(value) => match value.as_str() {
+                Some("artifact") => Ok(Self::Artifact),
+                Some("fxb") => Ok(Self::Fxb),
+                _ => Err(format!("kernelwise interface {value} names \"artifact\" or \"fxb\"")),
+            },
+        }
+    }
+}
+
+/// Complete kernelwise EDF schedule of one dense decoder, derived from
+/// `config.json` and the checkpoint tensor names. Stage order is EDF order.
+#[derive(Clone, Debug)]
+pub struct KernelwisePlan {
+    pub config: ModelConfig,
+    pub options: KernelwiseOptions,
+    pub interface: KernelInterface,
+    pub layers: u64,
+    pub stages: Vec<KernelStage>,
+}
+
+impl KernelwisePlan {
+    /// The `artifact.json` interface plan.
+    pub fn new(config: ModelConfig, catalog: &CheckpointCatalog, options: KernelwiseOptions)
+        -> Result<Self, String>
+    {
+        Self::with_interface(config, catalog, options, KernelInterface::Artifact)
+    }
+
+    pub fn with_interface(config: ModelConfig, catalog: &CheckpointCatalog,
+        options: KernelwiseOptions, interface: KernelInterface) -> Result<Self, String>
+    {
+        let hidden = config.positive("hidden_size")?;
+        let intermediate = config.positive("intermediate_size")?;
+        let heads = config.positive("num_attention_heads")?;
+        let kv_heads = config.positive("num_key_value_heads")?;
+        let head = config.positive("head_dim")?;
+        let vocabulary = config.positive("vocab_size")?;
+        let positions = config.positive("max_position_embeddings")?;
+        let layers = config.positive("num_hidden_layers")?;
+        let (query, key) = (heads * head, kv_heads * head);
+        let has = |name: &str| catalog.get(name).is_some();
+        let first_of = |names: &[&str]| names.iter().copied().find(|name| has(name))
+            .map(str::to_owned).ok_or_else(|| format!("checkpoint requires one of {names:?}"));
+        let embedding = first_of(&["model.embed_tokens.weight", "lm_head.weight"])?;
+        let head_weight = first_of(&["lm_head.weight", "model.embed_tokens.weight"])?;
+        let rope = catalog.iter().map(|(name, _)| name)
+            .filter(|name| name.ends_with("rotary_emb.cos_sin_cache"))
+            .min_by_key(|name| (name.len(), name.to_string()))
+            .map(str::to_owned)
+            .ok_or("checkpoint requires a rotary_emb.cos_sin_cache table")?;
+        let layer = |suffix: &str, relative: &str| format!("model.layers.{{{relative}}}.{suffix}");
+        let bias = has("model.layers.0.self_attn.q_proj.bias");
+        let bf16 = "Bfloat16";
+        let parameter = |name: &'static str, shape: Vec<u64>, source: String|
+            KernelPort::new(name, bf16, shape, PortSource::Parameter(source));
+        let activation = |name: &'static str, shape: Vec<u64>, value: Activation|
+            KernelPort::new(name, bf16, shape, PortSource::Activation(value));
+        let runtime = |name: &'static str, dtype: &'static str, shape: Vec<u64>,
+            origin: &'static str, layer: bool, indices: Vec<u64>|
+            KernelPort::new(name, dtype, shape, PortSource::Runtime { origin, layer, indices });
+        let rope_shape = vec![positions, head / 2, 2, 2];
+        let attention_inputs = |relative: &str, rows: u64| {
+            let mut ports = vec![
+                parameter("norm_weight", vec![hidden], layer("input_layernorm.weight", relative)),
+                parameter("attn_Q_proj_weight", vec![query, hidden], layer("self_attn.q_proj.weight", relative))];
+            if bias {
+                ports.push(parameter("attn_Q_proj_bias", vec![query], layer("self_attn.q_proj.bias", relative)));
+            }
+            ports.push(parameter("attn_K_proj_weight", vec![key, hidden], layer("self_attn.k_proj.weight", relative)));
+            if bias && relative == "next" {
+                ports.push(parameter("attn_K_proj_bias", vec![key], layer("self_attn.k_proj.bias", relative)));
+            }
+            ports.push(parameter("attn_V_proj_weight", vec![key, hidden], layer("self_attn.v_proj.weight", relative)));
+            if bias && relative == "next" {
+                ports.push(parameter("attn_V_proj_bias", vec![key], layer("self_attn.v_proj.bias", relative)));
+            }
+            ports.push(parameter("rope_table", rope_shape.clone(), rope.clone()));
+            ports.push(runtime("position_ids", "RawInt32", vec![rows], "position_ids", false, vec![]));
+            ports
+        };
+        let attention_outputs = |rows: u64| vec![
+            activation("attn_Q", vec![rows, query], Activation::Query),
+            activation("attn_K", vec![rows, key], Activation::Key),
+            activation("attn_V", vec![rows, key], Activation::Value),
+            activation("hidden_states", vec![rows, hidden], Activation::Hidden)];
+        let feed_forward = |rows: u64| vec![
+            activation("weighted_v", vec![rows, query], Activation::WeightedValue),
+            parameter("attn_O_proj_weight", vec![hidden, query], layer("self_attn.o_proj.weight", "layer")),
+            activation("hidden_states", vec![rows, hidden], Activation::Hidden),
+            parameter("norm_weight", vec![hidden], layer("post_attention_layernorm.weight", "layer")),
+            parameter("mlp_gate_proj_weight", vec![intermediate, hidden], layer("mlp.gate_proj.weight", "layer")),
+            parameter("mlp_up_proj_weight", vec![intermediate, hidden], layer("mlp.up_proj.weight", "layer")),
+            parameter("mlp_down_proj_weight", vec![hidden, intermediate], layer("mlp.down_proj.weight", "layer"))];
+        let mut stages = Vec::new();
+        if interface == KernelInterface::Fxb {
+            // One cache shape for every kernel: the largest decode bucket's
+            // slots plus the margin.
+            let block = options.cache_block_size;
+            let blocks = options.attention_sizes.iter()
+                .map(|&attention| (options.decode_batch.max(options.prefill_batch) * attention)
+                    .div_ceil(block))
+                .max().unwrap_or(0) + options.cache_margin_blocks;
+            let cache = |name: &'static str, index: u64, mutable: bool| KernelPort { mutable,
+                ..runtime(name, bf16, vec![blocks, block, kv_heads, head], "kv_caches", true, vec![index]) };
+            let projections = |relative: &str, rows: u64| {
+                let mut ports = Vec::new();
+                for (weight, bias_port, width, name) in [
+                    ("attn_q_proj_weight", "attn_q_proj_bias", query, "q_proj"),
+                    ("attn_k_proj_weight", "attn_k_proj_bias", key, "k_proj"),
+                    ("attn_v_proj_weight", "attn_v_proj_bias", key, "v_proj"),
+                ] {
+                    ports.push(parameter(weight, vec![width, hidden],
+                        layer(&format!("self_attn.{name}.weight"), relative)));
+                    if bias {
+                        ports.push(parameter(bias_port, vec![width],
+                            layer(&format!("self_attn.{name}.bias"), relative)));
+                    }
+                }
+                ports.push(parameter("rope_table", rope_shape.clone(), rope.clone()));
+                ports.push(runtime("position_ids", "RawInt32", vec![rows], "position_ids", false, vec![]));
+                ports.push(runtime("kv_scatter_index", "RawInt32", vec![1, rows],
+                    "attention_metadata__full_cache_write_block_mapping", false, vec![]));
+                ports.extend([cache("k_cache", 0, true), cache("v_cache", 1, true)]);
+                ports.push(parameter("input_norm_weight", vec![hidden], layer("input_layernorm.weight", relative)));
+                ports
+            };
+            let post_attention = |rows: u64| vec![
+                activation("weighted_v", vec![rows, query], Activation::WeightedValue),
+                activation("hidden_states", vec![rows, hidden], Activation::Hidden),
+                parameter("attn_o_proj_weight", vec![hidden, query], layer("self_attn.o_proj.weight", "layer")),
+                parameter("post_attention_norm_weight", vec![hidden], layer("post_attention_layernorm.weight", "layer")),
+                parameter("mlp_up_weight", vec![intermediate, hidden], layer("mlp.up_proj.weight", "layer")),
+                parameter("mlp_gate_weight", vec![intermediate, hidden], layer("mlp.gate_proj.weight", "layer")),
+                parameter("mlp_down_weight", vec![hidden, intermediate], layer("mlp.down_proj.weight", "layer"))];
+            for role in [KernelRole::First, KernelRole::Mid, KernelRole::Last] {
+                for &rows in &options.tokenwise_sizes {
+                    let query_flat = activation("query_flat", vec![rows, query], Activation::Query);
+                    let (inputs, outputs) = match role {
+                        KernelRole::First => {
+                            let mut inputs = vec![
+                                parameter("embedding_table", vec![vocabulary, hidden], embedding.clone()),
+                                runtime("input_ids", "RawInt32", vec![rows], "input_ids", false, vec![])];
+                            inputs.extend(projections("layer", rows));
+                            (inputs, vec![query_flat,
+                                activation("hidden_states", vec![rows, hidden], Activation::Hidden)])
+                        }
+                        KernelRole::Mid => {
+                            let mut inputs = post_attention(rows);
+                            inputs.extend(projections("next", rows));
+                            (inputs, vec![query_flat,
+                                activation("hidden_states_out", vec![rows, hidden], Activation::Hidden)])
+                        }
+                        _ => {
+                            let mut inputs = post_attention(rows);
+                            inputs.push(parameter("final_norm_weight", vec![hidden], String::from("model.norm.weight")));
+                            inputs.push(parameter("lm_head_weight", vec![vocabulary, hidden], head_weight.clone()));
+                            (inputs, vec![runtime("logits", bf16, vec![rows, vocabulary],
+                                "logits", false, vec![])])
+                        }
+                    };
+                    stages.push(KernelStage { role, bucket: KernelBucket::Tokenwise { input_size: rows },
+                        inputs, outputs });
+                }
+            }
+            for role in [KernelRole::Prefill, KernelRole::Decode] {
+                for &attention in &options.attention_sizes {
+                    let (batch, cached) = if role == KernelRole::Prefill {
+                        (options.prefill_batch, 0)
+                    } else { (options.decode_batch, attention - 1) };
+                    let rows = batch * (attention - cached);
+                    stages.push(KernelStage { role, bucket: KernelBucket::Attention {
+                        batch_size: batch, attention_size: attention, kv_cache_size: cached },
+                        inputs: vec![
+                            activation("query", vec![rows, query], Activation::Query),
+                            runtime("kv_gather_index", "RawInt32", vec![batch, attention],
+                                "attention_metadata__full_cache_load_block_mapping", false, vec![]),
+                            cache("k_cache", 0, false), cache("v_cache", 1, false),
+                            runtime("attention_mask", "Bool", vec![batch, attention - cached, attention],
+                                "attention_masks_mask", false, vec![])],
+                        outputs: vec![activation("output", vec![rows, query], Activation::WeightedValue)] });
+                }
+            }
+        }
+        for role in [KernelRole::First, KernelRole::Mid, KernelRole::Last]
+            .into_iter().filter(|_| interface == KernelInterface::Artifact)
+        {
+            for &rows in &options.tokenwise_sizes {
+                let (inputs, outputs) = match role {
+                    KernelRole::First => {
+                        let mut inputs = vec![
+                            parameter("embedding_table", vec![vocabulary, hidden], embedding.clone()),
+                            runtime("input_ids", "RawInt32", vec![rows], "input_ids", false, vec![])];
+                        inputs.extend(attention_inputs("layer", rows));
+                        (inputs, attention_outputs(rows))
+                    }
+                    KernelRole::Mid => {
+                        let mut inputs = feed_forward(rows);
+                        inputs.extend(attention_inputs("next", rows));
+                        (inputs, attention_outputs(rows))
+                    }
+                    _ => {
+                        let mut inputs = feed_forward(rows);
+                        inputs.push(parameter("norm_weight", vec![hidden], String::from("model.norm.weight")));
+                        inputs.push(parameter("embedding_table", vec![vocabulary, hidden], head_weight.clone()));
+                        (inputs, vec![runtime("output_logits", bf16, vec![rows, vocabulary],
+                            "logits", false, vec![])])
+                    }
+                };
+                stages.push(KernelStage { role, bucket: KernelBucket::Tokenwise { input_size: rows },
+                    inputs, outputs });
+            }
+        }
+        for role in [KernelRole::Prefill, KernelRole::Decode]
+            .into_iter().filter(|_| interface == KernelInterface::Artifact)
+        {
+            for &attention in &options.attention_sizes {
+                let (batch, cached) = if role == KernelRole::Prefill {
+                    (options.prefill_batch, 0)
+                } else { (options.decode_batch, attention - 1) };
+                let query_length = attention - cached;
+                let rows = batch * query_length;
+                let blocks = (batch * attention).div_ceil(options.cache_block_size)
+                    + options.cache_margin_blocks;
+                let cache = |name: &'static str, index: u64| KernelPort { mutable: true,
+                    ..runtime(name, bf16, vec![blocks, options.cache_block_size, kv_heads, head],
+                        "kv_caches", true, vec![index]) };
+                let write = |name: &'static str, index: u64| runtime(name, "RawInt32",
+                    vec![batch, query_length],
+                    "attention_metadata__full_cache_write_block_mapping", false, vec![index]);
+                let read = |name: &'static str, index: u64| runtime(name, "RawInt32",
+                    vec![batch, cached],
+                    "attention_metadata__full_cache_load_block_mapping", false, vec![index]);
+                let mut inputs = vec![
+                    activation("attn_Q", vec![rows, query], Activation::Query),
+                    activation("attn_K", vec![rows, key], Activation::Key),
+                    activation("attn_V", vec![rows, key], Activation::Value)];
+                if role == KernelRole::Prefill {
+                    inputs.extend([write("k_scatter_index", 0), cache("k_cache", 0),
+                        write("v_scatter_index", 1), cache("v_cache", 1)]);
+                } else {
+                    inputs.extend([read("k_gather_index", 0), cache("k_cache", 0),
+                        read("v_gather_index", 1), cache("v_cache", 1),
+                        write("k_scatter_index", 0), write("v_scatter_index", 1)]);
+                }
+                inputs.push(runtime("attention_mask", "Bool", vec![batch, query_length, attention],
+                    "attention_masks_mask", false, vec![]));
+                stages.push(KernelStage { role, bucket: KernelBucket::Attention {
+                    batch_size: batch, attention_size: attention, kv_cache_size: cached },
+                    inputs, outputs: vec![activation("weighted_v", vec![rows, query],
+                        Activation::WeightedValue)] });
+            }
+        }
+        for stage in &stages {
+            for port in stage.inputs.iter() {
+                for layer_index in [0, layers.saturating_sub(2)] {
+                    let Some(name) = port.parameter(layer_index) else { continue };
+                    let tensor = catalog.get(&name)
+                        .ok_or_else(|| format!("{} port {} requires checkpoint {name}",
+                            stage.role.key(), port.name))?;
+                    if tensor.shape != port.shape {
+                        return Err(format!("{} port {} requires {name} shape {:?}; checkpoint has {:?}",
+                            stage.role.key(), port.name, port.shape, tensor.shape));
+                    }
+                }
+            }
+        }
+        Ok(Self { config, options, interface, layers, stages })
+    }
+
+    /// FXB scheduler variants in EDF order.
+    pub fn scheduler_variants(&self) -> Vec<SchedulerVariant> {
+        self.stages.iter().map(|stage| SchedulerVariant {
+            role: stage.role.manifest_role().into(), bucket: stage.bucket.to_json(),
+        }).collect()
+    }
 }

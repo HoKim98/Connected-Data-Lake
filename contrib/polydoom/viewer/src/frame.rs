@@ -8,16 +8,17 @@ use std::{
     path::Path,
 };
 
-pub const WIDTH: u32 = 320;
-pub const HEIGHT: u32 = 200;
-pub const PIXELS: usize = (WIDTH * HEIGHT) as usize;
-pub const PALETTE_OFFSET: usize = 8;
-pub const PALETTE_BYTES: usize = 256 * 4;
-pub const PIXELS_OFFSET: usize = PALETTE_OFFSET + PALETTE_BYTES;
-pub const FRAME_BYTES: usize = PIXELS_OFFSET + PIXELS;
-pub const RING: u32 = 256;
-pub const INPUT_BYTES: usize = 4 + RING as usize * 2;
-pub const RELEASE: u16 = 0x8000;
+pub use polydoom_pure::{
+    mailbox::PALETTE_BYTES,
+    protocol::{FRAME_BYTES, INPUT_BYTES},
+};
+use polydoom_pure::protocol::{
+    FRAME_INDICES, FRAME_PALETTE, INPUT_RELEASE, INPUT_RING, SCREEN_HEIGHT,
+    SCREEN_PIXELS, SCREEN_WIDTH,
+};
+
+pub const WIDTH: u32 = SCREEN_WIDTH as u32;
+pub const HEIGHT: u32 = SCREEN_HEIGHT as u32;
 
 /// One complete frame file image.
 #[derive(Clone)]
@@ -38,7 +39,9 @@ impl Frame {
         if length < FRAME_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("frame file holds {length} bytes; the protocol uses {FRAME_BYTES}"),
+                format!(
+                    "frame file holds {length} bytes; the protocol uses {FRAME_BYTES}"
+                ),
             ));
         }
         bytes.truncate(FRAME_BYTES);
@@ -55,18 +58,18 @@ impl Frame {
 
     /// 256 RGBA8 entries.
     pub fn palette(&self) -> &[u8] {
-        &self.bytes[PALETTE_OFFSET..PIXELS_OFFSET]
+        &self.bytes[FRAME_PALETTE..FRAME_INDICES]
     }
 
     /// 320x200 palette indices, row-major.
     pub fn pixels(&self) -> &[u8] {
-        &self.bytes[PIXELS_OFFSET..FRAME_BYTES]
+        &self.bytes[FRAME_INDICES..FRAME_BYTES]
     }
 
     /// CPU palette expansion to packed RGB8.
     pub fn rgb(&self) -> Vec<u8> {
         let palette = self.palette();
-        let mut rgb = Vec::with_capacity(PIXELS * 3);
+        let mut rgb = Vec::with_capacity(SCREEN_PIXELS * 3);
         for &index in self.pixels() {
             let entry = usize::from(index) * 4;
             rgb.extend_from_slice(&palette[entry..entry + 3]);
@@ -144,8 +147,8 @@ impl InputWriter {
     }
 
     pub fn push(&mut self, key: u8, pressed: bool) -> io::Result<()> {
-        let event = u16::from(key) | if pressed { 0 } else { RELEASE };
-        let slot = 4 + u64::from(self.count % RING) * 2;
+        let event = u16::from(key) | if pressed { 0 } else { INPUT_RELEASE };
+        let slot = 4 + u64::from(self.count % INPUT_RING) * 2;
         self.file.write_all_at(&event.to_le_bytes(), slot)?;
         self.count = self.count.wrapping_add(1);
         self.file.write_all_at(&self.count.to_le_bytes(), 0)

@@ -6277,6 +6277,23 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 pc: 0,
                 private_slot: None,
             },
+            OpCode::Fexp32(operands) => Selected {
+                operation: u32::from(Opcode::Fexp32.tag()),
+                registers: [
+                    operands.into.register.number(),
+                    operands.from.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
             OpCode::Fneg32(operands) => Selected {
                 operation: u32::from(Opcode::Fneg32.tag()),
                 registers: [

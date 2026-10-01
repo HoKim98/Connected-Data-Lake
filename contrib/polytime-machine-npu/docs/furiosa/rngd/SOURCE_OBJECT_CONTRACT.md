@@ -1,131 +1,63 @@
-# Ordinary source contracts for licensed PE objects
+# 일반 함수와 PE 객체의 호출 계약
 
-The deployment supplies a fixed ordinary PolyASM product through
-`pe_object_link.source_polyasm`. The candidate HTTP product supplies marked
-callers and actual executable bodies. The compiler compares those bodies before
-it links an Apache-2.0 object. The gateway applies the source's scalar, extent,
-and index conditions before each invocation.
+`pe_object_link.source_polyasm`은 일반 Rust 함수의 PolyASM 라이브러리를 지정한다. 입력 PolyASM의 NPU 요청 호출은 함수 본문과 호출 그래프를 제공한다. `contrib/polytime-fxb-compiler/src/source.rs::bind_source_contract`는 두 일반 함수 이미지를 구조적으로 대응시키고 배포 JSON이 지정한 PE 객체를 연결한다. PE의 장치 산술과 명령어는 객체 라이브러리가 공급한다.
 
-Current products and deployment files:
+## 함수 본문과 호출 그래프
 
-| Model | Candidate PolyASM | Fixed ordinary library | Deployment | Stages |
-|---|---|---|---|---:|
-| Qwen | `/mnt/build/polytime-goal3-qwen/qwen-http.poly` | `qwen-ordinary-source-library.poly` in the same directory | `layout-source-contract.json` | 23 |
-| GPT | `/mnt/build/polytime-goal3-gpt/gpt-http.poly` | `gpt-ordinary-source-library.poly` in the same directory | `layout-source-contract.json` | 297 |
-
-The fixed libraries contain 10,356,936 and 12,787,399 bytes respectively. They
-preserve the complete ordinary products, including the reachable model bodies,
-constant arena, and HTTP work exports. The deployment selects model roots from
-those products. Both HTTP products were emitted with zero opaque fallback bodies.
-Each `gateway.json` selects its own directory's `layout-source-contract.json`.
-Object, target-contract, license, and artifact-template paths select the original
-goal2 products through absolute paths. Existing goal2 products retain their paths.
-
-`contrib/polytime-fxb-compiler/src/source.rs::bind_source_contract` compares:
-
-1. The complete relocated data arena and its read-only ranges.
-2. Each paired function's parameter/return ABI and instruction count.
-3. Every instruction's opcode, registers, auxiliary fields, step, wide mask,
-   address fields, relocation indices/offsets, and jump-table arms.
-4. Local branch destinations as instruction ordinals within paired functions.
-5. Direct calls through a bijective source-record/library-record correspondence.
-6. Numeric immediates on other instructions.
-
-Symbol names select the initial library entry. Typed instructions determine the
-pairing afterward. Function request hints remain placement metadata. A different
-callee body, immediate, branch, register assignment, or constant arena yields a
-specific record/PC diagnostic. The complete-arena condition intentionally requires
-a fresh explicit library contract when the surrounding product's arena changes.
-
-`DescriptorLowering::read` decodes this reference product once. Each licensed
-`pe_object::lower_stage` requires the reference, Apache license text, and a
-nonempty `source_conditions` array. It compares the closure, binds each public
-port to the word ABI, and checks scalar/shape conditions before writing EDF.
-Manifest extras retain library path, paired records, instruction count, arguments,
-ports, and conditions. `PreparedStage.source_conditions` carries the same data to
-`crates/wasm-direct-dylib-polytime/src/offload.rs::source_conditions`.
-
-Condition schema:
-
-```json
-{"positive":{"word":18}}
-{"multiple_of":[{"word":19},{"word":20}]}
-{"equal":[{"input_dim":[0,1]},{"word":18}]}
-{"indices":{"input":1,"upper":{"input_dim":[0,0]},"allow_negative_one":false}}
-```
-
-Relations are `positive`, `nonnegative`, `finite`, `integer`, `equal`,
-`less_equal`, and `multiple_of`. Expressions are numbers, `word`, `input_dim`,
-`output_dim`, `input_elements`, and binary `add/sub/mul/div`. A word declared
-`{"f32":value}` is read as the low32-bit FP32 scalar; integer words retain integer
-meaning. Constructor conditions use EDF bucket shapes. Invocation conditions use
-actual guest shapes and words. I32 index conditions accept `[0,upper)`; a true
-`allow_negative_one` additionally accepts the padding sentinel −1.
-
-The adapter also checks guest spans, dtype widths, actual-to-bucket extents, and
-fixed scalar agreement. It reads I32 elements before padding/upload. Cache index
-upper extents divide the actual cache element count by `KVheads*D`. A source
-failure exit travels in `PreparedRoot.guarded_exits` alongside these conditions.
-The one-instruction opaque `Trap` body yields a deferred closure result. Other
-failure exits retain their exact record/PC, with the library and operand conditions
-owning the accepted execution domain.
-
-The nine ordinary stage bodies and scalar domains:
-
-| Source entry | Words read | Positive integer words | Other scalar conditions |
-|---|---:|---|---|
-| Qwen `first_tokenwise_separate` | 0..22 | 17:T,18:H,19:Qh,20:KVh,21:D | eps22>0; Qh multiple of KVh; D even |
-| Qwen `mid_tokenwise_separate` | 0..30 | 24:T,25:H,26:I,27:Qh,28:KVh,29:D | eps30>0; Qh multiple of KVh; D even |
-| Qwen `last_tokenwise_separate` | 0..19 | 14:T,15:H,16:I,17:Qwidth,18:V | eps19>0 |
-| Qwen `prefill_attention` | 0..16 | 10:B,11:T=A,12:Qh,13:KVh,14:D,16:block | finite scale15; Qh multiple of KVh |
-| Qwen `decode_attention` | 0..18 | 12:B,13:A,14:Qh,15:KVh,16:D,18:block | finite scale17; Qh multiple of KVh |
-| GPT `gpt_first_tokenwise` | 0..22 | 17:T,18:H,19:Qh,20:KVh,21:D | eps22>0; Qh multiple of KVh; D even |
-| GPT `gpt_mid_tokenwise_moe` | 0..43 | 32:T,33:H,34:I,35:Qh,36:KVh,37:D,38:E,39:active,43:block | eps40>0; finite alpha41; finite limit42≥0; active≤E; Qh/KVh integral; D even; H/I multiples of block |
-| GPT `gpt_last_tokenwise_moe` | 0..32 | 22:T,23:H,24:I,25:Qwidth,26:E,27:active,28:V,32:block | eps29>0; finite alpha30; finite limit31≥0; active≤E; H/I multiples of block |
-| GPT `gpt_attention` | 0..14 | 8:queries,9:A,10:Qh,11:KVh,12:D,13:queriesPerSequence | finite scale14; integral Qh/KVh and queries/queriesPerSequence |
-
-Qwen source coordinates are
-`examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs:904,941,972,1139,1168`.
-GPT coordinates are
-`examples/ai-inference/gpt-oss-120b/serving/src/model.rs:94,224,247,271`.
-The HTTP guest imports these ordinary bodies and places a target hint on calls.
-GPT HTTP arrays append cache extent at first23, mid44, and attention15; the stage
-bodies retain their documented prefix ABI.
-
-Input-content ranges, using public port ordinals:
-
-| Entry | Index inputs and upper extent |
+| 구조 | 대응 규칙 |
 |---|---|
-| Qwen first | ids1: embedding0.axis0; positions8: rope7.axis0 |
-| Qwen mid | positions15: rope14.axis0 |
-| Qwen last | Dense inputs and shape/scalar relations |
-| Qwen prefill | scatter3: cache4 rows; scatter5: cache6 rows; each admits −1 |
-| Qwen decode | gather3/scatter7: cache4 rows; gather5/scatter8: cache6 rows; each admits −1 |
-| GPT first | ids1: embedding0.axis0; positions9: rope8.axis0; scatter10: cache11 rows with −1 |
-| GPT mid | positions23: rope22.axis0; scatter24: cache25 rows with −1 |
-| GPT last | Dense inputs and shape/scalar relations |
-| GPT attention | gather1: cache2 rows with −1 |
+| 데이터 영역 | 전체 byte와 읽기 전용 구간의 일치 |
+| 함수 ABI | 매개변수 형식, 반환 형식, 명령 수의 일치 |
+| 명령 | opcode, register, aux, step, mask, address, relocation 값, jump-table arms |
+| 함수 내부 분기 | 함수 시작점을 기준으로 한 목적지 명령 번호 |
+| 직접 호출 | 입력 record와 라이브러리 record의 일대일 대응 |
+| 일반 즉시값 | 명령에 기록된 값의 일치 |
 
-Positive widths discharge divide-by-zero exits in grouped attention and packed
-weights. Positive T owns Qwen's trailing-row representative subtraction. The
-normalization loop bounds each local256-element array access with
-`count=min(256,width-offset)`. `active≤E` and `active>0` provide a selected expert
-for GPT's first selected-score access. Finite limit≥0 owns the `clamp(-limit,limit)`
-domain. Qwen decode A>0 owns `A-1`; positive block owns scatter division/modulo.
-Aligned source workspaces are declared by deployment arguments, while linked
-objects retain their private SRAM/DRAM stack allocations.
+함수 이름은 대응할 root를 지정하고 직접 호출은 record 대응표를 사용한다. 이 관계는 두 이미지의 내부 record 번호 배치와 독립적이다. 전체 데이터 영역 비교는 함수 밖의 상수도 포함한다. 입력 record·PC와 라이브러리 record·명령 번호는 차이 좌표를 지정한다. `pe_object.rs::PeObject::link`는 이 함수 대응과 PE 객체의 공개 포트·라이선스·조건을 소비한다.
 
-The explicit library-object declaration owns a semantic substitution. Direct
-closure comparison closes candidate-to-reference executable identity. Public
-dtype/shape/mutability and private argv/copy allocations close invocation identity.
-Licensed PE objects retain the original program bytes and physical arithmetic.
-The source-to-PE numerical relation retains separate domain details: DPE integer
-mantissa grouping and RMS partial/reduction order have richer physical rounding
-rules than the ordinary FP32 recurrence. Full CPU-versus-PE arithmetic closure
-for arbitrary special values remains an additional implementation condition.
-The current gate supplies source identity, guarded operand domains, and explicit
-licensed library pairing; model execution measurements belong to the runtime lane.
+## Word와 tensor 조건
 
-Related physical knowledge: [PE object linkage](PE_OBJECT_LINK.md),
-[Qwen dtype boundaries](QWEN_DTYPE.md), [MAC arithmetic](MAC_FP32.md),
-[GPT PE objects](GPT_PE_OBJECTS.md), and [prepared callsites](PREPARE_OFFLOADS.md).
+`stages[].arguments`의 `{"input":i}`와 `{"output":i}`는 공개 포트, `{"scratch":b}`는 작업 공간 byte offset, `{"constant_tensor":"name"}`은 체크포인트 tensor를 지정한다. 정수는 64비트 word, `{"f32":x}`는 하위 32비트를 FP32로 해석한 word다. 각 공개 포트는 word 배열에 위치를 갖고, PE 객체의 dtype·논리 형상·쓰기 속성과 결합한다.
+
+`source_conditions`의 operand는 수, `{"word":i}`, `{"input_dim":[port,axis]}`, `{"output_dim":[port,axis]}`, `{"input_elements":port}`, 또는 두 operand의 `add/sub/mul/div`다.
+
+| 조건 | 수식 |
+|---|---|
+| `positive`, `nonnegative` | 유한한 `x>0`, `x≥0` |
+| `finite`, `integer` | 유한 수, 유한 정수 |
+| `equal`, `less_equal` | 유한 operand의 `=`, `≤` |
+| `multiple_of` | 양수 제수에 대한 정수 나머지 0 |
+| `indices` | I32 포트의 각 원소가 `[0,upper)`에 속함 |
+
+`indices.allow_negative_one:true`는 패딩 표식 −1을 허용한다. Compiler는 배포 word와 EDF bucket 차원에 조건을 적용하고, Gateway의 `offload.rs::source_conditions`는 호출 word·실제 tensor 차원·guest I32 원소에 같은 조건을 적용한다.
+
+## Qwen word ABI
+
+`T,H,I,Qh,KVh,D,V,B,A`는 token, hidden, intermediate, query head, KV head, head 폭, 어휘, batch, attention 범위다. 인덱스는 0부터 시작한다.
+
+| 함수 | 입력 | 출력 | 상수·작업 공간 | 스칼라 |
+|---|---|---|---|---|
+| `first_tokenwise_separate` | 0..8 | 9..12 | K/V bias 13,14; 공간 15,16 | T17,H18,Qh19,KVh20,D21,eps22 |
+| `mid_tokenwise_separate` | 0..15 | 16..19 | 공간 20..23 | T24,H25,I26,Qh27,KVh28,D29,eps30 |
+| `last_tokenwise_separate` | 0..8 | 9 | 공간 10..13 | T14,H15,I16,Qwidth17,V18,eps19 |
+| `prefill_attention` | 0..7 | 8 | 공간 9 | B10,A11,Qh12,KVh13,D14,scale15,block16 |
+| `decode_attention` | 0..9 | 10 | 공간 11 | B12,A13,Qh14,KVh15,D16,scale17,block18 |
+
+일반 함수는 `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs`에 있다. 차원·block은 양수, eps는 양의 FP32, scale은 유한 FP32다. `Qh % KVh=0`, rotary `D % 2=0`이다. First는 IDs 1·positions 8, mid는 positions 15를 I32 범위 조건에 연결한다. Prefill의 scatter 3·5와 decode의 gather 3·5/scatter 7·8은 −1 패딩과 K/V cache 행 수를 사용한다. Cache 공개 입력 4·6은 PE 쓰기 권한을 갖는다. Attention 작업 공간은 FP32 score와 BF16 K/V/probability, Bool mask를 64-byte 경계에 둔다.
+
+## GPT word ABI
+
+일반 함수는 `examples/ai-inference/gpt-oss-120b/serving/src/model.rs`에 있다. `E,active,block`은 expert 수, 선택 expert 수, 양자화 block 폭이다.
+
+| 함수 | 전체 word | 스칼라 word |
+|---|---:|---|
+| `gpt_first_tokenwise` | 0..22 | T17,H18,Qh19,KVh20,D21,eps22 |
+| `gpt_mid_tokenwise_moe` | 0..43 | T32,H33,I34,Qh35,KVh36,D37,E38,active39,eps40,alpha41,limit42,block43 |
+| `gpt_last_tokenwise_moe` | 0..32 | T22,H23,I24,Qwidth25,E26,active27,V28,eps29,alpha30,limit31,block32 |
+| `gpt_attention` | 0..14 | queries8,A9,Qh10,KVh11,D12,queriesPerSequence13,scale14 |
+
+차원·active·block은 양수이고 `active≤E`, `H%block=0`, `I%block=0`이다. eps는 양수이며 alpha·scale은 유한값, limit은 유한한 0 이상의 값이다. `queries%queriesPerSequence=0`이다. First IDs 1·positions 9·scatter 10, mid positions 23·scatter 24, attention gather 1은 각 입력 tensor의 행 범위에 연결된다. Scatter·gather의 −1은 패딩 표식이다.
+
+## 수치 계약의 경계
+
+함수 대응은 입력 PolyASM과 명시한 source 라이브러리의 구조 일치를 뜻한다. PE 객체는 DPE 가수 묶음, 누산 순서, BF16 변환 규칙을 자체 명령어로 담는다. 배포의 객체 선택은 source 함수와 해당 PE 산술의 관계를 명시하며, [PE_OBJECT_LINK.md](PE_OBJECT_LINK.md)는 EDF 결합을 설명한다. [QWEN_DTYPE.md](QWEN_DTYPE.md), [MAC_FP32.md](MAC_FP32.md), [GPT_PE_OBJECTS.md](GPT_PE_OBJECTS.md)는 장치 수치 경계를 설명한다.

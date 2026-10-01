@@ -18,6 +18,9 @@ pub struct ISystemState {
     pub mem_dump_custom: [u8; 10],
     pub dos_mem_dump: DosMemDump,
     pub get_memory_value_firsttime: bool,
+    /// Set by [`i_quit`]: the run ends after the current tic. Vanilla
+    /// `I_Quit` exits the process; polydoom frontends read this flag.
+    pub quit_requested: bool,
 }
 
 impl Default for ISystemState {
@@ -27,6 +30,7 @@ impl Default for ISystemState {
             mem_dump_custom: [0; 10],
             dos_mem_dump: DosMemDump::Dos622,
             get_memory_value_firsttime: true,
+            quit_requested: false,
         }
     }
 }
@@ -74,7 +78,12 @@ pub fn print_startup_banner(platform: &mut dyn DoomPlatform, gamedescription: &s
 pub fn console_stdout() -> bool {
     false
 }
+/// Runs the exit handlers once and sets `quit_requested`, which ends the run.
 pub fn i_quit(state: &mut GameState) {
+    if state.io.i_system.quit_requested {
+        return;
+    }
+    state.io.i_system.quit_requested = true;
     let entries = state.io.i_system.exit_funcs.clone();
     for entry in entries.iter().rev() {
         entry.func.expect("non-null function pointer")(state);

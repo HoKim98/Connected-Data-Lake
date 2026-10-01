@@ -22,7 +22,8 @@ use crate::consts::DEFAULT_EMITTER;
 ///
 /// A closed set, because a spelling nothing implements
 /// has to be refused when the command line is read and not when a guest is
-/// half compiled.
+/// half compiled. `llvm` stands in every build: a build without the `llvm`
+/// feature reads the word and refuses it when it emits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
 pub enum Emitter {
@@ -248,14 +249,7 @@ fn linked_image(
 
 pub(crate) fn pointer_width(bytes: &[u8]) -> ::wasm_direct_core::result::Result<::polyasm_format::syscall::PointerWidth> {
     let container = crate::map_result(::polytime_core::portable::container::decode(bytes))?;
-    let mut sections = container.sections.iter().filter(|section|
-        section.standardized_kind() == ::polyasm_format::SectionKind::PolytimeExecutable);
-    let section = sections.next().ok_or_else(|| refused!(InvalidData, "PolyASM requires an executable section"))?;
-    if sections.next().is_some() { refuse!(InvalidData, "PolyASM requires one executable section") }
-    let image = ::polyasm_format::executable::decode(section)
-        .or_else(|_| ::polyasm_format::executable::decode_compiler_image(section))
-        .map_err(|error| refused!(InvalidData, "PolyASM executable: {error}"))?;
-    image.pointer_width().ok_or_else(|| refused!(InvalidData, "PolyASM requires a pointer width"))
+    crate::core_host::map_result(::polytime_core::portable::link::pointer_width(&container.sections))
 }
 
 /// Reads one `.poly` file the whole way down to the records a walk directs.

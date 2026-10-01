@@ -1,159 +1,75 @@
-# Source-bound licensed PE object linking
+# PolyASM 호출과 라이선스 PE 객체 연결
 
-The compiler links a marked portable Rust entry to an Apache 2.0 PE object through an explicit deployment contract. The frontend reads the `.poly` function, call closure, public tensor descriptors and word arguments. The linker re-emits EDF metadata and the FXB archive with Polytime's CBOR and ZIP writers. The PE instruction arena, constant arena, private allocation plan and physical transfer fragments come from the declared object library.
+이 경로는 일반 Rust 함수의 PolyASM 호출 그래프를 명시적 PE 객체와 결합한다. `contrib/polytime-fxb-compiler/src/source.rs`가 함수 구조를 대응시키고, `pe_object.rs`가 EDF 공개 계약을 구성한다. PE 명령어·상수·전용 메모리 배치는 모델의 Apache-2.0 EDF 객체가 공급한다. 자체 compiler는 source 호출, stage·bucket, 공개 포트, manifest, FXB ZIP을 만든다.
 
-## 1. Inputs and ownership
-
-| Component | Source |
+| 구성 요소 | 소스 |
 |---|---|
-| Portable function bodies and NPU call requests | `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs`, `serving/src/lib.rs` |
-| Source image | `/mnt/build/polytime-goal2-qwen/qwen-final-bf16-whole-dpe.poly`, 8403353 B |
-| PE library | `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/binary_bundle.zip` |
-| License text | model directory `LICENSE`, Apache License, Version 2.0 |
-| Model configuration and named checkpoint tensors | model directory `config.json` and Safetensors headers |
-| Source stage/ABI contract | `/mnt/build/polytime-goal2-qwen/layout-pe-object.json` |
-| Loader identity | `/mnt/build/polytime-goal2-qwen/loader-canonical.json` |
-| Generated target | `/mnt/build/polytime-goal2-qwen/qwen-source-pe-object.fxb`, 10886217 B |
+| 일반 함수 | `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs` |
+| 호출 위치의 NPU 요청 | `examples/ai-inference/qwen2.5-0.5b/serving/src/lib.rs::invoke` |
+| 함수 대응·폐포 | `contrib/polytime-fxb-compiler/src/source.rs` |
+| 공개 포트·PE 객체 | `contrib/polytime-fxb-compiler/src/{descriptor,pe_object}.rs` |
+| EDF와 artifact 작성 | `model_binary.rs`, `artifact_export.rs` |
+| 객체 라이선스 | 모델 디렉터리 `LICENSE` |
 
-Object linking is an explicit stage backend. `DescriptorLowering::lower` plans the complete scheduler table once. A stage with `pe_object` enters `pe_object::lower_stage`; the other stages enter typed PolyASM native lowering. `pe_object_link` supplies the object library's license. The linked target uses the licensed library's instruction bodies and the own compiler's source binding and container assembly.
+## Deployment 입력
 
-## 2. Portable source and deployment contract
+배포 JSON의 상대 경로는 JSON의 부모 디렉터리를 기준으로 해석한다. 모델 디렉터리는 config, artifact, checkpoint, tokenizer, 라이선스를 제공한다.
 
-`serving/src/lib.rs` places `marker::<Accelerator, arch::Npu, _>` at calls to five separate stage functions. Their bodies use ordinary pointers, integer dimensions and floating operations. Model dimensions and allocation addresses enter through invocation words.
+| 필드 | 연결 대상 |
+|---|---|
+| `pe_object_link.source_polyasm` | 함수 본문 대응에 쓰는 일반 PolyASM 라이브러리 |
+| `pe_object_link.license_file` | Apache-2.0 라이선스 본문 |
+| `artifact.template` | `"native"`: kernelwise 계획으로 artifact graph 작성 ([KERNELWISE_SERVE.md](KERNELWISE_SERVE.md)) |
+| `stages[].entry/source_entry` | 입력 root와 라이브러리 root; source 기본값은 entry |
+| `stages[].role/bucket` | scheduler kernel 종류와 형상 |
+| `stages[].target_contract` | 공개 포트 원형 EDF |
+| `stages[].pe_object` | 장치 명령·상수·Copy·private binding의 EDF |
+| `stages[].artifact_blob` | pipeline `data_blob` 식별자 |
+| `stages[].inputs/outputs` | 공개 포트 순서·형상·dtype·mutable |
+| `stages[].arguments` | 일반 함수의 64비트 word 배열 |
+| `stages[].source_conditions` | 스칼라·차원·I32 index 조건 |
+| `stages[].scratch_bytes` | 함수 작업 공간 크기 |
 
-```json
-{
-  "pe_object_link": {
-    "license_file": "/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/LICENSE"
-  },
-  "artifact": {
-    "template": "/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/artifact.json"
-  },
-  "stages": [{
-    "entry": "first_tokenwise_separate",
-    "role": "first_tokenwise",
-    "bucket": {"tokenwise": {"input_size": 128}},
-    "target_contract": "target-contracts/first_tokenwise-7482236ed330efa3c9df12377cc7f3a5.edf",
-    "pe_object": "target-contracts/first_tokenwise-7482236ed330efa3c9df12377cc7f3a5.edf",
-    "artifact_blob": "7482236ed330efa3c9df12377cc7f3a5",
-    "inputs": [{"contract_port": 0}],
-    "outputs": [{"contract_port": 0}],
-    "arguments": [{"input": 0}, {"output": 0}]
-  }]
-}
-```
+`{"contract_port":4,"mutable":true}`는 원형 공개 입력 4의 형상·dtype과 쓰기 속성을 연결한다. `object_port`의 기본값은 같은 ordinal이며 중복된 공개 이름도 ordinal로 구별한다. `arguments`는 `{"input":i}`, `{"output":i}`, `{"scratch":byte}`, `{"constant_tensor":"name"}`, 정수 word, `{"f32":x}`를 담는다. 포트·상수·word의 원형 해석은 [TARGET_CONTRACT.md](TARGET_CONTRACT.md)와 [SOURCE_OBJECT_CONTRACT.md](SOURCE_OBJECT_CONTRACT.md)에 있다.
 
-This schema excerpt shows the binding keys. The complete first stage supplies all 9 inputs, 4 outputs and 23 invocation words. The deployment importer expands `contract_port` to the exact logical name, dtype and dimensions and preserves its ordinal as `object_port`. Ordinals disambiguate repeated logical names.
+## Qwen stage와 EDF 구성
 
-| Entry | Marked record in this source image | Words | Public inputs / outputs | Buckets |
-|---|---:|---:|---:|---|
-| `first_tokenwise_separate` | 3043 | 23 | 9 / 4 | T=128,1024,2048,3072,4096 |
-| `mid_tokenwise_separate` | 3103 | 31 | 16 / 4 | same 5 T buckets |
-| `last_tokenwise_separate` | 3085 | 20 | 9 / 1 | same 5 T buckets |
-| `prefill_attention` | 3109 | 17 | 8 / 1 | B=1,A=1024,2048,3072,4096 |
-| `decode_attention` | 3023 | 19 | 10 / 1 | B=128,A=1024,2048,3072,4096 |
+| 함수 | 공개 입력/출력 | word 수 | bucket |
+|---|---:|---:|---|
+| `first_tokenwise_separate` | 9/4 | 23 | T=128,1024,2048,3072,4096 |
+| `mid_tokenwise_separate` | 16/4 | 31 | 같은 T 집합 |
+| `last_tokenwise_separate` | 9/1 | 20 | 같은 T 집합 |
+| `prefill_attention` | 8/1 | 17 | B=1; A=1024,2048,3072,4096 |
+| `decode_attention` | 10/1 | 19 | B=128; 같은 A 집합 |
 
-The compiler resolves each entry through `SourcePlan::roots`, follows its reachable records and requires every public input/output in the source word ABI. Public dtype, logical shape and mutable cache flags enter the link contract. Named `constant_tensor` arguments resolve through `CheckpointCatalog`; optional port `checkpoint_tensor` bindings resolve the named checkpoint shape.
+세 tokenwise 함수의 15개 bucket과 두 attention 함수의 8개 bucket은 23개 EDF 객체를 사용한다. Pipeline의 여러 호출은 같은 bucket 객체를 공유한다. Attention 공개 입력 4·6은 K/V cache이며 mutable 쓰기 권한을 갖는다.
 
-The separate source entries carry the original kernelwise port order. First and middle take the full token bucket in words 17 and 24 and emit Q/K/V/hidden separately. Last permutes those public inputs into the shared portable post-attention/head body; its identical-row helper computes one result for equal input rows and copies the same BF16 result to each row. Prefill uses current K/V, scatter maps and Bool validity; decode reads the gathered prefix before the current-cache update. `QWEN_CALL_ABI.md` and `LTW_RUNTIME.md` give the invocation slots and cache addressing equations. The linked PE's physical bucket geometry remains the declared object geometry, while the public stage and word arguments retain the source invocation contract.
+`PeObject::read`는 EDF CBOR와 byte arena의 file span을 읽는다. `PeObject::link`는 공개 입력·출력 tensor ID 배열, host signature, 공개·장치 placeholder 이름을 stage 포트에 연결한다. 객체의 실행 node, 물리 Copy fragment, 상수, stack, private task binding과 PE 명령어는 객체의 값을 유지한다. Public ordinal은 private task ordinal과 독립적이다. Private argv는 예약 네 word와 `32+8i` byte 위치의 입력 주소를 사용한다.
 
-## 3. EDF object and parameter-table mechanics
+Manifest `extras.polytime_pe_object_link`는 root 이름·record, 호출 그래프, word·포트·조건, 라이브러리 경로와 라이선스 식별자를 보관한다. Source 구조 대응의 세부 대상은 [SOURCE_OBJECT_CONTRACT.md](SOURCE_OBJECT_CONTRACT.md)에 있다.
 
-`PeObject::read` decodes the framed CBOR with a bounded stream reader. Byte strings become `CborValue::FileBytes {path,offset,len}`. PE images and constant arenas retain their source file spans through the final CBOR write. `TargetContract` supplies typed public endpoints and private task bindings.
+## 컴파일·서빙 명령
 
-`PeObject::link` constructs a fresh top-level EDF map from the selected graph components. Source port order determines public `inputs` and `outputs`. Source names update Host/DRAM placeholders; existing physical shapes, device tensor indices, mutable aliases, graph Copy order and private NPU task bindings retain their object allocation contract. An existing signature follows the selected port permutation. A null signature retains the object's host/DRAM descriptors as its public type contract.
-
-All 23 original objects use `binary_shape=[1,1,1,P]`. `P` is the padded instruction-slot size. The first128 object has P=51712 and actual instruction length 51664. Its constant allocation is 131072 B. The last128, attention1024 and attention2048 objects carry null weight blocks. The own stream writer preserves that distinction.
-
-| Mid128 logical public port | Device tensor | Private input ordinal | PE argv byte offset |
-|---|---:|---:|---:|
-| 4 `mlp_gate_proj_weight` | 934 | 10 | 112 |
-| 5 `mlp_up_proj_weight` | 940 | 4 | 64 |
-| 6 `mlp_down_proj_weight` | 947 | 15 | 152 |
-
-The private table has four reserved 8 B words: `argv_offset=32+8*ordinal`. Mid PE PC0x3064 reads Up at argv+64 and PC0x308c supplies DMA destination 0x10000000. Gate reads argv+112 at PC0x4ac0. Public order and private ordinal are separate compiler binding axes.
-
-The generated manifest records `extras.polytime_pe_object_link`: source entry, record, typed parameter count, instruction count, reachable records, invocation arguments, public ports, object path and Apache license identifier. The model dimensions come from its config and the scheduler entries come from the deployment's source stage table.
-
-## 4. Own compiler commands
+`RNGD_WORK/layout.json`은 위 stage와 `artifact_blob`을, `loader.json`은 모델 identity를 담는다. `RNGD_MODEL`은 공식 모델 디렉터리다. 명령의 작업 디렉터리는 저장소 루트다.
 
 ```sh
-env CARGO_TARGET_DIR=/mnt/build/polytime-goal2-qwen/poly-target \
- CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS='-Zcodegen-backend=llvm' \
- POLYASM_LLVM_EMITTER=/mnt/build/connected-data-lake/target/debug/polyasm-llvm-emit \
- cargo +polyasm-stage1-current build -Zbuild-std=core,alloc --locked \
- -p qwen2-5-0-5b-serving --target polyasm64-unknown-unknown --profile nostd
-
-env CARGO_TARGET_DIR=/mnt/build/connected-data-lake/target \
- cargo build --release --locked -p polytime-fxb-compiler --bin polytime-fxb
-
-/mnt/build/connected-data-lake/target/release/polytime-fxb compile \
- --polyasm /mnt/build/polytime-goal2-qwen/qwen-final-bf16-whole-dpe.poly \
- --model /mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct \
- --layout /mnt/build/polytime-goal2-qwen/layout-pe-object.json \
- --loader-identity /mnt/build/polytime-goal2-qwen/loader-canonical.json \
- --output /mnt/build/polytime-goal2-qwen/qwen-source-pe-object.fxb \
- --export-model /mnt/build/polytime-goal2-qwen/model-pe-object
+RNGD_WORK=/mnt/build/rngd-compile
+RNGD_MODEL=/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct
+cargo build --release --offline -p polytime-frontend-llvm --bin polyasm-llvm-emit -p polytime-fxb-compiler --bin polytime-fxb
+CARGO_TARGET_DIR="$RNGD_WORK/poly-target" \
+CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
+POLYASM_LLVM_EMITTER="$PWD/target/release/polyasm-llvm-emit" \
+cargo +polyasm-stage1-current build -Zbuild-std=core,alloc --offline \
+  -p qwen2-5-0-5b-serving --target polyasm64-unknown-unknown --profile nostd
+target/release/polytime-fxb compile \
+  --polyasm "$RNGD_WORK/poly-target/polyasm64-unknown-unknown/nostd/qwen2_5_0_5b_serving.poly" \
+  --model "$RNGD_MODEL" --layout "$RNGD_WORK/layout.json" \
+  --loader-identity "$RNGD_WORK/loader.json" \
+  --output "$RNGD_WORK/model.fxb" --export-model "$RNGD_WORK/model"
+furiosa-llm serve "$RNGD_WORK/model" \
+  --served-model-name furiosa-ai/Qwen2.5-0.5B-Instruct \
+  --host 0.0.0.0 --port 8000 -tp 1 -pp 1 -dp 1 \
+  --devices npu:0:0-3 --no-enable-jit-compilation
 ```
 
-The kernelwise export writes the same linked EDF products to `binary_bundle.zip` and supplies `artifact.json` and named checkpoint tensors for the installed serving loader.
-
-The FXB archive names members `edfs/polytime-00000.edf` through `edfs/polytime-00022.edf`. Artifact export names the same EDF products `<artifact_blob>.edf` and connects each template `data_blob` to that identifier. The template carries per-layer checkpoint names and the original 49-stage first/attention/middle/.../last execution graph. The 23 generated products provide its shared role/bucket variants.
-
-## 5. Serving ABI and result boundary
-
-Installed b7 `LLM.from_pretrained` selects the artifact engine through `fxb=None` plus a model-directory `artifact.json`. Its original `composition_type=kernelwise` consumes the 23-stage separate contract. Supplying the CLI `--fxb` argument selects the v3 WTL engine with fused first-stage ports. The source-bound kernelwise target uses the artifact engine:
-
-```sh
-furiosa-llm serve /mnt/build/polytime-goal2-qwen/model-pe-object \
- --no-enable-jit-compilation
-```
-
-The actual VM deployment and output comparison determine model-result agreement. The linked PE instruction and constant bytes come from the licensed original object library. The own compiler supplies source entry selection, typed public ABI, scheduler table, EDF re-emission, FXB assembly and artifact packaging. Hardware execution remains in the PE objects after loading.
-
-## 6. Mixed object and own native sampler stages
-
-`descriptor.rs::DescriptorLowering::lower` emits native code only for entries whose stages supply ordinary source.
-Licensed stages retain their shared manifest ordinal, public port mapping, private PE allocations and Copy fragments.
-Native stages use `raw::aarch64_with_replacements`, captured typed operations and `EdfStage::write_file`.
-Both products enter the same `LoweredModel` and `FxbBundle`.
-The manifest records native entry/record, typed parameter/step counts, closure, words, ports and selected argmax records
-in `extras.polytime_native_lowering`; licensed stages retain `extras.polytime_pe_object_link`.
-
-Qwen `serving.rs::greedy_sample` takes five words: logits BF16, optional row indices I32, result I32, sample count, vocabulary.
-Its ordinary `first_argmax(&[u16]) -> usize` keeps the earliest strict maximum, seeded by the first BF16 value.
-The 72-step typed pattern in `native_codegen/argmax.rs` captures that loop's pointer, length and returned index.
-`native_argmax::emit_callable` packs values and descending position tags; `device_argmax` uses Branch, Logic and IntMax.
-The retained winner occupies packet position zero, so each subsequent batch preserves first-index ties.
-Caller-selected row indices select each request's actual final row; model vocabulary comes from `config.json`.
-
-`/mnt/build/polytime-goal2-qwen/layout-pe-object-mixed.json` declares the 23 licensed stages and five native greedy variants.
-Each native variant takes BF16 `[T,V]`, I32 `[1]` row indices and emits I32 `[1]`, with its five-word invocation.
-Its compiler schedule uses role `argmax` and bucket `argmax.input_size=T`; installed sampler dispatch owns the loader connection.
-The artifact template continues to describe the 23 original kernelwise variants. This mixed target uses direct FXB output:
-
-```sh
-/mnt/build/connected-data-lake/target/release/polytime-fxb compile --polyasm /mnt/build/polytime-goal2-qwen/qwen-final-bf16-whole-dpe.poly --model /mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct --layout /mnt/build/polytime-goal2-qwen/layout-pe-object-mixed.json --loader-identity /mnt/build/polytime-goal2-qwen/loader-canonical.json --output /mnt/build/polytime-goal2-qwen/qwen-source-pe-object-native-greedy.fxb
-```
-
-Both mixed compilations completed through the own CLI. Integer deployment ports use the native EDF literal `RawInt32`.
-
-| Mixed product | Licensed / native EDFs | Source sampler / selected leaf | FXB bytes |
-|---|---:|---|---:|
-| `qwen-source-pe-object-native-greedy.fxb` | 23 / 5 | `greedy_sample` record 3080 → BF16 argmax record 1070 | 12338112 |
-| `compiled-gpt-legacy-native-greedy.fxb` | 297 / 7 | `gpt_greedy_sample` record 3060 → BF16 argmax record 1089 | 949237540 |
-
-Each native root has one typed pointer parameter and 148 typed steps; its closure consists of that root and selected leaf.
-Qwen words are `[input0,input1,output0,1,151936]`; GPT words are `[input0,input1,output0,1,201088]`.
-The generated Qwen native members occupy ordinals 23–27; GPT occupies 297–303.
-GPT's new portable six-root image is `/mnt/build/polytime-goal2-gpt/gpt-source-greedy.poly` (8331813 B).
-Its ordinary BF16 greedy entry joins the original full-policy `gpt_random_sample` as a separate placement request.
-The mixed legacy schedule selects the four model roots and the new greedy root.
-
-```sh
-/mnt/build/connected-data-lake/target/release/polytime-fxb compile --polyasm /mnt/build/polytime-goal2-gpt/gpt-source-greedy.poly --model /mnt/build/models/furiosa-ai/gpt-oss-120b --layout /mnt/build/polytime-goal2-gpt/layout-pe-object-legacy-mixed.json --loader-identity /mnt/build/polytime-goal2-gpt/loader-legacy.json --output /mnt/build/polytime-goal2-gpt/compiled-gpt-legacy-native-greedy.fxb
-```
-
-The b7 HTTP frontend currently materializes BF16 host logits and takes its CPU greedy branch.
-An active NPU token-return claim requires the installed engine to select and submit the native sampler EDF.
-The source-derived sampler product and the installed frontend's chosen execution path carry separate boundaries.
+자체 FXB의 EDF payload와 artifact `binary_bundle.zip`의 EDF payload는 같은 stage를 표현한다. Artifact member 이름은 각 stage의 `artifact_blob`이다. `artifact.json`의 kernelwise pipeline·checkpoint 연결은 [KERNELWISE_SERVE.md](KERNELWISE_SERVE.md)를 따른다.

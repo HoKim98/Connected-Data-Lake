@@ -32,8 +32,10 @@ pub struct PMaputlState {
 }
 
 impl Default for PMaputlState {
-    // Data, not logic: the intercept overrun table, one row per range.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the body is the intercept overrun table, one row per range"
+    )]
     fn default() -> Self {
         Self {
             opentop: Fixed::ZERO,

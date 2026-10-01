@@ -1,4 +1,7 @@
-use core::{ffi::c_void, ptr};
+use core::{
+    ffi::{c_char, c_void},
+    ptr,
+};
 
 use io_uring::{opcode, types};
 
@@ -6,7 +9,7 @@ use crate::{
     builtins::pipe::Pipe,
     dylib::abi::CURRENT_GUEST,
     edma::blocking::socket::{
-        SocketAddr, address_family, setsockopts, socket_len,
+        SocketAddr, address_family, setsockopts, socket_len, unix_sockaddr,
     },
     fd, net,
     result::Result,
@@ -77,6 +80,40 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         level = tracing::Level::INFO,
         skip(),
     ))]
+    async unsafe fn bind_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_UNIX;
+        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
+        let protocol = ::libc::IPPROTO_IP;
+
+        // Create a new socket
+        let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
+        let entry = opcode::Socket::new(domain, socket_type, protocol).build();
+        let fd = types::Fd(super::try_block_on(entry).await?);
+
+        // Bind the socket
+        let entry = {
+            let address = ptr::from_ref(&address).cast();
+            opcode::Bind::new(fd, address, addrlen).build()
+        };
+        if let Err(error) = super::try_block_on(entry).await {
+            // Close
+            let _ = self.close(fd.0).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(fd.0)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
     async fn connect_tcp_raw(
         &self,
         addr: net::RawSocketAddr,
@@ -94,8 +131,44 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         let fd = types::Fd(super::try_block_on(entry).await?);
 
         // Connect
-        let addr = ptr::from_ref(&address).cast();
-        let entry = opcode::Connect::new(fd, addr, addrlen).build();
+        let entry = {
+            let address = ptr::from_ref(&address).cast();
+            opcode::Connect::new(fd, address, addrlen).build()
+        };
+        if let Err(error) = super::try_block_on(entry).await {
+            // Close
+            let _ = self.close(fd.0).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(fd.0)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    async unsafe fn connect_unix_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_UNIX;
+        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
+        let protocol = ::libc::PROT_NONE;
+
+        // Create a new socket
+        let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
+        let entry = opcode::Socket::new(domain, socket_type, protocol).build();
+        let fd = types::Fd(super::try_block_on(entry).await?);
+
+        // Connect
+        let entry = {
+            let address = ptr::from_ref(&address).cast();
+            opcode::Connect::new(fd, address, addrlen).build()
+        };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
             let _ = self.close(fd.0).await;

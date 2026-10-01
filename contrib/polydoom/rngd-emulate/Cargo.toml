@@ -1,18 +1,31 @@
 [package]
 name = "polydoom-rngd-emulate"
-description = "AArch64 Furiosa RNGD PE emulator that runs polytime task code on the host"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
-publish = false
 
-[lib]
-name = "polydoom_rngd_emulate"
-path = "src/lib.rs"
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
 
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+# The runner binary keeps the name `rngd-emulate` (see `README.md`).
 [[bin]]
 name = "rngd-emulate"
 path = "src/main.rs"
 
+[features]
+default = []
+
 [dependencies]
-unicorn-engine = { version = "2", default-features = false, features = ["arch_aarch64"] }
+unicorn-engine = { workspace = true, features = ["arch_aarch64"] }

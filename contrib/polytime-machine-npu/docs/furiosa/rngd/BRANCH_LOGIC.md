@@ -1,97 +1,38 @@
-# Branch scalar comparison and condition log
+# Scalar 비교·condition log·선택적 vector 쓰기
 
-2026-09-28. Primary ELF: `/mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so`.
-Text coordinates below are virtual addresses; text file offsets subtract0x1000. Read-only tables use the listed file offsets.
+설치 b7 ELF의 scalar comparator `0x7e049d0`은 12-byte descriptor를 사용한다. Descriptor `+0`은 연산 tag, `+4`는 자료형, `+8`은 FP32 또는 정수 scalar bit다. RSI의 tagged stream 값은 high32에 수치를, low bit1에 FP32 선택을 담는다.
 
-## Scalar direction and stored result
+| 연산 경로 | x86 명령 | 계산 |
+|---|---|---|
+| FP32 Greater `0x7e04bfb..bfe` | `ucomiss xmm1,xmm0; seta` | stream > scalar |
+| I32 Greater `0x7e04b35..b3b` | `cmp ecx,eax; setg` | stream > scalar |
+| FP32 Equal `0x7e04a0c..a31` | equality compare | stream = scalar |
 
-`GOT0xa8eef98→0x7e049d0` takes a12B comparison descriptor in RDI and a tagged input in RSI.
-Input bits occupy RSI.high32; lowbit1 selects FP32. Descriptor+0 is comparison tag, +4 scalar dtype, +8 scalar bits.
-RO0x9d6958 tag2 selects0x7e04a3c. At0x7e04a52..5a scalar bits enter XMM0;0x7e04bf7 loads input bits into XMM1.
-`0x7e04bfb UCOMISS xmm1,xmm0` followed by `0x7e04bfe SETA` computes input>scalar.
-Integer input follows0x7e04b35..3b: `CMP ecx,eax; SETG`, with input ECX and scalar EAX.
-Tag0 equality selects0x7e049f6; floating equality0x7e04a0c..31 compares the same two operands.
+Stream iterator `0x6c5a921`이 tagged 값을 제공한다. `0x6c5a980..995`는 comparator 결과 AL을 condition setter에 보낸다. Setter `0x82e3020`은 log의 지정 bit를 지우고 boolean 값을 그 자리에 쓴다. Getter `0x82e2ff0`은 `bt`·`setb`로 지정 bit를 읽는다.
 
-The stream iterator0x6c5a921..927 returns the tagged input into R14.
-0x6c5a980..986 calls the comparator for each12B descriptor;0x6c5a98c..995 passes its boolean AL to the condition-log setter.
-`GOT0xa8eef90→0x82e3020` takes log address RDI, comparison index RSI and boolean DL.
-Indices0..2 follow0x82e303f..304e: clear oldbit, shift bool by index, OR into the log byte.
-Thus comparison0 writes its boolean directly to logbit0. Getter0x82e2ff0..2fff reads `BT [log],index; SETB`.
-The alternate packet caller0x6872789..279d uses the same comparator and setter.
+## Source predicate와 hardware tuple
 
-## Sampler and argument-mode join
+Condition-vector calculator `0x78f1600`은 node+8의 item 배열, node+16의 개수, node+24의 polarity를 소비한다. Item 0은 무관한 log bit, 1은 참 bit, 2는 거짓 bit다. Polarity 1은 지정 bit 조건의 일치를 선택한다. VEPASS iterator `0x687b410..4d1`은 predicate가 선택한 cell의 `base+4×index`와 scalar word를 반환한다. 선택 집합 밖의 cell은 stream word를 유지한다.
 
-Original sampler4 EDF byte60+0x1e160+0x238 contains `ff e6 db 2e` scalar0x2edbe6ff(about1e−10); the PE patches Branch to0x311.
-Packed formatter0x82ea660 extracts opbits0..2, dtypebit4 and comparison0bits8..10.
-Branch comparison formatter0x82ea580 uses RO0x9e94e8/0x9e9520; raw311 selects ConditionEnable1/Float1/Greater3.
-Combining Greater with the calculator gives logbit0=0 for input0 and1 for input>the scalar; the PE predecessor joins that input to its scalar owner.
-The sampler's Logic word0x10000231 carries arg3, Equal2, execution_id0 and mask1; its packed condition describes `(log & 1)==(0 & 1)`.
-Hardware formatter0x8308200 uses RO0x5df800/0x9eb304: raw0=False,1=True,2=Equal,3=NotEqual.
-`0x8306f80` arity2 maps source-index pairs[0,1]→hardware0,[0,0]→1,[1,0]→2,[1,1]→3.
-The final[1,1] branch0x830702c..703b selects3;0x8304f65..76 writes it into modebits4..7.
-Source calculator0x7e047e0 independently maps its four tags through RO0x9d692c to[0,0],[0,1],[1,0],[1,1].
-The raw enum domains retain these separate maps. The conditional calculator and mutation consumer below close their software meanings.
-`SAMPLER_EDF_ABI.md` owns the temperature argument→SRAM→SFR path and final token policy.
+| source 값 | hardware 필드 |
+|---|---|
+| item 1 | execution ID의 해당 bit 1, mask의 해당 bit 1 |
+| item 2 | execution ID의 해당 bit 0, mask의 해당 bit 1 |
+| polarity 1 | comparator Equal 2 |
+| polarity의 반대 값 | comparator NotEqual 3 |
 
-## Condition-vector calculator and selective mutation
+Lowerer `0x3ae8b75..ba0`은 polarity를 hardware comparator로 옮긴다. ID getter `0x78f0e90`은 item 1을, mask getter `0x78f1180`은 item 1·2를 bit 집합으로 만든다. Hardware predicate는 `(log&mask)==execution_id`다. Item 2가 bit0에 있으면 Equal2/ID0/mask1이다. Writer `0x8304bdd..c00`은 comparator를 mode byte1 low2에, ID를 byte3 low nibble에, mask를 byte3 high nibble에 넣는다. Source item과 hardware comparator는 각자 enum을 사용한다.
 
-`GOT0xa8eece0→0x78f1600` calculates a condition from node RDI and log byte SIL.
-A positive boxed node selects the condition-vector branch0x78f16bd. Node+8 points to condition bytes, +16 gives their count, +24 gives the return polarity.
-RO0x9b4f88 dispatches the five node variants. Condition-vector item0 ignores the corresponding logbit; item1 requires true; item2 requires false.
-0x78f16f2..170b reads each logbit through `GOT0xa8f17a8→0x82e2ff0` and compares it with its item.
-0x78f1717 sets mismatch1;0x78f171b sets mismatch0;0x78f171d XORs mismatch with the node polarity.
-Polarity1 therefore accepts all matching bits. This item2=False domain and hardware comparator2=Equal retain distinct encodings.
+Operand selector `0x8306f80`의 pair-to-mode 표는 `[0,1]→0`, `[0,0]→1`, `[1,0]→2`, `[1,1]→3`이다. Logic evaluator `0x686cfc8..d08d`는 선택한 cell에 두 operand의 AND를 쓴다. Pair `[1,1]`과 scalar `c`는 `c&c=c`를 기록한다.
 
-VEPASS conditional iterator0x687b410 loads the log at0x687b4b8 and calls0x78f1600 at0x687b4c2.
-False at0x687b4c8..ca returns to0x687b480, which advances the source iterators to the next cell.
-True at0x687b4cc..d1 returns the current cell pointer `base + index*4` and the scalar in EDX.
-The scalar-immediate producer0x6872ffd..3025 allocates4B and stores the typed scalar bits;0x687324f..333b attaches the condition and stream iterators.
-The associated conditional vtable0xa780a18 selects0x687daa0 at+24 and0x687d990 at+48;0xa7809e0 selects0x687b410 at+24.
-These variants each advance past a condition-false cell and expose accepted cell pointers.
+## GPT sampler의 temperature 분모
 
-The integer/Logic evaluator0x686cfc8..cfd1 requests one accepted pointer from the iterator.
-Operand selection0x686cff2..d089 chooses stream/scalar words using the two source indices.
-Actual AND0x686d08d applies `edx &= esi`;0x686cfc4..c6 stores the result at the returned4B cell.
-Thus condition-false cells retain their existing stream words, while accepted cells receive the operation result.
-For Mode11's scalar/scalar pair, accepted cells receive `epsilon_bits & epsilon_bits = epsilon_bits`.
-The current sampler maps comparison-false/log0==0 to the accepted clamp cells; its effective value is `temperature > epsilon ? temperature : epsilon` for finite inputs.
+공급 GPT RC0 FXB의 `edfs/random_sample_sampler4.edf`는 PE image를 EDF byte 60에 둔다. Main SPM `0x1e160`의 Logic mode는 `+0x258=0x10000231`, FP32 scalar는 `+0x260=0x2edbe6ff`다. PE의 Branch mode `0x311`은 condition enable1, Float1, Greater3을 뜻한다. 따라서 log bit0은 `temperature>epsilon`이다. Equal2/ID0/mask1 predicate는 그 비교가 거짓인 cell을 선택하고 `[1,1]` AND가 epsilon bit를 쓴다. 유한 입력의 division 분모는 `max(temperature,epsilon)`이다.
 
-## Source condition → hardware tuple
-
-The lowerer0x3ae8b00 decodes the same tagged ConditionByLog node. RO0x782e90 entry1 selects0x3ae8b75.
-0x3ae8b75 loads node+24 polarity and0x3ae8b7a XORs it with3: polarity1→hardware2=Equal; polarity0→3=NotEqual.
-`GOT0xa8e6a70→0x78f0e90` forms execution_id from condition bytes: scalar tail0x78f115c..116b adds bit i exactly when item[i]==1.
-`GOT0xa8e6a78→0x78f1180` forms mask:0x78f144c..145b adds bit i exactly when item[i]!=0.
-0x3ae8b95..ba0 returns success0/comparator/ID/mask as4B. Thus item[2(False)]/polarity1 gives success0/Equal2/ID0/mask1.
-The resulting comparison is `(log & mask)==execution_id`, which selects logbit0false for this sampler.
-0x3aed465..48d moves the lowered comparator/ID/mask to a map keyed by the operand destination.
-0x3b72e41..47 shifts that3B tuple left8 and adds its destination key to produce the setter's4B record.
-RO0x9eab20 entry0 points to0x8304bbd, the binary unit's reg0 destination.
-0x8304bdd..c00 writes tuple comparator to byte1low2, ID to byte3low4, and mask to byte3high4 of the packed binary-unit mode.
-This path joins source item2=False to hardware comparator2=Equal while preserving their individual enum meanings.
-
-## Sampler PE input ownership and active units
-
-Primary FXB member: `edfs/random_sample_sampler4.edf`; PE starts at EDF byte60 and occupies162200B.
-PE0x5ccc reads public argument+80;0x5ce0..5cf8 selects temperature DMA destination0x1000fd00.
-PE0xaa50..aa70 forms `0x00ff10002c013340`:44×8B prefix352B, covering Main0+0..0x15f; helper0x4bd4 loads it and patches fetch to0xfd00.
-Caller0xaaa0/aaa8 forms `0x20000023`;0xaab0 passes it in X6; helper4 preserves X6 in X23 at0x34 and emits it at0x15c.
-Main mask0x23 enables fetch0x3 and commit0x20. Its vector maskbit0x8 stays clear, so the inherited Logic/RF tail remains stored while the copy uses fetch/commit.
-Helper4 patches Main0 commit to0xfb00 at0x80..9c. This EXEC copies raw temperature0xfd00→0xfb00.
-Helper4 then loads Main1 image0x1e160, patches fetch/commit0xfb00 and Branch0x311, and emits `0x2001002b` at0x2fc..308.
-Main1's vector bit is active, so this later operation compares the copied temperature and applies the conditional AND clamp.
-Main1+0x258 is LogicAnd0x10000231 and +0x260 is scalar0x2edbe6ff. Mode11 selects the same scalar for both operands.
-Packed LoadSfr descriptor0x136800000800fb00 subsequently reads8B at0xfb00 into Main0+0x368, the FPU scalar operand.
-The clamp and division scalar paths describe numerical preparation; `SAMPLER_GREEDY_FIELDS.md` separately records sampled-draw policy.
+Public temperature는 DMA로 SRAM `0xfd00`에 놓이고 Main Copy는 `0xfb00`에 둔다. SFR descriptor `0x136800000800fb00`은 `0xfb00`의 8 byte를 Main `+0x368` FPU scalar에 연결한다. [SAMPLER_THRESHOLDS.md](SAMPLER_THRESHOLDS.md)는 이 분모의 score scaling 관계를, [VECTOR_FIELDS.md](VECTOR_FIELDS.md)는 Logic·Branch offset을 설명한다.
 
 ```sh
-objdump -d -Mintel --start-address=0x7e049d0 --stop-address=0x7e04c02 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x6c5a921 --stop-address=0x6c5a9a8 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x82e2ff0 --stop-address=0x82e3051 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x78f1600 --stop-address=0x78f1720 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x687b410 --stop-address=0x687b510 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x686cfc4 --stop-address=0x686d09b /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x3ae8b75 --stop-address=0x3ae8ba8 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x78f1144 --stop-address=0x78f1175 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
-objdump -d -Mintel --start-address=0x78f1436 --stop-address=0x78f1465 /mnt/build/claude-npu/b7/llm_native.cpython-312-x86_64-linux-gnu.so
+RNGD_ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so
+objdump -d -Mintel --start-address=0x7e049d0 --stop-address=0x7e04c10 "$RNGD_ELF"
+objdump -d -Mintel --start-address=0x78f0e90 --stop-address=0x78f171e "$RNGD_ELF"
 ```

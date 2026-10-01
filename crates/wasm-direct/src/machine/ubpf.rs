@@ -77,13 +77,16 @@ impl Program {
         self.data_placements
             .iter()
             .map(|placement| {
+                let narrow = |address: u64| {
+                    u32::try_from(address)
+                        .map_err(|_| Error::from_kind(ErrorKind::InvalidData))
+                };
+                let guest_address = narrow(placement.start.address)?;
                 Ok(polytime_machine_ubpf::DataSymbol {
                     target_index: placement.record.ordinal,
-                    guest_address: placement.start.address,
-                    byte_length: placement
-                        .end
-                        .address
-                        .checked_sub(placement.start.address)
+                    guest_address,
+                    byte_length: narrow(placement.end.address)?
+                        .checked_sub(guest_address)
                         .ok_or_else(|| {
                             Error::from_kind(ErrorKind::InvalidData)
                         })?,

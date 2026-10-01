@@ -134,15 +134,7 @@ pub(crate) struct Placement {
     pub(crate) code_len: u32,
 }
 
-/// One admitted source call and its module-owned resident entry.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct OffloadBinding {
-    pub caller_record: u32,
-    pub call_pc: u32,
-    pub callee_record: u32,
-    pub entry: u64,
-    pub context: u64,
-}
+pub(crate) use ::polytime_machine_host::library::OffloadBinding;
 
 /// Everything one image needs beyond its bytes to become a library.
 #[derive(Copy, Clone, Debug)]
@@ -701,7 +693,7 @@ pub(crate) fn write_with_offloads(
         // that cannot read them cannot tell one work of a library from
         // another. The bytes are laid down first because the two readers
         // below address them.
-        let carried = self::manifest_of(work);
+        let carried = work.published_manifest();
         let held = object.add_symbol(Symbol {
             name: format!("{MANIFEST_SYMBOL_PREFIX}{ordinal}").into_bytes(),
             value: 0,
@@ -860,16 +852,6 @@ pub(crate) fn write_with_offloads(
 fn linker_program() -> ::std::ffi::OsString {
     ::std::env::var_os(LINKER_ENVIRONMENT)
         .unwrap_or_else(|| LINKER_PROGRAM.into())
-}
-
-/// Includes the terminator in the native manifest's counted bytes.
-/// `GuestWorkHandle::manifest_str` searches for NUL within that count.
-fn manifest_of(work: &Work) -> Vec<u8> {
-    let mut carried = work.manifest.clone();
-    if carried.last() != Some(&0) {
-        carried.push(0);
-    }
-    carried
 }
 
 /// Answers the namespace and the name one published work is entered under.

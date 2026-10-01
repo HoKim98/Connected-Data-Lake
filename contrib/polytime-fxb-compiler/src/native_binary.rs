@@ -1,4 +1,13 @@
 //! FP32 and BF16 array arithmetic on the RNGD vector units.
+//!
+//! Each batch carries one four-lane packet per physical slice. The input and
+//! result packets live in the body's native frame in PE-local SCM, which the
+//! firmware maps Normal WB: the core packs them at SCM speed and cleans their
+//! lines before a DMA reads them. A full batch whose output holds the
+//! batch's lane group alignment receives its results from one dense DMA
+//! straight into the output; other batches gather the result packets.
+//! Outputs and contiguous inputs in the PE-local window get the matching
+//! clean and invalidate around each transfer.
 
 use crate::{device::NativeDeviceTask, device_vector,
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
@@ -6,12 +15,24 @@ use crate::{device::NativeDeviceTask, device_vector,
 
 pub use device_vector::{BinaryFormat, BinaryOperation};
 
-const FRAME_BYTES: usize = 144;
-pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 const PACKET_SPAN: u64 = device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
-pub const WORKSPACE_BYTES: u64 = 3 * PACKET_SPAN;
+const LOCALS: u32 = 160;
+/// Saved registers, locals, 256-byte alignment slack and three packet spans.
+const FRAME_BYTES: u32 = LOCALS + 256 + 3 * PACKET_SPAN as u32;
+pub const STACK_BYTES: usize = FRAME_BYTES as usize + TUC_YIELD_STACK_BYTES;
+/// Linear-memory bytes; the packets sit in the native frame.
+pub const WORKSPACE_BYTES: u64 = 0;
 const BATCH_ELEMENTS: u64 =
     device_vector::PHYSICAL_SLICES * device_vector::FP32_LANES_PER_PACKET;
+const LOCAL_WINDOW: u64 = 0x1000_0000;
+
+// Frame locals.
+const LHS: u32 = 96;
+const RHS: u32 = 104;
+const OUTPUT: u32 = 112;
+const REMAINING: u32 = 120;
+const COUNT: u32 = 128;
+const LIMIT: u32 = 136;
 
 /// Guest integer slots carrying the two inputs, result pointer, and length.
 #[derive(Clone, Copy, Debug)]
@@ -47,10 +68,10 @@ pub fn emit_callable(operation: BinaryOperation, arguments: BinaryArguments,
 /// Each slice combines four values. Forward-overlapping output advances one
 /// element at a time to retain the source loop's load/store dependencies.
 pub fn emit_callable_format(operation: BinaryOperation, arguments: BinaryArguments,
-    workspace: u64, format: BinaryFormat) -> Result<NativeDeviceTask, String>
+    _workspace: u64, format: BinaryFormat) -> Result<NativeDeviceTask, String>
 {
     emit_binary(operation, arguments.lhs, RightInput::Array(arguments.rhs),
-        arguments.output, arguments.length, workspace, format)
+        arguments.output, arguments.length, format)
 }
 
 /// Multiply a BF16 array by one FP32 scalar and narrow each result in Commit.
@@ -64,38 +85,50 @@ pub fn emit_scalar_callable(arguments: ScalarArguments, workspace: u64)
 /// Apply a binary operation with a dynamic FP32 scalar as its right operand.
 /// F32ToBf16 reads FP32 array elements and rounds the hardware result in Commit.
 pub fn emit_scalar_callable_operation(operation: BinaryOperation,
-    arguments: ScalarArguments, workspace: u64, format: BinaryFormat)
+    arguments: ScalarArguments, _workspace: u64, format: BinaryFormat)
     -> Result<NativeDeviceTask, String>
 {
     emit_binary(operation, arguments.input,
         RightInput::Scalar(arguments.scalar_float), arguments.output,
-        arguments.length, workspace, format)
+        arguments.length, format)
+}
+
+/// Where one batch's inputs and results travel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Route {
+    /// FP32 inputs stream from their arrays through overlapping DMA flits.
+    contiguous_input: bool,
+    /// Results move densely into the output instead of the result packets.
+    dense_output: bool,
 }
 
 fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
-    output: u32, length: u32, workspace: u64, format: BinaryFormat)
+    output: u32, length: u32, format: BinaryFormat)
     -> Result<NativeDeviceTask, String>
 {
+    let scalar = matches!(rhs, RightInput::Scalar(_));
     let mut a = RngdAssembler::new();
     let returned = a.label();
     let next_batch = a.label();
-    let gather_batch = a.label();
+    let batch_done = a.label();
     let done = a.label();
     let input_layout = |right: bool| match format {
-        BinaryFormat::Bf16 => (Width::Half, 2),
+        BinaryFormat::Bf16 => (Width::Half, 2_u64),
         BinaryFormat::F32Bf16ToBf16 if right => (Width::Half, 2),
         _ => (Width::Word, 4),
     };
     let (output_width, output_element_bytes) = match format {
-        BinaryFormat::F32 => (Width::Word, 4),
+        BinaryFormat::F32 => (Width::Word, 4_u64),
         BinaryFormat::Bf16 | BinaryFormat::F32ToBf16
             | BinaryFormat::F32Bf16ToBf16 => (Width::Half, 2),
     };
-    a.sub_imm64(31, 31, FRAME_BYTES as u16)?;
+    // One packet's live result bytes.
+    let lane_group = output_element_bytes * device_vector::FP32_LANES_PER_PACKET;
+    a.reserve_stack(FRAME_BYTES)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
-    for (slot, local) in [(lhs, 96), (output, 112)] {
+    for (slot, local) in [(lhs, LHS), (output, OUTPUT)] {
         a.mov_imm64(1, u64::from(slot) * 8)?;
         a.add_reg64(1, 19, 1)?;
         a.load(Width::Dword, 1, 1, 0)?;
@@ -115,17 +148,18 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
             a.load(Width::Word, 1, 1, 0)?;
         }
     }
-    a.store(Width::Dword, 1, 31, 104)?;
+    a.store(Width::Dword, 1, 31, RHS)?;
     a.mov_imm64(1, u64::from(length) * 8)?;
     a.add_reg64(1, 19, 1)?;
     a.load(Width::Dword, 1, 1, 0)?;
-    a.store(Width::Dword, 1, 31, 120)?;
+    a.store(Width::Dword, 1, 31, REMAINING)?;
+    // Forward-overlapping output keeps the source's element order.
     a.mov_imm64(4, BATCH_ELEMENTS)?;
-    a.load(Width::Dword, 2, 31, 112)?;
-    for local in [96, 104] {
-        if local == 104 && matches!(rhs, RightInput::Scalar(_)) { continue; }
-        a.load(Width::Dword, 3, 31, 120)?;
-        a.lsl_imm64(3, 3, if input_layout(local == 104).1 == 4 { 2 } else { 1 })?;
+    a.load(Width::Dword, 2, 31, OUTPUT)?;
+    for local in [LHS, RHS] {
+        if local == RHS && scalar { continue; }
+        a.load(Width::Dword, 3, 31, REMAINING)?;
+        a.lsl_imm64(3, 3, if input_layout(local == RHS).1 == 4 { 2 } else { 1 })?;
         let independent = a.label();
         a.load(Width::Dword, 1, 31, local)?;
         a.cmp_reg64(2, 1)?;
@@ -136,73 +170,234 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
         a.mov_imm64(4, 1)?;
         a.bind(independent)?;
     }
-    a.store(Width::Dword, 4, 31, 136)?;
-    a.mov_imm64(21, workspace)?;
-    a.add_reg64(21, 20, 21)?;
-    a.add_imm64(22, 21, PACKET_SPAN as u16)?;
-    a.add_imm64(23, 22, PACKET_SPAN as u16)?;
+    a.store(Width::Dword, 4, 31, LIMIT)?;
+    // Packet spans: X21 left, X22 right, X23 results, 256-byte aligned SCM.
+    packet_bases(&mut a)?;
+    // Earlier stack users may hold dirty lines over the packets.
+    a.mov_reg64(1, 21)?;
+    a.mov_imm64(2, 3 * PACKET_SPAN)?;
+    lines(&mut a, 1, 2, 0xd50b_7e20)?; // dc civac
+
     a.bind(next_batch)?;
-    a.load(Width::Dword, 3, 31, 120)?;
+    a.load(Width::Dword, 3, 31, REMAINING)?;
     a.cmp_imm64(3, 0)?;
     a.b_cond(Condition::Eq, done)?;
+    a.load(Width::Dword, 4, 31, LIMIT)?;
+    a.cmp_reg64(3, 4)?;
+    a.csel64(3, 3, 4, Condition::Cc)?;
+    a.store(Width::Dword, 3, 31, COUNT)?;
+    // Dense output: a full batch whose output holds the lane-group alignment.
+    let staged_output = a.label();
+    a.cmp_imm64(3, BATCH_ELEMENTS as u16)?;
+    a.b_cond(Condition::Ne, staged_output)?;
+    a.load(Width::Dword, 1, 31, OUTPUT)?;
+    a.mov_imm64(2, lane_group - 1)?;
+    a.and_reg64(2, 1, 2)?;
+    a.cmp_imm64(2, 0)?;
+    a.b_cond(Condition::Ne, staged_output)?;
+    emit_route(&mut a, operation, format, scalar, rhs, true, input_layout, batch_done,
+        returned, lane_group)?;
+    a.bind(staged_output)?;
+    emit_route(&mut a, operation, format, scalar, rhs, false, input_layout, batch_done,
+        returned, lane_group)?;
+    // Gather the result packets of a staged batch.
+    let gathered = a.label();
+    let narrow_gather = a.label();
+    a.mov_reg64(1, 23)?;
+    a.mov_imm64(2, PACKET_SPAN)?;
+    lines(&mut a, 1, 2, 0xd508_7620)?; // dc ivac
+    a.mov_reg64(1, 23)?;
+    a.load(Width::Dword, 2, 31, OUTPUT)?;
+    a.load(Width::Dword, 3, 31, COUNT)?;
+    a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
+    let unpack = a.label();
+    let lane = a.label();
+    a.bind(narrow_gather)?;
+    a.bind(unpack)?;
+    a.load(output_width, 4, 1, 0)?;
+    a.store(output_width, 4, 2, 0)?;
+    a.add_imm64(1, 1, output_element_bytes as u16)?;
+    a.add_imm64(2, 2, output_element_bytes as u16)?;
+    a.sub_imm64(6, 6, 1)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Ne, lane)?;
+    a.add_imm64(1, 1, (device_vector::PACKET_BYTES - lane_group) as u16)?;
+    a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
+    a.bind(lane)?;
+    a.sub_imm64(3, 3, 1)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Ne, unpack)?;
+    a.bind(gathered)?;
+    a.load(Width::Dword, 3, 31, COUNT)?;
+    a.load(Width::Dword, 2, 31, OUTPUT)?;
+    a.mov_imm64(4, output_element_bytes)?;
+    a.mul_reg64(4, 3, 4)?;
+    a.add_reg64(2, 2, 4)?;
+    a.store(Width::Dword, 2, 31, OUTPUT)?;
+    a.bind(batch_done)?;
+    a.load(Width::Dword, 3, 31, REMAINING)?;
+    a.load(Width::Dword, 4, 31, COUNT)?;
+    a.sub_reg64(3, 3, 4)?;
+    a.store(Width::Dword, 3, 31, REMAINING)?;
+    a.b(next_batch)?;
+    a.bind(done)?;
+    a.mov_imm64(0, 0)?;
+    a.bind(returned)?;
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(FRAME_BYTES)?;
+    a.ret(30)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// X21/X22/X23 = the three aligned packet spans of the frame.
+fn packet_bases(a: &mut RngdAssembler) -> Result<(), String> {
+    a.add_imm64(21, 31, (LOCALS + 255) as u16)?;
+    a.align_down_256(21, 21)?;
+    a.add_imm64(22, 21, PACKET_SPAN as u16)?;
+    a.add_imm64(23, 22, PACKET_SPAN as u16)
+}
+
+/// Apply the cache operation `word | Xt` to every line of [X{base},
+/// X{base}+X{bytes}) when the span starts in the PE-local window. Uses X8..X11.
+fn lines(a: &mut RngdAssembler, base: u8, bytes: u8, word: u32) -> Result<(), String> {
+    let skip = a.label();
+    a.mov_imm64(8, LOCAL_WINDOW)?;
+    a.cmp_reg64(base, 8)?;
+    a.b_cond(Condition::Cs, skip)?;
+    a.emit_word(0xd53b_002a); // mrs x10, ctr_el0
+    a.lsr_imm64(10, 10, 16)?;
+    a.mov_imm64(11, 15)?;
+    a.and_reg64(10, 10, 11)?;
+    a.mov_imm64(11, 4)?;
+    a.emit_word(0x9aca_216a); // lslv x10, x11, x10
+    a.sub_imm64(11, 10, 1)?;
+    a.mov_imm64(8, u64::MAX)?;
+    a.eor_reg64(11, 11, 8)?;
+    a.and_reg64(8, base, 11)?;
+    a.add_reg64(11, base, bytes)?;
+    let next = a.label();
+    a.dsb_sy();
+    a.bind(next)?;
+    a.cmp_reg64(8, 11)?;
+    a.b_cond(Condition::Cs, skip)?;
+    a.emit_word(word | 8);
+    a.add_reg64(8, 8, 10)?;
+    a.b(next)?;
+    a.bind(skip)?;
+    a.dsb_sy();
+    Ok(())
+}
+
+/// One batch through `dense_output`: pack or stream the inputs, run the
+/// device program and deliver the results. Dense routes end at
+/// `batch_done` with the output advanced; staged routes fall through to
+/// the packet gather.
+#[allow(clippy::too_many_arguments)]
+fn emit_route(a: &mut RngdAssembler, operation: BinaryOperation, format: BinaryFormat,
+    scalar: bool, rhs: RightInput, dense_output: bool,
+    input_layout: impl Fn(bool) -> (Width, u64), batch_done: Label, returned: Label,
+    lane_group: u64) -> Result<(), String>
+{
+    let packed = a.label();
+    let delivered = a.label();
     if matches!(format, BinaryFormat::F32 | BinaryFormat::F32ToBf16) {
-        let packed_batch = a.label();
         // A DMA reads one 32-byte flit at every sixteen-byte source stride.
-        // Keep the final four elements in the staged path so every read stays
+        // Keep the final four elements in the packed path so every read stays
         // within the source array, including its final packet.
+        a.load(Width::Dword, 3, 31, REMAINING)?;
         a.cmp_imm64(3, (BATCH_ELEMENTS + 4) as u16)?;
-        a.b_cond(Condition::Cc, packed_batch)?;
-        a.load(Width::Dword, 4, 31, 136)?;
-        a.cmp_imm64(4, BATCH_ELEMENTS as u16)?;
-        a.b_cond(Condition::Ne, packed_batch)?;
+        a.b_cond(Condition::Cc, packed)?;
+        a.load(Width::Dword, 3, 31, COUNT)?;
+        a.cmp_imm64(3, BATCH_ELEMENTS as u16)?;
+        a.b_cond(Condition::Ne, packed)?;
         a.mov_imm64(5, 7)?;
-        for local in [96, 104] {
-            if local == 104 && matches!(rhs, RightInput::Scalar(_)) { continue; }
+        for local in [LHS, RHS] {
+            if local == RHS && scalar { continue; }
             a.load(Width::Dword, 1, 31, local)?;
             a.and_reg64(2, 1, 5)?;
             a.cmp_imm64(2, 0)?;
-            a.b_cond(Condition::Ne, packed_batch)?;
+            a.b_cond(Condition::Ne, packed)?;
         }
-        a.mov_imm64(3, BATCH_ELEMENTS)?;
-        a.store(Width::Dword, 3, 31, 128)?;
-        a.load(Width::Dword, 21, 31, 96)?;
-        a.add_imm64(1, 21, (BATCH_ELEMENTS * 4) as u16)?;
-        a.store(Width::Dword, 1, 31, 96)?;
-        if matches!(rhs, RightInput::Array(_)) {
-            a.load(Width::Dword, 22, 31, 104)?;
-            a.add_imm64(1, 22, (BATCH_ELEMENTS * 4) as u16)?;
-            a.store(Width::Dword, 1, 31, 104)?;
+        let mut streams = vec![(LHS, 21_u8)];
+        if !scalar { streams.push((RHS, 22)); }
+        for (local, register) in streams {
+            a.load(Width::Dword, register, 31, local)?;
+            a.mov_imm64(2, BATCH_ELEMENTS * 4 + 16)?;
+            lines(a, register, 2, 0xd50b_7a20)?; // dc cvac
+            a.add_imm64(1, register, (BATCH_ELEMENTS * 4) as u16)?;
+            a.store(Width::Dword, 1, 31, local)?;
         }
         a.dsb_sy();
-        append_batch(&mut a, operation, format,
-            matches!(rhs, RightInput::Scalar(_)), true, returned)?;
-        a.b(gather_batch)?;
-        a.bind(packed_batch)?;
-        a.mov_imm64(21, workspace)?;
-        a.add_reg64(21, 20, 21)?;
-        a.add_imm64(22, 21, PACKET_SPAN as u16)?;
-        a.load(Width::Dword, 3, 31, 120)?;
+        batch(a, operation, format, scalar,
+            Route { contiguous_input: true, dense_output }, returned, lane_group)?;
+        packet_bases(a)?;
+        a.b(delivered)?;
     }
-    a.load(Width::Dword, 4, 31, 136)?;
-    a.cmp_reg64(3, 4)?;
-    a.csel64(3, 3, 4, Condition::Cc)?;
-    a.store(Width::Dword, 3, 31, 128)?;
+    a.bind(packed)?;
     // Each live lane is supplied by the pack loop and overwritten by the
     // elementwise pipeline. The tail keeps its private, unused lane values.
-    for (local, packet) in [(96, 21), (104, 22)] {
-        let scalar = local == 104 && matches!(rhs, RightInput::Scalar(_));
-        if scalar { continue; }
-        let (input_width, input_element_bytes) = input_layout(local == 104);
+    for (local, packet) in [(LHS, 21_u8), (RHS, 22)] {
+        if local == RHS && scalar { continue; }
+        let (input_width, input_element_bytes) = input_layout(local == RHS);
         a.load(Width::Dword, 1, 31, local)?;
         a.mov_reg64(2, packet)?;
-        a.load(Width::Dword, 3, 31, 128)?;
+        a.load(Width::Dword, 3, 31, COUNT)?;
+        let narrow = a.label();
+        let packed_input = a.label();
+        let four_lane = a.label();
+        a.cmp_imm64(3, BATCH_ELEMENTS as u16)?;
+        a.b_cond(Condition::Ne, narrow)?;
+        if input_element_bytes == 2 {
+            // Sixteen BF16 lanes per 32-byte load widen into four packets.
+            a.mov_imm64(6, 15)?;
+            a.and_reg64(6, 1, 6)?;
+            a.cmp_imm64(6, 0)?;
+            a.b_cond(Condition::Ne, four_lane)?;
+            a.mov_imm64(6, device_vector::PHYSICAL_SLICES / 4)?;
+            let wide = a.label();
+            a.bind(wide)?;
+            a.emit_word(0xacc1_0420); // ldp q0, q1, [x1], #32
+            a.emit_word(0x2e61_3802); // shll v2.4s, v0.4h, #16
+            a.emit_word(0x6e61_3803); // shll2 v3.4s, v0.8h, #16
+            a.emit_word(0x2e61_3824); // shll v4.4s, v1.4h, #16
+            a.emit_word(0x6e61_3825); // shll2 v5.4s, v1.8h, #16
+            for register in 2..=5_u32 {
+                a.emit_word(0x3c82_0440 | register); // str qN, [x2], #32
+            }
+            a.sub_imm64(6, 6, 1)?;
+            a.cmp_imm64(6, 0)?;
+            a.b_cond(Condition::Ne, wide)?;
+            a.b(packed_input)?;
+        }
+        a.bind(four_lane)?;
+        a.mov_imm64(6, input_element_bytes * device_vector::FP32_LANES_PER_PACKET - 1)?;
+        a.and_reg64(6, 1, 6)?;
+        a.cmp_imm64(6, 0)?;
+        a.b_cond(Condition::Ne, narrow)?;
+        a.mov_imm64(6, device_vector::PHYSICAL_SLICES)?;
+        let lanes = a.label();
+        a.bind(lanes)?;
+        if input_element_bytes == 4 {
+            a.emit_word(0x3cc1_0420); // ldr q0, [x1], #16
+        } else {
+            a.emit_word(0xfc40_8420); // ldr d0, [x1], #8
+            a.emit_word(0x2e61_3800); // shll v0.4s, v0.4h, #16
+        }
+        a.emit_word(0x3c82_0440); // str q0, [x2], #32
+        a.sub_imm64(6, 6, 1)?;
+        a.cmp_imm64(6, 0)?;
+        a.b_cond(Condition::Ne, lanes)?;
+        a.b(packed_input)?;
+        a.bind(narrow)?;
         a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
         let pack = a.label();
         let lane = a.label();
         a.bind(pack)?;
         a.load(input_width, 4, 1, 0)?;
         if input_element_bytes == 2 { a.lsl_imm64(4, 4, 16)?; }
-        a.add_imm64(1, 1, input_element_bytes)?;
+        a.add_imm64(1, 1, input_element_bytes as u16)?;
         a.store(Width::Word, 4, 2, 0)?;
         a.add_imm64(2, 2, 4)?;
         a.sub_imm64(6, 6, 1)?;
@@ -215,56 +410,36 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
         a.sub_imm64(3, 3, 1)?;
         a.cmp_imm64(3, 0)?;
         a.b_cond(Condition::Ne, pack)?;
+        a.bind(packed_input)?;
         a.store(Width::Dword, 1, 31, local)?;
+        a.mov_reg64(1, packet)?;
+        a.mov_imm64(2, PACKET_SPAN)?;
+        lines(a, 1, 2, 0xd50b_7a20)?; // dc cvac
     }
+    let _ = rhs;
     a.dsb_sy();
-    append_batch(&mut a, operation, format,
-        matches!(rhs, RightInput::Scalar(_)), false, returned)?;
-    a.bind(gather_batch)?;
-    a.dsb_sy();
-    a.mov_reg64(1, 23)?;
-    a.load(Width::Dword, 2, 31, 112)?;
-    a.load(Width::Dword, 3, 31, 128)?;
-    a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
-    let unpack = a.label();
-    let lane = a.label();
-    a.bind(unpack)?;
-    a.load(output_width, 4, 1, 0)?;
-    a.store(output_width, 4, 2, 0)?;
-    a.add_imm64(1, 1, output_element_bytes)?;
-    a.add_imm64(2, 2, output_element_bytes)?;
-    a.sub_imm64(6, 6, 1)?;
-    a.cmp_imm64(6, 0)?;
-    a.b_cond(Condition::Ne, lane)?;
-    a.add_imm64(1, 1, (device_vector::PACKET_BYTES
-        - device_vector::FP32_LANES_PER_PACKET * u64::from(output_element_bytes)) as u16)?;
-    a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
-    a.bind(lane)?;
-    a.sub_imm64(3, 3, 1)?;
-    a.cmp_imm64(3, 0)?;
-    a.b_cond(Condition::Ne, unpack)?;
-    a.store(Width::Dword, 2, 31, 112)?;
-    a.load(Width::Dword, 3, 31, 120)?;
-    a.load(Width::Dword, 4, 31, 128)?;
-    a.sub_reg64(3, 3, 4)?;
-    a.store(Width::Dword, 3, 31, 120)?;
-    a.b(next_batch)?;
-    a.bind(done)?;
-    a.mov_imm64(0, 0)?;
-    a.bind(returned)?;
-    for register in 19..=30_u8 {
-        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    batch(a, operation, format, scalar,
+        Route { contiguous_input: false, dense_output }, returned, lane_group)?;
+    a.bind(delivered)?;
+    if dense_output {
+        a.load(Width::Dword, 2, 31, OUTPUT)?;
+        a.mov_imm64(1, lane_group * device_vector::PHYSICAL_SLICES)?;
+        a.add_reg64(3, 2, 1)?;
+        a.store(Width::Dword, 3, 31, OUTPUT)?;
+        lines(a, 2, 1, 0xd508_7620)?; // dc ivac
+        a.b(batch_done)?;
     }
-    a.add_imm64(31, 31, FRAME_BYTES as u16)?;
-    a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(())
 }
 
-fn append_batch(a: &mut RngdAssembler, operation: BinaryOperation,
-    format: BinaryFormat, scalar: bool, contiguous_input: bool,
-    returned: Label) -> Result<(), String>
+/// Publish one batch's descriptors and run DMA, VRF preload, EXEC and the
+/// result transfer. Contiguous inputs read from X21/X22 as array pointers;
+/// dense results land at the output local's address.
+fn batch(a: &mut RngdAssembler, operation: BinaryOperation,
+    format: BinaryFormat, scalar: bool, route: Route, returned: Label, lane_group: u64)
+    -> Result<(), String>
 {
-    let configuration = if contiguous_input {
+    let mut configuration = if route.contiguous_input {
         device_vector::contiguous_f32_input_configuration(operation, format,
             scalar, 0, PACKET_SPAN, 2 * PACKET_SPAN)?
     } else if scalar {
@@ -273,6 +448,14 @@ fn append_batch(a: &mut RngdAssembler, operation: BinaryOperation,
         device_vector::binary_configuration(operation, format,
             0, PACKET_SPAN, 2 * PACKET_SPAN)?
     };
+    if route.dense_output {
+        // Slice packets' live lane groups land back to back in the output.
+        let result = &mut configuration.dma[3];
+        let group = lane_group as i32;
+        result.source_strides[0] = group;
+        result.destination_strides[0] = group;
+        result.destination_strides[1] = group;
+    }
     let entry = a.label();
     a.b(entry)?;
     let descriptors = configuration.dma.iter()
@@ -280,15 +463,23 @@ fn append_batch(a: &mut RngdAssembler, operation: BinaryOperation,
         .collect::<Result<Vec<_>, _>>()?;
     let main = a.append_data_aligned(configuration.main_sfr.bytes(), 16)?;
     a.bind(entry)?;
+    if route.dense_output {
+        // The output local stands in for the result packets' address; the
+        // dense route's output lines are cleaned and invalidated first.
+        a.load(Width::Dword, 24, 31, OUTPUT)?;
+        a.mov_imm64(2, lane_group * device_vector::PHYSICAL_SLICES)?;
+        lines(a, 24, 2, 0xd50b_7e20)?; // dc civac
+    }
+    let result_pointer = if route.dense_output { 24 } else { 23 };
     for ((label, descriptor), (pointer, offset)) in descriptors.into_iter()
-        .zip([25, 26, 27, 28]).zip([(21, 16), (22, 16), (23, 16), (23, 24)]) {
+        .zip([25, 26, 27, 28]).zip([(21, 16), (22, 16), (23, 16), (result_pointer, 24)]) {
         a.adr(descriptor, label)?;
         a.store(Width::Dword, pointer, descriptor, offset)?;
         clean_descriptor(a, descriptor)?;
     }
     a.adr(24, main)?;
     if scalar {
-        a.load(Width::Word, 1, 31, 104)?;
+        a.load(Width::Word, 1, 31, RHS)?;
         a.add_imm64(9, 24, (operation.mode_offset() + 8) as u16)?;
         a.store(Width::Word, 1, 9, 0)?;
         a.dc_cvac(9)?;

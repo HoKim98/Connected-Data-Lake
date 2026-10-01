@@ -9,7 +9,10 @@
 //! 스레드 지역 선형 메모리 기준, 번호별 host 호출 기호.
 //!
 //! 컴파일은 여러 스레드가 나눠 한다:
-//! 1. 이미지를 해독하고 모듈 문장 한 개로 옮긴다 ([`module`]).
+//! 1. 이미지를 해독하고 모듈 문장 한 개로 옮긴다 ([`module`]). 32 비트 주소 덧셈이나 답이
+//!    반복 내내 같은 무부호 비교 가지를 담은 반복은 반복 앞 조건으로 고르는 두 벌로
+//!    옮긴다 ([`twin`]). 프레임은 [`frame`] 이
+//!    정한 구역마다 `alloca` 로 옮기고, 함수마다 반환 블록 하나가 답을 만든다.
 //! 2. [`split`] 이 호출 그래프로 모듈을 조각 여럿으로 나눈다. 호출자 하나에 붙는
 //!    함수는 호출자와 같은 조각에 들고, 여러 곳이 부르는 작은 함수는 부르는 조각마다
 //!    지역 사본으로 들어간다. 뜨거운 반복의 인라인 결정은 한 모듈일 때와 같다.
@@ -28,7 +31,9 @@
 //! - `POLYTIME_LLVM_AOT_CPU`, `POLYTIME_LLVM_AOT_FEATURES`: 코드 생성 대상.
 //!   기본값은 이 호스트의 CPU 와 기능이다.
 //! - `POLYTIME_LLVM_AOT_LEVEL`: 패스 파이프라인. 기본값은 `default<O3>`.
-//! - `POLYTIME_LLVM_AOT_CACHE`: 캐시 디렉터리, `off` 면 캐시를 끈다.
+//! - `POLYTIME_LLVM_AOT_CACHE`: 캐시 디렉터리, `off` 나 `0` 이면 캐시를 끈다. 기본값은
+//!   `$XDG_CACHE_HOME/polytime-llvm-aot`, 그다음 `$HOME/.cache/polytime-llvm-aot` 다.
+//!   디렉터리를 만들 수 없으면 캐시 없이 컴파일한다.
 //! - `POLYTIME_LLVM_AOT_KEEP_IR`: 방출한 IR 을 둘 경로.
 //! - `POLYTIME_LLVM_AOT_KEEP_OPT`: 최적화한 IR 을 둘 경로. 조각마다 `<경로>.<번호>.ll` 이다.
 //! - `POLYTIME_LLVM_AOT_KEEP_PARTS`: 조각 문장을 `p<번호>.ll` 로 둘 디렉터리.
@@ -44,8 +49,8 @@
 //! - `POLYTIME_LLVM_AOT_OPTIONS`: LLVM 명령줄 선택지 (예: `-unroll-runtime`).
 //! - `POLYTIME_LLVM_AOT_GUEST_FRAMES`: 있으면 모든 프레임을 게스트 메모리에 둔다.
 //! - `POLYTIME_LLVM_AOT_INLINE`, `POLYTIME_LLVM_AOT_ALWAYS`,
-//!   `POLYTIME_LLVM_AOT_MEMORY`, `POLYTIME_LLVM_AOT_ZERO`: [`tune`] 이 읽는
-//!   조율 선택지.
+//!   `POLYTIME_LLVM_AOT_MEMORY`, `POLYTIME_LLVM_AOT_ZERO`,
+//!   `POLYTIME_LLVM_AOT_TAINT`: [`tune`] 이 읽는 조율 선택지.
 
 mod cache;
 mod codegen;
@@ -56,6 +61,7 @@ mod lower;
 mod module;
 mod split;
 mod tune;
+mod twin;
 
 use ::std::{fs, path::Path, time::Instant};
 
@@ -64,15 +70,7 @@ use ::wasm_direct_core::result::Result;
 /// 조각 나누기를 쓰는 최소 스레드 수.
 const MIN_SPLIT_THREADS: usize = 4;
 
-/// A compiler-admitted call site and its resident execution entry.
-#[derive(Clone, Copy, Debug)]
-pub struct OffloadBinding {
-    pub caller_record: u32,
-    pub call_pc: u32,
-    pub callee_record: u32,
-    pub entry: u64,
-    pub context: u64,
-}
+pub use ::polytime_machine_host::library::OffloadBinding;
 
 /// 가벼운 파이프라인의 코드 생성 수준. 기본값 0 은 빠른 명령 선택을 쓴다: 되돌이
 /// 가지가 없는 큰 함수는 한 번 지나가므로 코드 품질보다 코드 생성 시간이 크다.
@@ -141,7 +139,11 @@ pub fn compile_with_offloads(
         statuses.trapped,
         ::polytime_core::geometry::stack_top_for(::polyasm_format::syscall::PointerWidth::Bits32),
         ::polytime_core::geometry::stack_top_for(::polyasm_format::syscall::PointerWidth::Bits64),
-        ::std::env::var("POLYTIME_LLVM_AOT_TRAP").ok(),
+        (
+            ::polytime_core::geometry::stack_base_for(::polyasm_format::syscall::PointerWidth::Bits32),
+            ::polytime_core::geometry::stack_base_for(::polyasm_format::syscall::PointerWidth::Bits64),
+            ::std::env::var("POLYTIME_LLVM_AOT_TRAP").ok(),
+        ),
         options,
         ::std::env::var("POLYTIME_LLVM_AOT_GUEST_FRAMES").ok(),
         tuning.describe(),
@@ -158,7 +160,8 @@ pub fn compile_with_offloads(
     if available < MIN_SPLIT_THREADS {
         split.enabled = false;
     }
-    let directory = cache::directory();
+    let directory =
+        cache::directory().filter(|dir| fs::create_dir_all(cache::parts_directory(dir)).is_ok());
     let cached = directory.as_ref().filter(|_| offloads.is_empty()).map(|dir| {
         let stamp = cache::stamp(poly, &choices);
         cache::entry(dir, poly, stamp)

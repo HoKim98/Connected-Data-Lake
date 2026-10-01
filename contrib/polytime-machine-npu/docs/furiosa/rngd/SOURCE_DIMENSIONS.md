@@ -1,28 +1,19 @@
-# Source 부분 텐서의 contraction 폭
+# 정수 자료 흐름과 행렬 폭
 
-public tensor 폭과 함수 내부의 부분 텐서 폭을 함께 native 코드로 낮춘다.
-`matrix_idiom::subdivided_widths`가 현재 callable의 closure 안에서 실제 integer dataflow를 읽는다.
-integer parameter→Xmov→Xshr64UU6를 따라 constant rightshift의 크기를 모은다.
-다른 integer write는 해당 register의 parameter 연결을 끝낸다.
-floating register write는 integer 흐름과 각각의 bank에서 처리한다.
-각 public 폭을 발견한 shift만큼 나눈 positive 폭으로 native geometry를 확장한다.
-source에 표현된 구간 나눔이 compiler의 matrix dispatcher에 직접 들어간다.
+`contrib/polytime-fxb-compiler/src/matrix_idiom.rs::subdivided_widths`는 `RuntimeImage`, 공개 텐서 폭, 도달 가능한 함수 record를 입력받아 행렬 geometry의 양수 폭 집합을 반환한다. 공개 텐서 폭은 원래 크기를 제공하고, 일반 Rust 함수의 정수 연산은 분할 폭을 제공한다.
 
-현재 ordinary RMS의 실제 typed 흐름은 다음과 같다.
-```text
-Xmov R29 R1                    width parameter
-Xshr64UU6 R21 R29,4            width / 16
-Xband64S8 R20 R29,15           width % 16
-count = R21 + (partition < R20)
-project_f32(input,input,null,sum,1,count)
-```
-H896에서 contraction count는56,4864에서304,1024에서64다.
-descriptor가 public tensor 폭에 이 source 부분폭을 더해
-native_matrix와 native_matmul의 runtime column 분기·작업영역을 생성한다.
-NPU·GPU marker와 모델 함수의 ordinary Rust 표현은 이 shape 흐름을 유지한다.
-모델의 공개 argument 배치는 deployment description에서 전달한다.
+함수의 I64 매개변수 register를 shift 0의 기원으로 둔다. destination bank가 Integer이고 register 하나를 쓰는 명령에 규칙을 적용한다.
+
+| opcode | destination 기원 |
+|---|---|
+| `Xmov` | source register의 기원 |
+| `Xshr64UU6` | source 기원과 `step.aux`의 합; 합계는 64 미만 |
+| 그 밖의 Integer write | 독립 값 |
+
+`Xshr64UU6`의 양수 shift를 수집하고 각 공개 폭 `W`에 `W >> shift`를 적용한다. 0을 제외한 결과와 원래 폭을 정렬·중복 제거한다. 예를 들어 source의 `width >> 4`는 공개 폭 896에서 56을, 4864에서 304를 만든다. Floating register는 별도 bank를 사용한다.
+
+이 폭은 source 함수의 integer 자료 흐름에 종속된다. Deployment `arguments`는 같은 함수의 실제 인자를 연결하고, native 행렬 포착기는 [DPE_TILING.md](DPE_TILING.md)의 contraction geometry에 이 집합을 사용한다. 공개 텐서 형상은 [TARGET_CONTRACT.md](TARGET_CONTRACT.md)를 따른다.
 
 ```sh
-cargo build --locked --release -p polytime-fxb-compiler --bin polytime-fxb
-/mnt/build/connected-data-lake/target/release/polytime-fxb compile --polyasm /mnt/build/polytime-goal2-qwen/qwen-wtl-rms16-dpe.poly --model /mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct --layout /mnt/build/polytime-goal2-qwen/layout-wtl-fused.json --loader-identity /mnt/build/polytime-npu-work/qwen-serving-aligned/loader.json --output /mnt/build/polytime-goal2-qwen/qwen-wtl-rms16-dpe.fxb
+rg -n 'fn subdivided_widths|Xshr64UU6|subdivided_widths\(' contrib/polytime-fxb-compiler/src
 ```

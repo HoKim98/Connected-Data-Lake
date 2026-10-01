@@ -46,9 +46,17 @@ pub struct Emulated {
 }
 
 impl Emulated {
-    pub fn new(arena_bytes: u64, hooks: Hooks, max_instructions: u64) -> Result<Self, String> {
+    pub fn new(
+        arena_bytes: u64,
+        hooks: Hooks,
+        max_instructions: u64,
+    ) -> Result<Self, String> {
         let pe = PeEmulator::with_hooks(arena_bytes, hooks)?;
-        Ok(Self { pe, program: launch::launcher_bytes(), max_instructions })
+        Ok(Self {
+            pe,
+            program: launch::launcher_bytes(),
+            max_instructions,
+        })
     }
 }
 
@@ -71,7 +79,9 @@ impl Pe for Emulated {
 
     fn launch(&mut self, words: &[u64]) -> Result<CallStats, String> {
         let started = Instant::now();
-        let exit = self.pe.launch(&self.program, 0, words, self.max_instructions)?;
+        let exit =
+            self.pe
+                .launch(&self.program, 0, words, self.max_instructions)?;
         Ok(CallStats {
             seconds: started.elapsed().as_secs_f64(),
             instructions: exit.instructions,
@@ -96,15 +106,19 @@ pub struct Device {
 
 #[cfg(feature = "device")]
 impl Device {
-    pub fn open(config: polydoom_rngd_device::DeviceConfig) -> Result<Self, String> {
+    pub fn open(
+        config: polydoom_rngd_device::DeviceConfig,
+    ) -> Result<Self, String> {
         let mut pe = polydoom_rngd_device::PeDevice::open(config)
             .map_err(|error| format!("device open: {error}"))?;
         pe.load_stub(&launch::launcher_bytes())
             .map_err(|error| format!("stub load: {error}"))?;
-        let (first, count) = pe.alias_gigabytes();
         eprintln!(
-            "polydoom-rngd: device region {:#x}+{:#x}, write-back alias GiB {first}..{} (L1 0x212a00+8*{first}), stub task {}",
-            pe.region_base(), pe.region_bytes(), first + count, polydoom_rngd_device::STUB_TASK
+            "polydoom-rngd: device region {:#x}+{:#x}, write-back alias {:#x}, stub task {}",
+            pe.region_base(),
+            pe.region_bytes(),
+            launch::alias(pe.region_base()),
+            polydoom_rngd_device::STUB_TASK
         );
         Ok(Self { pe })
     }
@@ -121,11 +135,15 @@ impl Pe for Device {
     }
 
     fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), String> {
-        self.pe.write_linear(offset, bytes).map_err(|error| format!("device write {offset:#x}: {error}"))
+        self.pe
+            .write_linear(offset, bytes)
+            .map_err(|error| format!("device write {offset:#x}: {error}"))
     }
 
     fn read(&mut self, offset: u64, out: &mut [u8]) -> Result<(), String> {
-        self.pe.read_linear(offset, out).map_err(|error| format!("device read {offset:#x}: {error}"))
+        self.pe
+            .read_linear(offset, out)
+            .map_err(|error| format!("device read {offset:#x}: {error}"))
     }
 
     fn launch(&mut self, words: &[u64]) -> Result<CallStats, String> {

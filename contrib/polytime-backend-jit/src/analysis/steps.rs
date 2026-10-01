@@ -441,6 +441,22 @@ impl Bodies {
         err(Display),
     ))]
     pub fn open(program: &[u8]) -> Result<Self> {
+        Self::open_with_heap_end(program, None)
+    }
+
+    /// Opens a program linked against one stated heap boundary.
+    ///
+    /// [`Bodies::open`] links against the host geometry's stack base for the
+    /// image's pointer width. A machine that lends its own linear block (the
+    /// freestanding AArch64 image of `polytime-machine-host`, whose heap ends
+    /// where the container's `memory_bytes` says) links the same bytes
+    /// against that block, and hands the same boundary here, so the rows
+    /// these bodies answer name the addresses its own link placed. `None`
+    /// keeps the geometry's boundary.
+    pub fn open_with_heap_end(
+        program: &[u8],
+        heap_end: Option<u64>,
+    ) -> Result<Self> {
         let container::ExecutableContainer { header, sections } =
             match container::decode(program) {
                 Ok(opened) => opened,
@@ -471,7 +487,8 @@ impl Bodies {
         let linked = match link::link(link::Linkable {
             sections: &sections,
             header,
-            heap_end: ::polytime_core::geometry::stack_base_for(width),
+            heap_end: heap_end
+                .or_else(|| ::polytime_core::geometry::stack_base_for(width)),
         }) {
             Ok(linked) => linked,
             Err(refused) => {

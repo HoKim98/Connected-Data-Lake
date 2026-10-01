@@ -1,5 +1,6 @@
 //! Packet pointer identities carried by one interpreter invocation.
 
+use alloc::boxed::Box;
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use ::polyasm_format::{
@@ -63,13 +64,21 @@ pub(crate) struct Snapshot {
 }
 
 /// Operand provenance captured before an instruction changes registers.
+///
+/// A run before its first packet boundary carries no provenance, which is
+/// every step of an ordinary record. That case holds no payload, so the
+/// value each step passes along stays two words wide.
 pub(crate) enum Captured {
-    Empty(Snapshot),
-    Operands {
-        registers: [Option<Register>; SCHEMA_SLOTS],
-        values: [Snapshot; SCHEMA_SLOTS],
-    },
+    Empty,
+    Operands(Box<Operands>),
 }
+
+pub(crate) struct Operands {
+    registers: [Option<Register>; SCHEMA_SLOTS],
+    values: [Snapshot; SCHEMA_SLOTS],
+}
+
+static NO_PROVENANCE: Snapshot = Snapshot { pointer: None, predicate: None };
 
 impl core::ops::Index<usize> for Captured {
     type Output = Snapshot;
@@ -77,8 +86,8 @@ impl core::ops::Index<usize> for Captured {
     #[inline]
     fn index(&self, register: usize) -> &Self::Output {
         let (registers, values) = match self {
-            Self::Empty(snapshot) => return snapshot,
-            Self::Operands { registers, values } => (registers, values),
+            Self::Empty => return &NO_PROVENANCE,
+            Self::Operands(operands) => (&operands.registers, &operands.values),
         };
         let slot = registers
             .iter()
@@ -161,10 +170,10 @@ impl State {
         // Every pointer and predicate descends from a boundary. Before the
         // first boundary, registers, memory and private slots carry no proof.
         if self.proofs.is_empty() {
-            return Ok(Captured::Empty(Snapshot::default()));
+            return Ok(Captured::Empty);
         }
         let Preparing { step, environment } = preparing;
-        let before = Captured::Operands {
+        let before = Captured::Operands(Box::new(Operands {
             registers: step.regs,
             values: step.regs.map(|register| {
                 register
@@ -173,7 +182,7 @@ impl State {
                     })
                     .unwrap_or_default()
             }),
-        };
+        }));
         let values = environment.registers();
         let value = |register: Option<Register>| -> Result<u64> {
             register

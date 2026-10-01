@@ -1,64 +1,67 @@
 # FXB 형식
 
-FXB 는 `furiosa-llm serve` 가 읽는 RNGD 실행 묶음이다. ZIP 한 개에 역할별 EDF 와
-`manifest.json` 을 담는다. EDF 한 개는 PE 태스크 한 개(PE 이미지 + 텐서 결선 + 상수)다.
-PE = EDF. 모델 가중치는 모델 디렉터리의 safetensors 에 두고, 로더가 이름으로 읽어
-EDF 입력에 싣는다(로딩 경로는 추정).
-
-기준 파일: GPT_OSS_120B_FXB.md 의 두 공식 FXB, QWEN2_5_0_5B_FXB.md 의 레거시 재포장 FXB.
+FXB는 `manifest.json`과 역할별 EDF를 담는 ZIP 컨테이너다. EDF 한 개는 PE 기계어,
+태스크 인자, 메모리 블록, 공개 텐서 결선을 담는다. PE = EDF. GPT 공급 파일은 FXB이며,
+Qwen 공급 파일은 `artifact.json`과 `binary_bundle.zip`으로 같은 EDF를 지정한다.
+모델별 파일명과 포트는 [Qwen 구조](QWEN2_5_0_5B_FXB.md),
+[GPT 구조](GPT_OSS_120B_FXB.md)에 둔다. 작성 코드는
+`contrib/polytime-machine-npu/src/model_binary/mod.rs`와
+`contrib/polytime-fxb-compiler/src/{edf,artifact_export,target_contract}.rs`다.
 
 ## 1. ZIP 컨테이너
 
 | 항목 | 값 |
 |---|---|
-| 압축 | method 0 (STORE) 전용 |
-| 항목 순서 | `edfs/*.edf` 전부, 마지막에 `manifest.json` |
-| 로컬 헤더 | flag 0, extra 길이 0, 데이터 기술자 미사용, 정렬 패딩 0 |
-| 데이터 오프셋 | 헤더 오프셋 + 30 + 이름 길이 (예: `edfs/first_tokenwise_tw1.edf` → 58) |
-| 속성(공식) | version made by 10, 시스템 3(Unix), external_attr `0x81a40000` (0644) |
-| ZIP 주석 | 길이 0 |
-| 큰 파일 | 4 GiB 초과 값은 ZIP64 (polytime 작성기 `contrib/polytime-machine-npu/src/model_binary/mod.rs` 가 0x06064b50/0x07064b50 레코드를 쓴다) |
+| 압축 방식 | 로컬 헤더+8의 method `0` = STORE |
+| 로컬 헤더 | signature `0x04034b50`, 길이 30B, flags `0`, method `0`, CRC32 `+14`, 압축/원본 크기 `+18/+22`, 이름 길이 `+26`, extra 길이 `+28` |
+| 데이터 offset | 로컬 헤더 주소 + 30 + 이름 길이 + extra 길이. 일반 항목의 extra 길이 0; 크기 4GiB 이상 항목은 ZIP64 extra 20B |
+| 중앙 디렉터리 | signature `0x02014b50`, 고정 46B + 이름 + ZIP64 extra; 원본·압축 크기 `+24/+20`, 로컬 헤더 주소 `+42`, Unix regular file `external_attr=0x81a40000` |
+| EOCD 레코드 | signature `0x06054b50`, 길이 22B; 항목 수 `+8/+10`, 중앙 디렉터리 크기 `+12`, offset `+16`, 주석 길이 0 |
+| ZIP64 | 4GiB 크기·주소 또는 65535개 이상 항목: `0x06064b50` 56B, locator `0x07064b50` 20B; 32비트 한계 필드는 최대값으로 채움 |
+| 항목 이름 | FXB `edfs/<name>.edf` 및 `manifest.json`; Qwen bundle `<data_blob>.edf` |
 
-gpt-oss 2026.4 는 373 항목(EDF 372 + manifest), 2026.3 은 298 항목(EDF 297 + manifest).
+GPT 공급 FXB의 역할별 EDF 수는 RC0 372개, legacy 297개다. Qwen 공급 bundle의 EDF 수는 23개다.
 
 ## 2. manifest.json (format_version 2)
 
-| 필드 | 형식 | Qwen 재포장 | gpt-oss 2026.4 |
-|---|---|---|---|
-| `format_version` | 정수 | 2 | 2 |
-| `uuid` | UUID 문자열 | f625b7bb-… | a1d68976-… |
-| `created_at` | RFC 3339 | 2026-09-27T11:49:19.352160Z | 2026-09-10T02:17:56.214208048+00:00 |
-| `versions.furiosa_llm` | `{version, revision}` | 2026.4.0b7 / cc3d23f | 2026.4.0-rc.0 / c03e58497 |
-| `versions.furiosa_compiler` | `{version, revision}` | b4e5762f15 / b4e5762f15 | 0.11.0-dev / fc43f6a779 |
-| `model` | HF config 부분집합 | Qwen2ForCausalLM 14 키 | GptOssForCausalLM 16 키 |
-| `parallel_config` | `{tensor_parallel_size, pipeline_parallel_size}` | 1 / 1 | 32 / 1 |
-| `kernels` | `{역할: [{bucket, file}]}` | 4 역할 23 개 | 6 역할 372 개 |
-| `extras` | JSON object | `{"wtl":false}`로 분리 Q/K/V 선택 | WTL 기본값 true |
+| 필드 | 형식과 의미 |
+|---|---|
+| `format_version` | 정수 `2`; manifest 구조 선택자 |
+| `uuid` | 모델 묶음 식별 문자열 |
+| `created_at` | 아카이브 메타데이터 문자열 |
+| `versions.furiosa_llm`, `versions.furiosa_compiler` | 각각 `{version, revision}`; 로더 및 컴파일 산출물 식별 |
+| `model` | `architecture`, `hub_repo_id`, 모델 차원·RoPE·양자화 설정의 JSON 객체 |
+| `parallel_config` | `{tensor_parallel_size, pipeline_parallel_size}`; GPT 공급 파일은 `{32,1}` |
+| `kernels` | `{역할: [{bucket, file}, …]}`; bucket이 실행 형상을 고르고 file이 ZIP 항목을 고름 |
+| `extras` | 확장 객체; 공급 GPT manifest에는 키가 없으며 자체 작성기는 빈 객체도 직렬화 |
 
 `model` 공통 키: `architecture, hub_repo_id, hidden_size, intermediate_size, max_position_embeddings,
 num_attention_heads, num_hidden_layers, num_key_value_heads, rms_norm_eps, sliding_window, vocab_size`.
 Qwen 은 `rope_parameters, rope_theta, tie_word_embeddings`, gpt-oss 는 `head_dim, num_local_experts,
 num_experts_per_tok, quant_method("mxfp4"), rope_scaling(yarn)` 를 더 싣는다.
 
-역할 이름: dense 는 `first_tokenwise, mid_tokenwise, last_tokenwise_with_lm_head, full_attention`.
-MoE 는 `first_tokenwise, mid_tokenwise_moe, last_tokenwise_moe_with_lm_head, full_attention,
-sliding_window_attention, random_sample`(2026.4). polytime 자체 FXB 는 `argmax` 역할을 더 쓴다.
+역할 이름: dense는 `first_tokenwise, mid_tokenwise, last_tokenwise_with_lm_head,
+full_attention`; GPT MoE는 `first_tokenwise, mid_tokenwise_moe,
+last_tokenwise_moe_with_lm_head, full_attention, sliding_window_attention` 및
+RC0 공급 파일의 `random_sample`이다.
 
 bucket 표기
-- `{"tokenwise": {"input_size": T}}`: 토큰 T 개를 한 번에 처리한다.
+- `{"tokenwise": {"input_size": T}}`: 입력 토큰 축 T.
 - `{"attention": {"batch_size": B, "attention_size": A, "kv_cache_size": K}}`: 요청 B 개,
   질의 길이 q = A − K. K = 0 은 prefill, K = A − 1 은 decode, 그 사이 값은 chunked prefill.
-- `{"sampler": {"input_size": N}}`: 샘플 N 개.
+- `{"sampler": {"input_size": N}}`: 출력 샘플 축 N.
 
-`file` 은 ZIP 안 경로다. gpt-oss 이름은 `edfs/<역할>_tw<T>.edf`, `edfs/<역할>_b<B>_a<A>_kv<K>.edf`, `edfs/random_sample_sampler<N>.edf`; Qwen 재포장은
-`edfs/<data_blob 32 hex>.edf`; polytime `edfs/polytime-NNNNN.edf`. 로더는 `file` 문자열로
-EDF 를 찾는다(추정: 이름 규칙은 관례). 같은 바이트의 EDF 가 여러 이름으로 들어간다
-(gpt-oss 2026.4: 참조 372, 고유 내용 236).
+`file`은 ZIP 내부 경로다. GPT 공급 이름은 `edfs/<역할>_tw<T>.edf`,
+`edfs/<역할>_b<B>_a<A>_kv<K>.edf`, `edfs/random_sample_sampler<N>.edf`다.
+Qwen artifact는 각 `tasks[key].data_blob`으로 루트 `<data_blob>.edf` 항목을 지정한다.
+이름 패턴보다 manifest의 `file` 및 artifact의 `data_blob` 참조가 EDF 선택의 기준이다.
 
 ## 3. EDF 프레임
 
-`[u64 LE L][CBOR 본문 L 바이트][0x00 × 16]`, 파일 크기 = 8 + L + 16. 공식 EDF 692 개(gpt-oss 372 + 297,
-Qwen 23) 전부 이 틀이고 본문 첫 바이트는 0xa1(원소 1 개 맵)이다.
+`[u64 LE L][CBOR 본문 L 바이트][0x00 × 16]`, 파일 크기 `8+L+16`.
+Qwen first T128의 0–7B는 `c6 f3 02 00 00 00 00 00`(L=193478), 8B는
+`a1`(원소 한 개의 CBOR map)이다. GPT first T1의 0–7B는
+`61 f6 10 00 00 00 00 00`(L=1111649), 8B도 `a1`이다.
 
 CBOR 규칙(관측)
 - 길이 확정형 항목만 쓴다. 구조체 필드 키는 텍스트, 텐서 id 맵 키는 unsigned 정수.
@@ -70,7 +73,7 @@ CBOR 규칙(관측)
 
 | 키 | 내용 |
 |---|---|
-| `nodes` | `{"Copy": …}` 와 `{"Npu": …}` 목록. Qwen 공식: Copy 들 뒤에 Npu 1 개. gpt-oss: Npu 1 개 뒤에 Copy 들 |
+| `nodes` | `{"Copy": …}` 와 `{"Npu": …}` 목록. Qwen 배열은 `[Copy…,Npu]`, gpt-oss 배열은 `[Npu,Copy…]` 배치 |
 | `inputs` | 공개 입력 placeholder id 목록. 호출 인자 순서 |
 | `outputs` | 공개 출력 placeholder id 목록 |
 | `placeholders` | `{"inner": {id: placeholder}}` |
@@ -84,7 +87,7 @@ CBOR 규칙(관측)
 
 `{"input": id, "output": id, "srcs_and_dsts": [칩별 [[src, dst], …]], "is_htod": bool}`
 - `is_htod` true: 호스트 placeholder → DRAM placeholder (입력). false: DRAM → 호스트 (출력).
-- 조각 `{"axes": [{"tag": "None", "size": n, "stride": s}, …], "base": b}`. 단위는 바이트.
+- 조각 `{"axes": [{"tag": "None", "size": n, "stride": s}, …], "base": b}`. Copy 조각의 `size`, `stride`, `base`는 바이트 좌표다.
   예: gpt-oss 임베딩 [201088, 2880] bf16 을 칩 4 개로 열 분할하면 src axes
   `[201088 stride 5760][1440 stride 1]`, dst axes `[201088 stride 1440][1440 stride 1]`.
 
@@ -93,7 +96,7 @@ CBOR 규칙(관측)
 `task_binaries_map`
 - `binaries`: 모든 PE 이미지를 칩 → 클러스터 순으로 이어 붙인 바이트열. 길이 = `binary_shape` 곱.
 - `binary_shape`: `[칩 수, 칩당 클러스터 수, 1, 이미지 크기]`. 이미지 크기는 256 바이트 배수이고
-  `actual_binary_size` 뒤를 0 으로 채운다. Qwen `[1,1,1,N]`, gpt-oss `[4,2,1,N]`.
+  구간 `[actual_binary_size,N)`의 값은 0이다. Qwen `[1,1,1,N]`, gpt-oss `[4,2,1,N]`.
 - `binary_info`: `{"chip<c>_cluster<k>": [{"actual_binary_size", "backtraces"}]}`, 키 순서 chip0_cluster0,
   chip0_cluster1, chip1_cluster0 …
 - `backtraces`: `{"inner": [항목…], "max_profile_count": {Trace, Warn, Debug, Error, Info}}`.
@@ -101,8 +104,7 @@ CBOR 규칙(관측)
   profile_uid, end_profile_uid, cycle_estimation, profile_level`. `backtrace_target` 는
   `Task | LirInstruction | Synchronization | AsyncLoadStore`. `Task` 항목의 `cycle_estimation` 이
   태스크 전체 추정 사이클이다. Qwen 공식은 `Task` 항목 1 개만 싣는다.
-- PE 이미지는 AArch64 기계어이고 오프셋 0 명령은 `b <entry>` 다.
-  역어셈블: `aarch64-linux-gnu-objdump -D -b binary -m aarch64 image.bin`.
+- PE 이미지는 AArch64 기계어다. 0번 명령 `b <entry>`가 body 시작점으로 분기한다.
 
 `task_data`
 | 키 | 내용 |
@@ -114,10 +116,11 @@ CBOR 규칙(관측)
 | `dram_stack_blocks` | `[[{size, kind: "NpuDram"}, {tensor_id: offset}], [{size, kind: "NpuDramShared"}, {…}]]` |
 | `sram_stack_size` | PE 당 SRAM 스택 바이트 |
 
-`weight_block` 은 컴파일러가 만든 상수다. `host_shape.axes = [chip×C (stride N), inner×N (stride 1)]`,
-`dram_shape = {inter_chip_axes: [chip×C], intra_chip_axes: [inner×N]}`, `buffer` 길이 = C × N.
-PE 진입 시 X0 가 가리키는 주소 표: 0 번 weight_block, 1 번 예약, 2 번부터 dram_stack_blocks,
-그 뒤 io_blocks (polytime 작성기 규약, `contrib/polytime-fxb-compiler/src/edf.rs`).
+`weight_block`은 EDF 내장 상수 영역이다. `host_shape`와 `dram_shape`는 각각 호스트와
+칩별 DRAM 좌표를 지정한다. `buffer` 길이는 `block.size`와 연결된다.
+PE의 X0 주소 표는 `[0]` weight block, `[1]` 예약, `[2,2+stack_count)` DRAM stack,
+`[2+stack_count,2+stack_count+io_count)` I/O block이다. `tensor_index`와
+`io_block_map`이 public placeholder를 실제 block 주소에 연결한다.
 
 ## 7. placeholder
 
@@ -140,61 +143,26 @@ PE 진입 시 X0 가 가리키는 주소 표: 0 번 weight_block, 1 번 예약, 
 |---|---|
 | `binary_bundle.zip` 루트 `<data_blob>.edf` | `edfs/<이름>.edf` (EDF 바이트 동일) |
 | `model.pipelines[0].stages.stage_N.tasks[key].data_blob` | `kernels[역할][i].file` |
-| stage 위치 + `kind` | 역할 (stage_0 first, attention → full_attention, 끝 stage last, 나머지 mid) |
+| stage 위치 + `kind` | 역할: stage_0 first, attention → full_attention, stage_48 last, 나머지 mid |
 | tokenwise key `"T"` | `{"tokenwise": {"input_size": T}}` |
 | attention key `"B,Q,A"` | `{"attention": {"batch_size": B, "attention_size": A, "kv_cache_size": A-Q}}` |
 | `pipeline_metadata_list[0].{tokenwise_buckets, attention_buckets}` | kernels 의 bucket 집합 |
 | `model.model_metadata.hf_configs` | `model` |
 | `metadata.furiosa_compiler_version` | `versions.furiosa_compiler` |
 | `pipelines[0].devices {"0": "npu:0:0-3"}` | `binary_shape` 앞 두 값 + serve 인자 |
-| `tasks[].inputs` → `tensors[].value.name` (param_files) | 로더가 역할별 인자 순서로 가중치를 채움 (추정) |
+| `tasks[].inputs` → `tensors[].value.name` (`param_files`) | `artifact_export.rs::export_kernelwise_artifact`가 해당 이름·shape를 checkpoint catalog 항목에 연결하고 `model.safetensors` 경로를 `param_files`에 기록 |
 
-변환 스크립트는 QWEN2_5_0_5B_FXB.md 7 절에 둔다.
+## 9. 바이트 접근 절차
 
-## 9. 읽기 코드
-
-```python
-import json, struct, sys, zipfile
-
-class Cbor:
-    def __init__(self, data): self.d, self.i = memoryview(data), 0
-    def take(self, n):
-        s = self.d[self.i:self.i + n]; self.i += n; return s
-    def arg(self, v):
-        return v if v < 24 else int.from_bytes(self.take(1 << (v - 24)), "big")
-    def item(self):
-        b = self.take(1)[0]; major, v = b >> 5, b & 31
-        if major == 7:
-            if v in (20, 21): return v == 21
-            if v in (22, 23): return None
-            fmt = {25: ">e", 26: ">f", 27: ">d"}[v]
-            return struct.unpack(fmt, self.take(struct.calcsize(fmt)))[0]
-        n = self.arg(v)
-        if major == 0: return n
-        if major == 1: return -1 - n
-        if major == 2: return bytes(self.take(n))
-        if major == 3: return str(self.take(n), "utf8")
-        if major == 4: return [self.item() for _ in range(n)]
-        if major == 5: return {self.item(): self.item() for _ in range(n)}
-        return ("tag", n, self.item())
-
-def read_edf(raw):
-    length = int.from_bytes(raw[:8], "little")
-    return Cbor(raw[8:8 + length]).item()["Edf"]
-
-fxb = zipfile.ZipFile(sys.argv[1])
-manifest = json.loads(fxb.read("manifest.json"))
-for role, variants in manifest["kernels"].items():
-    for v in variants:
-        edf = read_edf(fxb.read(v["file"]))
-        npu = next(n["Npu"] for n in edf["nodes"] if "Npu" in n)
-        info = npu["task_binaries_map"]["binary_info"]
-        task = [b["cycle_estimation"] for b in info["chip0_cluster0"][0]["backtraces"]["inner"]
-                if b["backtrace_target"] == "Task"]
-        print(role, json.dumps(v["bucket"]), v["file"],
-              npu["task_binaries_map"]["binary_shape"], task,
-              len(edf["inputs"]), len(edf["outputs"]))
+```sh
+unzip -p MODEL.fxb manifest.json | jq '.format_version,.kernels,.parallel_config'
+unzip -p MODEL.fxb edfs/first_tokenwise_tw1.edf | od -Ax -tx1 -N 32
+unzip -p /mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/binary_bundle.zip 7482236ed330efa3c9df12377cc7f3a5.edf | od -Ax -tx1 -N 32
 ```
 
-PE 이미지 추출: `npu["task_binaries_map"]["binaries"]` 를 `binary_shape[-1]` 단위로 자르고,
-각 조각의 앞 `actual_binary_size` 바이트를 쓴다.
+EDF 0–7B를 LE u64 `L`로 해석하고 8..`8+L`을 CBOR로 읽는다. 최상위 `Edf`
+map에서 `nodes[*].Npu.task_binaries_map`을 고른다. `binaries`를
+`binary_shape[3]` 바이트씩 칩·클러스터 순으로 나누고 각 조각의
+`binary_info.chip<c>_cluster<k>[0].actual_binary_size` 바이트를 AArch64 입력으로 읽는다.
+`contrib/polytime-fxb-compiler/src/target_contract.rs::read_edf`는 동일한 CBOR 필드를
+typed block·port 계약으로 읽는다.

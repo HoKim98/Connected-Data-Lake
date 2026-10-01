@@ -1,6 +1,6 @@
 //! Select nested BF16 matrix-vector loops for tensor instruction emission.
 
-use polyasm_format::{executable::{Opcode, OperandLayout, ScalarType}, ir::{Program as _, Site}, operands::OpCode};
+use polyasm_format::{executable::{Opcode, OperandLayout, ScalarType}, ir::Site, operands::OpCode};
 use polytime::RuntimeImage;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use polyasm_format::{

@@ -1,4 +1,4 @@
-//! Authored management-CPU loader for the secure PE address windows.
+//! Management-CPU programs for the secure PE address windows and run gate.
 
 use std::{io, thread, time::{Duration, Instant}};
 use super::{driver::RngdSession, pe_bootstrap, sfr::{ManagementAddress, ManagementBus}};
@@ -12,7 +12,7 @@ struct Mailbox<'a> {
 impl<'a> Mailbox<'a> {
     fn open(session: &'a RngdSession) -> io::Result<Self> {
         let bus = ManagementBus::new(session);
-        let base = bus.pointer(ManagementAddress::new(0xffff_ffc0_1083_4260)?)?;
+        let base = bus.management_mailbox_base()?;
         let region = |kind: u32, minimum: u32| -> io::Result<ManagementAddress> {
             let reply = session.admin(128, &[kind])?;
             if reply.raw != 128 || reply.data.len() != 3 || reply.data[2] < minimum {
@@ -50,7 +50,7 @@ impl<'a> Mailbox<'a> {
             if Instant::now() >= deadline {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "management command completion"));
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(1));
         }
         let status = self.bus.read32(self.control.offset(0x61008)?)? as i32;
         self.bus.write32(self.control.offset(8)?, (cq_head + 1) & 1023)?;
@@ -68,35 +68,66 @@ impl<'a> Mailbox<'a> {
         bytes.retain(|byte| *byte != 0);
         String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
+
+    fn upload(&mut self, image: &[u8], name: &str) -> io::Result<()> {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut encoded = String::with_capacity(image.len().div_ceil(3) * 4);
+        for chunk in image.chunks(3) {
+            let word = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            for index in 0..4 {
+                encoded.push(if index > chunk.len() { '=' }
+                    else { alphabet[((word >> (18 - index * 6)) & 63) as usize] as char });
+            }
+        }
+        for (index, chunk) in encoded.as_bytes().chunks(160).enumerate() {
+            let text = std::str::from_utf8(chunk).unwrap();
+            let redirect = if index == 0 { ">" } else { ">>" };
+            self.execute(&format!("printf %s '{text}' {redirect}{name}.b64"))
+                .map_err(|error| io::Error::new(error.kind(), format!("{name} image chunk {index}: {error}")))?;
+        }
+        self.execute(&format!("base64 -d {name}.b64 >{name} && chmod 700 {name}"))?;
+        Ok(())
+    }
 }
 
 /// Stage and execute the syscall-only AArch64 program during session preparation.
 pub fn prepare(session: &RngdSession, mask: u8, virtual_id: u32) -> io::Result<()> {
-    let image = pe_bootstrap::emit_management_atu(mask, virtual_id)
+    let fusion_mask = ManagementBus::new(session).atu_fusion_mask(mask)?;
+    let image = pe_bootstrap::emit_management_atu(mask, virtual_id, fusion_mask)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(image.len().div_ceil(3) * 4);
-    for chunk in image.chunks(3) {
-        let word = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for index in 0..4 {
-            encoded.push(if index > chunk.len() { '=' }
-                else { alphabet[((word >> (18 - index * 6)) & 63) as usize] as char });
+    execute_image(session, &image, &format!("/tmp/polytime-atu-{mask}-{virtual_id}"), "PTATU 0 00000000")
+}
+
+/// Publish secure run state after the own driver releases the selected cores.
+pub fn set_run(session: &RngdSession, mask: u8, enabled: bool) -> io::Result<()> {
+    let image = pe_bootstrap::emit_management_run(mask, enabled)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    execute_image(session, &image, &format!("/tmp/polytime-run-{mask}"), "PTRUN 0 00000000")
+}
+
+fn execute_image(session: &RngdSession, image: &[u8], name: &str, success: &str) -> io::Result<()> {
+    execute_image_steps(session, image, name, success, &[String::new()])
+}
+
+fn execute_image_steps(session: &RngdSession, image: &[u8], name: &str,
+    success: &str, steps: &[String]) -> io::Result<()> {
+    let mut mailbox = Mailbox::open(session)
+        .map_err(|error| io::Error::new(error.kind(), format!("{name} mailbox: {error}")))?;
+    let execution = (|| {
+        mailbox.upload(image, name)?;
+        for step in steps {
+            let output = mailbox.execute(&format!("{{ {name} {step}; }} 2>&1; :"))
+                .map_err(|error| io::Error::new(error.kind(),
+                    format!("{name} step [{step}] execution: {error}")))?;
+            if output.trim() != success {
+                return Err(io::Error::other(format!("management PE setup {name} [{step}]: {}", output.trim())));
+            }
         }
-    }
-    let mut mailbox = Mailbox::open(session)?;
-    let name = format!("/tmp/polytime-atu-{mask}-{virtual_id}");
-    for (index, chunk) in encoded.as_bytes().chunks(160).enumerate() {
-        let text = std::str::from_utf8(chunk).unwrap();
-        let redirect = if index == 0 { ">" } else { ">>" };
-        mailbox.execute(&format!("printf %s '{text}' {redirect}{name}.b64"))?;
-    }
-    let output = mailbox.execute(&format!(
-        "base64 -d {name}.b64 >{name} && chmod 700 {name} && {name} 2>&1"))?;
+        Ok(())
+    })();
     let cleanup = mailbox.execute(&format!("rm -f {name}.b64 {name}"));
-    if output.trim() != "PTATU 0 00000000" {
-        return Err(io::Error::other(format!("management PE ATU: {}", output.trim())));
-    }
+    execution?;
     cleanup?;
     Ok(())
 }

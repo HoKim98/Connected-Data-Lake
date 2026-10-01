@@ -15,38 +15,12 @@
 //! spelling of the pair that survives into a loaded image, and this is the
 //! inverse of [`::wasm_direct_core::dylib::get_symbol`], which writes it.
 
-extern crate alloc;
-
-use ::polyasm_format::work::{Role, Work};
-
-use crate::consts::{GUEST_SYMBOL_PREFIX, SYMBOL_SEPARATOR};
-
-/// Answers the namespace and the name one lifecycle record is named after.
-///
-/// `role` is the role that record is entered as, because the record's name
-/// ends with it and the two halves stand in front of it.
-///
-/// Answers nothing for a record named under another prefix, entered as
-/// another role, or leaving either half of the pair empty. Each of those is a
-/// record this cannot name a work by, and a half-read name would select a work
-/// the image does not publish.
-#[must_use]
-pub(crate) fn work_label(record: &str, role: Role) -> Option<(&str, &str)> {
-    let label = record.strip_prefix(GUEST_SYMBOL_PREFIX)?;
-    let (label, held) = label.rsplit_once(SYMBOL_SEPARATOR)?;
-    if held != Work::kind(role) {
-        return None;
-    }
-    let (namespace, name) = label.split_once(SYMBOL_SEPARATOR)?;
-    if namespace.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some((namespace, name))
-}
+pub(crate) use ::polyasm_format::work::work_label;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::polyasm_format::work::Role;
 
     #[test]
     fn a_lifecycle_record_names_the_work_it_belongs_to() {

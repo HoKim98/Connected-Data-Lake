@@ -1,135 +1,26 @@
-# RNGD 관리 펌웨어의 PE 시작 계약
+# 관리 명령과 자체 PE 부팅
 
-2026-09-29. 관리2026.3.0의 ID102 부팅 계약을 정적 명령열로 구체화한다.
-입력은 공식 APT 패키지의 `rngd_fw_v2026.3.0.bin`,19,709,440B다.
-실제 장치의2026.2.2 주소와 인증 호출 순서는 [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md)에 둔다.
-아래 PC는 추출한 ARM64 Image 또는 OP-TEE payload의 파일 상대 주소다.
-분석 과정은 패키지 추출과 정적 명령 읽기를 사용했다.
+`runtime/driver.rs::upload_bootstrap`은 `management_atu::prepare`, raw ioctl 준비, `sfr::group_controls`와 관리 명령 101 SPM 적재를 연결한다. `start_pe` node open이 CQ 등록과 core release를 잇는다.
 
-## 입력과 추출 재현
+| 경계 | 요청 형상 | 처리·출력 |
+|---|---|---|
+| PE 자원 준비 | ioctl4 `{packed_ids=0xc0000000|mask,size=32,user=&reserved[8]}` | `native_boot::prepare`: `hold`, NEC·PEC 32bit 제어, core `+4` clear, `reserved` 반환 |
+| 64bit 제어 word | mask, reserved[8], DMA bank·offset·bit | `sfr::group_controls` → image `CONFIG` → PE EL3 `publish_controls` |
+| raw image 기록 | ioctl4 `{packed_ids=0x80000000|(1<<pe),size=image_len,user=image}` | `pe.rs::stage_raw → native_boot::stage`: raw 상태와 HBM image 슬롯 |
+| PE SPM 적재 | PE, bound image | `PeWindow::place_image`: SPM record mapping에 명령 101 u32 store |
+| PE group 실행 | fused mask 대표 node open | `pe.rs::start`: CQ 등록 명령1, `native_boot::start`: core release·PEC 완료 설정 |
 
-```sh
-cd /mnt/build/polytime-own-runtime/management-firmware
-curl -fL 'https://asia-northeast3-apt.pkg.dev/projects/furiosa-ai/pool/noble/furiosa-firmware-image-rngd_2026.3.0_all_ab80b9258be3034775809478a33c36fa.deb' -o rngd-firmware.deb
-dpkg-deb -x rngd-firmware.deb package
-python3 - <<'PY'
-from pathlib import Path
-import struct
-b=Path('package/lib/firmware/furiosa-rngd/rngd_fw_v2026.3.0.bin').read_bytes()
-p=b.index(b'ARM\x64')-56
-n=struct.unpack_from('<Q',b,p+16)[0]
-Path('management-arm64-image.bin').write_bytes(b[p:p+n])
-Path('management-optee.bin').write_bytes(b[0x30e00:0xc8608])
-Path('management-board.dtb').write_bytes(b[0x18fecc:0x19c47b])
-print(hex(p),n)
-PY
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x361c54 --stop-address=0x361df0 management-arm64-image.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x35db10 --stop-address=0x35dc3c management-arm64-image.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x21190 --stop-address=0x21308 management-optee.bin
-```
+`native_boot::layout`은 관리 명령 113의 release bytes로 Image 구조를 선택한다. `control`은 Image의 silicon·PE state·reserved·NEC·PEC·core pointer를 읽고, 명령 120은 PE clock word를 준다. 2026.3.0 관리 Image의 명령 100/101 handler `Image+0x361d28/+0x361cf8`은 각각 `LDR W/STR W`다. NEC `+0x10/+0x14`는 clock/reset, `+0x2000..+0x2408`은 idle handshake, PEC `+0xc00..+0xc08/+0xd20..+0xd28`은 clock/reset·상태를 제어한다.
 
-GPT header는 file `0x1000`, partition entry는 `0x1200`에 있다.
-`DBG_CERT`는 LBA40..55, `ATF`는 LBA56..38487을 차지한다.
-FIP header=`0x7e00`, 40B entry는 UUID16B/offset64/size64/flags64로 구성한다.
-FIP offset은 FIP header를 기준으로 한다. 주요 payload는 다음과 같다.
+제어 word는 [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md), SPM 적재는 [DEVICE_CLAIM.md](DEVICE_CLAIM.md)에 있다. 원형 Image `0x368620`은 HBM→SPM 관리 DMA다([MANAGEMENT_DMA.md](MANAGEMENT_DMA.md)).
 
-| payload | firmware file offset | bytes |
-| --- | --- | --- |
-| OP-TEE header | `0x30c00` | `0x1c` |
-| OP-TEE executable | `0x30e00` | `0x97808` |
-| U-Boot | `0xc8800` | `0xa4348` |
-| FIT container | `0x18fe00` | `0x11386bf` |
-| Board DTB | `0x18fecc` | `0xc5af` |
-| ARM64 Linux Image | `0x19ecac` | `0x840000` |
+원형 2026.2.2 Image `0x370698→0x36e150`은 `0x836e00+24*pe` SPM과 `0x836ec0+24*pe` IPC 자원의 physical·length를 읽고 4KiB zero page를 각 자원에 DMA로 게시한다. `0x370790→0x36e6d0`은 PE image DMA다. NPU_INIT caller `0x3703c4`는 선택된 PE 각각에 SFR·자원 초기화·image DMA를 연결하고 `0x370818/824/82c`의 별도 PE 루프로 core release를 연결한다.
 
-## ID102의 데이터와 반환 순서
+`native_boot::start`는 core `+4`의 bits0..4, `+0x58/+0x38=8`, `+0x70=0x3f`, `+0x90=0xc0`, `+0x94=0xff`, `+8`의 low8 clear를 게시한다. PEC `+0xc90..+0xc9c=0x0fffffff`, `+0xcb8=1`(원형 `0x370838→0x372f90`), `+0xc28`(2026.2.2 `0x00c0000f`, 2026.3.0 `0x00c00007`)이 뒤따른다. 원형 core release는 관리 Image `0x36ae04..0x36ae14`다. PE EL·MMU·callback은 [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md)에 있다.
 
-관리 SQE는32bit word `[command,count,payload...]`다.
-자체 driver의 payload는 `[pe_mask,virtual_id,total_bytes,address_lo,address_hi]`다.
-직접 실행 SQE=`[0x66,5,1,0,0x16000,0x1e700000,0xc0]`다.
-응답 first word=`0xffea0066`은command102/status−22를 담는다.
-
-| ARM64 Image PC | 처리 |
-| --- | --- |
-| `361c58..361c64` | count≤4는주소0/raw size0을선택하여flash image경로로진입 |
-| `361c68..361c78` | 전달주소와size가모두양수이면인증경로진입 |
-| `361c7c..361cac` | 주소≥`0xc010000000`,주소+size≤`0xc01fffffff`,u64범위조건 |
-| `361cbc` | `35db10(address,total_bytes,&raw_bytes)`호출 |
-| `361cc8..361cd4` | 인증서비스가돌려준raw_bytes를`36a964(mask,vid,address,raw_bytes)`에전달 |
-| `361dc4..361de4` | 인증서비스의오류코드를관리CQE의signed16bit status에전달 |
-| `35db78..35dba4` | TEE command1,4개parameter;주소low/high,size,출력raw_bytes구성 |
-| `35dbac..35dc0c` | TEE의 오류 ret 값을 host status−22로 변환 |
-| `35dbb4..35dbbc` | TEE출력parameter에서raw_bytes저장 |
-
-`0xc01e700000+0x16000=0xc01e716000`은 위 주소 범위 안에 있다.
-관리 커널의 PE 초기화 `36a964`보다 인증 호출이 앞선다.
-raw90112B 이미지와 아래 인증서 탐색 조건은2026.3.0의 인증 경계를 설명한다.
-장치 내부 TEE 반환 원문은 별도 관측 대상이며 현재 관리 CQE 관측은−22다.
-
-## OP-TEE의 PERT 구획
-
-OP-TEE `21190`은 parameter 종류 `0x211`을 받는다.
-`211a8`은 전달 물리주소와 size를 mapping하며 `211bc`가 cache 처리를 호출한다.
-`21234..2127c`는 payload 내 `-----BEGIN CERTIFICATE-----`27B를 찾는다.
-`21280..21290`은 raw 길이=`header_offset`, 인증서 길이=`total−header_offset−384`로 `20b14`를 호출한다.
-`212f8`은 성공한 raw 길이를 출력 parameter에 저장한다.
-탐색 실패는 `212e0→211dc→211ec`의 `0xffff0006` 반환으로 이어진다.
-관리 커널 `35dc04`가 이 결과를−22로 변환한다.
-이 값은 PE task의 PTN0 프레임 해석과 TUC 실행보다 앞선 부팅 경계에서 발생한다.
-
-SDK3 전달물은 raw294912B+인증서·서명3589B=298501B다.
-위 계약에 대입하면 raw=`0x48000`, 인증서3205B, 끝 서명384B다.
-인증서는 RNGD Root CA와 PERT image identity를 연결한다.
-공급 이미지 주소와 host 생성 규약은 [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md)에 둔다.
-
-## 관리측 물리 주소와 SFR
-
-Board DTB의 `/furiosa_top`은64bit 주소/크기 cell을 사용한다.
-PE index p=0..7의 관리측 base=`0x100000000+p*0x20000000`다.
-아래 주소는 관리 CPU 물리주소다. PCI BAR aperture는 별도 주소 번역 조건을 갖는다.
-
-| DTB 대상 | 물리주소/크기 |
-| --- | --- |
-| NEC | `0x80140000` / `0x4000` |
-| PE SPM | `base+0` / `0x380000` |
-| PE IPC | `base+0x400000` / `0x10000` |
-| PE core control | `base+0x600000` / `0x100` |
-| PEC | `base+0x800000` / `0x10000` |
-| Tensor DMA | `base+0xc00000` / `0x400` |
-| TUC | `base+0xc000000` / `0x400` |
-| Slice | `base+0xe000000` / `0x410000` |
-| Slice control | `base+0xeff0000` / `0x10000` |
-| PE image staging | `0xc01e700000` / `0x1000000` |
-
-| Image PC | SFR 동작 |
-| --- | --- |
-| `360970`, `3609c4` | NEC+`0x10`의bit`cluster*5+pe`를각각set/clear |
-| `360a20`, `360a74` | NEC+`0x14`의같은bit를각각set/clear |
-| `360ad0` | NEC+`0x2008+cluster*0x400`에bit pe를set하고+`0x2004`의set을기다림 |
-| `360bd0` | 위+`0x2008`의bit pe를clear하고+`0x2000`의clear를기다림 |
-| `367d70` | PEC+`0xc04`에read-modify-write OR7 |
-| `367dc0` | PEC+`0xc08`에read-modify-write AND~7 |
-| `367ef0` | PEC+`0xc00`에장치설정값low10bit저장;설정값0은−22 |
-| `367e10` | PEC+`0xd24`low3bit=7이면+`0xd20`low3bitclear후+`0xd28`low3bit0대기 |
-| `3681b0` | PEcore+4에read-modify-write OR`0x1f` |
-| `368120` | PEcore+`58/38/70/90/94`에각각`8/8/3f/c0/ff`32bit게시 |
-| `368200` | PEcore+8에read-modify-write AND`0xffffff00` |
-
-`36a964`의 성공 순서는 NEC 준비→PEC 준비→SRAM 준비·raw 이미지 copy→PEcore 활성화다.
-`368c70`은 주소/size가 양수인 경우 `368bb0`의 DMA copy를 선택한다.
-주소 또는 size0 경로는 장치 flash의 `pe_boot.bin`을 선택한다.
-`368bb0`은 raw 길이를 DTB의 SPM 크기와 비교한 뒤 DMA copy를 호출한다.
-
-## DTB 주소 재현
+원형 2026.2.2의 `0x370848→0x3730f0→0x35d300→0x35c420`은 core release·PEC 설정에 묶인 TEE command10을 `{physical_pe,enabled=1,0,0}`으로 제출한다. 종료 caller `0x370204→0x373150→0x35d300`은 `enabled=0`을 제출한다. TEE command8의 PE 주소 설정은 `0x3704f0→0x35d224`에서 NEC·PEC와 slice 설정에 연결된다.
 
 ```sh
-dtc -I dtb -O dts management-board.dtb
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x360970 --stop-address=0x360ce0 management-arm64-image.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x367d70 --stop-address=0x367f5c management-arm64-image.bin
-aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=0x368120 --stop-address=0x368250 management-arm64-image.bin
+rg -n 'fn layout|fn control|fn prepare|fn stage|fn start|fn finish_prepare' examples/furiosa-npu-driver-rngd/guest/src/kmod/native_boot.rs
+rg -n 'upload_bootstrap|publish_controls|place_image|start_pe' contrib/polytime-machine-npu/src/runtime/{driver,pe_window}.rs
 ```
-
-실제 VM에서 BAR0+`0x140000`과 BAR2 PEcore/PEC 읽기는 `0xffffffff`를 돌려줬다.
-같은 시점의 BAR0 관리 SQ/CQ와 PLDA 영역은 각 큐 index와 CONTROL`0x030023a8`을 돌려줬다.
-관리측 SFR 주소표를 PCI BAR의 직접 접근 주소로 사용하려면 aperture 번역을 먼저 구체화한다.
-현재 VM에서 PE 시작 결과와 함수 응답은 계속 진행할 구현 경계다.

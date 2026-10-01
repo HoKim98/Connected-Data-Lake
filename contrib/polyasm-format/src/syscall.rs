@@ -3,10 +3,11 @@
 use crate::{
     consts::{
         EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, RET, RET_ADDR, RET_FD,
-        RET_FD_BACKLOG, RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS,
+        RET_FD_BACKLOG, RET_FD_OPERATION, RET_HANDLE, RET_PATH,
+        RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PATH_PAIR,
         RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE,
-        RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE,
-        THREE_I64,
+        RET_PROCESS_SPAWN, RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ,
+        RET_SOCKET_WRITE, THREE_I64,
     },
     executable::{AbiParam, ScalarType},
 };
@@ -23,9 +24,10 @@ crate::stable_enum! {
     ///
     /// The ranges are deliberate. Zero names the eDMA and ePipe primitives,
     /// thirty-two the pipes, forty-eight the sockets, sixty-four the
-    /// filesystem, ninety-six the clock, and one hundred and twelve the
-    /// ePipe host. A gap inside a range is room the range keeps for the
-    /// operations it will name.
+    /// filesystem, ninety-six the clock, one hundred and twelve the ePipe
+    /// host, and one hundred and twenty-eight the host processes. A gap
+    /// inside a range is room the range keeps for the operations it will
+    /// name.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Id: u8 {
         EdmaRead = 0,
@@ -53,11 +55,18 @@ crate::stable_enum! {
         FilesystemUnlinkRaw = 68,
         FilesystemFsync = 69,
         FilesystemRmdirRaw = 70,
+        FilesystemFlock = 71,
+        FilesystemReadLinkRaw = 72,
+        FilesystemRenameRaw = 73,
         FilesystemStreamListdirRaw = 80,
         TimeSleepRaw = 98,
         ClockWallClockNowRaw = 96,
         ClockFillRandomRaw = 97,
         EpipeHostSubmit = 113,
+        ProcessSpawnRaw = 128,
+        ProcessStatus = 129,
+        ProcessTerminate = 131,
+        ProcessRelease = 132,
     }
     from_byte(u8), "Decodes a registered numeric syscall ID.",
     to_byte() -> u8, "Encodes this identity back to its registered ID."
@@ -248,11 +257,18 @@ descriptors! {
     FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT;
     FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT;
     FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT;
+    FilesystemFlock, "wasm-direct::interface::filesystem::flock", RET_FD_OPERATION, I32_RESULT;
+    FilesystemReadLinkRaw, "wasm-direct::interface::filesystem::read-link-raw", RET_PATH_PAIR, I32_RESULT;
+    FilesystemRenameRaw, "wasm-direct::interface::filesystem::rename-raw", RET_PATH_PAIR, I32_RESULT;
     FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT;
     ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT;
     TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT;
     EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
+    ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw", RET_PROCESS_SPAWN, I32_RESULT;
+    ProcessStatus, "wasm-direct::interface::process::status", RET_HANDLE, I32_RESULT;
+    ProcessTerminate, "wasm-direct::interface::process::terminate", RET_HANDLE, I32_RESULT;
+    ProcessRelease, "wasm-direct::interface::process::release", RET_HANDLE, I32_RESULT;
 }
 
 /// Returns a descriptor by execution-authoritative numeric ID.

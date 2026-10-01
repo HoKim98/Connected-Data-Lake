@@ -69,6 +69,13 @@ fn cleanup() -> Result<()> {
     Ok(())
 }
 
+/// The guest package measured when a request names neither a path nor a
+/// package.
+const DEFAULT_PACKAGE: &str = "polyasm-bench-guest";
+
+/// The features [`DEFAULT_PACKAGE`] is built with as a native library.
+const DEFAULT_FEATURES: &str = "unwind";
+
 #[derive(Debug, Parser)]
 #[group(skip)]
 struct ProfilerBuilder {
@@ -695,6 +702,18 @@ impl Builder {
         } = self;
 
         // build packages
+        //
+        // A request that names neither a path nor a package measures the
+        // PolyASM benchmark guest as a native library, the same build the
+        // native lane of `polyasm-bench-runner` measures.
+        let (package, features) = match (files.is_empty(), package.is_empty())
+        {
+            (true, true) => (
+                vec![DEFAULT_PACKAGE.into()],
+                features.or_else(|| Some(DEFAULT_FEATURES.into())),
+            ),
+            _ => (package, features),
+        };
         let mut temp = None;
         if files.is_empty() {
             temp = crate::guest::Build {

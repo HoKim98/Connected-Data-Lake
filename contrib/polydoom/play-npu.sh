@@ -12,8 +12,10 @@
 # Matching artifacts: the runner, the .poly it compiles and its program cache come from one place.
 #   NPU node      $POLYDOOM_RNGD_ROOT/stage (polydoom-rngd, polydoom_guest.poly, program/, WADs), staged by
 #                 `polydoom.sh rngd-stage`
-#   workstation   /mnt/build/polydoom/target/release/polydoom-rngd, the target .poly, /mnt/build/polydoom/rngd-cache
-# The program cache key is the .poly path, size and mtime; a new key compiles once (about 100-135 s).
+#   workstation   /mnt/build/polydoom/target/release/polydoom-rngd, the play-build .poly
+#                 (/mnt/build/polydoom/target-play/...), /mnt/build/polydoom/rngd-cache
+# The program cache key is the .poly path, size and mtime plus the runner binary's size and mtime; a new key
+# compiles once (about 100-135 s).
 # The runner ends the watch through the RUN/frame end word (bytes 65032..65036, guest/src/protocol.rs);
 # this script writes 0x200 | exit code there when the runner exits with the word still at 0.
 # Knobs: POLYDOOM_RNGD_ROOT [/mnt/build/polydoom-rngd-vm], RNGD, RNGD_POLY, RNGD_CACHE,
@@ -35,8 +37,8 @@ if npu_node && [ -x "$NPU_STAGE/polydoom-rngd" ]; then
     RNGD_CACHE="${RNGD_CACHE:-$NPU_STAGE/program}"
 else
     RNGD="${RNGD:-/mnt/build/polydoom/target/release/polydoom-rngd}"
-    RNGD_POLY="${RNGD_POLY:-/mnt/build/polydoom/target/polyasm32-unknown-unknown/release/polydoom_guest.poly}"
-    RNGD_CACHE="${RNGD_CACHE:-/mnt/build/polydoom/rngd-cache/$(basename "$RNGD_POLY" .poly).frame.union}"
+    RNGD_POLY="${RNGD_POLY:-/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly}"
+    RNGD_CACHE="${RNGD_CACHE:-/mnt/build/polydoom/rngd-cache/$(basename "$RNGD_POLY" .poly).frame}"
 fi
 
 # u32 little-endian end word of a frame file.
@@ -55,13 +57,15 @@ npu_mark_end() {
         dd of="$frame" bs=1 seek="$NPU_FRAME_BYTES" conv=notrunc status=none 2>/dev/null || true
 }
 
-# The program cache answers the runner's key for the runner's .poly.
+# The program cache answers the runner's key for the runner's .poly and the runner binary ($1, default $RNGD).
 npu_program_state() {
-    local text=$RNGD_CACHE/program.txt
+    local text=$RNGD_CACHE/program.txt runner=${1:-$RNGD}
     if [ -r "$text" ] &&
         grep -qx "source=$(realpath "$RNGD_POLY")" "$text" &&
         grep -qx "source_bytes=$(stat -c %s "$RNGD_POLY")" "$text" &&
-        grep -qx "source_mtime_ns=$(stat -c %.9Y "$RNGD_POLY" | tr -d .)" "$text"; then
+        grep -qx "source_mtime_ns=$(stat -c %.9Y "$RNGD_POLY" | tr -d .)" "$text" &&
+        grep -qx "compiler_bytes=$(stat -c %s "$runner")" "$text" &&
+        grep -qx "compiler_mtime_ns=$(stat -c %.9Y "$runner" | tr -d .)" "$text"; then
         echo "cached"
     else
         echo "compiles on start (about 100-135 s)"
@@ -102,19 +106,45 @@ npu_doom_args() {
     echo "-iwad $1 ${WARP[*]} ${SKILL[*]} ${EXTRA[*]}" | tr -s ' ' | sed 's/ $//'
 }
 
-NPU_TMP_ROOT="${POLYDOOM_PLAY_TMP:-/tmp}/polydoom-play-$(id -un)"
-mkdir -p "$NPU_TMP_ROOT"
-find "$NPU_TMP_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
-NPU_DIR="$(mktemp -d "$NPU_TMP_ROOT/npu.XXXXXX")"
-NPU_WATCH_ARGS="-polydoom-scale $SCALE -polydoom-fps $FPS ${FLAGS[*]}"
+# The run's own directory, made once the mode passed its refusal checks.
+npu_make_dir() {
+    local root="${POLYDOOM_PLAY_TMP:-/tmp}/polydoom-play-$(id -un)"
+    mkdir -p "$root"
+    find "$root" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+    NPU_DIR="$(mktemp -d "$root/npu.XXXXXX")"
+}
+
+# Background loop that sends TERM to $2 once process $1 (play.sh) is gone, so the runner ends together
+# with a killed play.sh.
+npu_follow_owner() {
+    local owner=$1 target=$2
+    (
+        exec </dev/null >/dev/null 2>&1
+        while kill -0 "$owner" 2>/dev/null; do sleep 2; done
+        kill -TERM "$target" 2>/dev/null || true
+    ) &
+    NPU_FOLLOW_PID=$!
+}
+
+# Signal traps of both modes: each one leaves through the EXIT trap, which stops the runner or serve.
+npu_traps() {
+    trap "$1" EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 141' PIPE
+    trap 'exit 143' TERM
+}
+
+NPU_WATCH_ARGS="$X11_ARGS -polydoom-scale $SCALE -polydoom-fps $FPS ${FLAGS[*]}"
 NPU_KEYS="  keys as in CPU play (arrows, Ctrl fire, Space use, Esc menu, F10 then Y quits); the window closes when the PE run ends"
 
 # --- emulate -------------------------------------------------------------------------------------------
 
 npu_emulate() {
-    local run=$NPU_DIR/run watch=$NPU_DIR/watch log=$NPU_DIR/run/rngd.log args
     [ -x "$RNGD" ] || { echo "play.sh --npu emulate: runner $RNGD is absent (build: polydoom.sh rngd-emulate or rngd-stage)" >&2; exit 1; }
     [ -f "$RNGD_POLY" ] || { echo "play.sh --npu emulate: guest $RNGD_POLY is absent" >&2; exit 1; }
+    npu_make_dir
+    local run=$NPU_DIR/run watch=$NPU_DIR/watch log=$NPU_DIR/run/rngd.log args
     mkdir -p "$run" "$watch"
     head -c "$NPU_FILE_BYTES" /dev/zero >"$run/frame"
     head -c 516 /dev/zero >"$run/input"
@@ -135,6 +165,7 @@ $NPU_KEYS
 EOF
 
     # The runner lives in a subshell that marks the end word when it exits; TERM stops it.
+    npu_traps npu_emulate_stop
     (
         child=
         trap '[ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; npu_mark_end "$run/frame" 143; exit 143' TERM HUP
@@ -148,12 +179,9 @@ EOF
         exit "$rc"
     ) >"$log" 2>&1 </dev/null &
     NPU_RUNNER_PID=$!
+    npu_follow_owner "$$" "$NPU_RUNNER_PID"
     npu_banner_after_frames "$log" "npu emulate" "$NPU_RUNNER_PID" &
     NPU_BANNER_PID=$!
-    trap npu_emulate_stop EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
 
     local watch_rc=0 runner_rc=0 end
     (cd "$watch" && exec "$WASM_DIRECT" run --namespace polydoom --name play "$POLY") || watch_rc=$?
@@ -178,64 +206,107 @@ EOF
     exit "$runner_rc"
 }
 
+# Cleanup runs to its end with the signals ignored (a closed ssh channel raises PIPE on each echo).
 npu_emulate_stop() {
     local status=$?
-    trap - EXIT INT TERM HUP
+    trap '' INT TERM HUP PIPE
+    trap - EXIT
     if [ -n "${NPU_RUNNER_PID:-}" ] && kill -0 "$NPU_RUNNER_PID" 2>/dev/null; then
         kill -TERM "$NPU_RUNNER_PID" 2>/dev/null || true
         wait "$NPU_RUNNER_PID" 2>/dev/null || true
     fi
-    if [ -n "${NPU_BANNER_PID:-}" ]; then
-        kill "$NPU_BANNER_PID" 2>/dev/null || true
-        wait "$NPU_BANNER_PID" 2>/dev/null || true
-    fi
+    npu_stop_helpers
     exit "$status"
+}
+
+npu_stop_helpers() {
+    local pid
+    for pid in "${NPU_BANNER_PID:-}" "${NPU_FOLLOW_PID:-}"; do
+        [ -n "$pid" ] || continue
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    NPU_BANNER_PID=
+    NPU_FOLLOW_PID=
 }
 
 # --- device --------------------------------------------------------------------------------------------
 
-# Card locks from /proc/locks (read-only): prints "free BUS" for the first free card, else "held BUS
-# PID..." lines with the holders (sudo -n fuser names the processes that keep the lock file open).
+# PIDs that hold a flock on file $1, from /proc/locks (read-only); status 0 when a flock exists.
+npu_flock_pids() {
+    local file=$1 dev ino key
+    [ -e "$file" ] || return 1
+    dev="$(stat -c %d "$file")"
+    ino="$(stat -c %i "$file")"
+    key="$(printf '%02x:%02x:%s' $((dev >> 8 & 0xfff)) $(((dev & 0xff) | (dev >> 12 & 0xfff00))) "$ino")"
+    awk -v key="$key" '$2 == "FLOCK" && $6 == key { found = 1; printf " %s", $5 } END { exit !found }' /proc/locks
+}
+
+# Card state, read-only, with the criteria serve's select_card uses: prints "free BUS" for the first card
+# serve can take, else one "held BUS WHY PID..." line per card. A card is held when it sits on a driver
+# other than furiosa_rngd (a VM holds it through vfio-pci), carries a driver_override, has its
+# /dev/vfio/<group> present, or when its lock /run/lock/polytime-rngd-BUS-vm.lock carries a flock.
+# The PIDs come from sudo -n fuser on the group or the lock, the qemu command lines naming the card,
+# or /proc/locks.
 npu_card_locks() {
-    local bus lock dev ino key holders
+    local bus card device driver override group lock why holders
     for bus in 9d 9e e3 e4; do
+        card=0000:$bus:00.0
+        device=/sys/bus/pci/devices/$card
+        [ -d "$device" ] || continue
+        driver=none
+        [ -L "$device/driver" ] && driver="$(basename "$(readlink -f "$device/driver")")"
+        override="$(cat "$device/driver_override" 2>/dev/null || echo '(null)')"
+        group="$(basename "$(readlink -f "$device/iommu_group")")"
         lock=/run/lock/polytime-rngd-$bus-vm.lock
-        if [ ! -e "$lock" ]; then
+        why=""
+        holders=""
+        if [ "$driver" != furiosa_rngd ]; then why="driver=$driver"
+        elif [ "$override" != '(null)' ]; then why="driver_override=$override"
+        elif [ -e "/dev/vfio/$group" ]; then why="vfio-group=$group"
+        elif holders="$(npu_flock_pids "$lock")"; then why="lock=$lock"
+        fi
+        if [ -z "$why" ]; then
             echo "free $bus"
             return 0
         fi
-        dev="$(stat -c %d "$lock")"
-        ino="$(stat -c %i "$lock")"
-        key="$(printf '%02x:%02x:%s' $((dev >> 8 & 0xfff)) $(((dev & 0xff) | (dev >> 12 & 0xfff00))) "$ino")"
-        if ! awk -v key="$key" '$2 == "FLOCK" && $6 == key { found = 1 } END { exit !found }' /proc/locks; then
-            echo "free $bus"
-            return 0
+        if [ -e "/dev/vfio/$group" ]; then
+            holders="$(sudo -n fuser "/dev/vfio/$group" 2>/dev/null | tr -s ' ' || true)"
+        elif [ "${why%%=*}" = lock ]; then
+            holders="$(sudo -n fuser "$lock" 2>/dev/null | tr -s ' ' || true)"
+            [ -n "${holders// /}" ] || holders="$(npu_flock_pids "$lock" || true)"
         fi
-        holders="$(sudo -n fuser "$lock" 2>/dev/null | tr -s ' ' || true)"
-        [ -n "${holders// /}" ] || holders="$(awk -v key="$key" '$2 == "FLOCK" && $6 == key { printf " %s", $5 }' /proc/locks)"
-        echo "held $bus$holders"
+        [ -n "${holders// /}" ] || holders=" $({ pgrep -f "vfio-pci,host=$card" || true; } | tr '\n' ' ')"
+        echo "held $bus $why$holders"
     done
     return 1
 }
 
 npu_device() {
     local script=$NPU_ROOT/run-polydoom-rngd-vm.sh work=$NPU_ROOT/work trace=$NPU_ROOT/work/trace
-    local run=$NPU_ROOT/work/trace/run watch=$NPU_DIR/watch serve_log=$NPU_DIR/serve.log
+    local run=$NPU_ROOT/work/trace/run
     if ! npu_node; then
         echo "play.sh --npu device: the real RNGD PE runs on the NPU node (ssh -Y -C furiosa-npu-sandbox /mnt/build/polydoom/play.sh --npu device); this host carries no RNGD card, --npu emulate runs here" >&2
         exit 1
     fi
     [ -x "$script" ] || { echo "play.sh --npu device: $script is absent (polydoom.sh rngd-stage on the workstation)" >&2; exit 1; }
 
-    local locks line bus pid
+    local locks line bus why pid serving
+    if serving="$(npu_flock_pids "$work/serve.lock")"; then
+        echo "play.sh --npu device: another serve runs from $work (pid$serving, $(cat "$work/serving" 2>/dev/null || echo preparing)), the VM stays off" >&2
+        echo "  play on the emulated PE meanwhile: play.sh --npu emulate ..." >&2
+        exit 1
+    fi
     if ! locks="$(npu_card_locks)"; then
-        echo "play.sh --npu device: every RNGD card lock is held, the VM stays off:" >&2
+        echo "play.sh --npu device: every RNGD card is held (vfio-pci binding, driver_override, open /dev/vfio group or card lock), the VM stays off:" >&2
         while read -r line; do
+            [ -n "$line" ] || continue
             set -- $line
             bus=$2
-            shift 2
-            printf '  card %s  /run/lock/polytime-rngd-%s-vm.lock held by' "$bus" "$bus" >&2
-            if [ $# = 0 ]; then printf ' an unnamed process' >&2; fi
+            why=$3
+            shift 3
+            printf '  card %s  %s' "$bus" "$why" >&2
+            if [ $# = 0 ]; then printf ' (bound for another VM, its group idle right now)' >&2; else printf ', held by' >&2; fi
             for pid in "$@"; do
                 printf '\n    pid %s %s' "$pid" "$(ps -o user=,etime=,args= -p "$pid" 2>/dev/null | tr -s ' ' | cut -c1-160 || echo exited)" >&2
             done
@@ -258,32 +329,34 @@ npu_device() {
         echo "play.sh --npu device: the VM reads WADs from $NPU_STAGE; $name sits outside it" >&2
         exit 1
     fi
+    npu_make_dir
+    local watch=$NPU_DIR/watch serve_log=$NPU_DIR/serve.log
     args="$(npu_doom_args "$(basename "$wad")")"
     mkdir -p "$watch"
     echo "-polydoom-watch $run $NPU_WATCH_ARGS" | tr -s ' ' >"$watch/polydoom.args"
 
-    cat <<EOF
+    cat <<EOT
 polydoom on $(hostname) --npu device: DOOM on a real RNGD PE inside a one-card VFIO VM, window on DISPLAY $DISPLAY
   free card   ${locks#free } (serve takes its lock)
   serve       sudo -n $script serve  (POLYDOOM_RNGD_TICS=0, log $serve_log)
-  runner      $NPU_STAGE/polydoom-rngd --backend device, program $NPU_STAGE/program ($(RNGD_POLY=$NPU_STAGE/polydoom_guest.poly RNGD_CACHE=$NPU_STAGE/program npu_program_state))
+  runner      $NPU_STAGE/polydoom-rngd --backend device, program $NPU_STAGE/program ($(RNGD_POLY=$NPU_STAGE/polydoom_guest.poly RNGD_CACHE=$NPU_STAGE/program npu_program_state "$NPU_STAGE/polydoom-rngd"))
   iwad        $wad
   args        $args
   run dir     $run (trace dir of the VM)
   window      $WASM_DIRECT run --namespace polydoom --name play $POLY  [$(cat "$watch/polydoom.args")]
 $NPU_KEYS
-EOF
+EOT
 
     local mark=$NPU_DIR/started
     touch "$mark"
+    # serve follows this play.sh (POLYDOOM_RNGD_OWNER_PID) and stops the VM once it is gone.
+    npu_traps npu_device_stop
     sudo -n env POLYDOOM_RNGD_TICS=0 POLYDOOM_RNGD_ARGS="$args" POLYDOOM_RNGD_WAD="$wad" \
         POLYDOOM_RNGD_RUN_SECONDS="${POLYDOOM_RNGD_RUN_SECONDS:-3600}" POLYDOOM_RNGD_ROOT="$NPU_ROOT" \
+        POLYDOOM_RNGD_OWNER_PID="$$" \
         "$script" serve >"$serve_log" 2>&1 </dev/null &
     NPU_SERVE_PID=$!
-    trap npu_device_stop EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    NPU_SERVE_TERM=
 
     echo "waiting for serve (initramfs, card, VM boot) ..."
     local i serve_rc=0
@@ -307,13 +380,13 @@ EOF
     (cd "$watch" && exec "$WASM_DIRECT" run --namespace polydoom --name play "$POLY") || watch_rc=$?
     end="$(npu_end_word "$run/frame")"
     if [ -z "$end" ] || [ "$end" = 0 ]; then
+        npu_serve_term
         echo "play.sh: the window closed (wasm-direct rc=$watch_rc), serve stops the VM and restores the card"
-        sudo -n kill -TERM "$NPU_SERVE_PID" 2>/dev/null || true
     fi
     wait "$NPU_SERVE_PID" || serve_rc=$?
     NPU_SERVE_PID=
     npu_mark_end "$run/frame" "$serve_rc"
-    grep -a -e '^POLYDOOM_RNGD_EXIT' -e 'HOST_DRIVER_RESTORE' -e '^POLYDOOM_RNGD_SERVED' "$serve_log" | sed 's/^/  /' || true
+    grep -a -e '^POLYDOOM_RNGD_EXIT' -e 'HOST_DRIVER_RESTORE' -e 'HOST_VFIO_GROUP_BUSY' -e '^POLYDOOM_RNGD_SERVED' "$serve_log" | sed 's/^/  /' || true
     grep -a '^rngd summary' "$trace/polydoom-rngd.log" 2>/dev/null | sed 's/^/  /' || true
     npu_frame_line "$trace/polydoom-rngd.log" "npu device" | sed 's/^/  /' || true
     [ "$watch_rc" = 0 ] || exit "$watch_rc"
@@ -321,18 +394,25 @@ EOF
     exit 0
 }
 
+# One TERM to serve (through sudo, which relays it); serve then stops the VM and restores the card with
+# every further signal ignored, so later stop paths only wait.
+npu_serve_term() {
+    [ -n "${NPU_SERVE_PID:-}" ] && [ -z "${NPU_SERVE_TERM:-}" ] || return 0
+    NPU_SERVE_TERM=1
+    sudo -n kill -TERM "$NPU_SERVE_PID" 2>/dev/null || true
+}
+
+# Cleanup runs to its end with the signals ignored (a closed ssh channel raises PIPE on each echo).
 npu_device_stop() {
     local status=$?
-    trap - EXIT INT TERM HUP
+    trap '' INT TERM HUP PIPE
+    trap - EXIT
     if [ -n "${NPU_SERVE_PID:-}" ] && kill -0 "$NPU_SERVE_PID" 2>/dev/null; then
-        echo "play.sh: stopping serve (VM off, card restored)"
-        sudo -n kill -TERM "$NPU_SERVE_PID" 2>/dev/null || true
+        npu_serve_term
+        echo "play.sh: stopping serve (VM off, card restored)" 2>/dev/null
         wait "$NPU_SERVE_PID" 2>/dev/null || true
     fi
-    if [ -n "${NPU_BANNER_PID:-}" ]; then
-        kill "$NPU_BANNER_PID" 2>/dev/null || true
-        wait "$NPU_BANNER_PID" 2>/dev/null || true
-    fi
+    npu_stop_helpers
     exit "$status"
 }
 

@@ -1,15 +1,10 @@
 //! Windowed presentation through winit and a wgpu surface (AutoVsync).
 
-use crate::{
-    Play, frame::Frame,
-    gpu::{self, Gpu, Readback, Viewport},
-    keys,
-    run::{Injector, Session, Shots, Stats},
-};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -18,6 +13,14 @@ use winit::{
     keyboard::PhysicalKey,
     platform::modifier_supplement::KeyEventExtModifierSupplement,
     window::{Window, WindowId},
+};
+
+use crate::{
+    Play,
+    frame::Frame,
+    gpu::{self, Gpu, Readback, Viewport},
+    keys,
+    run::{Injector, Session, Shots, Stats},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -46,7 +49,8 @@ impl From<String> for Failure {
 pub fn run(play: &Play) -> Result<(), Failure> {
     let injector = Injector::parse(&play.inject)?;
     let shots = Shots::new(play.shot_dir.clone(), play.shot_every)?;
-    let event_loop = EventLoop::new().map_err(|error| Failure::Surface(format!("event loop: {error}")))?;
+    let event_loop = EventLoop::new()
+        .map_err(|error| Failure::Surface(format!("event loop: {error}")))?;
     let session = Session::start(play)?;
     let mut app = App {
         play,
@@ -60,7 +64,9 @@ pub fn run(play: &Play) -> Result<(), Failure> {
         held: Vec::new(),
         error: None,
     };
-    event_loop.run_app(&mut app).map_err(|error| format!("event loop: {error}"))?;
+    event_loop
+        .run_app(&mut app)
+        .map_err(|error| format!("event loop: {error}"))?;
     if let Some(error) = app.error.take() {
         return Err(error);
     }
@@ -100,24 +106,40 @@ impl Presentation {
         let surface = instance
             .create_surface(window.clone())
             .map_err(|error| format!("surface: {error}"))?;
-        let (adapter, device, queue) =
-            pollster::block_on(gpu::open(&instance, Some(&surface), play.fallback_adapter))?;
-        eprintln!("polydoom-viewer: window adapter {}", gpu::describe(&adapter));
-        window.set_title(&format!("polydoom | CPU wasm-direct polyasm32 | GPU {}", gpu::describe(&adapter)));
+        let (adapter, device, queue) = pollster::block_on(gpu::open(
+            &instance,
+            Some(&surface),
+            play.fallback_adapter,
+        ))?;
+        eprintln!(
+            "polydoom-viewer: window adapter {}",
+            gpu::describe(&adapter)
+        );
+        window.set_title(&format!(
+            "polydoom | CPU wasm-direct polyasm32 | GPU {}",
+            gpu::describe(&adapter)
+        ));
         let size = window.inner_size();
         let mut configuration = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or_else(|| "surface: adapter lists zero compatible formats".to_string())?;
+            .ok_or_else(|| {
+                "surface: adapter lists zero compatible formats".to_string()
+            })?;
         configuration.present_mode = wgpu::PresentMode::AutoVsync;
         let capabilities = surface.get_capabilities(&adapter);
-        if play.shot_dir.is_some() && capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+        if play.shot_dir.is_some()
+            && capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC)
+        {
             configuration.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         let gpu = Gpu::new(device, queue, configuration.format);
         surface.configure(&gpu.device, &configuration);
         eprintln!(
             "polydoom-viewer: surface {}x{} {:?} usage {:?}",
-            configuration.width, configuration.height, configuration.format, configuration.usage
+            configuration.width,
+            configuration.height,
+            configuration.format,
+            configuration.usage
         );
         let bgra = gpu::is_bgra(configuration.format);
         Ok(Self {
@@ -139,24 +161,31 @@ impl Presentation {
         }
         self.configuration.width = size.width;
         self.configuration.height = size.height;
-        self.surface.configure(&self.gpu.device, &self.configuration);
+        self.surface
+            .configure(&self.gpu.device, &self.configuration);
         self.readback = None;
     }
 
     /// Presents the current textures; returns packed RGB8 when `shoot` asks
     /// for a copy of the presented surface.
-    fn draw(&mut self, aspect: f32, shoot: bool) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    fn draw(
+        &mut self,
+        aspect: f32,
+        shoot: bool,
+    ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         if self.minimized {
             return Ok(None);
         }
         let (frame, reconfigure) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(None);
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.gpu.device, &self.configuration);
+                self.surface
+                    .configure(&self.gpu.device, &self.configuration);
                 return Ok(None);
             }
             wgpu::CurrentSurfaceTexture::Lost => {
@@ -164,23 +193,39 @@ impl Presentation {
                     .instance
                     .create_surface(self.window.clone())
                     .map_err(|error| format!("surface: {error}"))?;
-                self.surface.configure(&self.gpu.device, &self.configuration);
+                self.surface
+                    .configure(&self.gpu.device, &self.configuration);
                 return Ok(None);
             }
             other => return Err(format!("surface acquisition: {other:?}")),
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("polydoom window") });
-        let viewport = Viewport::fit(self.configuration.width, self.configuration.height, aspect);
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self.gpu.device.create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("polydoom window"),
+            },
+        );
+        let viewport = Viewport::fit(
+            self.configuration.width,
+            self.configuration.height,
+            aspect,
+        );
         self.gpu.draw(&mut encoder, &view, viewport);
-        let copy = shoot && self.configuration.usage.contains(wgpu::TextureUsages::COPY_SRC);
+        let copy = shoot
+            && self
+                .configuration
+                .usage
+                .contains(wgpu::TextureUsages::COPY_SRC);
         if copy {
-            let (width, height) = (self.configuration.width, self.configuration.height);
-            if self.readback.as_ref().map(Readback::size) != Some((width, height)) {
-                self.readback = Some(Readback::new(&self.gpu.device, width, height));
+            let (width, height) =
+                (self.configuration.width, self.configuration.height);
+            if self.readback.as_ref().map(Readback::size)
+                != Some((width, height))
+            {
+                self.readback =
+                    Some(Readback::new(&self.gpu.device, width, height));
             }
             if let Some(readback) = &self.readback {
                 readback.copy(&mut encoder, &frame.texture);
@@ -190,12 +235,17 @@ impl Presentation {
         self.window.pre_present_notify();
         frame.present();
         if reconfigure {
-            self.surface.configure(&self.gpu.device, &self.configuration);
+            self.surface
+                .configure(&self.gpu.device, &self.configuration);
         }
         match (copy, &self.readback) {
             (true, Some(readback)) => {
                 let (width, height) = readback.size();
-                Ok(Some((width, height, readback.read_rgb(&self.gpu.device, self.bgra)?)))
+                Ok(Some((
+                    width,
+                    height,
+                    readback.read_rgb(&self.gpu.device, self.bgra)?,
+                )))
             }
             _ => Ok(None),
         }
@@ -224,7 +274,10 @@ impl App<'_> {
     /// engine key chosen at press time.
     fn key(&mut self, event: &winit::event::KeyEvent) {
         let pressed = event.state == ElementState::Pressed;
-        let position = self.held.iter().position(|(physical, _)| *physical == event.physical_key);
+        let position = self
+            .held
+            .iter()
+            .position(|(physical, _)| *physical == event.physical_key);
         if pressed {
             if position.is_some() {
                 return;
@@ -263,7 +316,10 @@ impl ApplicationHandler for App<'_> {
             .with_inner_size(PhysicalSize { width, height });
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
-            Err(error) => return self.fail_surface(event_loop, format!("window: {error}")),
+            Err(error) => {
+                return self
+                    .fail_surface(event_loop, format!("window: {error}"));
+            }
         };
         match Presentation::new(window, self.play) {
             Ok(presentation) => {
@@ -290,7 +346,8 @@ impl ApplicationHandler for App<'_> {
             self.stats.observe(&frame);
             self.pending_shot |= self.shots.due(self.stats.rendered);
             self.injector.fire(frame.gametic(), &mut self.session.input);
-            let done = self.play.frames > 0 && u64::from(frame.seq()) >= self.play.frames;
+            let done = self.play.frames > 0
+                && u64::from(frame.seq()) >= self.play.frames;
             self.pending = Some(frame);
             if done {
                 self.finish(event_loop);
@@ -300,10 +357,17 @@ impl ApplicationHandler for App<'_> {
             self.finish(event_loop);
             return;
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL_INTERVAL));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + POLL_INTERVAL,
+        ));
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -333,7 +397,9 @@ impl ApplicationHandler for App<'_> {
                 presentation.resize(size);
                 presentation.window.request_redraw();
             }
-            WindowEvent::Occluded(false) => presentation.window.request_redraw(),
+            WindowEvent::Occluded(false) => {
+                presentation.window.request_redraw()
+            }
             WindowEvent::RedrawRequested => {
                 let shoot = self.pending_shot;
                 match presentation.draw(aspect, shoot) {

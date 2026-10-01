@@ -1,28 +1,53 @@
 [package]
 name = "polydoom-guest"
-description = "DOOM as the wasm-direct work polydoom/play on polyasm32"
-publish = false
-edition.workspace = true
-version.workspace = true
-license.workspace = true
 
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+# This crate is a *wasm-direct guest*: DOOM as the work `polydoom/play`,
+# built for `polyasm32-unknown-unknown` into `polydoom_guest.poly`.
 [lib]
-name = "polydoom_guest"
 crate-type = ["cdylib", "rlib"]
+# The lib carries zero harness targets (the examples/lakehouse-q6 and
+# examples/placement-* guest pattern): a harness links `std` and shares one
+# feature set with the cdylib unit, which takes `panic_impl` and the
+# allocator from `wasm-direct-core`.
+bench = false
+test = false
 
 [features]
-# The works `polydoom/pure-*` (zero host calls) and the station the host
-# fills with the IWAD.
-station = []
-# dlmalloc over a static arena as the global allocator, for the wasm32 lane
-# of a `.poly` container, whose linked heap is one 64 KiB page.
-wasm-arena = ["dep:dlmalloc", "wasm-direct-core/foreign-lang-items"]
+default = []
+# Host builds of the cdylib, as in examples/*/guest: `std` links `std`, and
+# `wasm-direct-core` hands `panic_impl` and the allocator to it; `unwind`
+# gives a `no_std` host build the unwinder of `wasm-direct-core`. The
+# polyasm32 guest build turns neither on.
+std = ["polyasm/std", "wasm-direct-core/std", "wasm-direct-x11/std"]
+unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-dlmalloc = { version = "0.2", optional = true, default-features = false }
-polyasm = { path = "../../polyasm" }
-polydoom-engine = { path = "../engine" }
-wasm-direct-core = { path = "../../../crates/wasm-direct-core", features = [
+polyasm = { workspace = true }
+polydoom-engine = { workspace = true }
+# The mailbox, the file protocol, the engine seams and the entry bodies.
+polydoom-pure = { workspace = true }
+# Allocation comes from wasm-direct-core: its `alloc` feature owns the global
+# allocator, and the `builtins-*` features carry the host calls the I/O loop
+# makes. `macros` carries `#[export]`.
+wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-clock",
     "builtins-fs",
@@ -31,3 +56,5 @@ wasm-direct-core = { path = "../../../crates/wasm-direct-core", features = [
     "builtins-time",
     "macros",
 ] }
+# The X11 window, its keys and its mouse.
+wasm-direct-x11 = { workspace = true }

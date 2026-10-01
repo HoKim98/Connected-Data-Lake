@@ -41,6 +41,8 @@ pub struct CompilationResult {
     pub checkpoint_tensors: usize,
     pub fx_buckets: usize,
     pub bundle: FxbBundle,
+    /// Directory holding the bundle's EDF member files.
+    pub scratch_directory: std::path::PathBuf,
 }
 
 /// One source callable bound to an actual lowerer-produced EDF bucket.
@@ -55,6 +57,9 @@ pub struct PreparedStage {
     pub arguments: JsonValue,
     pub inputs: JsonValue,
     pub outputs: JsonValue,
+    /// Source-bound output words with one unambiguous public output pointer.
+    /// The gateway applies guest-memory access tracking to these candidates.
+    pub guarded_outputs: Vec<bool>,
     /// Scalar/shape relations and input index ranges from the ordinary library
     /// contract. The invocation adapter applies them to actual guest operands.
     pub source_conditions: JsonValue,
@@ -66,6 +71,10 @@ pub enum OffloadReason {
     UnboundSourceRoot,
     Lowering(String),
     StageBinding(String),
+    /// The caller's argument stores disagree with the role's word contract.
+    CallContract(String),
+    /// The compiled EDF and the CPU body disagreed on one differential case.
+    Differential(String),
 }
 
 /// Ready carries exact stage ordinals. Deferred carries the reason to retain
@@ -159,8 +168,39 @@ fn compile_image(polyasm_bytes: &[u8], model_directory: &Path, output: &Path,
     bundle.write_file(output)?;
     Ok((CompilationResult {
         source_roots:source.roots().iter().map(|root| root.root_record).collect(),
-        checkpoint_tensors:checkpoint.len(), fx_buckets, bundle,
+        checkpoint_tensors:checkpoint.len(), fx_buckets, bundle, scratch_directory,
     }, stages))
+}
+
+/// Prepare the dispatch table of every hinted call from the deployment the
+/// image derives: its hinted callees, the model directory its constants
+/// name, and that directory's configuration and checkpoint. The derived
+/// kernelwise layout is recorded beside `output` and lowered in process.
+pub fn prepare_hinted_offloads(polyasm_bytes: &[u8], output: &Path)
+    -> Result<(PreparedOffloads, crate::hinted::HintedDeployment), String>
+{
+    let image = decode_image(polyasm_bytes)?;
+    let source = SourcePlan::discover(&image)?;
+    let deployment = crate::hinted::HintedDeployment::derive(&image, &source)?;
+    drop(image);
+    let layout = output.with_extension("layout.json");
+    let bytes = serde_json::to_vec_pretty(&deployment.layout).map_err(|error| error.to_string())?;
+    std::fs::write(&layout, bytes).map_err(|error| format!("{}: {error}", layout.display()))?;
+    let lowerer = crate::descriptor::DescriptorLowering::read(&layout)?;
+    let mut prepared = prepare_offloads(polyasm_bytes, &deployment.model_directory, output,
+        &deployment.identity, &lowerer)?;
+    // The FXB holds every EDF member; the per-member files end here.
+    if let Some(compilation) = &prepared.compilation {
+        std::fs::remove_dir_all(&compilation.scratch_directory).map_err(|error|
+            format!("{}: {error}", compilation.scratch_directory.display()))?;
+    }
+    for (call, reason) in &deployment.refused {
+        for site in prepared.calls.iter_mut().filter(|site| site.call == *call) {
+            site.placement = OffloadPlacement::Deferred {
+                reasons: vec![OffloadReason::CallContract(reason.clone())] };
+        }
+    }
+    Ok((prepared, deployment))
 }
 
 /// Prepare the complete marked-call dispatch table once during module setup.
@@ -192,11 +232,21 @@ pub fn prepare_offloads(polyasm_bytes: &[u8], model_directory: &Path,
             Err(error) => lowering_reason = Some(OffloadReason::Lowering(error)),
         }
     }
+    let (roots, calls) = placements(&image, &source, admissions, &stages, lowering_reason.as_ref());
+    Ok(PreparedOffloads { image, source, output: output.to_path_buf(),
+        compilation, stages, roots, calls })
+}
+
+/// Root and call-site placement from source admission and bound stages.
+fn placements(image: &RuntimeImage, source: &SourcePlan, admissions: Vec<crate::source::RootAdmission>,
+    stages: &[PreparedStage], lowering_reason: Option<&OffloadReason>)
+    -> (Vec<PreparedRoot>, Vec<PreparedCallsite>)
+{
     let roots = admissions.into_iter().map(|value| {
         let placement = if !value.issues.is_empty() {
             OffloadPlacement::Deferred { reasons: value.issues.into_iter()
                 .map(OffloadReason::Closure).collect() }
-        } else if let Some(reason) = &lowering_reason {
+        } else if let Some(reason) = lowering_reason {
             OffloadPlacement::Deferred { reasons: vec![reason.clone()] }
         } else {
             let stage_ordinals = stages.iter().filter(|stage|
@@ -216,8 +266,44 @@ pub fn prepare_offloads(polyasm_bytes: &[u8], model_directory: &Path,
                 OffloadPlacement::Deferred { reasons: vec![OffloadReason::UnboundSourceRoot] });
         PreparedCallsite { call: *call, placement }
     }).collect();
+    (roots, calls)
+}
+
+/// Rebuild the dispatch table of an FXB compiled earlier at `output` from its
+/// stage bindings. Source admission and placement run as in
+/// [`prepare_offloads`]; lowering is skipped and `compilation` stays empty.
+pub fn restore_offloads(polyasm_bytes: &[u8], output: &Path, stages: Vec<PreparedStage>)
+    -> Result<PreparedOffloads, String>
+{
+    let image = Arc::new(decode_image(polyasm_bytes)?);
+    let source = SourcePlan::discover(&image)?;
+    let admissions = source.admissions(&image)?;
+    if let Some(stage) = stages.iter().enumerate().find(|(ordinal, stage)| stage.ordinal != *ordinal
+        || !source.roots().iter().any(|root| root.root_record == stage.root_record)) {
+        return Err(format!("restored stage {} names no admitted source root", stage.0));
+    }
+    let (roots, calls) = placements(&image, &source, admissions, &stages, None);
     Ok(PreparedOffloads { image, source, output: output.to_path_buf(),
-        compilation, stages, roots, calls })
+        compilation: None, stages, roots, calls })
+}
+
+/// [`restore_offloads`] for the hinted deployment of [`prepare_hinted_offloads`],
+/// including its refused call contracts.
+pub fn restore_hinted_offloads(polyasm_bytes: &[u8], output: &Path, stages: Vec<PreparedStage>)
+    -> Result<(PreparedOffloads, crate::hinted::HintedDeployment), String>
+{
+    let image = decode_image(polyasm_bytes)?;
+    let source = SourcePlan::discover(&image)?;
+    let deployment = crate::hinted::HintedDeployment::derive(&image, &source)?;
+    drop(image);
+    let mut prepared = restore_offloads(polyasm_bytes, output, stages)?;
+    for (call, reason) in &deployment.refused {
+        for site in prepared.calls.iter_mut().filter(|site| site.call == *call) {
+            site.placement = OffloadPlacement::Deferred {
+                reasons: vec![OffloadReason::CallContract(reason.clone())] };
+        }
+    }
+    Ok((prepared, deployment))
 }
 
 fn object(value: &JsonValue) -> Result<&BTreeMap<String, JsonValue>, String> {
@@ -271,10 +357,32 @@ fn bind_stages(manifest: &FxbManifest,
             Some(value @ JsonValue::Array(_)) => Ok(value.clone()),
             _ => Err(format!("EDF {edf_path} requires source {key}")),
         };
+        let arguments = arrays("arguments")?;
+        let inputs = arrays("inputs")?;
+        let outputs = arrays("outputs")?;
+        let argument_words = match &arguments {
+            JsonValue::Array(words) => words,
+            _ => unreachable!(),
+        };
+        let output_count = match &outputs {
+            JsonValue::Array(ports) => ports.len(),
+            _ => unreachable!(),
+        };
+        let guarded_outputs = (0..output_count).map(|port| {
+            argument_words.iter().filter(|word| {
+                let JsonValue::Object(fields) = word else { return false; };
+                let selected = match fields.get("output") {
+                    Some(JsonValue::Unsigned(value)) => *value == port as u64,
+                    Some(JsonValue::Integer(value)) => *value == port as i64,
+                    _ => false,
+                };
+                selected && !fields.contains_key("input") && !fields.contains_key("scratch")
+            }).count() == 1
+        }).collect();
         stages.push(PreparedStage { ordinal, root_record: record,
             entry: binding_text(value, "entry")?.to_owned(), role: role.clone(),
             bucket: bucket.clone(), edf_path: edf_path.clone(),
-            arguments: arrays("arguments")?, inputs: arrays("inputs")?, outputs: arrays("outputs")?,
+            arguments, inputs, outputs, guarded_outputs,
             source_conditions: value.get("source_conditions").cloned()
                 .unwrap_or_else(|| JsonValue::Array(Vec::new())) });
     }

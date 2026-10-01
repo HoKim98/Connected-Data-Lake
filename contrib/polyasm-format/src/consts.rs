@@ -932,10 +932,17 @@ pub(crate) const PRODUCTION_WASM_DIRECT_IMPORTS: &[&str] = &[
     "wasm-direct::interface::filesystem::unlink-raw",
     "wasm-direct::interface::filesystem::fsync",
     "wasm-direct::interface::filesystem::rmdir-raw",
+    "wasm-direct::interface::filesystem::flock",
+    "wasm-direct::interface::filesystem::read-link-raw",
+    "wasm-direct::interface::filesystem::rename-raw",
     "wasm-direct::interface::filesystem-stream::listdir-raw",
     "wasm-direct::interface::clock::wall-clock-now-raw",
     "wasm-direct::interface::time::sleep-raw",
     "wasm-direct::interface::clock::fill-random-raw",
+    "wasm-direct::interface::process::spawn-raw",
+    "wasm-direct::interface::process::status",
+    "wasm-direct::interface::process::terminate",
+    "wasm-direct::interface::process::release",
 ];
 
 /// The prefix every name in the guest's production import surface carries.
@@ -985,6 +992,24 @@ pub(crate) const RET_FD_BACKLOG: &[Param] =
 /// A return list of a status, a descriptor and a path address.
 pub(crate) const RET_PATH: &[Param] =
     &[Param::Address, Param::Address, Param::Scalar(I64)];
+
+/// A return list of a status, a descriptor and a lock operation word.
+pub(crate) const RET_FD_OPERATION: &[Param] =
+    &[Param::Address, Param::Scalar(I32), Param::Scalar(I32)];
+
+/// A return list of a status and one host process handle.
+pub(crate) const RET_HANDLE: &[Param] = &[Param::Address, Param::Scalar(I64)];
+
+/// A return list of a status and two path spans, each an address and a
+/// length: the source and destination of a rename, or a link path and the
+/// buffer its target is read into.
+pub(crate) const RET_PATH_PAIR: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
+];
 
 /// A return list of a status, a descriptor, a path address, a mode and a
 /// recursive flag.
@@ -1048,6 +1073,23 @@ pub(crate) const RET_PIPE_WRITE: &[Param] = &[
     Param::Scalar(I64),
     Param::Scalar(I64),
     Param::Scalar(I8_U),
+];
+
+/// A return list for a process spawn: a status and five spans, each an
+/// address and a length, naming the program, the NUL-separated arguments, the
+/// working directory and the two output paths.
+pub(crate) const RET_PROCESS_SPAWN: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
 ];
 
 /// A return list for a random fill: a status, a length and a buffer address.

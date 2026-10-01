@@ -143,8 +143,7 @@ fn collect_files(directory: &Path, files: &mut BTreeSet<PathBuf>,
         .map_err(|error| format!("{}: {error}", directory.display()))? {
         let item = item.map_err(|error| error.to_string())?;
         let path = item.path();
-        let kind = item.file_type().map_err(|error| error.to_string())?;
-        if kind.is_symlink() { continue; }
+        let kind = fs::metadata(&path).map_err(|error| error.to_string())?.file_type();
         if kind.is_dir() { collect_files(&path, files, depth + 1)?; }
         else if kind.is_file() && path.extension().is_some_and(|ext| ext == "safetensors") {
             files.insert(path);
@@ -215,4 +214,3 @@ fn read_header(file: &Path, tensors: &mut BTreeMap<String, Tensor>)
     }
     Ok(())
 }
-

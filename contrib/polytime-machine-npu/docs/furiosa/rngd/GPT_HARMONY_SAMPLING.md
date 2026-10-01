@@ -1,28 +1,19 @@
-# GPT Harmony sampling
+# GPT Harmony token 제약과 응답 채널
 
-The supplied server installs its GPT output refiner by default.
-Primary source: `furiosa_llm/server/output_refiners/harmony_output_refiner.py`,
-Apache-2.0, in the 2026.3.0 environment. `server/serving_chat.py:280` attaches
-its grammar to ordinary chat requests.
+`examples/ai-inference/gpt-oss-120b/guest/src/harmony.rs::Harmony`는 BF16 vocabulary logits에 허용 token 집합을 적용한다. `mask`는 상태별 허용 집합 밖의 값을 BF16 `−∞` bit `0xff80`으로 바꾼다. `advance(token)`은 선택 token으로 상태를 이동한다. `stage_model.rs`의 출력은 mask 입력 logits이고 `engine.rs`는 선택 token ID를 기록한다.
 
-The prompt ends in `<|start|>assistant`. The first generated ID is 200005.
-The next channel chooses analysis 35644, final 17196, or commentary 12606+815.
-Analysis and final require message marker 200008 next.
-Commentary optionally accepts recipient prefix 316,28,44580 and a nonempty
-regular-token function name. Optional format marker 200003 requires 4108.
-A body accepts IDs below 200000 and terminators 200007,200002,200012.
-A subsequent message begins with 200006,173781,200005.
+| 상태 | 허용 token ID |
+|---|---|
+| ChannelMarker | 200005 |
+| Channel | 35644 analysis, 17196 final, 12606 commentary |
+| CommentarySuffix / CommentaryTail | 815 / 316 또는 200008 |
+| RecipientEquals / RecipientName | 28 / 44580 |
+| FunctionStart | 200000 미만 |
+| FunctionName | 200000 미만, 200003, 200008 |
+| Format / Message | 4108 / 200008 |
+| Body | 200000 미만, 200007, 200002, 200012 |
+| Start / Assistant | 200006 / 173781 |
 
-`guest/src/harmony.rs` expresses these transitions as an ordinary Rust state
-machine. Before greedy selection and probability reporting, it writes BF16
-negative infinity into excluded logits. The generated PE still supplies the
-vocabulary logits. The grammar applies the serving protocol after that output.
+ChannelMarker→Channel은 200005, Channel의 commentary 값 12606은 CommentarySuffix, 나머지 두 channel 값은 Message로 이동한다. CommentaryTail의 316은 recipient 이름 경로, 200008은 Body 경로다. Body의 200007/200002/200012는 Start로 이동하고 Start의 200006은 Assistant로 이동한다. 일반 Body token은 Body를 유지한다. 이 표와 `harmony.rs::advance`가 헤더·본문의 token 순서를 정한다.
 
-The supplied first-token response in
-`experiments/rngd-gateway-20260929T090842/gpt-official-prefill.json` reports
-200005 with log probability 0. Excluded top-logprob entries use −9999 in JSON.
-The common response writer already maps nonfinite log probabilities to −9999.
-
-`OfficialTokenizer::channel_deltas` separates analysis and final text.
-The JSON writer emits analysis as `message.reasoning`, an empty final channel
-as `content: null`, and the stream writer emits ordered reasoning deltas.
+`guest/src/lib.rs`는 `tokenizer.channel_deltas(ids,b"analysis")`와 `channel_deltas(ids,b"final")`로 channel byte를 구분한다. `services/ai-inference/protocol/src/response.rs::write_json_with_reasoning`은 analysis를 `message.reasoning`, final을 `message.content`, 요청한 token 확률을 `logprobs.content`에 기록한다. 비유한 log 확률의 JSON 숫자는 `−9999.0`을 사용한다. BF16 순위·동률의 scalar 연산은 [BF16_ORDERED_SELECTION.md](BF16_ORDERED_SELECTION.md), source stage의 샘플링 필드는 [SAMPLER_EDF_ABI.md](SAMPLER_EDF_ABI.md)에 있다.

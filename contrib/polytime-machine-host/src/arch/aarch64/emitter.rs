@@ -42,6 +42,9 @@ struct Opened {
 pub struct Emission<'lent> {
     pub(super) private: crate::private::Layout,
     pub(super) freestanding: bool,
+    /// Byte count from which a freestanding MemoryCopy first enters the
+    /// target's bulk-copy routine ([`crate::raw::Aarch64BulkCopy`]).
+    pub(super) bulk_copy: Option<u64>,
     pub(crate) assembler: Assembler<'lent>,
     pub(crate) options: NativeMachineOptions,
     pub(crate) data_placements:
@@ -70,6 +73,28 @@ impl<'lent> Emission<'lent> {
     /// freestanding dispatcher whose table stores target text offsets.
     pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
         self.function_placements = placements;
+    }
+
+    /// Continues past a call whose callee answered `status_returned` in W0
+    /// and hands every other status on to this record's caller: one `cbz`
+    /// when the returned status is zero, a compare and `b.eq` otherwise.
+    fn continue_when_returned(&mut self) -> Result<()> {
+        let returned = if self.options.status_returned == 0 {
+            self.assembler.pending_zero(super::Register::X0)?
+        } else {
+            self.assembler.immediate(Immediate {
+                destination: super::Register::X9,
+                value: u64::from(self.options.status_returned),
+            })?;
+            self.assembler.word(0x6b09_001f)?; // cmp w0, w9
+            self.assembler.pending_conditional(Condition::Equal)?
+        };
+        self.assembler.returns()?;
+        let continuation = self.assembler.written;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: continuation,
+        })
     }
 
     fn return_fault(&mut self, refusal: u32) -> Result<()> {
@@ -117,6 +142,7 @@ impl<'lent> Emission<'lent> {
             function_placements: &[],
             private: crate::private::Layout::default(),
             freestanding: false,
+            bulk_copy: None,
             assembler: Assembler {
                 into: code,
                 written: 0,
@@ -308,18 +334,7 @@ impl Emitter for Emission<'_> {
             entered: Entered::Record(record),
         });
         self.assembler.word(0xf841_07fe)?;
-        self.assembler.immediate(Immediate {
-            destination: super::Register::X9,
-            value: u64::from(self.options.status_returned),
-        })?;
-        self.assembler.word(0x6b09_001f)?;
-        let returned = self.assembler.pending_conditional(Condition::Equal)?;
-        self.assembler.returns()?;
-        let continuation = self.assembler.written;
-        self.assembler.resolve(Resolved {
-            transfer: returned,
-            landing: continuation,
-        })
+        self.continue_when_returned()
     }
 
     #[inline]
@@ -350,18 +365,7 @@ impl Emitter for Emission<'_> {
             entered: Entered::Record(record),
         });
         self.assembler.word(0xf841_07fe)?;
-        self.assembler.immediate(Immediate {
-            destination: super::Register::X9,
-            value: u64::from(self.options.status_returned),
-        })?;
-        self.assembler.word(0x6b09_001f)?;
-        let returned = self.assembler.pending_conditional(Condition::Equal)?;
-        self.assembler.returns()?;
-        let continuation = self.assembler.written;
-        self.assembler.resolve(Resolved {
-            transfer: returned,
-            landing: continuation,
-        })
+        self.continue_when_returned()
     }
 
     #[inline]
@@ -406,18 +410,7 @@ impl Emitter for Emission<'_> {
             entered: Entered::Record(record),
         });
         self.assembler.word(0xf841_07fe)?;
-        self.assembler.immediate(Immediate {
-            destination: super::Register::X9,
-            value: u64::from(self.options.status_returned),
-        })?;
-        self.assembler.word(0x6b09_001f)?;
-        let returned = self.assembler.pending_conditional(Condition::Equal)?;
-        self.assembler.returns()?;
-        let continuation = self.assembler.written;
-        self.assembler.resolve(Resolved {
-            transfer: returned,
-            landing: continuation,
-        })
+        self.continue_when_returned()
     }
 
     #[inline]
@@ -473,18 +466,7 @@ impl Emitter for Emission<'_> {
             entered: Entered::Record(record),
         });
         self.assembler.word(0xf841_07fe)?;
-        self.assembler.immediate(Immediate {
-            destination: super::Register::X9,
-            value: u64::from(self.options.status_returned),
-        })?;
-        self.assembler.word(0x6b09_001f)?;
-        let returned = self.assembler.pending_conditional(Condition::Equal)?;
-        self.assembler.returns()?;
-        let continuation = self.assembler.written;
-        self.assembler.resolve(Resolved {
-            transfer: returned,
-            landing: continuation,
-        })
+        self.continue_when_returned()
     }
 
     #[inline]
@@ -551,18 +533,7 @@ impl Emitter for Emission<'_> {
             entered: Entered::Record(record),
         });
         self.assembler.word(0xf841_07fe)?;
-        self.assembler.immediate(Immediate {
-            destination: super::Register::X9,
-            value: u64::from(self.options.status_returned),
-        })?;
-        self.assembler.word(0x6b09_001f)?;
-        let returned = self.assembler.pending_conditional(Condition::Equal)?;
-        self.assembler.returns()?;
-        let continuation = self.assembler.written;
-        self.assembler.resolve(Resolved {
-            transfer: returned,
-            landing: continuation,
-        })
+        self.continue_when_returned()
     }
 
     #[inline]
@@ -593,18 +564,7 @@ impl Emitter for Emission<'_> {
         self.assembler
             .word(0xd63f_0000 | (super::Register::X16.bits() << 5))?;
         self.assembler.word(0xf841_07fe)?;
-        self.assembler.immediate(Immediate {
-            destination: super::Register::X9,
-            value: u64::from(self.options.status_returned),
-        })?;
-        self.assembler.word(0x6b09_001f)?;
-        let returned = self.assembler.pending_conditional(Condition::Equal)?;
-        self.assembler.returns()?;
-        let continuation = self.assembler.written;
-        self.assembler.resolve(Resolved {
-            transfer: returned,
-            landing: continuation,
-        })
+        self.continue_when_returned()
     }
 
     #[inline]
@@ -22374,7 +22334,55 @@ impl Emitter for Emission<'_> {
             source: count.register,
             width: Width::Doubleword,
         })?;
+        if let Some(threshold) = self.bulk_copy {
+            // Bulk spans enter the target routine, which advances X9..X11
+            // past the bytes it moves; the loops below copy the remainder.
+            self.assembler.immediate(Immediate {
+                destination: super::Register::X12,
+                value: threshold,
+            })?;
+            self.assembler.word(0xeb0c_017f)?; // cmp x11, x12
+            let small = self.assembler.pending_conditional(Condition::CarryClear)?;
+            self.assembler.word(0xf81f_0ffe)?; // str x30, [sp, #-16]!
+            let transfer = self.assembler.pending_call()?;
+            let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
+            else {
+                bail!(OutOfMemory, "no relocation slot remains for the bulk copy")
+            };
+            *cell = Some(Pending {
+                source_pc: None,
+                transfer,
+                entered: Entered::Record(crate::raw::BULK_COPY_RECORD),
+            });
+            self.assembler.word(0xf841_07fe)?; // ldr x30, [sp], #16
+            let landing = self.assembler.written;
+            self.assembler.resolve(Resolved { transfer: small, landing })?;
+        }
+        // Doublewords move while both addresses share 8-byte alignment, so
+        // every access stays aligned on Device and Normal memory alike.
+        self.assembler.word(0xaa0a_012c)?; // orr x12, x9, x10
+        self.assembler.word(0xf240_099f)?; // tst x12, #7
+        let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let wide_start = self.assembler.written;
+        self.assembler.word(0xf100_217f)?; // cmp x11, #8
+        let narrow = self.assembler.pending_conditional(Condition::CarryClear)?;
+        self.assembler.word(0xf840_854c)?; // ldr x12, [x10], #8
+        self.assembler.word(0xf800_852c)?; // str x12, [x9], #8
+        self.assembler.word(0xd100_216b)?; // sub x11, x11, #8
+        let wide_repeated = self.assembler.pending_jump()?;
+        self.assembler.resolve(Resolved {
+            transfer: wide_repeated,
+            landing: wide_start,
+        })?;
         let loop_start = self.assembler.written;
+        self.assembler.resolve(Resolved {
+            transfer: unaligned,
+            landing: loop_start,
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: narrow,
+            landing: loop_start,
+        })?;
         self.assembler.word(0xf100_017f)?;
         let completed = self.assembler.pending_conditional(Condition::Equal)?;
         self.assembler.word(0x3940_014c)?;
@@ -22504,7 +22512,31 @@ impl Emitter for Emission<'_> {
             source: count.register,
             width: Width::Doubleword,
         })?;
+        // Aligned doublewords carry the fill byte in all eight lanes.
+        self.assembler.word(0x9240_1d8c)?; // and x12, x12, #0xff
+        self.assembler.word(0xb200_c3ea)?; // mov x10, #0x0101010101010101
+        self.assembler.word(0x9b0a_7d8c)?; // mul x12, x12, x10
+        self.assembler.word(0xf240_093f)?; // tst x9, #7
+        let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let wide_start = self.assembler.written;
+        self.assembler.word(0xf100_217f)?; // cmp x11, #8
+        let narrow = self.assembler.pending_conditional(Condition::CarryClear)?;
+        self.assembler.word(0xf800_852c)?; // str x12, [x9], #8
+        self.assembler.word(0xd100_216b)?; // sub x11, x11, #8
+        let wide_repeated = self.assembler.pending_jump()?;
+        self.assembler.resolve(Resolved {
+            transfer: wide_repeated,
+            landing: wide_start,
+        })?;
         let loop_start = self.assembler.written;
+        self.assembler.resolve(Resolved {
+            transfer: unaligned,
+            landing: loop_start,
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: narrow,
+            landing: loop_start,
+        })?;
         self.assembler.word(0xf100_017f)?;
         let completed = self.assembler.pending_conditional(Condition::Equal)?;
         self.assembler.word(0x3900_012c)?;
@@ -22551,7 +22583,34 @@ impl Emitter for Emission<'_> {
             source: count.register,
             width: Width::Doubleword,
         })?;
+        // Equal 32-byte blocks advance together while both addresses share
+        // 16-byte alignment, which keeps every vector load aligned on Device
+        // and Normal memory alike. A block with a difference falls through
+        // to the byte loop, which finds its first differing byte.
+        self.assembler.word(0xaa0a_012c)?; // orr x12, x9, x10
+        self.assembler.word(0xf240_0d9f)?; // tst x12, #15
+        let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let block_start = self.assembler.written;
+        self.assembler.word(0xf100_817f)?; // cmp x11, #32
+        let short = self.assembler.pending_conditional(Condition::CarryClear)?;
+        self.assembler.word(0xad40_0520)?; // ldp q0, q1, [x9]
+        self.assembler.word(0xad40_0d42)?; // ldp q2, q3, [x10]
+        self.assembler.word(0x6e22_8c00)?; // cmeq v0.16b, v0.16b, v2.16b
+        self.assembler.word(0x6e23_8c21)?; // cmeq v1.16b, v1.16b, v3.16b
+        self.assembler.word(0x4e21_1c00)?; // and v0.16b, v0.16b, v1.16b
+        self.assembler.word(0x6e31_a800)?; // uminv b0, v0.16b
+        self.assembler.word(0x0e01_3c0c)?; // umov w12, v0.b[0]
+        self.assembler.word(0x7100_019f)?; // cmp w12, #0
+        let differs = self.assembler.pending_conditional(Condition::Equal)?;
+        self.assembler.word(0x9100_8129)?; // add x9, x9, #32
+        self.assembler.word(0x9100_814a)?; // add x10, x10, #32
+        self.assembler.word(0xd100_816b)?; // sub x11, x11, #32
+        let block_repeated = self.assembler.pending_jump()?;
+        self.assembler.resolve(Resolved { transfer: block_repeated, landing: block_start })?;
         let loop_start = self.assembler.written;
+        for transfer in [unaligned, short, differs] {
+            self.assembler.resolve(Resolved { transfer, landing: loop_start })?;
+        }
         self.assembler.word(0xf100_017f)?;
         let equal = self.assembler.pending_conditional(Condition::Equal)?;
         self.assembler.word(0x3940_012c)?;

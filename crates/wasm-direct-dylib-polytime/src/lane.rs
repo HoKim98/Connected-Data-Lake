@@ -126,10 +126,6 @@ pub struct PolytimeLaneBuilder {
         )
     )]
     mode: PolytimeMode,
-
-    /// Compiler, model and resident device configuration for marked calls
-    #[cfg_attr(feature = "clap", arg(long = "polytime-npu-deployment", env = "POLYTIME_NPU_DEPLOYMENT"))]
-    npu_deployment: Option<PathBuf>,
 }
 
 impl Default for PolytimeLaneBuilder {
@@ -138,7 +134,6 @@ impl Default for PolytimeLaneBuilder {
         Self {
             engine: PolytimeEngineBuilder::default(),
             mode: PolytimeMode::default(),
-            npu_deployment: None,
         }
     }
 }
@@ -160,9 +155,6 @@ impl PolytimeLaneBuilder {
     pub fn build(&self) -> Result<PolytimeLane> {
         let mode = self.mode;
         let engine = self.engine.build()?;
-        if self.npu_deployment.is_some() && mode != PolytimeMode::Aot {
-            refuse!(InvalidInput, "NPU deployment requires the AOT lane")
-        }
 
         let images = match mode {
             PolytimeMode::Aot => Some(::tempfile::TempDir::new()?),
@@ -176,7 +168,6 @@ impl PolytimeLaneBuilder {
             engine,
             images,
             mode,
-            npu_deployment: self.npu_deployment.clone(),
         })
     }
 }
@@ -207,7 +198,6 @@ pub struct PolytimeLane {
 
     /// The lane every container of this run is entered on.
     mode: PolytimeMode,
-    npu_deployment: Option<PathBuf>,
 }
 
 impl PolytimeLane {
@@ -233,7 +223,6 @@ impl PolytimeLane {
             engine,
             images: None,
             mode: PolytimeMode::Jit,
-            npu_deployment: None,
         }
     }
 
@@ -320,7 +309,7 @@ impl PolytimeLane {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "polytime_lane_emit",
         level = tracing::Level::INFO,
-        skip(self),
+        skip(self, bytes),
         err(Display),
     ))]
     fn emit(&self, poly: &Path, bytes: &[u8]) -> Result<(PathBuf, Option<Arc<crate::offload::OffloadModule>>)> {
@@ -334,10 +323,17 @@ impl PolytimeLane {
         let nth = self.emitted.fetch_add(1, Ordering::Relaxed);
         let dir = images.path().join(nth.to_string());
         fs::create_dir_all(&dir)?;
-        let offloads = self.npu_deployment.as_ref().map(|configuration| {
-            crate::offload::open(configuration, bytes, &dir.join("model.fxb"))
-                .map(Arc::new).map_err(|error| refused!(InvalidData, "resident preparation: {error}"))
-        }).transpose()?;
+        // NPU-hinted call sites compile to resident EDFs during this warm-up;
+        // a container without one emits its plain image. Outputs stay on the
+        // device until a guest access or a later call reads them.
+        let offloads = match crate::offload::open(bytes, &dir.join("model.fxb"), true) {
+            Ok(module) => module.map(Arc::new),
+            Err(error) => {
+                ::std::eprintln!("Polytime offload of {}: {error}; hinted calls use their source bodies",
+                    poly.display());
+                None
+            }
+        };
         let object = if let Some(resident) = &offloads {
             let object = dir.join("module.so");
             match self.engine.emitter() {
@@ -346,14 +342,8 @@ impl PolytimeLane {
                 crate::Emitter::Llvm => {
                     #[cfg(feature = "llvm")]
                     {
-                        let bindings = resident.bindings().iter().map(|binding|
-                            ::polytime_llvm_aot::OffloadBinding {
-                                caller_record: binding.caller_record, call_pc: binding.call_pc,
-                                callee_record: binding.callee_record, entry: binding.entry,
-                                context: binding.context,
-                            }).collect::<Vec<_>>();
                         ::polytime_llvm_aot::compile_with_offloads(
-                            poly, &object, self.engine.shape(), &bindings)?;
+                            poly, &object, self.engine.shape(), resident.bindings())?;
                     }
                     #[cfg(not(feature = "llvm"))]
                     { refuse!(Unsupported, "resident LLVM emission requires the llvm build feature") }
@@ -907,7 +897,7 @@ impl PolytimeTemplate {
     /// The in-process lane reserves nothing: each of its works carries a guest
     /// memory of its own.
     pub fn instantiate(&self) -> Result<PolytimeWork> {
-        let held = match &self.held {
+        let mut held = match &self.held {
             TemplateHeld::Aot { poly, template, offloads, .. } => {
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
                     ::std::eprintln!("Polytime AOT instantiates work");
@@ -929,7 +919,11 @@ impl PolytimeTemplate {
                 WorkHeld::Jit(template.instantiate()?)
             }
         };
-        Ok(PolytimeWork { held, allocations: Vec::new() })
+        let (params, ret) = match &mut held {
+            WorkHeld::Aot { work, .. } => (work.params(), work.ret()),
+            WorkHeld::Jit(work) => (work.params(), work.ret()),
+        };
+        Ok(PolytimeWork { held, params, ret, allocations: Vec::new() })
     }
 }
 
@@ -940,7 +934,27 @@ impl PolytimeTemplate {
 /// lane out of every host above.
 pub struct PolytimeWork {
     held: WorkHeld,
+    /// The host address of the guest's parameter slot.
+    ///
+    /// Both lanes fix the state block when the work is cut: the image's
+    /// allocator lends it once and the in-process lane maps it once. So the
+    /// slot is resolved here, and every call reads one word instead of
+    /// asking the lane to fold the layout again.
+    params: *mut c_void,
+    /// The host address of the guest's return slot, fixed for the reason
+    /// [`Self::params`] is.
+    ret: *const c_void,
     allocations: Vec<AotAllocation>,
+}
+
+impl Drop for PolytimeWork {
+    fn drop(&mut self) {
+        if let WorkHeld::Aot { memory, offloads: Some(offloads), .. } = &self.held {
+            if let Err(error) = offloads.release_guest_memory(memory.base(), memory.len()) {
+                ::std::eprintln!("resident guest release: {error}");
+            }
+        }
+    }
 }
 
 type HeapEntry = unsafe extern "C" fn(*mut [u64; 3]) -> u32;
@@ -1015,18 +1029,12 @@ impl GuestWorkHandle for PolytimeWork {
 
     #[inline]
     fn params(&mut self) -> *mut c_void {
-        match &mut self.held {
-            WorkHeld::Aot { work, .. } => work.params(),
-            WorkHeld::Jit(work) => work.params(),
-        }
+        self.params
     }
 
     #[inline]
     fn ret(&self) -> *const c_void {
-        match &self.held {
-            WorkHeld::Aot { work, .. } => work.ret(),
-            WorkHeld::Jit(work) => work.ret(),
-        }
+        self.ret
     }
 
     #[inline]
