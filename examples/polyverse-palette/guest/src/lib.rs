@@ -22,7 +22,6 @@ pub fn polyasm_entry(horizontal: f32) -> Color {
 }
 
 #[cfg(target_abi = "polyasm")]
-#[unsafe(no_mangle)]
 pub fn prove_color() {
     use polyasm::property::{Accelerator, arch, require_always};
     require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);

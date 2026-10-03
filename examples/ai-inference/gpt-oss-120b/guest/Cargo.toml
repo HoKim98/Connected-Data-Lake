@@ -1,6 +1,6 @@
 [package]
 name = "gpt-oss-120b-guest"
-description = "GPT-OSS-120B PolyASM HTTP guest and checked checkpoint source"
+description = "GPT-OSS-120B PolyASM HTTP guest with placement-requested decoder stages"
 
 authors = { workspace = true }
 documentation = { workspace = true }
@@ -26,10 +26,6 @@ default = ["export", "unwind"]
 # crate to drive the decoder alone leaves it off, because the record imports
 # the host interface a gateway supplies and nothing else can resolve.
 export = []
-# Exports a bounded checkpoint-backed projection probe as the sole HTTP
-# route in a dedicated fixture image. The production chat route is selected
-# when this feature is absent.
-projection-fixture = ["export"]
 std = ["wasm-direct-core/std"]
 tracing = [
     "dep:tracing",

@@ -52,7 +52,7 @@ pub struct SourceContract {
 }
 
 /// Compare executable closure structure with an explicit ordinary library.
-/// Requests and symbol names select entry points; typed bodies decide binding.
+/// Requests select entry points; typed bodies decide binding.
 /// The complete constant arena is retained as a conservative data condition.
 pub fn bind_source_contract(image: &RuntimeImage, root: u32,
     library: &RuntimeImage, library_root: u32) -> Result<SourceContract, String>
@@ -114,47 +114,88 @@ pub fn bind_source_contract(image: &RuntimeImage, root: u32,
     Ok(SourceContract { record_pairs: forward.into_iter().collect(), instruction_count })
 }
 
-/// Deployment selector for one marker call site's callee record.
+/// Deployment selector for one marker call site's callee record. The call
+/// graph names the entry, so model functions keep plain Rust linkage and any
+/// spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntrySelector<'a> {
-    /// The `ordinal`-th marked call in (caller record, call PC) order,
-    /// optionally within one named caller.
-    Call { caller: Option<&'a str>, ordinal: usize },
-    /// The marked callee whose Rust path ends in this identifier.
-    Callee(&'a str),
+pub enum EntrySelector {
+    /// The `n`-th hinted call of the image in (caller record, call PC) order.
+    Call(usize),
+    /// The hinted call a dispatching caller reaches when its first integer
+    /// argument equals `k`.
+    Case(i64),
 }
 
-impl<'a> EntrySelector<'a> {
-    /// Read `"name"`, `{"callee": "name"}` or `{"caller": "name", "call": n}`.
-    pub fn from_json(value: &'a serde_json::Value) -> Result<Self, String> {
-        if let Some(name) = value.as_str() { return Ok(Self::Callee(name)); }
-        if let Some(name) = value.get("callee").and_then(serde_json::Value::as_str) {
-            return Ok(Self::Callee(name));
+impl EntrySelector {
+    /// Read `n`, `{"call": n}` or `{"case": k}`.
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
+        if let Some(case) = value.get("case").and_then(serde_json::Value::as_i64) {
+            return Ok(Self::Case(case));
         }
-        let ordinal = value.get("call").and_then(serde_json::Value::as_u64)
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| format!("stage entry {value} requires callee or call"))?;
-        let caller = match value.get("caller") {
-            None => None,
-            Some(name) => Some(name.as_str().ok_or("stage entry caller requires a string")?),
-        };
-        Ok(Self::Call { caller, ordinal })
+        value.as_u64().or_else(|| value.get("call").and_then(serde_json::Value::as_u64))
+            .and_then(|value| usize::try_from(value).ok()).map(Self::Call)
+            .ok_or_else(|| format!("stage entry {value} requires a hinted call or case"))
     }
 }
 
-/// Final identifier of a Rust symbol: an unmangled name, a v0 path
-/// (`..24first_tokenwise_separate`), or a legacy path (`..17h<hash>E`).
-fn record_named(image: &RuntimeImage, record: u32, name: &str) -> bool {
-    let Some(symbol) = image.record_name(record) else { return false };
-    if symbol == name { return true; }
-    let suffix = format!("{}{}", name.len(), name);
-    let path = symbol.strip_suffix('E').and_then(|path| {
-        let (head, hash) = path.split_at_checked(path.len().checked_sub(19)?)?;
-        (hash.starts_with("17h") && hash[3..].bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then_some(head)
-    }).unwrap_or(symbol);
-    (symbol.starts_with("_R") || symbol.starts_with("_ZN") || symbol.starts_with("__ZN"))
-        && path.ends_with(&suffix)
+/// The case value of each hinted call a dispatching caller reaches straight
+/// from its entry dispatch: the run of register copies and branches on its
+/// first integer parameter that opens the caller. An equality branch on the
+/// parameter or a jump-table arm selects the case.
+fn dispatch_cases(image: &RuntimeImage, caller: u32) -> BTreeMap<u32, i64> {
+    use polyasm_format::{executable::OperandLayout, immediate::Immediate};
+    let program = image.program();
+    let mut cases = BTreeMap::new();
+    let Some(function) = program.function_by_record(caller) else { return cases };
+    let reached = |local: u32| -> Option<u32> {
+        for index in local..function.count {
+            let step = program.at(function.first + index)?;
+            if direct_call(step.opcode) {
+                return step.requested.architecture().is_some().then_some(step.pc);
+            }
+            if step.target_index.is_some() || !step.arms.is_empty()
+                || matches!(step.opcode, Opcode::Ret | Opcode::Trap) { return None; }
+        }
+        None
+    };
+    let mut held = BTreeSet::from([0_u8]);
+    for index in 0..function.count {
+        let Some(step) = program.at(function.first + index) else { break };
+        let first = step.regs[0].map(|register| register.number());
+        let second = step.regs[1].map(|register| register.number());
+        match step.opcode {
+            Opcode::Nop | Opcode::PushFrame | Opcode::PushFrameSave => continue,
+            Opcode::Xmov => {
+                let (Some(into), Some(from)) = (first, second) else { break };
+                if held.contains(&from) { held.insert(into); } else { held.remove(&into); }
+                continue;
+            }
+            _ => {}
+        }
+        if !first.is_some_and(|register| held.contains(&register)) { break; }
+        if step.opcode == Opcode::BrTable32 {
+            for (case, arm) in step.arms.iter().enumerate() {
+                if let Some(pc) = arm.and_then(|arm| reached(arm)) { cases.insert(pc, case as i64); }
+            }
+            break;
+        }
+        let layout = step.opcode.operand_layout();
+        if !matches!(layout, OperandLayout::RegisterImmediate8Target
+            | OperandLayout::RegisterImmediate32Target) { break; }
+        if !matches!(step.opcode, Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32
+            | Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32) { continue; }
+        let signed = matches!(step.opcode.immediate(), Some(Immediate::Signed));
+        let case = match layout {
+            OperandLayout::RegisterImmediate8Target if signed => i64::from(step.aux as u8 as i8),
+            OperandLayout::RegisterImmediate8Target => i64::from(step.aux & 0xff),
+            _ if signed => i64::from(step.aux as i32),
+            _ => i64::from(step.aux),
+        };
+        let Some(target) = step.target_index.and_then(|target| target.checked_sub(function.first))
+            else { continue };
+        if let Some(pc) = reached(target) { cases.insert(pc, case); }
+    }
+    cases
 }
 
 #[derive(Clone, Debug)]
@@ -328,33 +369,23 @@ impl SourcePlan {
     }
 
     /// Resolve one deployment entry to the callee record of a marker call
-    /// site. The callee record is the device entry; its symbol spelling is
-    /// optional, so model functions keep ordinary Rust linkage.
-    pub fn select_entry(&self, image: &RuntimeImage, selector: &EntrySelector<'_>)
+    /// site. The callee record is the device entry.
+    pub fn select_entry(&self, image: &RuntimeImage, selector: &EntrySelector)
         -> Result<u32, String>
     {
-        let record = match selector {
-            EntrySelector::Call { caller, ordinal } => {
-                let calls = self.hint_calls().filter(|call| caller.is_none_or(|name|
-                    record_named(image, call.caller_record, name))).collect::<Vec<_>>();
-                let call = calls.get(*ordinal).ok_or_else(|| format!(
-                    "marked call {ordinal}{} selects one of {} marked calls",
-                    caller.map(|name| format!(" in {name}")).unwrap_or_default(), calls.len()))?;
+        let record = match *selector {
+            EntrySelector::Call(ordinal) => self.hint_calls().nth(ordinal).ok_or_else(|| format!(
+                "marked call {ordinal} selects one of {} marked calls", self.hint_calls().count()))?
+                .callee_record,
+            EntrySelector::Case(case) => {
+                let callers = self.hint_calls().map(|call| call.caller_record).collect::<BTreeSet<_>>();
+                let cases = callers.into_iter().map(|caller| (caller, dispatch_cases(image, caller)))
+                    .collect::<BTreeMap<_, _>>();
+                let mut found = self.hint_calls().filter(|call| cases.get(&call.caller_record)
+                    .and_then(|cases| cases.get(&call.call_pc)) == Some(&case));
+                let call = found.next().ok_or_else(|| format!("no hinted call is dispatched by case {case}"))?;
+                if found.next().is_some() { return Err(format!("case {case} dispatches two hinted calls")); }
                 call.callee_record
-            }
-            EntrySelector::Callee(name) => {
-                let mut matches = self.hint_calls().map(|call| call.callee_record)
-                    .filter(|&record| record_named(image, record, name))
-                    .collect::<BTreeSet<_>>().into_iter();
-                let record = matches.next().ok_or_else(|| format!(
-                    "marked callee {name}; marked callees: {}", self.hint_calls()
-                        .map(|call| call.callee_record).collect::<BTreeSet<_>>().into_iter()
-                        .map(|record| image.record_name(record).unwrap_or("<unnamed>").to_owned())
-                        .collect::<Vec<_>>().join(", ")))?;
-                if let Some(other) = matches.next() {
-                    return Err(format!("marked callee {name} names records {record} and {other}"));
-                }
-                record
             }
         };
         if !self.roots.iter().any(|root| root.root_record == record) {

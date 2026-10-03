@@ -241,3 +241,4 @@ notify = { workspace = true }
 
 [dev-dependencies]
 polytime-machine-polyasm = { workspace = true }
+rustc-demangle = { workspace = true }

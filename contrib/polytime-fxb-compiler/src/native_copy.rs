@@ -186,7 +186,7 @@ fn transfer(a: &mut RngdAssembler, fragment: u64, axis1: u8, axis2: u8, stride2:
         a.store(Width::Word, stride2, 26, strides + 8)?;
     }
     a.dsb_sy();
-    for line in (0..256).step_by(16) {
+    for line in (0..256).step_by(64) {
         a.add_imm64(5, 26, line)?;
         a.dc_cvac(5)?;
     }
@@ -199,3 +199,4 @@ fn transfer(a: &mut RngdAssembler, fragment: u64, axis1: u8, axis2: u8, stride2:
     a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(timed_out))?;
     a.submit_tuc_batch_with_completion(&commands, 12, [13, 14, 15, 16], Some(timed_out))
 }
+

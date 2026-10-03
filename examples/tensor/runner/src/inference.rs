@@ -1,13 +1,8 @@
 //! Run the chat guest's inference engine with core-backed files and timing.
-#![no_main]
-#![no_std]
 extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
-use core::{
-    ffi::{CStr, c_char},
-    fmt::Write,
-};
+use core::fmt::Write;
 use tensor_guest::{consts::MESSAGES, engine};
 use wasm_direct_core::{
     builtins::clock, error::ErrorKind, fs, math::consts::*, path::PathBuf,
@@ -49,41 +44,13 @@ async fn run(arguments: &[&str]) -> Result<()> {
     written.map(|_| ())
 }
 
-/// # Safety
-/// The platform supplies `argc` valid NUL-terminated argument pointers.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn main(argc: i32, argv: *const *const c_char) -> i32 {
-    wasm_direct_core::entrypoint(|| {
-        let Some(count) =
-            usize::try_from(argc).ok().filter(|count| *count >= ONE)
-        else {
-            return ONE as i32;
-        };
-        // SAFETY: the startup contract supplies the live argument array.
-        let arguments = unsafe { core::slice::from_raw_parts(argv, count) };
-        let arguments: core::result::Result<Vec<_>, _> = arguments
-            .iter()
-            .skip(ONE)
-            .map(|&argument| {
-                // SAFETY: each argument is a live NUL-terminated string.
-                unsafe { CStr::from_ptr(argument) }.to_str()
-            })
-            .collect();
-        let Ok(arguments) = arguments else {
-            return ONE as i32;
-        };
-        match wasm_direct_core::try_block_on(run(&arguments)) {
-            Ok(()) => ZERO as i32,
-            Err(_) => ONE as i32,
-        }
-    })
+fn main() -> Result<()> {
+    use clap::Parser;
+    let args = example_runner::Arguments::parse();
+    let arguments: Vec<_> = args.arguments.iter().map(String::as_str).collect();
+    wasm_direct_core::try_block_on(run(&arguments))
 }
 
 #[global_allocator]
 static ALLOCATOR: wasm_direct_core::alloc::LinuxAllocator =
     wasm_direct_core::alloc::LinuxAllocator::new();
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    wasm_direct_core::intrinsics::abort()
-}

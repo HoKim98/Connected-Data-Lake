@@ -1,4 +1,4 @@
-# 자체 elementwise·reduce·RoPE·argmax leaf 선택
+# 자체 elementwise·reduce·RoPE·argmax·구성 leaf 선택
 
 `contrib/polytime-fxb-compiler/src/native_codegen/structure.rs`는 PolyASM record 하나를 dataflow 요약으로 읽고, `native_codegen/kernel.rs::kernels`가 요약에서 장치 kernel을 고른다. `find_binary_functions`·`find_silu_functions`·`find_scalar_array_functions`·`find_array_functions`·`find_reduction_functions`·`find_square_sum_functions`·`find_pairwise_functions`·`find_argmax_functions`·`find_array_comparison_functions`·`find_scalar_expression_functions`가 이 목록을 읽어 `descriptor.rs`에 callable을 넘긴다. 선택 기준은 계산 구조이고, register 배정·unroll 폭·나머지 루프·pointer/index induction·frame spill이 달라도 선택 결과는 같다.
 
@@ -29,12 +29,14 @@ ABI는 정수 인자를 정수 register 0부터, 부동소수 인자를 부동�
 | argmax | 정수 누산기 chain `select(max < bf16(x[i]), i, best)`, 비교 index와 선택 index가 같은 원소 |
 | pairwise | 중첩 루프 store 둘, `out[L] = x_L·c[4p] + x_R·c[4p+1]`, `out[R] = x_L·c[4p+2] + x_R·c[4p+3]`, `R − L = pairs`, `L = g·2·pairs + p` |
 | reduced expression | 반환값이 reduction 결과·부동소수 인자·상수·정수 인자 FP32 변환의 scalar 식 |
+| scaled product | BF16 store 값 `(bf16(x[i]) · s) · bf16(g[i])`, FP32 곱 둘 |
 
 ## Qwen leaf 대응
 
 | `serving.rs` leaf | Kernel | 장치 본문 |
 |---|---|---|
 | `add_f32_bf16_to_bf16` | Binary Add F32Bf16ToBf16 | `native_binary::emit_callable_format` |
+| `add_bf16` | Binary Add Bf16 | stream `AddBf16`, core `Elementwise::AddBf16` |
 | `mul_bf16` | Binary Mul Bf16 | 같음 |
 | `mul_f32_to_bf16` | Binary Mul F32ToBf16 | 같음 |
 | `silu_f32_to_bf16` | Binary SigmoidMul F32ToBf16, lhs = rhs | 같음 |
@@ -50,18 +52,39 @@ ABI는 정수 인자를 정수 register 0부터, 부동소수 인자를 부동�
 | `greater_f32` | scalar 비교 | `native_compare::emit_scalar_callable` |
 | `reciprocal_sqrt`·`mean_offset` | scalar 식 | `native_scalar::emit_callable` |
 
-Reduced expression 본문은 256-byte 경계에 reduction 본문과 식 본문을 차례로 싣는다. 부동소수 인자는 register 8+k로 옮기고, reduction 결과는 register 0, 정수 인자의 `ucvtf`·`scvtf` 결과는 register 1에 둔다. Reduction workspace는 식 workspace 뒤 256-byte 경계에서 시작한다.
+Reduced expression 본문은 256-byte 경계에 reduction 본문과 식 본문을 차례로 싣는다. 부동소수 인자는 register 8+k로 옮기고, reduction 결과는 register 0, 정수 인자의 `ucvtf`·`scvtf` 결과는 register 1에 둔다. Reduction workspace는 식 workspace 끝의 256-byte 경계에서 시작한다.
 
 `qwen2_5_0_5b_serving.poly`에서 kernel 20개가 선택되고, 장치 본문 25개가 생성되며, marked root 10개가 모두 `raw::aarch64_with_replacements`로 lowering된다. 같은 선택을 `qwen2_5_0_5b_guest.poly`에 적용하면 kernel 12개가 모두 serving leaf다.
 
-## 이어지는 항목
+## 구성 leaf
 
-- 하드웨어 수치는 통합 단계의 native EDF 실행이 측정한다.
-- 장치 reduction은 네 값 tree 순서로 더하고, source는 원소 순서로 더한다. RMS 역수의 BF16 결과 일치는 Qwen 비교 실행이 판정한다.
+`native_codegen/composite.rs::composite`는 행 이동·전치·행 단위 변환·RMSNorm·softmax·attention leaf를 구조로 고르고 image마다 결과를 보관한다. `structure.rs::summarize_runs`는 `MemoryCopy`·`MemoryMove`·`MemorySet`을 `RunFact`(목적지·원본·채움 byte·길이)로, 남은 호출을 `CallFact`(callee·루프·인자 값)로 읽는다. 주소와 길이는 인자·루프 값·load atom의 다항식으로 비교한다. 각 규칙이 장치 본문의 인자 순서를 정한다.
+
+| 구성 | 구조 |
+|---|---|
+| Gather | 정수 5개. 복사 `rows + i·b ← table + s·b`, `s = load32(slots + 4i)`, 0 채움 `rows + i·b`, 루프 탈출이 count를 읽음 |
+| Scatter | 정수 5개. 복사 `table + s·b ← rows + i·b` |
+| Fill | 정수 4개. 첫 복사 `rows ← row` 길이 b, 루프 복사 `rows + f·b ← rows` |
+| Copy | 정수 6개. 복사 `rows + c·rs ← source + c·ss`, 길이 b |
+| Transpose | 정수 6개. 16-bit store `target + 2(c·ts + r)`, 값 `load16(source + 2(r·ss + c))` |
+| PairRows | 정수 6개. 루프 호출이 Pairwise kernel, 인자 `input + 4·p·g·r`, `coefficients + 8·p·r` |
+| NormRows | 정수 5개·FP32 1개. 루프 호출 셋: 역 RMS(FP32 반환, sqrt·div), Scalar Mul BF16(그 결과), Binary Mul BF16(gamma) |
+| NormRanges | 정수 5개·FP32 1개·정수 2개. 루프 호출 둘: 역 RMS(FP32 반환, sqrt·div, 구간 인자 둘), scaled product(그 결과, gamma) → `native_core::emit_rms_norm_ranged` |
+| Softmax | 정수 7개·FP32 1개. mask byte load, 최대값 비교, Fexp32 callee, Fdiv32, BF16·FP32 store |
+| Attention | 정수 15개. callee가 FP32·BF16 출력 matmul, Unary Exp, Reduce Max·Sum |
+| KeyValueScatter | 정수 9개. Scatter 둘, 행 길이 `2·kv_width` |
+
+Stage entry는 marker 호출의 callee다(`source.rs::EntrySelector`). `{"case":k}`는 caller 첫머리 dispatch에서 첫 정수 인자가 k인 분기·jump-table arm이 곧바로 닿는 힌트 호출을 고른다.
+
+## 수치 경계
+
+- 하드웨어 수치는 native EDF 서빙 계측([OWN_EDF_SERVE.md](OWN_EDF_SERVE.md))에 있다.
+- 장치 reduction은 네 값 tree 순서로 더하고, source는 원소 순서로 더한다. RMS 역수의 BF16 결과 일치는 Qwen 서빙 비교 실행의 token id 일치로 판정한다.
 - SigmoidMul의 BF16 출력은 Add 계열 cast 설정(`+0x100`, `+0x10d`)을 쓰고, Mul·Div는 `+0x1c2 = 0x16` cast를 쓴다.
 - `project_with_bias`·`normalize`의 bias 덧셈과 row 복사는 stage 본문에 inline된 루프로 PE AArch64에서 실행된다.
 
 ```sh
 rg -n 'fn summarize|fn run_loop|fn specialize|fn fill' contrib/polytime-fxb-compiler/src/native_codegen/structure.rs
 rg -n 'fn elementwise|fn reduction|fn reduced_expression|fn argmax|fn pairwise' contrib/polytime-fxb-compiler/src/native_codegen/kernel.rs
+rg -n 'fn row_moves|fn transpose|fn pair_rows|fn norm_rows|fn softmax|fn attention' contrib/polytime-fxb-compiler/src/native_codegen/composite.rs
 ```

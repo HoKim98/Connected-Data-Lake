@@ -105,12 +105,16 @@ pub fn plan_manifest(
     identity: &ManifestIdentity,
 ) -> Result<ManifestPlan, String> {
     let config_path = model_directory.as_ref().join("config.json");
-    let config_bytes = fs::read(&config_path)
-        .map_err(|error| format!("model config {}: {error}", config_path.display()))?;
-    let config: serde_json::Value = serde_json::from_slice(&config_bytes)
-        .map_err(|error| format!("model config {}: {error}", config_path.display()))?;
-    let config = config.as_object().ok_or("model config root requires an object")?;
-    let model = model_metadata(config, &identity.hub_repo_id)?;
+    // A gateway FXB derived from a PolyASM image alone names no model config;
+    // its manifest then carries no model metadata.
+    let model = if config_path.is_file() {
+        let config_bytes = fs::read(&config_path)
+            .map_err(|error| format!("model config {}: {error}", config_path.display()))?;
+        let config: serde_json::Value = serde_json::from_slice(&config_bytes)
+            .map_err(|error| format!("model config {}: {error}", config_path.display()))?;
+        let config = config.as_object().ok_or("model config root requires an object")?;
+        model_metadata(config, &identity.hub_repo_id)?
+    } else { BTreeMap::new() };
 
     let mut kernels = BTreeMap::<String, Vec<KernelVariant>>::new();
     let mut assignments = Vec::with_capacity(variants.len());
@@ -478,7 +482,9 @@ pub enum KernelInterface {
     Artifact,
     /// `--fxb` kernel table: tokenwise stages write K and V rows into the
     /// cache through one `kv_scatter_index`, and attention stages read every
-    /// attended position through one `kv_gather_index`.
+    /// attended position through one `kv_gather_index`. Port order follows
+    /// the loader's dense-decoder operand layout: checkpoint weights in the
+    /// loader's weight order, projection biases outside the ports.
     Fxb,
 }
 
@@ -591,19 +597,15 @@ impl KernelwisePlan {
                 .max().unwrap_or(0) + options.cache_margin_blocks;
             let cache = |name: &'static str, index: u64, mutable: bool| KernelPort { mutable,
                 ..runtime(name, bf16, vec![blocks, block, kv_heads, head], "kv_caches", true, vec![index]) };
+            // The loader's operand layout carries Q/K/V weights without
+            // their biases; a stage takes biases from its own constants.
             let projections = |relative: &str, rows: u64| {
                 let mut ports = Vec::new();
-                for (weight, bias_port, width, name) in [
-                    ("attn_q_proj_weight", "attn_q_proj_bias", query, "q_proj"),
-                    ("attn_k_proj_weight", "attn_k_proj_bias", key, "k_proj"),
-                    ("attn_v_proj_weight", "attn_v_proj_bias", key, "v_proj"),
-                ] {
+                for (weight, width, name) in [("attn_q_proj_weight", query, "q_proj"),
+                    ("attn_k_proj_weight", key, "k_proj"), ("attn_v_proj_weight", key, "v_proj")]
+                {
                     ports.push(parameter(weight, vec![width, hidden],
                         layer(&format!("self_attn.{name}.weight"), relative)));
-                    if bias {
-                        ports.push(parameter(bias_port, vec![width],
-                            layer(&format!("self_attn.{name}.bias"), relative)));
-                    }
                 }
                 ports.push(parameter("rope_table", rope_shape.clone(), rope.clone()));
                 ports.push(runtime("position_ids", "RawInt32", vec![rows], "position_ids", false, vec![]));
@@ -618,8 +620,8 @@ impl KernelwisePlan {
                 activation("hidden_states", vec![rows, hidden], Activation::Hidden),
                 parameter("attn_o_proj_weight", vec![hidden, query], layer("self_attn.o_proj.weight", "layer")),
                 parameter("post_attention_norm_weight", vec![hidden], layer("post_attention_layernorm.weight", "layer")),
-                parameter("mlp_up_weight", vec![intermediate, hidden], layer("mlp.up_proj.weight", "layer")),
                 parameter("mlp_gate_weight", vec![intermediate, hidden], layer("mlp.gate_proj.weight", "layer")),
+                parameter("mlp_up_weight", vec![intermediate, hidden], layer("mlp.up_proj.weight", "layer")),
                 parameter("mlp_down_weight", vec![hidden, intermediate], layer("mlp.down_proj.weight", "layer"))];
             for role in [KernelRole::First, KernelRole::Mid, KernelRole::Last] {
                 for &rows in &options.tokenwise_sizes {

@@ -82,7 +82,6 @@ pub unsafe fn mul_bf16(lhs: *const u16, rhs: *const u16, output: *mut u16,
 /// All pointers cover `length` elements. Output may equal the BF16 input and
 /// occupies storage disjoint from the FP32 input.
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub unsafe fn mul_f32_bf16_to_bf16(lhs: *const f32, rhs: *const u16,
     output: *mut u16, length: usize) {
     unsafe {
@@ -98,7 +97,6 @@ pub unsafe fn mul_f32_bf16_to_bf16(lhs: *const f32, rhs: *const u16,
 /// Inputs cover `length` FP32 elements. Output covers `length` BF16 elements
 /// and occupies storage disjoint from both input arrays.
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub unsafe fn mul_f32_to_bf16(lhs: *const f32, rhs: *const f32,
     output: *mut u16, length: usize) {
     unsafe {
@@ -134,7 +132,6 @@ pub unsafe fn silu_bf16(input: *const u16, output: *mut u16, length: usize) {
 /// Input covers `length` FP32 elements and output covers `length` BF16
 /// elements. Output may share input's base address for forward compression.
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub unsafe fn silu_f32_to_bf16(input: *const f32, output: *mut u16,
     length: usize) {
     unsafe {
@@ -151,7 +148,6 @@ pub unsafe fn silu_f32_to_bf16(input: *const f32, output: *mut u16,
 /// # Safety
 /// Each pointer covers `length` FP32 elements. Output may equal input.
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub unsafe fn silu_f32(input: *const f32, output: *mut f32, length: usize) {
     unsafe {
         for element in 0..length {
@@ -218,86 +214,113 @@ pub unsafe fn divide_f32_to_bf16(input: *const f32, output: *mut u16,
     }
 }
 
-/// Returns the reciprocal square root after division and an additive offset.
-#[inline(never)]
-pub fn reciprocal_sqrt(value: f32, divisor: f32, offset: f32) -> f32 {
-    1.0 / wasm_direct_core::math::elementary::sqrt(value / divisor + offset)
-}
-
-/// Adds squared BF16 values in FP32 source order.
+/// Reciprocal root-mean-square of one BF16 row with an FP32 additive
+/// offset, summed in the reference accelerator's order. The row splits into
+/// `partials` contiguous column ranges of `width / partials` columns, the
+/// last range taking the remainder. A range sums its FP32 squares in column
+/// order, or, with `mirrored` at 1, sums four-column blocks as
+/// `(s0 + s3) + (s1 + s2)` in block order with leftover columns after them.
+/// Range sum `p` contributes `p / width + epsilon / partials`; the
+/// contributions add in range order and the result is `1 / sqrt(total)`.
 ///
 /// # Safety
-/// Input covers `length` BF16 elements.
+/// Input covers `width` BF16 elements; `width` and `partials` are positive.
 #[inline(never)]
-#[unsafe(no_mangle)]
-pub unsafe fn square_sum(input: *const u16, length: usize) -> f32 {
+pub unsafe fn rms_inverse(input: *const u16, width: usize, epsilon: f32, partials: usize,
+    mirrored: usize) -> f32 {
     unsafe {
-        let mut sum = 0.0_f32;
-        for index in 0..length {
-            let value = bf16_read(input, index);
-            sum += value * value;
+        let span = width / partials;
+        let offset = epsilon / partials as f32;
+        let mut total = 0.0_f32;
+        let mut partial = 0;
+        while partial < partials {
+            let start = partial * span;
+            let end = if partial + 1 == partials { width } else { start + span };
+            let mut sum = 0.0_f32;
+            let mut column = start;
+            if mirrored != 0 {
+                while column + 4 <= end {
+                    let a = bf16_read(input, column);
+                    let b = bf16_read(input, column + 1);
+                    let c = bf16_read(input, column + 2);
+                    let d = bf16_read(input, column + 3);
+                    sum += (a * a + d * d) + (b * b + c * c);
+                    column += 4;
+                }
+            }
+            while column < end {
+                let value = bf16_read(input, column);
+                sum += value * value;
+                column += 1;
+            }
+            total += sum / width as f32 + offset;
+            partial += 1;
         }
-        sum
+        1.0 / wasm_direct_core::math::elementary::sqrt(total)
     }
 }
 
-/// Divides one FP32 value before adding its FP32 offset.
-#[inline(never)]
-pub fn mean_offset(value: f32, divisor: f32, offset: f32) -> f32 {
-    value / divisor + offset
-}
+/// RMSNorm sites of the decoder stages: layer 0's input, each layer's
+/// post-attention residual, the input of layers after the first, and the
+/// final hidden row.
+#[derive(Clone, Copy)]
+enum Site { Input, Attention, Next, Final }
 
-/// Adds an FP32 offset after the ordered square sum and division.
-///
-/// # Safety
-/// Input covers `length` BF16 elements.
-#[inline(never)]
-#[unsafe(no_mangle)]
-pub unsafe fn partial_square_mean(input: *const u16, length: usize,
-    divisor: f32, offset: f32) -> f32 {
-    unsafe {
-        mean_offset(square_sum(input, length), divisor, offset)
+/// Square-sum ranges `(partials, mirrored)` of an RMSNorm site in the
+/// reference accelerator's arithmetic. Single-row steps (decode) and
+/// multi-row steps (prefill) partition the rows differently.
+fn partition(site: Site, decode: bool) -> (usize, usize) {
+    match (site, decode) {
+        (Site::Input, true) => (16, 0),
+        (Site::Input, false) | (Site::Next, _) => (16, 1),
+        (Site::Attention, true) => (32, 0),
+        (Site::Final, true) => (64, 0),
+        (Site::Attention | Site::Final, false) => (4, 0),
     }
 }
 
-/// Returns the reciprocal root-mean-square with an FP32 additive offset.
-///
-/// # Safety
-/// Input covers `width` BF16 elements and `width` is positive.
-#[inline(never)]
-#[unsafe(no_mangle)]
-pub unsafe fn rms_inverse(input: *const u16, width: usize, epsilon: f32) -> f32 {
-    unsafe {
-        let mut sum = 0.0_f32;
-        project_f32(input, input, core::ptr::null(), &mut sum, 1, width);
-        reciprocal_sqrt(sum, width as f32, epsilon)
-    }
-}
-
-/// RMS-normalize one BF16 row as Qwen2's RMSNorm does: the scaled row rounds
-/// to BF16 before the BF16 gamma product.
+/// RMS-normalize one BF16 row with the reference rounding: the FP32 product
+/// of each element and the row's reciprocal RMS multiplies the BF16 gamma
+/// in FP32 and rounds once to BF16.
 unsafe fn normalize(input: *const u16, weight: *const u16, output: *mut u16,
-    width: usize, epsilon: f32) {
-    unsafe { rms_norm_rows(input, weight, output, 1, width, epsilon); }
+    width: usize, epsilon: f32, ranges: (usize, usize)) {
+    unsafe { rms_norm_rows(input, weight, output, 1, width, epsilon, ranges.0, ranges.1); }
 }
 
-/// RMS-normalize `rows` contiguous BF16 rows of `width` elements as Qwen2's
-/// RMSNorm does: each row scales by its reciprocal RMS, rounds to BF16, and
-/// multiplies the BF16 gamma row with BF16 rounding.
+/// RMS-normalize `rows` contiguous BF16 rows of `width` elements: each row's
+/// [`rms_inverse`] over `(partials, mirrored)` scales the row in FP32, the
+/// FP32 product multiplies the BF16 gamma row in FP32, and the result rounds
+/// once to BF16.
 ///
 /// # Safety
 /// Input and output cover `rows * width` elements; gamma covers `width`.
 /// Output equals input or occupies disjoint storage.
 #[inline(never)]
 pub unsafe fn rms_norm_rows(input: *const u16, gamma: *const u16, output: *mut u16,
-    rows: usize, width: usize, epsilon: f32) {
+    rows: usize, width: usize, epsilon: f32, partials: usize, mirrored: usize) {
     unsafe {
         for row in 0..rows {
             let source = input.add(row * width);
             let target = output.add(row * width);
-            let inverse = rms_inverse(source, width, epsilon);
-            scale_bf16(source, target, inverse, width);
-            mul_bf16(target, gamma, target, width);
+            let inverse = rms_inverse(source, width, epsilon, partials, mirrored);
+            scale_gamma_bf16(source, gamma, target, inverse, width);
+        }
+    }
+}
+
+/// `output[c] = bf16((input[c] · scale) · gamma[c])` with both products in
+/// FP32 and one rounding.
+///
+/// # Safety
+/// Each pointer covers `length` elements. Output equals input or occupies
+/// disjoint storage.
+#[inline(never)]
+pub unsafe fn scale_gamma_bf16(input: *const u16, gamma: *const u16, output: *mut u16,
+    scale: f32, length: usize) {
+    unsafe {
+        for element in 0..length {
+            bf16_write(output, element,
+                bf16_read(input, element) * scale * bf16_read(gamma, element));
         }
     }
 }
@@ -335,44 +358,88 @@ unsafe fn staged_indices(windows: &Windows, index: usize, source: *const i32, co
     }
 }
 
-/// Fill `copies` consecutive rows at `destination` with the `width`-element
-/// row at `source`; each copy doubles the filled span.
-unsafe fn repeat_row(source: *const u16, destination: *mut u16, width: usize, copies: usize) {
+/// Copy the `row_bytes` bytes at `row` into `count` consecutive rows at
+/// `rows`.
+///
+/// # Safety
+/// `row` covers `row_bytes` bytes apart from the `count · row_bytes` bytes
+/// at `rows`.
+#[inline(never)]
+pub unsafe fn fill_rows(row: *const u8, rows: *mut u8, row_bytes: usize, count: usize) {
     unsafe {
-        if copies == 0 { return; }
-        core::ptr::copy_nonoverlapping(source, destination, width);
+        if count == 0 { return; }
+        core::ptr::copy_nonoverlapping(row, rows, row_bytes);
+        // Each copy doubles the filled span.
         let mut filled = 1;
-        while filled < copies {
-            let count = core::cmp::min(filled, copies - filled);
-            core::ptr::copy_nonoverlapping(destination, destination.add(filled * width),
-                count * width);
-            filled += count;
+        while filled < count {
+            let copies = core::cmp::min(filled, count - filled);
+            core::ptr::copy_nonoverlapping(rows, rows.add(filled * row_bytes),
+                copies * row_bytes);
+            filled += copies;
         }
     }
 }
 
-/// RMS-normalize `rows` contiguous BF16 rows of `width` elements into rows
-/// `output_stride` elements apart. Row groups that fit a local window pass
-/// through one local copy of the group and its results.
-unsafe fn normalize_rows(windows: &mut Windows, input: *const u16, weight: *const u16,
-    output: *mut u16, rows: usize, width: usize, output_stride: usize, epsilon: f32) {
+/// Copy `count` rows of `row_bytes` bytes from rows `source_stride` bytes
+/// apart at `source` to rows `row_stride` bytes apart at `rows`.
+///
+/// # Safety
+/// Both row sets cover their strides over `count` rows and occupy separate
+/// storage.
+#[inline(never)]
+pub unsafe fn copy_rows(source: *const u8, source_stride: usize, rows: *mut u8,
+    row_stride: usize, row_bytes: usize, count: usize) {
     unsafe {
-        if width * 2 > windows.bytes {
+        let mut index = 0;
+        while index < count {
+            core::ptr::copy_nonoverlapping(source.add(index * source_stride),
+                rows.add(index * row_stride), row_bytes);
+            index += 1;
+        }
+    }
+}
+
+/// Fill `copies` consecutive rows at `destination` with the `width`-element
+/// row at `source`.
+unsafe fn repeat_row(source: *const u16, destination: *mut u16, width: usize, copies: usize) {
+    unsafe { fill_rows(source.cast::<u8>(), destination.cast::<u8>(), width * 2, copies); }
+}
+
+/// RMS-normalize `rows` contiguous BF16 rows of `width` elements into rows
+/// `output_stride` elements apart. Rows pass through local windows in groups
+/// of nearly equal size and read gamma in place; each group's results go
+/// straight to contiguous output rows, its input filling windows 1 and 2,
+/// or through a local copy in window 2 to strided ones.
+unsafe fn normalize_rows(windows: &mut Windows, input: *const u16, weight: *const u16,
+    output: *mut u16, rows: usize, width: usize, output_stride: usize, epsilon: f32,
+    ranges: (usize, usize)) {
+    unsafe {
+        if width * 2 > windows.bytes || rows == 0 {
             for row in 0..rows {
                 normalize(input.add(row * width), weight, output.add(row * output_stride),
-                    width, epsilon);
+                    width, epsilon, ranges);
             }
             return;
         }
         let staged_input = windows.get::<u16>(1);
         let staged_output = windows.get::<u16>(2);
-        let group = core::cmp::min(windows.bytes / (width * 2), rows);
+        // Windows 1 and 2 are adjacent.
+        let span = if output_stride == width { 2 * windows.bytes } else { windows.bytes };
+        let widest = core::cmp::min(span / (width * 2), rows);
+        let group = rows.div_ceil(rows.div_ceil(widest));
         let mut row = 0;
         while row < rows {
             let count = core::cmp::min(group, rows - row);
             core::ptr::copy_nonoverlapping(input.add(row * width), staged_input, count * width);
-            rms_norm_rows(staged_input, weight, staged_output, count, width, epsilon);
-            store_rows(staged_output, output.add(row * output_stride), count, width, output_stride);
+            if output_stride == width {
+                rms_norm_rows(staged_input, weight, output.add(row * width), count, width,
+                    epsilon, ranges.0, ranges.1);
+            } else {
+                rms_norm_rows(staged_input, weight, staged_output, count, width, epsilon,
+                    ranges.0, ranges.1);
+                store_rows(staged_output, output.add(row * output_stride), count, width,
+                    output_stride);
+            }
             row += count;
         }
     }
@@ -393,21 +460,22 @@ unsafe fn store_rows(source: *const u16, target: *mut u16, count: usize, width: 
     }
 }
 
-/// `sum = bf16(projected + residual)` into `sums`, then the RMSNorm of `sum`
-/// into `normalized`, over `rows` rows of `width` elements. Rows that fit one
-/// local window pass through local copies; more rows take one sum over every
-/// element and normalize through local copies of row groups.
-unsafe fn residual_norm_rows(windows: &mut Windows, projected: *const f32,
+/// `sum = bf16(projected + residual)` of BF16 rows into `sums`, then the
+/// RMSNorm of `sum` over `ranges` into `normalized`, over `rows` rows of
+/// `width` elements. Rows that fit one local window pass through local
+/// copies; more rows take one sum over every element and normalize through
+/// local copies of row groups.
+unsafe fn residual_norm_rows(windows: &mut Windows, projected: *const u16,
     residual: *const u16, weight: *const u16, sums: *mut u16, normalized: *mut u16,
-    rows: usize, width: usize, epsilon: f32) {
+    rows: usize, width: usize, epsilon: f32, ranges: (usize, usize)) {
     unsafe {
-        if rows * width * 4 <= windows.bytes {
+        if rows * width * 2 <= windows.bytes {
             residual_norm_staged(windows, projected, residual, weight, sums, normalized,
-                rows, width, epsilon);
+                rows, width, epsilon, ranges);
             return;
         }
-        add_f32_bf16_to_bf16(projected, residual, sums, rows * width);
-        normalize_rows(windows, sums, weight, normalized, rows, width, width, epsilon);
+        add_bf16(projected, residual, sums, rows * width);
+        normalize_rows(windows, sums, weight, normalized, rows, width, width, epsilon, ranges);
     }
 }
 
@@ -432,34 +500,40 @@ unsafe fn add_bias_rows(windows: &mut Windows, projected: *const f32, bias: *con
     }
 }
 
-/// `sum = bf16(projected + residual)` into `sums`, then the RMSNorm of `sum`
-/// into `normalized`, over `rows` rows of `width` elements. Row groups pass
-/// through local copies of the FP32 and BF16 operands.
-unsafe fn residual_norm_staged(windows: &mut Windows, projected: *const f32,
+/// `sum = bf16(projected + residual)` of BF16 rows into `sums`, then the
+/// RMSNorm of `sum` over `ranges` into `normalized`, over `rows` rows of
+/// `width` elements. Row groups pass through local copies of both addends;
+/// gamma moves once to window 0 after the group's addend rows.
+unsafe fn residual_norm_staged(windows: &mut Windows, projected: *const u16,
     residual: *const u16, weight: *const u16, sums: *mut u16, normalized: *mut u16,
-    rows: usize, width: usize, epsilon: f32) {
+    rows: usize, width: usize, epsilon: f32, ranges: (usize, usize)) {
     unsafe {
-        if width * 4 > windows.bytes {
-            add_f32_bf16_to_bf16(projected, residual, sums, rows * width);
+        let gamma_at = |group: usize| (group * width * 2 + 63) & !63;
+        if gamma_at(1) + width * 2 > windows.bytes {
+            add_bf16(projected, residual, sums, rows * width);
             for row in 0..rows {
                 normalize(sums.add(row * width), weight, normalized.add(row * width),
-                    width, epsilon);
+                    width, epsilon, ranges);
             }
             return;
         }
-        let staged_projected = windows.get::<f32>(0);
+        let staged_projected = windows.get::<u16>(0);
         let staged_sum = windows.get::<u16>(1);
         let staged_normalized = windows.get::<u16>(2);
-        let group = core::cmp::min(windows.bytes / (width * 4), rows);
+        let mut group = core::cmp::min(windows.bytes / (width * 2), rows);
+        while gamma_at(group) + width * 2 > windows.bytes { group -= 1; }
+        let staged_gamma = windows.get::<u8>(0).add(gamma_at(group)).cast::<u16>();
+        core::ptr::copy_nonoverlapping(weight, staged_gamma, width);
         let mut row = 0;
         while row < rows {
             let count = core::cmp::min(group, rows - row);
             core::ptr::copy_nonoverlapping(projected.add(row * width), staged_projected,
                 count * width);
             core::ptr::copy_nonoverlapping(residual.add(row * width), staged_sum, count * width);
-            add_f32_bf16_to_bf16(staged_projected, staged_sum, staged_sum, count * width);
+            add_bf16(staged_projected, staged_sum, staged_sum, count * width);
             core::ptr::copy_nonoverlapping(staged_sum, sums.add(row * width), count * width);
-            rms_norm_rows(staged_sum, weight, staged_normalized, count, width, epsilon);
+            rms_norm_rows(staged_sum, staged_gamma, staged_normalized, count, width, epsilon,
+                ranges.0, ranges.1);
             core::ptr::copy_nonoverlapping(staged_normalized, normalized.add(row * width),
                 count * width);
             row += count;
@@ -503,43 +577,44 @@ unsafe fn add_bias_staged(windows: &mut Windows, projected: *const f32, bias: *c
     }
 }
 
-/// Rotate `rows` rows of `heads` heads by each row's position. Row groups
-/// that fit a local window pass through local copies of rows and
-/// coefficients; a group of consecutive positions copies its coefficient
-/// rows at once.
-unsafe fn rotate_rows(windows: &mut Windows, values: *mut u16, table: *const u16,
-    positions: *const i32, rows: usize, heads: usize, head_width: usize) {
+/// Rotate, in place, `rows` rows of each `(values, heads)` array by each
+/// row's position. Row groups take their positions' coefficient rows in a
+/// local window once (a run of consecutive positions in one copy) and every
+/// array of the group rotates over them in one pass.
+unsafe fn rotate_rows(windows: &mut Windows, arrays: &[(*mut u16, usize)], table: *const u16,
+    positions: *const i32, rows: usize, head_width: usize) {
     unsafe {
-        let width = heads * head_width;
         let half = head_width / 2;
         let positions = staged_indices(windows, 2, positions, rows);
-        if width * 2 > windows.bytes || half * 2 != head_width || half * 8 > windows.bytes {
-            for row in 0..rows {
-                rotate(values.add(row * width), table, *positions.add(row) as usize,
-                    heads, head_width);
+        if half * 2 != head_width || half * 8 > windows.bytes {
+            for &(values, heads) in arrays {
+                for row in 0..rows {
+                    rotate(values.add(row * heads * head_width), table,
+                        *positions.add(row) as usize, heads, head_width);
+                }
             }
             return;
         }
-        let staged = windows.get::<u16>(0);
         let coefficients = windows.get::<u16>(1);
-        let group = core::cmp::min(windows.bytes / (width * 2), windows.bytes / (half * 8));
+        let group = windows.bytes / (half * 8);
         let mut row = 0;
         while row < rows {
-            let limit = core::cmp::min(group, rows - row);
-            let first = *positions.add(row);
-            let mut count = 1;
-            while count < limit && *positions.add(row + count) == first + count as i32 {
-                count += 1;
+            let count = core::cmp::min(group, rows - row);
+            let mut index = 0;
+            while index < count {
+                let first = *positions.add(row + index);
+                let mut run = 1;
+                while index + run < count && *positions.add(row + index + run) == first + run as i32 {
+                    run += 1;
+                }
+                core::ptr::copy_nonoverlapping(table.add(first as usize * half * 4),
+                    coefficients.add(index * half * 4), run * half * 4);
+                index += run;
             }
-            core::ptr::copy_nonoverlapping(values.add(row * width), staged, count * width);
-            core::ptr::copy_nonoverlapping(table.add(first as usize * half * 4), coefficients,
-                count * half * 4);
-            for index in 0..count {
-                let staged_row = staged.add(index * width);
-                transform_pairs(staged_row, coefficients.add(index * half * 4), staged_row,
-                    half, heads);
+            for &(values, heads) in arrays {
+                let at = values.add(row * heads * head_width);
+                transform_rows(at, coefficients, at, half, heads, count);
             }
-            core::ptr::copy_nonoverlapping(staged, values.add(row * width), count * width);
             row += count;
         }
     }
@@ -551,7 +626,6 @@ unsafe fn rotate_rows(windows: &mut Windows, values: *mut u16, table: *const u16
 /// Tensor addresses cover rows × columns, columns, rows, and rows elements
 /// for weight, input, optional bias, and output, respectively.
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub unsafe fn project(input: *const u16, weight: *const u16, bias: *const u16,
     output: *mut u16, rows: usize, columns: usize) {
     unsafe {
@@ -633,21 +707,25 @@ pub unsafe fn matmul_strided_f32(input: *const u16, weights: *const u16,
     }
 }
 
-unsafe fn project_batch(input: *const u16, weights: *const u16, bias: *const u16,
-    output: *mut u16, projection: *mut f32, rows: usize, outputs: usize,
-    columns: usize, input_stride: usize, weight_stride: usize) {
+/// Products of the leading columns of BF16 rows with independent storage
+/// strides, rounded to BF16.
+///
+/// # Safety
+/// Input and weight row strides cover `columns` elements. Output covers
+/// [rows, outputs] BF16 elements and occupies its own storage.
+#[inline(never)]
+pub unsafe fn matmul_strided_bf16(input: *const u16, weights: *const u16,
+    output: *mut u16, rows: usize, outputs: usize, columns: usize,
+    input_stride: usize, weight_stride: usize) {
     unsafe {
-        matmul_strided_f32(input, weights, projection, rows, outputs, columns,
-            input_stride, weight_stride);
         for row in 0..rows {
             for channel in 0..outputs {
-                let offset = if bias.is_null() {
-                    if weight_stride > columns {
-                        bf16_read(weights, channel * weight_stride + columns)
-                    } else { 0.0 }
-                } else { bf16_read(bias, channel) };
-                bf16_write(output, row * outputs + channel,
-                    *projection.add(row * outputs + channel) + offset);
+                let mut sum = 0.0_f32;
+                for column in 0..columns {
+                    sum += bf16_read(weights, channel * weight_stride + column)
+                        * bf16_read(input, row * input_stride + column);
+                }
+                bf16_write(output, row * outputs + channel, sum);
             }
         }
     }
@@ -659,7 +737,6 @@ unsafe fn project_batch(input: *const u16, weights: *const u16, bias: *const u16
 /// Tensor addresses cover rows × columns, columns, rows, and rows elements
 /// for weight, input, optional BF16 bias, and FP32 output, respectively.
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub unsafe fn project_f32(input: *const u16, weight: *const u16, bias: *const u16,
     output: *mut f32, rows: usize, columns: usize) {
     unsafe {
@@ -701,6 +778,24 @@ pub unsafe fn transform_pairs(input: *const u16, coefficients: *const u16,
     }
 }
 
+/// [`transform_pairs`] over `rows` consecutive rows of `groups` groups: row
+/// `r` applies the coefficients `coefficients[r·pairs·4 ..]`.
+///
+/// # Safety
+/// Input and output cover [rows, groups, 2, pairs]; coefficients cover
+/// [rows, pairs, 2, 2]. Output equals input or occupies disjoint storage.
+#[inline(never)]
+pub unsafe fn transform_rows(input: *const u16, coefficients: *const u16, output: *mut u16,
+    pairs: usize, groups: usize, rows: usize) {
+    unsafe {
+        let width = groups * 2 * pairs;
+        for row in 0..rows {
+            transform_pairs(input.add(row * width), coefficients.add(row * pairs * 4),
+                output.add(row * width), pairs, groups);
+        }
+    }
+}
+
 unsafe fn rotate(values: *mut u16, table: *const u16, position: usize,
     heads: usize, head_width: usize) {
     unsafe {
@@ -717,73 +812,69 @@ unsafe fn rotate(values: *mut u16, table: *const u16, position: usize,
     }
 }
 
-unsafe fn pre_attention(hidden: *const u16, norm_weight: *const u16,
-    q_weight: *const u16, q_bias: *const u16, k_weight: *const u16, k_bias: *const u16,
-    v_weight: *const u16, v_bias: *const u16, rope: *const u16,
-    positions: *const i32, scatter: *const i32, k_cache: *mut u16, v_cache: *mut u16,
-    query: *mut u16, normalized: *mut u16, key: *mut u16, value: *mut u16,
-    projection: *mut f32,
-    hidden_width: usize, query_heads: usize, kv_heads: usize, head_width: usize,
-    epsilon: f32, cache_block_size: usize, projection_columns: usize, tokens: usize) {
+/// Columns of one down-projection range in the multi-row mid stage: each
+/// range's product rounds to BF16 before it joins the running sum. The
+/// final stage and single-row steps take the whole inner dimension as one
+/// range.
+const DOWN_RANGE: usize = 1024;
+
+/// BF16 down projection of `rows` activation rows into `sums`
+/// `[rows, width]`. The inner dimension splits into column ranges of `range`
+/// columns (one range for zero): each range's product rounds to BF16, and
+/// later ranges add into the BF16 sums with BF16 rounding through
+/// `rounded`.
+///
+/// # Safety
+/// Activations cover [rows, intermediate], weights [width, intermediate];
+/// `rounded` and `sums` hold [rows, width] BF16 values, each in its own
+/// storage.
+unsafe fn down_rows(activated: *const u16, weight: *const u16, rounded: *mut u16,
+    sums: *mut u16, rows: usize, width: usize, intermediate: usize, range: usize) {
     unsafe {
-        let query_width = query_heads * head_width;
-        let kv_width = kv_heads * head_width;
-        for token in 0..tokens {
-            let row = normalized.add(token * projection_columns);
-            if *scatter.add(token) >= 0 {
-                normalize(hidden.add(token * hidden_width), norm_weight, row,
-                    hidden_width, epsilon);
-                for column in hidden_width..projection_columns {
-                    bf16_write(row, column, if column == hidden_width { 1.0 } else { 0.0 });
-                }
-            } else {
-                for column in 0..projection_columns { *row.add(column) = 0; }
-            }
+        if range == 0 || range >= intermediate {
+            matmul_bf16(activated, weight, sums, rows, width, intermediate);
+            return;
         }
-        project_batch(normalized, q_weight, q_bias, query, projection, tokens,
-            query_width, hidden_width, projection_columns, projection_columns);
-        project_batch(normalized, k_weight, k_bias, key, projection, tokens,
-            kv_width, hidden_width, projection_columns, projection_columns);
-        project_batch(normalized, v_weight, v_bias, value, projection, tokens,
-            kv_width, hidden_width, projection_columns, projection_columns);
-        for token in 0..tokens {
-            let query_row = query.add(token * query_width);
-            let key_row = key.add(token * kv_width);
-            let value_row = value.add(token * kv_width);
-            let scatter = *scatter.add(token);
-            if scatter < 0 {
-                for column in 0..query_width { *query_row.add(column) = 0; }
-                continue;
-            }
-            let position = *positions.add(token) as usize;
-            rotate(query_row, rope, position, query_heads, head_width);
-            rotate(key_row, rope, position, kv_heads, head_width);
-            let slot = scatter as usize;
-            let block = slot / cache_block_size;
-            let in_block = slot % cache_block_size;
-            let offset = (block * cache_block_size + in_block) * kv_width;
-            for element in 0..kv_width {
-                *k_cache.add(offset + element) = *key_row.add(element);
-                *v_cache.add(offset + element) = *value_row.add(element);
-            }
+        let mut start = 0;
+        while start < intermediate {
+            let columns = core::cmp::min(range, intermediate - start);
+            let target = if start == 0 { sums } else { rounded };
+            matmul_strided_bf16(activated.add(start), weight.add(start), target, rows, width,
+                columns, intermediate, intermediate);
+            if start > 0 { add_bf16(sums, rounded, sums, rows * width); }
+            start += columns;
         }
     }
 }
 
-/// Output projection, residual, RMSNorm and MLP. With a non-null
-/// `next_gamma`, the closing residual sum also RMS-normalizes into
-/// `next_normalized` with that gamma.
+/// Output projection, residual, RMSNorm and MLP with the reference rounding:
+/// the BF16 output projection adds the hidden rows with BF16 rounding, the
+/// post-attention RMSNorm feeds the BF16 up and FP32 gate products, the
+/// BF16 SiLU product feeds the down projection ([`down_rows`] over ranges of
+/// `down_range` columns, one range for zero), and its BF16 rows add the
+/// residual with BF16 rounding. With a non-null `next_gamma`, the closing
+/// residual sum also RMS-normalizes over `next` into `next_normalized` with
+/// that gamma.
 unsafe fn post_attention(windows: &mut Windows, weighted_v: *const u16, hidden: *const u16,
     o_weight: *const u16, post_norm: *const u16, up_weight: *const u16,
     gate_weight: *const u16, down_weight: *const u16, output: *mut u16,
     residual: *mut u16, normalized: *mut u16, activated: *mut u16,
     hidden_width: usize, intermediate: usize, query_width: usize, epsilon: f32,
-    tokens: usize, next_gamma: *const u16, next_normalized: *mut u16) {
+    tokens: usize, decode: bool, down_range: usize, next: Site, next_gamma: *const u16,
+    next_normalized: *mut u16) {
     unsafe {
         let projection = activated.add(tokens * intermediate).cast::<f32>();
-        matmul_f32(weighted_v, o_weight, projection, tokens, hidden_width, query_width);
-        residual_norm_rows(windows, projection, hidden, post_norm, residual, normalized,
-            tokens, hidden_width, epsilon);
+        if tokens == 1 && decode && row_windows(windows, hidden_width) {
+            post_attention_row(windows, weighted_v, hidden, o_weight, post_norm, up_weight,
+                gate_weight, down_weight, output, activated, projection, hidden_width,
+                intermediate, query_width, epsilon, next, next_gamma, next_normalized);
+            return;
+        }
+        let elements = tokens * hidden_width;
+        let attended = projection.cast::<u16>();
+        matmul_bf16(weighted_v, o_weight, attended, tokens, hidden_width, query_width);
+        residual_norm_rows(windows, attended, hidden, post_norm, residual, normalized,
+            tokens, hidden_width, epsilon, partition(Site::Attention, decode));
         matmul_bf16(normalized, up_weight, activated,
             tokens, intermediate, hidden_width);
         matmul_f32(normalized, gate_weight, projection,
@@ -791,20 +882,61 @@ unsafe fn post_attention(windows: &mut Windows, weighted_v: *const u16, hidden: 
         let gate_activation = projection.cast::<u16>();
         silu_f32_to_bf16(projection, gate_activation, tokens * intermediate);
         mul_bf16(gate_activation, activated, activated, tokens * intermediate);
-        matmul_f32(activated, down_weight, projection, tokens, hidden_width, intermediate);
+        let rounded = projection.cast::<u16>();
+        let down = rounded.add(elements);
+        down_rows(activated, down_weight, rounded, down, tokens, hidden_width,
+            intermediate, down_range);
         if next_gamma.is_null() {
-            add_f32_bf16_to_bf16(projection, residual, output, tokens * hidden_width);
+            add_bf16(down, residual, output, elements);
         } else {
-            residual_norm_rows(windows, projection, residual, next_gamma, output,
-                next_normalized, tokens, hidden_width, epsilon);
+            residual_norm_rows(windows, down, residual, next_gamma, output,
+                next_normalized, tokens, hidden_width, epsilon, partition(next, decode));
         }
     }
 }
 
-fn active_prefix(scatter: &[i32]) -> usize {
-    let mut end = scatter.len();
-    while end > 0 && scatter[end - 1] < 0 { end -= 1; }
-    end
+/// Whether a local window holds one BF16 row of `width`.
+fn row_windows(windows: &Windows, width: usize) -> bool { width * 2 <= windows.bytes }
+
+/// [`post_attention`] of one decode row: the gamma rows, the residual sums
+/// and the normalized rows stay in local windows 0, 1 and 2, so the
+/// products read and write them there; the residual row of the closing sum
+/// is the window's sum. A null `next_normalized` leaves the closing
+/// normalized row in window 2.
+unsafe fn post_attention_row(windows: &mut Windows, weighted_v: *const u16,
+    hidden: *const u16, o_weight: *const u16, post_norm: *const u16, up_weight: *const u16,
+    gate_weight: *const u16, down_weight: *const u16, output: *mut u16, activated: *mut u16,
+    projection: *mut f32, hidden_width: usize, intermediate: usize, query_width: usize,
+    epsilon: f32, next: Site, next_gamma: *const u16, next_normalized: *mut u16) {
+    unsafe {
+        let staged_gamma = windows.get::<u16>(0);
+        let staged_sum = windows.get::<u16>(1);
+        let staged_normalized = windows.get::<u16>(2);
+        let (partials, mirrored) = partition(Site::Attention, true);
+        matmul_bf16(weighted_v, o_weight, staged_normalized, 1, hidden_width, query_width);
+        core::ptr::copy_nonoverlapping(hidden, staged_sum, hidden_width);
+        add_bf16(staged_normalized, staged_sum, staged_sum, hidden_width);
+        core::ptr::copy_nonoverlapping(post_norm, staged_gamma, hidden_width);
+        rms_norm_rows(staged_sum, staged_gamma, staged_normalized, 1, hidden_width, epsilon,
+            partials, mirrored);
+        matmul_bf16(staged_normalized, up_weight, activated, 1, intermediate, hidden_width);
+        matmul_f32(staged_normalized, gate_weight, projection, 1, intermediate, hidden_width);
+        let gate_activation = projection.cast::<u16>();
+        silu_f32_to_bf16(projection, gate_activation, intermediate);
+        mul_bf16(gate_activation, activated, activated, intermediate);
+        matmul_bf16(activated, down_weight, staged_normalized, 1, hidden_width, intermediate);
+        add_bf16(staged_normalized, staged_sum, staged_sum, hidden_width);
+        core::ptr::copy_nonoverlapping(staged_sum, output, hidden_width);
+        if !next_gamma.is_null() {
+            let (partials, mirrored) = partition(next, true);
+            core::ptr::copy_nonoverlapping(next_gamma, staged_gamma, hidden_width);
+            rms_norm_rows(staged_sum, staged_gamma, staged_normalized, 1, hidden_width, epsilon,
+                partials, mirrored);
+            if !next_normalized.is_null() {
+                core::ptr::copy_nonoverlapping(staged_normalized, next_normalized, hidden_width);
+            }
+        }
+    }
 }
 
 /// Returns true when `width` bytes at `left` equal those at `right`.
@@ -814,31 +946,34 @@ unsafe fn same_bytes(left: *const u8, right: *const u8, width: usize) -> bool {
     }
 }
 
-/// Smallest `end` whose rows `end - 1..rows` of `(base, width)` all equal the
-/// final row. Rows that fit a local window compare through local copies.
-/// Each group copy starts at a multiple of `unit` rows, the fewest rows
-/// whose bytes fill whole 32-byte blocks, so every copy starts 32-byte
-/// aligned past an aligned base; the first group carries the final row,
-/// which the comparison window takes from local memory.
+/// The larger of `floor` and the smallest `end` whose rows `end - 1..rows`
+/// of `(base, width)` all equal the final row: the scan reads rows from the
+/// end down to row `floor - 1` at most. Rows that fit a local window compare
+/// through local copies. Each group copy starts at a multiple of `unit`
+/// rows, the fewest rows whose bytes fill whole 32-byte blocks, so every
+/// copy starts 32-byte aligned past an aligned base; the first group
+/// carries the final row, which the comparison window takes from local
+/// memory.
 unsafe fn trailing_group(windows: &mut Windows, base: *const u8, width: usize,
-    rows: usize) -> usize {
+    rows: usize, floor: usize) -> usize {
     unsafe {
+        let limit = floor.saturating_sub(1);
         let mut end = rows;
         let mut unit = 1;
         while unit < 32 && unit * width % 32 != 0 { unit *= 2; }
         if width == 0 || windows.bytes / width < unit {
-            while end > 1 && same_bytes(base.add((end - 2) * width),
+            while end > core::cmp::max(floor, 1) && same_bytes(base.add((end - 2) * width),
                 base.add((rows - 1) * width), width) {
                 end -= 1;
             }
-            return end;
+            return core::cmp::max(end, floor);
         }
         let last = windows.get::<u8>(0);
         let group = windows.get::<u8>(1);
         let span = windows.bytes / width - (unit - 1);
         let mut high = rows;
-        while high > 0 {
-            let start = high.saturating_sub(span);
+        while high > limit {
+            let start = core::cmp::max(high.saturating_sub(span), limit);
             let low = start - start % unit;
             let count = high - low;
             core::ptr::copy_nonoverlapping(base.add(low * width), group, count * width);
@@ -856,21 +991,25 @@ unsafe fn trailing_group(windows: &mut Windows, base: *const u8, width: usize,
                 high = low;
                 continue;
             }
-            while row > low {
+            while row > core::cmp::max(low, limit) {
                 row -= 1;
-                if !same_bytes(group.add((row - low) * width), last, width) { return end; }
+                if !same_bytes(group.add((row - low) * width), last, width) {
+                    return core::cmp::max(end, floor);
+                }
                 end -= 1;
             }
             high = low;
         }
-        end
+        core::cmp::max(end, floor)
     }
 }
 
 /// Rows to compute for a row-wise stage. Trailing rows whose bytes equal the
 /// final row in every `(base, row_bytes)` input produce that row's outputs,
 /// so the result covers the distinct prefix and the first of the trailing
-/// group; [`replicate_rows`] supplies the remaining output rows.
+/// group; [`replicate_rows`] supplies the remaining output rows. Each input
+/// compares only past the rows the earlier ones keep, so callers list the
+/// narrow inputs first.
 unsafe fn leading_rows(windows: &mut Windows, inputs: &[(*const u8, usize)], rows: usize)
     -> usize {
     unsafe {
@@ -879,7 +1018,7 @@ unsafe fn leading_rows(windows: &mut Windows, inputs: &[(*const u8, usize)], row
         let mut index = 0;
         while index < inputs.len() && end < rows {
             let (base, width) = inputs[index];
-            end = core::cmp::max(end, trailing_group(windows, base, width, rows));
+            end = trailing_group(windows, base, width, rows, end);
             index += 1;
         }
         end
@@ -887,167 +1026,439 @@ unsafe fn leading_rows(windows: &mut Windows, inputs: &[(*const u8, usize)], row
 }
 
 /// Fill rows `computed..rows` with a copy of row `computed - 1`.
-/// Each copy doubles the replicated span.
 unsafe fn replicate_rows(base: *mut u8, width: usize, computed: usize, rows: usize) {
     unsafe {
         if computed == 0 || computed >= rows { return; }
-        let source = base.add((computed - 1) * width);
-        let mut filled = computed;
-        while filled < rows {
-            let count = core::cmp::min(filled + 1 - computed, rows - filled);
-            core::ptr::copy_nonoverlapping(source, base.add(filled * width), count * width);
-            filled += count;
-        }
+        fill_rows(base.add((computed - 1) * width), base.add(computed * width), width,
+            rows - computed);
     }
 }
 
-/// Embedding, input normalization, Q/K/V projections, RoPE, and cache writes.
-///
-/// Words 0..14 contain public inputs in `first_tokenwise` order:
-/// 0 embedding_table, 1 input_ids, 2 attn_q_proj_weight, 3 attn_q_proj_bias,
-/// 4 attn_k_proj_weight, 5 attn_k_proj_bias, 6 attn_v_proj_weight,
-/// 7 attn_v_proj_bias, 8 rope_table, 9 position_ids, 10 kv_scatter_index,
-/// 11 k_cache, 12 v_cache, 13 input_norm_weight.
-/// Outputs: 14 query_flat, 15 hidden_states.
-/// Workspace addresses: 16 normalized[tokens, projection_columns],
-/// 17 key[tokens, kv_heads * head_width], 18 value with the key shape, all BF16.
-/// Dimensions/scalars: 19 tokens, 20 hidden, 21 query_heads, 22 kv_heads,
-/// 23 head_width, 24 epsilon f32 bits, 25 cache_block_size, 26 projection_columns.
-/// Word 27 supplies FP32 projection[tokens, max(query_width, kv_width)].
-/// The normalized workspace covers projection_columns elements. An extra column
-/// represents the homogeneous coordinate for an affine weight matrix.
-/// Cache shape: [cache_blocks, cache_block_size, kv_heads, head_width].
-/// Scatter entries store flattened physical cache slots; negative entries
-/// select padding tokens and leave cache storage untouched.
+/// Index of the entry of a `rows`-entry table of `key_bytes`-byte keys that
+/// equals the leading `key_bytes` bytes of `operand`, or `rows` when none
+/// does. A table and key that fit a local window compare through one local
+/// copy of each.
+unsafe fn keyed_row(windows: &Windows, keys: *const u8, rows: usize, key_bytes: usize,
+    operand: *const u8) -> usize {
+    unsafe {
+        let (keys, operand) = if (rows + 1) * key_bytes <= windows.bytes {
+            let staged = windows.get::<u8>(0);
+            core::ptr::copy_nonoverlapping(keys, staged, rows * key_bytes);
+            core::ptr::copy_nonoverlapping(operand, staged.add(rows * key_bytes), key_bytes);
+            (staged as *const u8, staged.add(rows * key_bytes) as *const u8)
+        } else { (keys, operand) };
+        let mut row = 0;
+        while row < rows && !same_bytes(keys.add(row * key_bytes), operand, key_bytes) {
+            row += 1;
+        }
+        row
+    }
+}
+
+/// Row `row` of a table of `width`-element rows, or null past its `rows` rows.
+unsafe fn table_entry(table: *const u16, row: usize, rows: usize, width: usize) -> *const u16 {
+    unsafe { if row < rows { table.add(row * width) } else { core::ptr::null() } }
+}
+
+/// Copy `count` rows of `row_bytes` bytes out of a slot-addressed table:
+/// row `index` of `rows` takes table row `slots[index]`, and a negative slot
+/// gives a zero row. Consecutive slots move as one run.
 ///
 /// # Safety
-/// The caller supplies live addresses with storage for the documented shapes.
-pub fn first_tokenwise(words: *const u64) {
+/// The table covers every named slot; `rows` covers `count` rows apart from
+/// the table.
+#[inline(never)]
+pub unsafe fn gather_table_rows(table: *const u8, slots: *const i32, rows: *mut u8,
+    count: usize, row_bytes: usize) {
     unsafe {
-        let tokens = word(words, 19) as usize;
-        let hidden_width = word(words, 20) as usize;
-        let query_heads = word(words, 21) as usize;
-        let kv_heads = word(words, 22) as usize;
-        let head_width = word(words, 23) as usize;
-        let epsilon = f32::from_bits(word(words, 24) as u32);
-        let block_size = word(words, 25) as usize;
-        let embedding = address::<u16>(words, 0);
-        let ids = address::<i32>(words, 1);
-        let positions = address::<i32>(words, 9);
-        let scatter = address::<i32>(words, 10);
-        let active_tokens = active_prefix(core::slice::from_raw_parts(scatter, tokens));
-        let query = address::<u16>(words, 14);
-        let hidden = address::<u16>(words, 15);
-        for token in 0..tokens {
-            let current = hidden.add(token * hidden_width);
-            let query_row = query.add(token * query_heads * head_width);
-            let cache_slot = *scatter.add(token);
-            if cache_slot < 0 {
-                for column in 0..hidden_width { *current.add(column) = 0; }
-                for column in 0..query_heads * head_width { *query_row.add(column) = 0; }
+        let mut index = 0;
+        while index < count {
+            let slot = *slots.add(index);
+            if slot < 0 {
+                core::ptr::write_bytes(rows.add(index * row_bytes), 0, row_bytes);
+                index += 1;
                 continue;
             }
-            let embedding_row = *ids.add(token) as usize * hidden_width;
-            for column in 0..hidden_width {
-                *current.add(column) = *embedding.add(embedding_row + column);
+            let mut run = 1;
+            while index + run < count && *slots.add(index + run) == slot + run as i32 {
+                run += 1;
             }
+            core::ptr::copy_nonoverlapping(table.add(slot as usize * row_bytes),
+                rows.add(index * row_bytes), run * row_bytes);
+            index += run;
         }
-        pre_attention(hidden, address(words, 13), address(words, 2), address(words, 3),
-            address(words, 4), address(words, 5), address(words, 6), address(words, 7),
-            address(words, 8), positions, scatter, address(words, 11), address(words, 12),
-            query, address(words, 16), address(words, 17), address(words, 18),
-            address(words, 27),
-            hidden_width, query_heads, kv_heads, head_width, epsilon, block_size,
-            word(words, 26) as usize, active_tokens);
     }
 }
 
-/// Output projection, residual, dense MLP, then the next layer's Q/K/V and KV writes.
-///
-/// Words 0..19 contain public inputs in `mid_tokenwise` order:
-/// 0 weighted_v, 1 hidden_states, 2 attn_o_proj_weight,
-/// 3 post_attention_norm_weight, 4 mlp_up_weight, 5 mlp_gate_weight,
-/// 6 mlp_down_weight, 7 attn_q_proj_weight, 8 attn_q_proj_bias,
-/// 9 attn_k_proj_weight, 10 attn_k_proj_bias, 11 attn_v_proj_weight,
-/// 12 attn_v_proj_bias, 13 rope_table, 14 position_ids, 15 kv_scatter_index,
-/// 16 k_cache, 17 v_cache, 18 input_norm_weight.
-/// Outputs: 19 query_flat, 20 hidden_states_out.
-/// BF16 workspace addresses: 21 residual[tokens, hidden],
-/// 22 normalized[tokens, projection_columns],
-/// 23 activated storage: BF16 up[tokens, intermediate] followed by
-/// FP32 projection[tokens, max(intermediate, hidden)] reused for gate SiLU
-/// and output/down projection,
-/// 24 key[tokens, kv_heads * head_width], 25 value with the key shape.
-/// Dimensions/scalars: 26 tokens, 27 hidden, 28 intermediate, 29 query_heads,
-/// 30 kv_heads, 31 head_width, 32 epsilon f32 bits, 33 cache_block_size,
-/// 34 projection_columns. The normalized workspace covers projection_columns.
-/// Word 35 supplies FP32 projection[tokens, max(query_width, kv_width)].
+/// Copy `count` rows of `row_bytes` bytes into a slot-addressed table in
+/// row order: table row `slots[index]` takes row `index` of `rows`, and a
+/// negative slot writes nothing. Consecutive slots move as one run.
 ///
 /// # Safety
-/// The caller supplies live addresses with storage for the documented shapes.
-pub fn mid_tokenwise(words: *const u64) {
+/// The table covers every named slot; `rows` covers `count` rows apart from
+/// the table.
+#[inline(never)]
+pub unsafe fn scatter_table_rows(rows: *const u8, slots: *const i32, table: *mut u8,
+    count: usize, row_bytes: usize) {
+    unsafe {
+        let mut index = 0;
+        while index < count {
+            let slot = *slots.add(index);
+            if slot < 0 {
+                index += 1;
+                continue;
+            }
+            let mut run = 1;
+            while index + run < count && *slots.add(index + run) == slot + run as i32 {
+                run += 1;
+            }
+            core::ptr::copy_nonoverlapping(rows.add(index * row_bytes),
+                table.add(slot as usize * row_bytes), run * row_bytes);
+            index += run;
+        }
+    }
+}
+
+/// [`post_attention`] of one decode row that returns its closing normalized
+/// row, RMS-normalized over `next`: in local window 2 when the windows hold
+/// a row, else in `normalized` through `residual` and the leaves alone.
+unsafe fn post_attention_one(windows: &mut Windows, weighted_v: *const u16,
+    hidden: *const u16, o_weight: *const u16, post_norm: *const u16, up_weight: *const u16,
+    gate_weight: *const u16, down_weight: *const u16, output: *mut u16, residual: *mut u16,
+    normalized: *mut u16, activated: *mut u16, hidden_width: usize, intermediate: usize,
+    query_width: usize, epsilon: f32, next: Site, next_gamma: *const u16) -> *const u16 {
+    unsafe {
+        let projection = activated.add(intermediate).cast::<f32>();
+        if row_windows(windows, hidden_width) {
+            post_attention_row(windows, weighted_v, hidden, o_weight, post_norm, up_weight,
+                gate_weight, down_weight, output, activated, projection, hidden_width,
+                intermediate, query_width, epsilon, next, next_gamma, core::ptr::null_mut());
+            return windows.get::<u16>(2);
+        }
+        let (partials, mirrored) = partition(Site::Attention, true);
+        matmul_bf16(weighted_v, o_weight, normalized, 1, hidden_width, query_width);
+        add_bf16(normalized, hidden, residual, hidden_width);
+        rms_norm_rows(residual, post_norm, normalized, 1, hidden_width, epsilon, partials,
+            mirrored);
+        matmul_bf16(normalized, up_weight, activated, 1, intermediate, hidden_width);
+        matmul_f32(normalized, gate_weight, projection, 1, intermediate, hidden_width);
+        let gate_activation = projection.cast::<u16>();
+        silu_f32_to_bf16(projection, gate_activation, intermediate);
+        mul_bf16(gate_activation, activated, activated, intermediate);
+        matmul_bf16(activated, down_weight, normalized, 1, hidden_width, intermediate);
+        add_bf16(normalized, residual, output, hidden_width);
+        if !next_gamma.is_null() {
+            let (partials, mirrored) = partition(next, true);
+            rms_norm_rows(output, next_gamma, normalized, 1, hidden_width, epsilon, partials,
+                mirrored);
+        }
+        normalized
+    }
+}
+
+/// [`first_tokenwise`] of one token, over the same operand words.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+#[inline(never)]
+pub fn first_tokenwise_row(words: *const u64) {
     unsafe {
         let mut storage = core::mem::MaybeUninit::<[u64; TOKENWISE_WINDOWS]>::uninit();
         let mut windows = Windows::over(&mut storage, 3);
-        let tokens = word(words, 26) as usize;
-        let hidden_width = word(words, 27) as usize;
-        let intermediate = word(words, 28) as usize;
-        let query_heads = word(words, 29) as usize;
-        let kv_heads = word(words, 30) as usize;
-        let head_width = word(words, 31) as usize;
-        let epsilon = f32::from_bits(word(words, 32) as u32);
-        let block_size = word(words, 33) as usize;
+        let hidden_width = word(words, 21) as usize;
+        let query_heads = word(words, 22) as usize;
+        let kv_heads = word(words, 23) as usize;
+        let head_width = word(words, 24) as usize;
+        let epsilon = f32::from_bits(word(words, 25) as u32);
+        let id = *address::<i32>(words, 1) as usize;
+        let row = address::<u16>(words, 0).add(id * hidden_width);
+        let hidden = address::<u16>(words, 12);
+        let normalized = if hidden_width * 2 <= windows.bytes {
+            let staged = windows.get::<u16>(1);
+            core::ptr::copy_nonoverlapping(row, staged, hidden_width);
+            core::ptr::copy_nonoverlapping(staged, hidden, hidden_width);
+            let local = windows.get::<u16>(2);
+            let gamma = windows.get::<u16>(0);
+            core::ptr::copy_nonoverlapping(address::<u16>(words, 10), gamma, hidden_width);
+            let (partials, mirrored) = partition(Site::Input, true);
+            rms_norm_rows(staged, gamma, local, 1, hidden_width, epsilon, partials, mirrored);
+            local
+        } else {
+            core::ptr::copy_nonoverlapping(row, hidden, hidden_width);
+            let normalized = address::<u16>(words, 16);
+            let (partials, mirrored) = partition(Site::Input, true);
+            rms_norm_rows(hidden, address(words, 10), normalized, 1, hidden_width, epsilon,
+                partials, mirrored);
+            normalized
+        };
+        project_and_scatter(&mut windows, normalized,
+            [address(words, 2), address(words, 3), address(words, 4)],
+            [address(words, 13), address(words, 14), address(words, 15)], address(words, 5),
+            address(words, 6), address(words, 11), address(words, 18), address(words, 19),
+            address(words, 17), address(words, 7), [address(words, 8), address(words, 9)],
+            hidden_width, query_heads, kv_heads, head_width, word(words, 26) as usize);
+    }
+}
+
+/// [`mid_tokenwise`] of one token, over the same operand words.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+#[inline(never)]
+pub fn mid_tokenwise_row(words: *const u64) {
+    unsafe {
+        let mut storage = core::mem::MaybeUninit::<[u64; TOKENWISE_WINDOWS]>::uninit();
+        let mut windows = Windows::over(&mut storage, 3);
+        let hidden_width = word(words, 31) as usize;
+        let intermediate = word(words, 32) as usize;
+        let query_heads = word(words, 33) as usize;
+        let kv_heads = word(words, 34) as usize;
+        let head_width = word(words, 35) as usize;
+        let epsilon = f32::from_bits(word(words, 36) as u32);
         let query_width = query_heads * head_width;
-        let positions = address::<i32>(words, 14);
-        let scatter = address::<i32>(words, 15);
-        let active_tokens = active_prefix(core::slice::from_raw_parts(scatter, tokens));
-        let hidden = address::<u16>(words, 20);
-        let query = address::<u16>(words, 19);
+        let kv_width = kv_heads * head_width;
+        let table_rows = word(words, 22) as usize;
+        let layer = keyed_row(&windows, address(words, 21), table_rows, word(words, 23) as usize,
+            address(words, 7));
+        // Word 38: the bias tables' row stride; zero keeps each part's width.
+        let joined_stride = word(words, 38) as usize;
+        let query_stride = if joined_stride == 0 { query_width } else { joined_stride };
+        let kv_stride = if joined_stride == 0 { kv_width } else { joined_stride };
+        let normalized = post_attention_one(&mut windows, address(words, 0), address(words, 1),
+            address(words, 2), address(words, 3), address(words, 5), address(words, 4),
+            address(words, 6), address(words, 17), address(words, 24), address(words, 25),
+            address(words, 26), hidden_width, intermediate, query_width, epsilon, Site::Next,
+            address(words, 15));
+        project_and_scatter(&mut windows, normalized,
+            [address(words, 7), address(words, 8), address(words, 9)],
+            [table_entry(address(words, 18), layer, table_rows, query_stride),
+                table_entry(address(words, 19), layer, table_rows, kv_stride),
+                table_entry(address(words, 20), layer, table_rows, kv_stride)],
+            address(words, 10), address(words, 11), address(words, 16), address(words, 28),
+            address(words, 29), address(words, 27), address(words, 12),
+            [address(words, 13), address(words, 14)], hidden_width, query_heads, kv_heads,
+            head_width, word(words, 37) as usize);
+    }
+}
+
+/// [`last_tokenwise`] of one token, over the same operand words.
+///
+/// # Safety
+/// The caller supplies live addresses with storage for the documented shapes.
+#[inline(never)]
+pub fn last_tokenwise_row(words: *const u64) {
+    unsafe {
+        let mut storage = core::mem::MaybeUninit::<[u64; TOKENWISE_WINDOWS]>::uninit();
+        let mut windows = Windows::over(&mut storage, 3);
+        let hidden_width = word(words, 15) as usize;
+        let intermediate = word(words, 16) as usize;
+        let query_width = word(words, 17) as usize;
+        let vocabulary = word(words, 18) as usize;
+        let epsilon = f32::from_bits(word(words, 19) as u32);
+        let normalized = post_attention_one(&mut windows, address(words, 0), address(words, 1),
+            address(words, 2), address(words, 3), address(words, 5), address(words, 4),
+            address(words, 6), address(words, 10), address(words, 13), address(words, 11),
+            address(words, 12), hidden_width, intermediate, query_width, epsilon, Site::Final,
+            address(words, 7));
+        matmul_bf16(normalized, address(words, 8), address(words, 9), 1, vocabulary,
+            hidden_width);
+    }
+}
+
+/// Embedding, input normalization, Q/K/V projections with biases, RoPE, and
+/// cache writes of decoder layer 0.
+///
+/// Inputs 0..10 follow the loader's `first_tokenwise` operand order:
+/// 0 embedding_table, 1 input_ids[T], 2 Q weight, 3 K weight, 4 V weight,
+/// 5 rope_table, 6 position_ids[T], 7 kv_scatter_index[1, T], 8 k_cache,
+/// 9 v_cache, 10 input_norm_weight. Outputs: 11 query_flat[T, Q],
+/// 12 hidden_states[T, hidden]. Words 13..15: Q, K and V bias vectors.
+/// Workspaces: 16 BF16 normalized[T, hidden], 17 FP32 projected[T, Q + 2·KV],
+/// 18 BF16 key[T, KV], 19 BF16 value[T, KV].
+/// Words 20..26: tokens, hidden, query heads, KV heads, head width,
+/// epsilon bits, cache block size.
+/// Caches hold [blocks, block size, KV heads, head width] rows; a scatter
+/// entry names a token's flattened slot and a negative entry writes nothing.
+/// Every row's Q, K, V and hidden values depend on its id and position only,
+/// so trailing rows with the final row's id and position copy that row's.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+pub fn first_tokenwise(words: *const u64) {
+    unsafe {
+        if word(words, 20) == 1 {
+            first_tokenwise_row(words);
+            return;
+        }
+        first_tokenwise_rows(words);
+    }
+}
+
+/// [`first_tokenwise`] of two or more tokens. Its windows live in its own
+/// frame, a sibling of [`first_tokenwise_row`]'s frame, so the deepest call
+/// chain holds one window set and the stage frame fits the PE's on-chip
+/// task window.
+#[inline(never)]
+pub fn first_tokenwise_rows(words: *const u64) {
+    unsafe {
+        let mut storage = core::mem::MaybeUninit::<[u64; TOKENWISE_WINDOWS]>::uninit();
+        let mut windows = Windows::over(&mut storage, 3);
+        let tokens = word(words, 20) as usize;
+        let hidden_width = word(words, 21) as usize;
+        let query_heads = word(words, 22) as usize;
+        let kv_heads = word(words, 23) as usize;
+        let head_width = word(words, 24) as usize;
+        let kv_width = kv_heads * head_width;
+        let embedding = address::<u16>(words, 0);
+        let ids = address::<i32>(words, 1);
+        let hidden = address::<u16>(words, 12);
+        let rows = leading_rows(&mut windows, &[(ids.cast::<u8>(), 4),
+            (address::<u8>(words, 6), 4)], tokens);
+        let ids = staged_indices(&windows, 0, ids, rows);
+        gather_table_rows(embedding.cast::<u8>(), ids, hidden.cast::<u8>(), rows,
+            hidden_width * 2);
+        let key = address::<u16>(words, 18);
+        let value = address::<u16>(words, 19);
+        pre_attention_separate(&mut windows, hidden, address(words, 10), address(words, 2),
+            address(words, 13), address(words, 3), address(words, 14), address(words, 4),
+            address(words, 15), address(words, 5), address(words, 6), address(words, 11),
+            key, value, address(words, 16), address(words, 17),
+            4 * tokens * (query_heads + 2 * kv_heads) * head_width,
+            rows, hidden_width, query_heads, kv_heads, head_width,
+            f32::from_bits(word(words, 25) as u32), partition(Site::Input, tokens == 1));
+        replicate_rows(address(words, 11), query_heads * head_width * 2, rows, tokens);
+        replicate_rows(hidden.cast::<u8>(), hidden_width * 2, rows, tokens);
+        let scatter = address::<i32>(words, 7);
+        scatter_computed_rows(&mut windows, key, value, scatter, scatter, address(words, 8),
+            address(words, 9), rows, tokens, kv_width, word(words, 26) as usize);
+    }
+}
+
+/// Output projection, residual, dense MLP, then the next layer's input
+/// normalization, Q/K/V projections with biases, RoPE and cache writes.
+///
+/// Inputs 0..15 follow the loader's `mid_tokenwise` operand order:
+/// 0 weighted_v[T, Q], 1 hidden_states[T, hidden], 2 O weight, 3 post
+/// attention gamma, 4 gate weight, 5 up weight, 6 down weight, then the
+/// next layer's 7 Q weight, 8 K weight, 9 V weight, 10 rope_table,
+/// 11 position_ids, 12 kv_scatter_index[1, T], 13 k_cache, 14 v_cache,
+/// 15 input gamma. Outputs: 16 query_flat[T, Q], 17 hidden_states_out.
+/// Words 18..21: per-layer tables of Q, K and V bias rows and of Q weight
+/// keys; 22 table rows; 23 key bytes. The next layer is the table row whose
+/// key equals the leading bytes of the Q weight operand; without one, the
+/// projections add no bias. Word 38 holds the elements between one layer's
+/// bias rows and the next in the three bias tables, which may share one
+/// table of joined rows; zero gives each table its own part's width.
+/// Workspaces: 24 BF16 residual[T, hidden], 25 BF16 normalized[T, hidden],
+/// 26 activated storage of 2·T·intermediate + 4·T·max(intermediate, hidden)
+/// bytes, 27 FP32 projected[T, max(Q, KV)], 28 BF16 key[T, KV], 29 BF16 value.
+/// Words 30..37: tokens, hidden, intermediate, query heads, KV heads, head
+/// width, epsilon bits, cache block size; 38 bias row stride.
+/// Every row depends on its weighted V, hidden and position rows, so
+/// trailing rows equal to the final row in all three copy that row's values.
+///
+/// # Safety
+/// The caller supplies the documented extents and separate output storage.
+pub fn mid_tokenwise(words: *const u64) {
+    unsafe {
+        if word(words, 30) == 1 {
+            mid_tokenwise_row(words);
+            return;
+        }
+        mid_tokenwise_rows(words);
+    }
+}
+
+/// [`mid_tokenwise`] of two or more tokens. Its windows live in its own
+/// frame, a sibling of [`mid_tokenwise_row`]'s frame, so the deepest call
+/// chain holds one window set and the stage frame fits the PE's on-chip
+/// task window.
+#[inline(never)]
+pub fn mid_tokenwise_rows(words: *const u64) {
+    unsafe {
+        let mut storage = core::mem::MaybeUninit::<[u64; TOKENWISE_WINDOWS]>::uninit();
+        let mut windows = Windows::over(&mut storage, 3);
+        let tokens = word(words, 30) as usize;
+        let hidden_width = word(words, 31) as usize;
+        let intermediate = word(words, 32) as usize;
+        let query_heads = word(words, 33) as usize;
+        let kv_heads = word(words, 34) as usize;
+        let head_width = word(words, 35) as usize;
+        let epsilon = f32::from_bits(word(words, 36) as u32);
+        let query_width = query_heads * head_width;
+        let kv_width = kv_heads * head_width;
+        let table_rows = word(words, 22) as usize;
+        let layer = keyed_row(&windows, address(words, 21), table_rows, word(words, 23) as usize,
+            address(words, 7));
+        // Word 38: the bias tables' row stride; zero keeps each part's width.
+        let joined_stride = word(words, 38) as usize;
+        let query_stride = if joined_stride == 0 { query_width } else { joined_stride };
+        let kv_stride = if joined_stride == 0 { kv_width } else { joined_stride };
+        let hidden = address::<u16>(words, 17);
+        let rows = leading_rows(&mut windows, &[(address::<u8>(words, 11), 4),
+            (address::<u8>(words, 1), hidden_width * 2), (address::<u8>(words, 0), query_width * 2)],
+            tokens);
+        let normalized = address::<u16>(words, 25);
         post_attention(&mut windows, address(words, 0), address(words, 1),
-            address(words, 2), address(words, 3), address(words, 4), address(words, 5),
-            address(words, 6), hidden, address(words, 21), address(words, 22),
-            address(words, 23), hidden_width, intermediate, query_width, epsilon, active_tokens,
-            core::ptr::null(), core::ptr::null_mut());
-        for token in 0..active_tokens {
-            if *scatter.add(token) < 0 {
-                let row = hidden.add(token * hidden_width);
-                for column in 0..hidden_width { *row.add(column) = 0; }
-            }
-        }
-        for token in active_tokens..tokens {
-            let hidden_row = hidden.add(token * hidden_width);
-            let query_row = query.add(token * query_width);
-            for column in 0..hidden_width { *hidden_row.add(column) = 0; }
-            for column in 0..query_width { *query_row.add(column) = 0; }
-        }
-        pre_attention(hidden, address(words, 18), address(words, 7), address(words, 8),
-            address(words, 9), address(words, 10), address(words, 11), address(words, 12),
-            address(words, 13), positions, scatter, address(words, 16), address(words, 17),
-            query, address(words, 22), address(words, 24), address(words, 25),
-            address(words, 35),
-            hidden_width, query_heads, kv_heads, head_width, epsilon, block_size,
-            word(words, 34) as usize, active_tokens);
+            address(words, 2), address(words, 3), address(words, 5),
+            address(words, 4), address(words, 6), hidden, address(words, 24),
+            normalized, address(words, 26), hidden_width, intermediate,
+            query_width, epsilon, rows, tokens == 1, if tokens == 1 { 0 } else { DOWN_RANGE },
+            Site::Next, address(words, 15), normalized);
+        let key = address::<u16>(words, 28);
+        let value = address::<u16>(words, 29);
+        project_and_rotate(&mut windows, normalized, address(words, 7),
+            table_entry(address(words, 18), layer, table_rows, query_stride), address(words, 8),
+            table_entry(address(words, 19), layer, table_rows, kv_stride), address(words, 9),
+            table_entry(address(words, 20), layer, table_rows, kv_stride), address(words, 10),
+            address(words, 11), address(words, 16), key, value, address(words, 27),
+            (address(words, 26), 2 * tokens * intermediate
+                + 4 * tokens * core::cmp::max(intermediate, hidden_width)),
+            rows, hidden_width, query_heads, kv_heads, head_width);
+        replicate_rows(address(words, 16), query_width * 2, rows, tokens);
+        replicate_rows(hidden.cast::<u8>(), hidden_width * 2, rows, tokens);
+        let scatter = address::<i32>(words, 12);
+        scatter_computed_rows(&mut windows, key, value, scatter, scatter, address(words, 13),
+            address(words, 14), rows, tokens, kv_width, word(words, 37) as usize);
     }
 }
 
 /// Final output projection, residual, dense MLP, normalization, and vocabulary projection.
 ///
-/// Public inputs: 0 weighted_v, 1 hidden_states, 2 attn_o_proj_weight,
-/// 3 post_attention_norm_weight, 4 mlp_up_weight, 5 mlp_gate_weight,
-/// 6 mlp_down_weight, 7 final_norm_weight, 8 lm_head_weight.
-/// Output: 9 logits[tokens, vocabulary] BF16.
+/// Inputs 0..8 follow the loader's `last_tokenwise_with_lm_head` operand
+/// order: 0 weighted_v, 1 hidden_states, 2 O weight, 3 post attention
+/// gamma, 4 gate weight, 5 up weight, 6 down weight, 7 final gamma,
+/// 8 lm_head weight. Output: 9 logits[tokens, vocabulary] BF16.
 /// BF16 workspace addresses: 10 hidden[tokens, hidden],
 /// 11 normalized[tokens, hidden], 12 activated storage for BF16 up
 /// [tokens, intermediate] followed by FP32 projection[tokens,max(intermediate,hidden)]
 /// reused for FP32 gate SiLU, 13 residual[tokens, hidden].
 /// Dimensions/scalars: 14 tokens, 15 hidden, 16 intermediate, 17 query_width,
 /// 18 vocabulary, 19 epsilon f32 bits.
+/// Every bucket rounds the down projection once over the whole inner
+/// dimension, the reference final stage's arithmetic; RMSNorm partitions
+/// follow [`partition`].
 /// Bit-identical trailing input pairs share one computed output row. Copying
 /// its BF16 bits retains signed zeros and the results of NaN and infinity operands.
 ///
 /// # Safety
 /// The caller supplies live addresses with storage for the documented shapes.
 pub fn last_tokenwise(words: *const u64) {
+    unsafe {
+        if word(words, 14) == 1 {
+            last_tokenwise_row(words);
+            return;
+        }
+        last_tokenwise_rows(words);
+    }
+}
+
+/// [`last_tokenwise`] with the multi-row arithmetic, for every row count.
+/// Its windows live in its own frame, a sibling of [`last_tokenwise_row`]'s
+/// frame, so the deepest call chain holds one window set and the stage
+/// frame fits the PE's on-chip task window.
+#[inline(never)]
+pub fn last_tokenwise_rows(words: *const u64) {
     unsafe {
         let mut storage = core::mem::MaybeUninit::<[u64; TOKENWISE_WINDOWS]>::uninit();
         let mut windows = Windows::over(&mut storage, 3);
@@ -1064,10 +1475,10 @@ pub fn last_tokenwise(words: *const u64) {
         let hidden = address::<u16>(words, 10);
         let normalized = address::<u16>(words, 11);
         post_attention(&mut windows, weighted_v, input_hidden,
-            address(words, 2), address(words, 3), address(words, 4), address(words, 5),
+            address(words, 2), address(words, 3), address(words, 5), address(words, 4),
             address(words, 6), hidden, address(words, 13), normalized,
             address(words, 12), hidden_width, intermediate, query_width, epsilon, computed_tokens,
-            address(words, 7), normalized);
+            false, 0, Site::Final, address(words, 7), normalized);
         let logits = address::<u16>(words, 9);
         matmul_bf16(normalized, address(words, 8), logits,
             computed_tokens, vocabulary, hidden_width);
@@ -1077,7 +1488,8 @@ pub fn last_tokenwise(words: *const u64) {
 
 /// Grouped-query attention over a gathered physical KV cache.
 ///
-/// Public inputs: 0 query[batch * query_size, query_heads * head_width],
+/// Inputs 0..4 follow the loader's `full_attention` operand order:
+/// 0 query[batch * query_size, query_heads * head_width],
 /// 1 kv_gather_index[batch, attention_size] i32, 2 k_cache, 3 v_cache,
 /// 4 attention_mask[batch, query_size, attention_size] u8 (1 selects a key).
 /// Output: 5 output, with the query tensor's shape and BF16 element type.
@@ -1091,21 +1503,108 @@ pub fn last_tokenwise(words: *const u64) {
 /// Dimensions/scalars: 7 batch, 8 attention_size, 9 kv_cache_size,
 /// 10 query_heads, 11 kv_heads, 12 head_width, 13 attention_scale f32 bits,
 /// 14 cache_block_size. query_size = attention_size - kv_cache_size.
+/// Word 15 holds zero (the stage layouts keep it).
 /// Gather entries store flattened physical cache slots in cache tensors of
-/// shape [cache_blocks, cache_block_size, kv_heads, head_width].
+/// shape [cache_blocks, cache_block_size, kv_heads, head_width]; a negative
+/// entry leaves its position without a key.
+/// A single sequence without a cached prefix runs [`sequence_attention`];
+/// every other shape runs [`cached_attention`].
 ///
 /// # Safety
 /// The caller supplies live addresses with storage for the documented shapes.
 pub fn full_attention(words: *const u64) {
     unsafe {
+        if word(words, 7) == 1 && word(words, 9) == 0 {
+            sequence_attention(words);
+        } else {
+            cached_attention(words);
+        }
+    }
+}
+
+/// [`full_attention`] of one sequence without a cached prefix: the operand
+/// words of `full_attention` with batch 1 and cache size 0.
+/// A single sequence's output row depends on its query and mask rows and the
+/// shared keys and values, so trailing rows equal to the final row in both
+/// copy that row's output.
+///
+/// # Safety
+/// The caller supplies live addresses with storage for the documented shapes.
+pub fn sequence_attention(words: *const u64) {
+    unsafe {
+        let mut storage = core::mem::MaybeUninit::<[u64; ATTENTION_WINDOWS]>::uninit();
+        let mut windows = Windows::over(&mut storage, 2);
+        let attention_size = word(words, 8) as usize;
+        let query_size = attention_size;
+        let query_heads = word(words, 10) as usize;
+        let kv_heads = word(words, 11) as usize;
+        let head_width = word(words, 12) as usize;
+        let scale = f32::from_bits(word(words, 13) as u32);
+        let query_bytes = query_heads * head_width * 2;
+        let query = address::<u16>(words, 0);
+        let gather = address::<i32>(words, 1);
+        let mask = address::<u8>(words, 4);
+        let output = address::<u16>(words, 5);
+        let workspace = address::<u8>(words, 6);
+        let rows = leading_rows(&mut windows, &[(mask, attention_size),
+            (query.cast::<u8>(), query_bytes)], query_size);
+        attention_separate(query, core::ptr::null(), core::ptr::null(), gather, gather,
+            address(words, 2), address(words, 3), mask, output, workspace, 1, rows,
+            attention_size, attention_size, query_heads, kv_heads, head_width, scale);
+        replicate_rows(output.cast::<u8>(), query_bytes, rows, query_size);
+    }
+}
+
+/// [`full_attention`] of query rows that follow a cached prefix: the
+/// operand words of `full_attention`, with every position read through the
+/// gather list.
+/// Every output row depends on its query, mask and gather rows, so trailing
+/// rows equal to the final row in all of them copy that row's output.
+///
+/// # Safety
+/// The caller supplies live addresses with storage for the documented shapes.
+pub fn cached_attention(words: *const u64) {
+    unsafe {
+        let mut storage = core::mem::MaybeUninit::<[u64; ATTENTION_WINDOWS]>::uninit();
+        let mut windows = Windows::over(&mut storage, 2);
+        let batch = word(words, 7) as usize;
         let attention_size = word(words, 8) as usize;
         let query_size = attention_size - word(words, 9) as usize;
-        attention_separate(address(words, 0), core::ptr::null(), core::ptr::null(),
-            address(words, 1), address(words, 1), address(words, 2), address(words, 3),
-            address(words, 4), address(words, 5), address(words, 6),
-            word(words, 7) as usize, query_size, attention_size, attention_size,
-            word(words, 10) as usize, word(words, 11) as usize, word(words, 12) as usize,
-            f32::from_bits(word(words, 13) as u32));
+        let query_heads = word(words, 10) as usize;
+        let kv_heads = word(words, 11) as usize;
+        let head_width = word(words, 12) as usize;
+        let scale = f32::from_bits(word(words, 13) as u32);
+        let query_bytes = query_heads * head_width * 2;
+        let query = address::<u16>(words, 0);
+        let gather = address::<i32>(words, 1);
+        let mask = address::<u8>(words, 4);
+        let output = address::<u16>(words, 5);
+        let workspace = address::<u8>(words, 6);
+        let rows = leading_rows(&mut windows, &[(mask, query_size * attention_size),
+            (gather.cast::<u8>(), attention_size * 4), (query.cast::<u8>(), query_size * query_bytes)],
+            batch);
+        attention_separate(query, core::ptr::null(), core::ptr::null(), gather, gather,
+            address(words, 2), address(words, 3), mask, output, workspace, rows, query_size,
+            attention_size, attention_size, query_heads, kv_heads, head_width, scale);
+        replicate_rows(output.cast::<u8>(), query_size * query_bytes, rows, batch);
+    }
+}
+
+/// [`cached_attention`] of one batch row, over the same operand words: the
+/// row's query, mask and gather list give its output directly.
+///
+/// # Safety
+/// The caller supplies live addresses with storage for the documented shapes.
+#[inline(never)]
+pub fn cached_attention_row(words: *const u64) {
+    unsafe {
+        let attention_size = word(words, 8) as usize;
+        let gather = address::<i32>(words, 1);
+        attention_separate(address(words, 0), core::ptr::null(), core::ptr::null(), gather,
+            gather, address(words, 2), address(words, 3), address(words, 4), address(words, 5),
+            address(words, 6), 1, attention_size - word(words, 9) as usize, attention_size,
+            attention_size, word(words, 10) as usize, word(words, 11) as usize,
+            word(words, 12) as usize, f32::from_bits(word(words, 13) as u32));
     }
 }
 
@@ -1177,35 +1676,210 @@ unsafe fn pre_attention_separate(windows: &mut Windows, hidden: *const u16,
     k_bias: *const u16, v_weight: *const u16, v_bias: *const u16,
     rope: *const u16, positions: *const i32, query: *mut u16,
     key: *mut u16, value: *mut u16, normalized: *mut u16,
-    projected: *mut f32, tokens: usize, hidden_width: usize,
-    query_heads: usize, kv_heads: usize, head_width: usize, epsilon: f32) {
+    projected: *mut f32, projected_bytes: usize, tokens: usize, hidden_width: usize,
+    query_heads: usize, kv_heads: usize, head_width: usize, epsilon: f32,
+    ranges: (usize, usize)) {
     unsafe {
         normalize_rows(windows, hidden, norm_weight, normalized, tokens, hidden_width, hidden_width,
-            epsilon);
+            epsilon, ranges);
         project_and_rotate(windows, normalized, q_weight, q_bias, k_weight, k_bias, v_weight,
-            v_bias, rope, positions, query, key, value, projected, tokens, hidden_width,
-            query_heads, kv_heads, head_width);
+            v_bias, rope, positions, query, key, value, projected, (projected, projected_bytes),
+            tokens, hidden_width, query_heads, kv_heads, head_width);
     }
 }
 
-/// Q/K/V projections with biases and RoPE of normalized rows.
+/// Q/K/V projections with biases and RoPE of normalized rows. One row whose
+/// three weights sit back to back in memory, Q·K·V or V·K·Q, takes one
+/// product over them as one weight matrix, into `wide` when it holds the
+/// FP32 row.
 unsafe fn project_and_rotate(windows: &mut Windows, normalized: *const u16,
     q_weight: *const u16, q_bias: *const u16, k_weight: *const u16,
     k_bias: *const u16, v_weight: *const u16, v_bias: *const u16,
     rope: *const u16, positions: *const i32, query: *mut u16,
-    key: *mut u16, value: *mut u16, projected: *mut f32, tokens: usize, hidden_width: usize,
-    query_heads: usize, kv_heads: usize, head_width: usize) {
+    key: *mut u16, value: *mut u16, projected: *mut f32, wide: (*mut f32, usize),
+    tokens: usize, hidden_width: usize, query_heads: usize, kv_heads: usize, head_width: usize) {
     unsafe {
         let query_width = query_heads * head_width;
         let kv_width = kv_heads * head_width;
-        project_with_bias(windows, normalized, q_weight, q_bias, query, projected,
-            tokens, query_width, hidden_width);
-        project_with_bias(windows, normalized, k_weight, k_bias, key, projected,
-            tokens, kv_width, hidden_width);
-        project_with_bias(windows, normalized, v_weight, v_bias, value, projected,
-            tokens, kv_width, hidden_width);
-        rotate_rows(windows, query, rope, positions, tokens, query_heads, head_width);
-        rotate_rows(windows, key, rope, positions, tokens, kv_heads, head_width);
+        let joined = query_width + 2 * kv_width;
+        let forward = k_weight == q_weight.add(query_width * hidden_width)
+            && v_weight == k_weight.add(kv_width * hidden_width);
+        let backward = k_weight == v_weight.add(kv_width * hidden_width)
+            && q_weight == k_weight.add(kv_width * hidden_width);
+        if tokens == 1 {
+            if let Some(at) = project_row(windows, normalized, [q_weight, k_weight, v_weight],
+                [q_bias, k_bias, v_bias], rope, positions, hidden_width, query_heads, kv_heads,
+                head_width) {
+                let results = windows.get::<u16>(2);
+                core::ptr::copy_nonoverlapping(results.add(at[0]), query, query_width);
+                core::ptr::copy_nonoverlapping(results.add(at[1]), key, kv_width);
+                core::ptr::copy_nonoverlapping(results.add(at[2]), value, kv_width);
+                return;
+            }
+        }
+        // Column offsets of Q, K and V in the joined row.
+        let (base, q_at, k_at, v_at) = if forward {
+            (q_weight, 0, query_width, query_width + kv_width)
+        } else {
+            (v_weight, 2 * kv_width, kv_width, 0)
+        };
+        let joined_rows = tokens * joined;
+        if tokens == 1 && joined * 4 <= wide.1 && (forward || backward) {
+            let row = wide.0;
+            matmul_f32(normalized, base, row, 1, joined, hidden_width);
+            add_bias_rows(windows, row.add(q_at), q_bias, query, 1, query_width);
+            add_bias_rows(windows, row.add(k_at), k_bias, key, 1, kv_width);
+            add_bias_rows(windows, row.add(v_at), v_bias, value, 1, kv_width);
+        } else if tokens > 1 && (forward || backward) && joined * 2 <= windows.bytes
+            && joined_rows * 6 <= wide.1 {
+            // Several rows: one product over the joined weights into FP32
+            // rows, the joined bias row added to each, then the Q, K and V
+            // columns of every row move to their outputs.
+            let products = wide.0;
+            let sums = products.add(joined_rows).cast::<u16>();
+            matmul_f32(normalized, base, products, tokens, joined, hidden_width);
+            let bias = windows.get::<u16>(0);
+            stage_biases([q_bias, k_bias, v_bias], [q_at, k_at, v_at],
+                [query_width, kv_width, kv_width], bias);
+            repeat_row(bias, sums, joined, tokens);
+            add_f32_bf16_to_bf16(products, sums, sums, joined_rows);
+            for (at, output, width) in [(q_at, query, query_width), (k_at, key, kv_width),
+                (v_at, value, kv_width)] {
+                copy_rows(sums.add(at).cast::<u8>(), joined * 2, output.cast::<u8>(), width * 2,
+                    width * 2, tokens);
+            }
+        } else {
+            project_with_bias(windows, normalized, q_weight, q_bias, query, projected,
+                tokens, query_width, hidden_width);
+            project_with_bias(windows, normalized, k_weight, k_bias, key, projected,
+                tokens, kv_width, hidden_width);
+            project_with_bias(windows, normalized, v_weight, v_bias, value, projected,
+                tokens, kv_width, hidden_width);
+        }
+        rotate_rows(windows, &[(query, query_heads), (key, kv_heads)], rope, positions, tokens,
+            head_width);
+    }
+}
+
+/// The Q, K and V bias rows at their joined-row columns `at` of `target`
+/// (a null bias gives zeros): biases that lie back to back in that column
+/// order take one copy.
+unsafe fn stage_biases(biases: [*const u16; 3], at: [usize; 3], widths: [usize; 3],
+    target: *mut u16) {
+    unsafe {
+        let [q, k, v] = biases;
+        let [q_at, k_at, v_at] = at;
+        let base = if q_at == 0 { q } else if k_at == 0 { k } else { v };
+        if !q.is_null() && !k.is_null() && !v.is_null() && q == base.wrapping_add(q_at)
+            && k == base.wrapping_add(k_at) && v == base.wrapping_add(v_at) {
+            core::ptr::copy_nonoverlapping(base, target, widths[0] + widths[1] + widths[2]);
+            return;
+        }
+        stage_bias(q, target.add(q_at), widths[0]);
+        stage_bias(k, target.add(k_at), widths[1]);
+        stage_bias(v, target.add(v_at), widths[2]);
+    }
+}
+
+/// One bias row at `target`, or zeros for a null bias.
+unsafe fn stage_bias(bias: *const u16, target: *mut u16, width: usize) {
+    unsafe {
+        if bias.is_null() {
+            core::ptr::write_bytes(target, 0, width);
+        } else {
+            core::ptr::copy_nonoverlapping(bias, target, width);
+        }
+    }
+}
+
+/// Q/K/V projections of one normalized row, plus biases (a null bias adds
+/// zero), rounded to BF16, with Q and K rotated by the row's position, into
+/// local window 2 at the returned column offsets of Q, K and V. Weights back
+/// to back in Q·K·V or V·K·Q order take one product over them; others take
+/// three products in Q·K·V order. The FP32 products fill window 0, the
+/// biases and the position's coefficients window 1. Returns `None`, before
+/// any write, when the row's parts exceed a window.
+unsafe fn project_row(windows: &mut Windows, normalized: *const u16, weights: [*const u16; 3],
+    biases: [*const u16; 3], rope: *const u16, positions: *const i32, hidden_width: usize,
+    query_heads: usize, kv_heads: usize, head_width: usize) -> Option<[usize; 3]> {
+    unsafe {
+        let query_width = query_heads * head_width;
+        let kv_width = kv_heads * head_width;
+        let joined = query_width + 2 * kv_width;
+        let half = head_width / 2;
+        if joined * 4 > windows.bytes || half * 2 != head_width
+            || ((joined + 127) & !127) * 2 + half * 8 > windows.bytes { return None; }
+        let [q_weight, k_weight, v_weight] = weights;
+        let forward = k_weight == q_weight.add(query_width * hidden_width)
+            && v_weight == k_weight.add(kv_width * hidden_width);
+        let backward = k_weight == v_weight.add(kv_width * hidden_width)
+            && q_weight == k_weight.add(kv_width * hidden_width);
+        let staged = windows.get::<f32>(0);
+        let at = if backward { [2 * kv_width, kv_width, 0] }
+            else { [0, query_width, query_width + kv_width] };
+        if forward {
+            matmul_f32(normalized, q_weight, staged, 1, joined, hidden_width);
+        } else if backward {
+            matmul_f32(normalized, v_weight, staged, 1, joined, hidden_width);
+        } else {
+            matmul_f32(normalized, q_weight, staged, 1, query_width, hidden_width);
+            matmul_f32(normalized, k_weight, staged.add(at[1]), 1, kv_width, hidden_width);
+            matmul_f32(normalized, v_weight, staged.add(at[2]), 1, kv_width, hidden_width);
+        }
+        let bias = windows.get::<u16>(1);
+        let results = windows.get::<u16>(2);
+        stage_biases(biases, at, [query_width, kv_width, kv_width], bias);
+        add_f32_bf16_to_bf16(staged, bias, results, joined);
+        let coefficients = bias.add((joined + 127) & !127);
+        let position = *positions as usize;
+        core::ptr::copy_nonoverlapping(rope.add(position * half * 4), coefficients, half * 4);
+        transform_rows(results.add(at[0]), coefficients, results.add(at[0]), half, query_heads, 1);
+        transform_rows(results.add(at[1]), coefficients, results.add(at[1]), half, kv_heads, 1);
+        Some(at)
+    }
+}
+
+/// Q/K/V projections, biases, RoPE and cache writes of one normalized row:
+/// Q lands in `query`, and the row's slot (`scatter[0]`; negative writes
+/// nothing) takes K and V. Rows that the local windows hold pass through
+/// [`project_row`], whose products read `normalized` (local window 2 or
+/// any other row) before its results fill window 2; others go through
+/// `projected` (FP32, the widest part), `key` and `value`.
+unsafe fn project_and_scatter(windows: &mut Windows, normalized: *const u16,
+    weights: [*const u16; 3], biases: [*const u16; 3], rope: *const u16,
+    positions: *const i32, query: *mut u16, key: *mut u16, value: *mut u16,
+    projected: *mut f32, scatter: *const i32, caches: [*mut u16; 2], hidden_width: usize,
+    query_heads: usize, kv_heads: usize, head_width: usize, block_size: usize) {
+    unsafe {
+        let query_width = query_heads * head_width;
+        let kv_width = kv_heads * head_width;
+        if let Some(at) = project_row(windows, normalized, weights, biases, rope, positions,
+            hidden_width, query_heads, kv_heads, head_width) {
+            // The cache rows take K and V from the local window.
+            let results = windows.get::<u16>(2);
+            core::ptr::copy_nonoverlapping(results.add(at[0]), query, query_width);
+            scatter_key_value(results.add(at[1]), results.add(at[2]), scatter, scatter,
+                caches[0], caches[1], 1, kv_width, block_size);
+            return;
+        }
+        let outputs = [query, key, value];
+        let widths = [query_width, kv_width, kv_width];
+        let mut part = 0;
+        while part < 3 {
+            matmul_f32(normalized, weights[part], projected, 1, widths[part], hidden_width);
+            if biases[part].is_null() {
+                core::ptr::write_bytes(outputs[part], 0, widths[part]);
+            } else {
+                core::ptr::copy_nonoverlapping(biases[part], outputs[part], widths[part]);
+            }
+            add_f32_bf16_to_bf16(projected, outputs[part], outputs[part], widths[part]);
+            part += 1;
+        }
+        let position = *positions as usize;
+        rotate(query, rope, position, query_heads, head_width);
+        rotate(key, rope, position, kv_heads, head_width);
+        scatter_key_value(key, value, scatter, scatter, caches[0], caches[1], 1, kv_width,
+            block_size);
     }
 }
 
@@ -1221,12 +1895,21 @@ unsafe fn replicate_outputs(words: *const u64, first: usize, widths: [usize; 4],
     }
 }
 
+/// The Q, K and V weights of one layer's joined projection rows.
+fn joined_projections(rows: *const u16, hidden_width: usize, query_width: usize,
+    kv_width: usize) -> (*const u16, *const u16, *const u16) {
+    let key = rows.wrapping_add(query_width * hidden_width);
+    (rows, key, key.wrapping_add(kv_width * hidden_width))
+}
+
 /// Decoder input stage with separate query, key, value, and hidden outputs.
 ///
-/// Inputs 0..8: embedding, ids, input gamma, Q weight, Q bias, K weight,
-/// V weight, rotary coefficients, positions. Outputs 9..12: Q, K, V, hidden.
+/// Inputs 0..8: embedding, ids, input gamma, Q·K·V weight rows (Q rows, then
+/// K rows, then V rows, back to back), Q bias, words 5 and 6 unread, rotary
+/// coefficients, positions. Outputs 9..12: Q, K, V, hidden.
 /// Words 13/14 supply constant K/V bias tensors. Workspaces 15/16 contain
-/// BF16 normalized[tokens,hidden] and FP32 projected[tokens,max(Q,KV)].
+/// BF16 normalized[tokens,hidden] and 6*tokens*(Q+2*KV) projected bytes
+/// (FP32 joined Q·K·V rows, then their BF16 sums).
 /// Words 17..22: tokens, hidden, query heads, KV heads, head width, epsilon bits.
 /// Every output row depends on its id and position only, so trailing rows
 /// with the final row's id and position copy that row's outputs.
@@ -1252,13 +1935,16 @@ pub fn first_tokenwise_separate(words: *const u64) {
             core::ptr::copy_nonoverlapping(embedding.add(row),
                 hidden.add(token * hidden_width), hidden_width);
         }
-        pre_attention_separate(&mut windows, hidden, address(words, 2), address(words, 3),
-            address(words, 4), address(words, 5), address(words, 13),
-            address(words, 6), address(words, 14), address(words, 7),
+        let (q_weight, k_weight, v_weight) = joined_projections(address(words, 3), hidden_width,
+            query_heads * head_width, kv_heads * head_width);
+        pre_attention_separate(&mut windows, hidden, address(words, 2), q_weight,
+            address(words, 4), k_weight, address(words, 13),
+            v_weight, address(words, 14), address(words, 7),
             address(words, 8), address(words, 9), address(words, 10),
             address(words, 11), address(words, 15), address(words, 16),
+            6 * rows * (query_heads + 2 * kv_heads) * head_width,
             rows, hidden_width, query_heads, kv_heads, head_width,
-            f32::from_bits(word(words, 22) as u32));
+            f32::from_bits(word(words, 22) as u32), partition(Site::Input, tokens == 1));
         replicate_outputs(words, 9, [query_heads * head_width * 2, kv_heads * head_width * 2,
             kv_heads * head_width * 2, hidden_width * 2], rows, tokens);
     }
@@ -1267,11 +1953,13 @@ pub fn first_tokenwise_separate(words: *const u64) {
 /// Decoder middle stage with separate query, key, value, and hidden outputs.
 ///
 /// Inputs 0..15: weighted V, O weight, hidden, post gamma, gate, up, down,
-/// input gamma, Q weight, Q bias, K weight, K bias, V weight, V bias,
-/// rotary coefficients, positions. Outputs 16..19: Q, K, V, hidden.
+/// input gamma, Q·K·V weight rows (as in [`first_tokenwise_separate`]), Q
+/// bias, word 10 unread, K bias, word 12 unread, V bias, rotary
+/// coefficients, positions. Outputs 16..19: Q, K, V, hidden.
 /// Workspaces 20..23: residual BF16[tokens,hidden], normalized with the same
 /// shape, activated 2*tokens*intermediate + 4*tokens*max(intermediate,hidden)
-/// bytes, projected FP32[tokens,max(Q,KV)].
+/// bytes, projected 6*tokens*(Q+2*KV) bytes (FP32 joined Q·K·V rows, then
+/// their BF16 sums).
 /// Words 24..30: tokens, hidden, intermediate, query heads, KV heads,
 /// head width, epsilon bits. Every output row depends on its weighted V,
 /// hidden and position rows, so trailing rows equal to the final row in all
@@ -1299,12 +1987,16 @@ pub fn mid_tokenwise_separate(words: *const u64) {
             address(words, 1), address(words, 3), address(words, 5),
             address(words, 4), address(words, 6), hidden, address(words, 20),
             normalized, address(words, 22), hidden_width, intermediate,
-            query_width, epsilon, rows, address(words, 7), normalized);
-        project_and_rotate(&mut windows, normalized, address(words, 8),
-            address(words, 9), address(words, 10), address(words, 11),
-            address(words, 12), address(words, 13), address(words, 14),
+            query_width, epsilon, rows, tokens == 1, if tokens == 1 { 0 } else { DOWN_RANGE },
+            Site::Next, address(words, 7), normalized);
+        let (q_weight, k_weight, v_weight) = joined_projections(address(words, 8), hidden_width,
+            query_width, kv_heads * head_width);
+        project_and_rotate(&mut windows, normalized, q_weight,
+            address(words, 9), k_weight, address(words, 11),
+            v_weight, address(words, 13), address(words, 14),
             address(words, 15), address(words, 16), address(words, 17),
             address(words, 18), address(words, 23),
+            (address(words, 23), 6 * rows * (query_width + 2 * kv_heads * head_width)),
             rows, hidden_width, query_heads, kv_heads, head_width);
         replicate_outputs(words, 16, [query_width * 2, kv_heads * head_width * 2,
             kv_heads * head_width * 2, hidden_width * 2], rows, tokens);
@@ -1314,6 +2006,9 @@ pub fn mid_tokenwise_separate(words: *const u64) {
 /// Final decoder stage with weighted V, O weight, hidden, post gamma,
 /// gate, up, down, final gamma, and vocabulary weights in words 0..8.
 /// Output 9, workspaces 10..13, and dimensions 14..19 follow last_tokenwise.
+/// Word 20 at 0 takes the multi-row arithmetic for every row count, so a
+/// step of several tokens passes its last token's row alone; at 1 a one-row
+/// step takes the single-row arithmetic of [`last_tokenwise_row`].
 ///
 /// # Safety
 /// The caller supplies the documented extents and separate output storage.
@@ -1323,9 +2018,11 @@ pub fn last_tokenwise_separate(words: *const u64) {
         for index in 0..20 { args[index] = word(words, index); }
         args[1] = word(words, 2);
         args[2] = word(words, 1);
-        args[4] = word(words, 5);
-        args[5] = word(words, 4);
-        last_tokenwise(args.as_ptr());
+        if word(words, 20) == 0 {
+            last_tokenwise_rows(args.as_ptr());
+        } else {
+            last_tokenwise(args.as_ptr());
+        }
     }
 }
 
@@ -1460,27 +2157,33 @@ unsafe fn scatter_key_value(key: *const u16, value: *const u16,
     }
 }
 
-/// Write rows to their cache slots; tokens with consecutive slots move as one run.
+/// Write rows to their cache slots in token order. A flattened slot of a
+/// `[blocks, block_size]` cache addresses row `slot`.
 unsafe fn scatter_runs(rows: *const u16, scatter: *const i32, cache: *mut u16,
-    tokens: usize, kv_width: usize, block_size: usize) {
+    tokens: usize, kv_width: usize, _block_size: usize) {
     unsafe {
-        let mut token = 0;
-        while token < tokens {
-            let slot = *scatter.add(token);
-            if slot < 0 {
-                token += 1;
-                continue;
-            }
-            let mut count = 1;
-            while token + count < tokens && *scatter.add(token + count) == slot + count as i32 {
-                count += 1;
-            }
-            let slot = slot as usize;
-            let offset = (slot / block_size * block_size + slot % block_size) * kv_width;
-            core::ptr::copy_nonoverlapping(rows.add(token * kv_width), cache.add(offset),
-                count * kv_width);
-            token += count;
-        }
+        scatter_table_rows(rows.cast::<u8>(), scatter, cache.cast::<u8>(), tokens, kv_width * 2);
+    }
+}
+
+/// Cache writes of `tokens` rows whose K and V rows from `computed` on
+/// repeat row `computed - 1`: trailing tokens whose slots equal the final
+/// token's repeat its write, which leaves the cache exactly as the full
+/// sequence of writes does, so the comparison reads the slots alone. The
+/// K and V rows past `computed` that the writes reach take copies of row
+/// `computed - 1` first.
+unsafe fn scatter_computed_rows(windows: &mut Windows, key: *mut u16, value: *mut u16,
+    k_scatter: *const i32, v_scatter: *const i32, k_cache: *mut u16, v_cache: *mut u16,
+    computed: usize, tokens: usize, kv_width: usize, block_size: usize) {
+    unsafe {
+        let rows = core::cmp::max(computed, leading_rows(windows,
+            &[(k_scatter.cast::<u8>(), 4), (v_scatter.cast::<u8>(), 4)], tokens));
+        replicate_rows(key.cast::<u8>(), kv_width * 2, computed, rows);
+        replicate_rows(value.cast::<u8>(), kv_width * 2, computed, rows);
+        let k_scatter = staged_indices(windows, 0, k_scatter, rows);
+        let v_scatter = staged_indices(windows, 1, v_scatter, rows);
+        scatter_key_value(key, value, k_scatter, v_scatter, k_cache, v_cache, rows,
+            kv_width, block_size);
     }
 }
 
@@ -1593,7 +2296,7 @@ fn dense_layout(rows: usize, positions: usize, query_heads: usize, kv_heads: usi
     [0, probabilities, transposed, transposed + align(head_width * kv_heads * positions * 2)]
 }
 
-/// Prefill attention of one sequence as dense contractions: FP32 scores of
+/// Prefill attention of one sequence as dense matrix products: FP32 scores of
 /// every query row against every key row, per-row probabilities in the row's
 /// KV-head block of `[kv, positions]` (+0 elsewhere), and their BF16 product
 /// with the values transposed to `[head_width, kv·positions]`, which lands

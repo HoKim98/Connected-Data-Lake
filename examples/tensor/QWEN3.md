@@ -123,7 +123,7 @@ JSON request file and `REPORT` to the output path:
 ```sh
 cargo build -p tensor-runner \
   --bin inference-host --profile nostd --features inference \
-  --target x86_64-unknown-linux-gnu -Zbuild-std=core,alloc --offline
+  --target x86_64-unknown-linux-gnu --offline
 target/x86_64-unknown-linux-gnu/nostd/inference-host \
   "$MODEL_DIR" "$REQUEST" "$REPORT"
 ```

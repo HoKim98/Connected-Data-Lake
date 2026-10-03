@@ -144,6 +144,9 @@ pub struct Layer {
     up: Weight,
     down: Weight,
     rotary: Weight,
+    /// Q, K and V weight rows back to back, read from the checkpoint file:
+    /// the decoder stages take them as one projection matrix.
+    projections: Vec<u8>,
     #[cfg(feature = "cpu-fast")]
     input_norm_decoded: Box<[f32; WIDTH]>,
     #[cfg(feature = "cpu-fast")]
@@ -225,6 +228,7 @@ impl Model {
                 up: matrix(index, &format!("{mlp}.up_proj.weight"), [HIDDEN, WIDTH]).ok_or("QWEN up weight binding rejected")?,
                 down: matrix(index, &format!("{mlp}.down_proj.weight"), [WIDTH, HIDDEN]).ok_or("QWEN down weight binding rejected")?,
                 rotary,
+                projections: Vec::new(),
                 #[cfg(feature = "cpu-fast")]
                 input_norm_decoded: Box::new([0.0; WIDTH]),
                 #[cfg(feature = "cpu-fast")]
@@ -393,12 +397,37 @@ async fn load() -> Result<(), &'static str> {
         let retained: &'static [u8] = Box::leak(bytes.into_boxed_slice());
         let framed = Safetensors::new(retained).ok_or("QWEN safetensors framing rejected")?;
         let index = framed.index::<300, 4>().ok_or("QWEN tensor index rejected")?;
-        let model = Model::bind(&index, tokenizer)?;
+        let mut model = Model::bind(&index, tokenizer)?;
+        for layer in &mut model.layers {
+            layer.projections = join_projections(&file, retained, layer).await?;
+        }
         MODEL.store(Box::into_raw(Box::new(model)), Ordering::Release);
         Ok(())
     }.await;
     file.close().await.map_err(|_| "QWEN model.safetensors close failed")?;
     result
+}
+
+/// The layer's Q, K and V weights read from the checkpoint file into one
+/// allocation, in that order; `retained` holds the whole file.
+async fn join_projections(file: &File, retained: &[u8], layer: &Layer) -> Result<Vec<u8>, &'static str> {
+    let parts = [&layer.query, &layer.key, &layer.value];
+    let mut total = 0;
+    for part in parts { total += part.bf16_bytes().ok_or("QWEN projection bytes rejected")?.len(); }
+    let mut joined = Vec::<u8>::with_capacity(total);
+    for part in parts {
+        let bytes = part.bf16_bytes().ok_or("QWEN projection bytes rejected")?;
+        let offset = bytes.as_ptr() as usize - retained.as_ptr() as usize;
+        let end = joined.len() + bytes.len();
+        while joined.len() < end {
+            let left = end - joined.len();
+            let at = offset + (bytes.len() - left);
+            let read = file.read_buf(&mut joined, at as i64, left as u64).await
+                .map_err(|_| "QWEN projection read failed")?;
+            if read == 0 { return Err("QWEN projection read ended early"); }
+        }
+    }
+    Ok(joined)
 }
 
 pub async fn ensure_loaded() -> Result<&'static Model, &'static str> {
@@ -548,9 +577,31 @@ impl Decode {
         self.stages.select_token()
     }
 
-    pub fn sample(&self, selected: usize, count: usize)
+    pub fn sample(&mut self, selected: usize, count: usize)
         -> Option<wasm_direct_service_ai_inference_protocol::sampling::Sample> {
         self.stages.sample(selected, count)
+    }
+
+    /// Starts the decode step of `token`; the logits of the previous step
+    /// stay readable through `rank_sample` until `finish`.
+    pub fn begin(&mut self, model: &Model, token: usize) -> Option<()> {
+        self.stages.begin(model, token)
+    }
+
+    /// Takes the logits of the step `begin` started and selects its token.
+    pub fn finish(&mut self) -> Option<usize> {
+        self.stages.collect()?;
+        self.select_token()
+    }
+
+    /// The report passes of `sample` over the held logits.
+    pub fn rank_sample(&mut self, selected: usize, count: usize) -> Option<()> {
+        self.stages.rank_sample(selected, count)
+    }
+
+    /// The report the latest `rank_sample` holds.
+    pub fn take_sample(&mut self) -> Option<wasm_direct_service_ai_inference_protocol::sampling::Sample> {
+        self.stages.take_sample()
     }
 
     pub fn step(&mut self, model: &Model, token: usize, emit: bool) -> Option<Option<usize>> {

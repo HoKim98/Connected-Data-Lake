@@ -20,7 +20,7 @@
 | `pe_object_link.source_polyasm` | 함수 본문 대응에 쓰는 일반 PolyASM 라이브러리 |
 | `pe_object_link.license_file` | Apache-2.0 라이선스 본문 |
 | `artifact.template` | `"native"`: kernelwise 계획으로 artifact graph 작성 ([KERNELWISE_SERVE.md](KERNELWISE_SERVE.md)) |
-| `stages[].entry/source_entry` | 입력 root와 라이브러리 root; source 기본값은 entry |
+| `stages[].entry` | 입력 root의 힌트 호출 선택자(`{"case":k}`·`{"call":n}`); 라이브러리 root는 closure가 명령 단위로 대응하는 record |
 | `stages[].role/bucket` | scheduler kernel 종류와 형상 |
 | `stages[].target_contract` | 공개 포트 원형 EDF |
 | `stages[].pe_object` | 장치 명령·상수·Copy·private binding의 EDF |

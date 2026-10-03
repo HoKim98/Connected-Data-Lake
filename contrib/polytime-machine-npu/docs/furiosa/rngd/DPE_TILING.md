@@ -41,7 +41,7 @@ resident K bytes = P*2*TIME_GROUPS ≤ 0x10000
 | VPU accumulator | `staging+2048*G+32*s` | 두 channel의 FP32 합 |
 | 공개 Y | `Y+element_bytes*(row*N+n)` | BF16 또는 FP32 channel 값 |
 
-Staging 입력은 `2048*G`B, accumulator는 2048B다. `Tile::weight_scratch_bytes`는 weight bytes에 `2048*G+2048`B를 더한다. group 0은 integer transfer로 accumulator를 만든다. 각 `g=1..G−1`에는 `device_vector::binary_configuration(Add,F32)`가 VRF와 VPU를 통해 FP32 두 word를 더한다. 해당 main의 FP route `+0x338=0x100006`, FMA `+0x340=0x00010001`, reader0 module `0x0a`, operation `0x26`이 source packet을 읽는다. TUC는 DMA → VRF load → main load → EXEC mask `0x2b` → DMA로 accumulator packet을 갱신한다. 마지막 group은 BF16 출력에서 `BinaryFormat::F32ToBf16`, FP32 출력에서 `BinaryFormat::F32`를 쓴다. `G=1`은 DPE Commit이 public 출력 dtype을 직접 쓴다.
+Staging 입력은 `2048*G`B, accumulator는 2048B다. `Tile::weight_scratch_bytes`는 weight bytes에 `2048*G+2048`B를 더한다. group 0은 integer transfer로 accumulator를 만든다. 각 `g=1..G−1`에는 `device_vector::binary_configuration(Add,F32)`가 VRF와 VPU를 통해 FP32 두 word를 더한다. 이 main의 FP route `+0x338=0x100006`, FMA `+0x340=0x00010001`, reader0 module `0x0a`, operation `0x26`이 source packet을 읽는다. TUC는 DMA → VRF load → main load → EXEC mask `0x2b` → DMA로 accumulator packet을 갱신한다. 마지막 group은 BF16 출력에서 `BinaryFormat::F32ToBf16`, FP32 출력에서 `BinaryFormat::F32`를 쓴다. `G=1`은 DPE Commit이 public 출력 dtype을 직접 쓴다.
 
 공급 GAT software calculator ELF `0x6c0cc4d..0x6c0cf78`은 partial 0을 복사하고 group 1부터 `0x6c0cf25 addss`로 FP32를 누적한다. 자체 VPU fold는 동일 group index 순서를 명시한다. G>1 schedule은 32B packet stride에서 public row-major channel로 core가 복사한다(`native_matmul.rs::emit_leaves`).
 
@@ -55,11 +55,11 @@ Staging 입력은 `2048*G`B, accumulator는 2048B다. `Tile::weight_scratch_byte
 | stage | batch의 input row 4개를 slice-0 SRAM `0x1003_0000`에 한 번 싣는다 |
 | broadcast | row r을 64 slice의 input buffer `r % 2`(`0x1000_0000` 또는 `+2P`)에 256B fragment로 복제한다. DMA tag 1이고 row r−1의 TRF·DPE·gather와 겹친다 |
 | TRF | 두 channel group이 같은 사본을 읽는다: fetch limits `[4F, 2]`, group stride 0. 홀수 row는 fetch base `2P`의 TRF image를 쓴다 |
-| gather | channel마다 Commit packet 첫 8B fragment 하나를 slice-0 SRAM `0x1003_a000+4096·row+8c`로 모은다. 4B·2B fragment는 잘못된 값을 낸다 |
+| gather | channel마다 Commit packet 첫 8B fragment 하나를 slice-0 SRAM `0x1003_a000+4096·row+8c`로 모은다. fragment 폭은 8B다(4B·2B fragment는 틀린 값을 낸다) |
 | pull | batch k의 gather row(row당 1 KiB)를 batch k+1 제출 첫머리에서 lead SCM으로 옮긴다(PE당 DMA 하나) |
-| packing | batch k+1의 row 1..3이 도는 동안 lead core가 LD2(FP32)·LD4(BF16)로 batch k의 값을 SCM dense row(pitch 2048B)에 모은다 |
-| writeback | 다음 제출 첫 DMA가 dense row를 `Y`에 쓴다. row byte와 `Y` row가 256B 배수이면 256B fragment, 그 밖은 32B fragment와 core tail이다 |
+| packing | lead core가 batch k+1의 row 1..3과 겹쳐 LD2(FP32)·LD4(BF16)로 batch k의 값을 SCM dense row(pitch 2048B)에 모은다 |
+| writeback | 제출 k+1의 첫 DMA가 dense row를 `Y`에 쓴다. row byte와 `Y` row가 256B 배수이면 256B fragment, 그 밖은 32B fragment와 core tail이다 |
 
-한 batch는 제출 둘이다: row 0까지(operand cell 47개)와 row 1..3(39개). 둘째 제출은 게시만 하고, 다음 제출의 queue 대기가 완료를 확인한다. panel 마지막 batch는 pull 제출 하나와 packing으로 마감한다. Weight row는 `K=P`이고 `W`와 row stride가 32B 배수일 때 원래 행에서 바로 DMA된다; 그 밖의 panel은 `pack_row`가 linear-memory workspace에 `P` 폭으로 채운다.
+한 batch는 제출 둘이다: row 0까지(operand cell 47개)와 row 1..3(39개). 둘째 제출은 게시만 하고, 제출 k+1의 queue 대기가 그 완료를 확인한다. panel 마지막 batch는 pull 제출 하나와 packing으로 마감한다. Weight row는 `K=P`이고 `W`와 row stride가 32B 배수일 때 원본 행에서 바로 DMA된다; 그 밖의 panel은 `pack_row`가 linear-memory workspace에 `P` 폭으로 채운다.
 
-row당 device 단계: broadcast 3.0 µs, TRF 1.3, DPE 0.9, gather 1.0. Commit 출력은 Main image 둘(commit base `0x20000`, `0x28000`)이 row마다 번갈아 쓰고, gather는 DMA tag 2·3으로 다음 row의 TRF·DPE와 겹친다. batch당 packing 5.6 µs는 row 1..3과 겹친다.
+row당 device 단계: broadcast 3.0 µs, TRF 1.3, DPE 0.9, gather 1.0. Commit 출력은 Main image 둘(commit base `0x20000`, `0x28000`)이 row마다 번갈아 쓰고, gather는 DMA tag 2·3으로 row r+1의 TRF·DPE와 겹친다. batch당 packing 5.6 µs는 row 1..3과 겹친다.

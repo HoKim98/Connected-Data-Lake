@@ -72,6 +72,10 @@ pub struct CheckpointCatalog {
 }
 
 impl CheckpointCatalog {
+    /// A catalog of no tensors: the checkpoint of a lowering whose stages
+    /// name no constant tensor.
+    pub fn empty() -> Self { Self { tensors: BTreeMap::new(), files: Vec::new() } }
+
     pub fn discover(model: &Path) -> Result<Self, String> {
         let index = model.join("model.safetensors.index.json");
         let mut declared = BTreeMap::new();

@@ -1,6 +1,6 @@
 //! Freestanding AArch64 bodies with caller-owned registers and linear memory.
 
-use alloc::{collections::BTreeSet, vec, vec::Vec};
+use alloc::{collections::{BTreeMap, BTreeSet}, vec, vec::Vec};
 use polyasm_format::{ir::{Program as _, Site}, operands::OpCode};
 use polytime_backend_jit::analysis::Bodies;
 use polytime_core::{Result, portable::{container, link}};
@@ -60,10 +60,21 @@ pub struct Aarch64BulkCopy<'a> {
     pub native_stack_bytes: usize,
 }
 
+/// A routine that several replacements enter through the `B` word that ends
+/// each of their texts; the image holds it once.
+#[derive(Clone, Copy, Debug)]
+pub struct Aarch64SharedBody<'a> {
+    pub text: &'a [u8],
+    pub alignment: usize,
+    /// Records whose replacement text ends with a `B` that enters this body.
+    pub records: &'a [u32],
+}
+
 /// Target routines the freestanding lowering calls from inline operations.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Aarch64Services<'a> {
     pub bulk_copy: Option<Aarch64BulkCopy<'a>>,
+    pub shared: &'a [Aarch64SharedBody<'a>],
 }
 
 /// Linker fields whose value depends on the final device text address.
@@ -203,6 +214,11 @@ struct Closure {
 
 /// Walks every record reachable from `roots`. [`Bodies`] answers rows by
 /// body position, so each record is looked up by name first.
+///
+/// Guest frames live while their record runs, so the guest stack of an
+/// acyclic graph of direct calls holds the deepest chain of frames from a
+/// root: each record's own frames plus its deepest callee chain. A cycle or an
+/// indirect call bounds it by the sum of every reachable frame.
 fn closure(
     bodies: &Bodies,
     linked: &link::LinkedImage,
@@ -219,6 +235,9 @@ fn closure(
     let mut wide_addresses = false;
     let mut narrow_addresses = false;
     let mut indirect = false;
+    let mut dynamic = false;
+    // Own frame bytes and direct callees of each walked record.
+    let mut frames = BTreeMap::<u32, (u64, Vec<u32>)>::new();
     loop {
         while let Some(&record) = records.get(next) {
             next += 1;
@@ -229,6 +248,7 @@ fn closure(
                 .ok_or_else(|| error!(Unsupported, "device callable {record} requires a definition"))?;
             let position = u32::try_from(position)
                 .map_err(|_| error!(OutOfMemory, "device body position overflow"))?;
+            let (own, callees) = frames.entry(record).or_default();
             for index in 0..bodies.length(position) {
                 let site = Site { record: position, index };
                 let row = bodies.at(site);
@@ -254,6 +274,7 @@ fn closure(
                 };
                 if let Some(callee) = callee {
                     if held.insert(callee) { records.push(callee); }
+                    if !callees.contains(&callee) { callees.push(callee); }
                 }
                 let frame = match row {
                     Some(OpCode::PushFrameSave(row)) => row.extent.map(|n| n.get()).unwrap_or(0),
@@ -261,6 +282,8 @@ fn closure(
                     _ => 0,
                 };
                 stack_bytes = stack_bytes.checked_add(u64::from(frame))
+                    .ok_or_else(|| error!(OutOfMemory, "device guest stack extent overflow"))?;
+                *own = own.checked_add(u64::from(frame))
                     .ok_or_else(|| error!(OutOfMemory, "device guest stack extent overflow"))?;
             }
         }
@@ -270,6 +293,7 @@ fn closure(
         // An indirect call names any callable the image takes the address
         // of, so every one joins once.
         indirect = false;
+        dynamic = true;
         let before = records.len();
         for record in address_taken(bodies, linked)? {
             if held.insert(record) { records.push(record); }
@@ -278,7 +302,40 @@ fn closure(
             break;
         }
     }
+    if !dynamic {
+        if let Some(deepest) = deepest_chain(&frames, roots) { stack_bytes = deepest; }
+    }
     Ok(Closure { records, stack_bytes, wide_addresses, narrow_addresses })
+}
+
+/// Largest sum of own frames along a chain of direct calls from any root,
+/// or `None` once a chain returns to a record it holds.
+fn deepest_chain(frames: &BTreeMap<u32, (u64, Vec<u32>)>, roots: &[u32]) -> Option<u64> {
+    // Each record's chain extent, filled in post order by an explicit walk.
+    let mut extents = BTreeMap::<u32, u64>::new();
+    let mut active = BTreeSet::new();
+    let mut deepest = 0_u64;
+    for &root in roots {
+        let mut walk = vec![(root, 0_usize)];
+        active.insert(root);
+        while let Some(&mut (record, ref mut next)) = walk.last_mut() {
+            let callees = frames.get(&record).map_or(&[][..], |(_, callees)| callees.as_slice());
+            if let Some(&callee) = callees.get(*next) {
+                *next += 1;
+                if extents.contains_key(&callee) { continue; }
+                if !active.insert(callee) { return None; }
+                walk.push((callee, 0));
+                continue;
+            }
+            let own = frames.get(&record).map_or(0, |(own, _)| *own);
+            let below = callees.iter().filter_map(|callee| extents.get(callee)).copied().max().unwrap_or(0);
+            extents.insert(record, own.checked_add(below)?);
+            active.remove(&record);
+            walk.pop();
+        }
+        deepest = deepest.max(extents.get(&root).copied().unwrap_or(0));
+    }
+    Some(deepest)
 }
 
 /// Every defined record whose address the linked image takes: the function

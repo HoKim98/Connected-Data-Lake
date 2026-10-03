@@ -88,21 +88,28 @@ detailed logging requires `tracing-debug`.
 ## PolyASM execution
 
 Set `POLYASM_TOOLCHAIN` to a Rust toolchain with the PolyASM target and
-Cranelift backend, and `GUEST_DIR` to an output directory.
+Cranelift backend, and `GUEST_DIR` to a Cargo output directory.
 
 ```sh
-rustup run "$POLYASM_TOOLCHAIN" rustc --edition 2024 --crate-type cdylib \
-  -C opt-level=3 -C panic=abort -Zcodegen-backend=cranelift \
-  --target polyasm64-unknown-unknown examples/tensor/guest/src/lib.rs \
-  --out-dir "$GUEST_DIR"
+rustup run "$POLYASM_TOOLCHAIN" cargo rustc -p tensor-guest --lib \
+  --crate-type cdylib --profile nostd --target polyasm64-unknown-unknown \
+  --config 'build.rustflags=["-Zcodegen-backend=cranelift"]' \
+  --target-dir "$GUEST_DIR" --offline
 cargo build -p tensor-runner --bin tensor-runner --profile nostd \
   --features example-polytime --target x86_64-unknown-linux-gnu \
   -Zbuild-std=core,alloc --offline
 ```
 
+The guest depends on `wasm-direct-core` and publishes each kernel as an
+`#[export]` work: `tensor-matmul`, `tensor-fused`, `tensor-dot`,
+`tensor-cube` and `tensor-hypercube`. Its compiler-selected `polyasm_entry`
+runs the combined kernel check.
+
 Use `polyasm32-unknown-unknown` when the backend requires 32-bit addresses.
-Set `GUEST` to the emitted image, `MEMORY` to the desired initial-memory
-output, and `INSPECT` to the desired inspection output:
+Set `GUEST` to the emitted image
+(`$GUEST_DIR/polyasm64-unknown-unknown/nostd/tensor_guest.poly`), `MEMORY`
+to the desired initial-memory output, and `INSPECT` to the desired
+inspection output:
 
 ```sh
 target/x86_64-unknown-linux-gnu/nostd/tensor-runner \
@@ -111,11 +118,13 @@ target/x86_64-unknown-linux-gnu/nostd/tensor-runner \
   polytime-inspect "$GUEST" "$INSPECT"
 ```
 
-The runner checks each kernel with both benchmark seeds and returns
-measurements. These timings describe the selected interpreter.
+The runner instantiates each kernel work through the work ABI `#[export]`
+publishes, checks it with both benchmark seeds and returns measurements.
+These timings describe the selected interpreter and include the work
+lifecycle calls.
 The memory snapshot contains linked data and working space before execution.
 
-Read the `tensor_verify` record number from the inspection output and assign
+Read the `polyasm_entry` record number from the inspection output and assign
 it to `RECORD`. This entry checks all five kernels with both seeds and
 returns `BENCH_VERIFIED` (42) only when every comparison succeeds:
 

@@ -11,6 +11,14 @@ pub const RUN: u16 = 3;
 pub const COPY: u16 = 4;
 pub const RUN_COPIES: u16 = 5;
 pub const RUN_CACHED: u16 = 6;
+/// Runs remembered RUN frames one after another and answers once.
+pub const RUN_BATCH: u16 = 7;
+/// Entries one RUN_BATCH frame holds: 24 header bytes and one u64 per entry.
+pub const BATCH_LIMIT: usize = (1000 - 24) / 8;
+/// Names the PE program cache address of each listed task: the PE keeps the
+/// task's program there, and a task listed at address 0 streams its program
+/// before each run. From the first PLACE on, the host owns every placement.
+pub const PLACE: u16 = 8;
 pub const COMMAND_CACHE_BYTES: usize = 256 * 1024;
 pub const TASK_LIMIT: u32 = 4096;
 
@@ -52,6 +60,39 @@ pub fn run(task: u32, argv: &[u64]) -> io::Result<Vec<u8>> {
 
 pub fn run_cached(task: u32, slot: u16) -> Vec<u8> {
     frame(RUN_CACHED, task, &u64::from(slot).to_le_bytes())
+}
+
+/// One frame that runs the remembered RUN frames of `entries` (task, frame
+/// cache slot) in order on the lead PE. The reply carries the summed program
+/// copy and task ticks, or the first failing status.
+pub fn run_batch(entries: &[(u32, u16)]) -> io::Result<Vec<u8>> {
+    if entries.is_empty() || entries.len() > BATCH_LIMIT
+        || entries.iter().any(|&(task, slot)| task == 0 || task >= TASK_LIMIT || slot == 0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "resident PE batch geometry"));
+    }
+    let mut body = Vec::with_capacity(8 + entries.len() * 8);
+    body.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    for &(task, slot) in entries {
+        body.extend_from_slice(&(u64::from(task) | (u64::from(slot) << 32)).to_le_bytes());
+    }
+    Ok(frame(RUN_BATCH, 0, &body))
+}
+
+/// One frame that places the programs of `entries` (task, PE cache address
+/// or 0) in the lead PE's program cache.
+pub fn place(entries: &[(u32, u32)]) -> io::Result<Vec<u8>> {
+    if entries.is_empty() || entries.len() > BATCH_LIMIT
+        || entries.iter().any(|&(task, address)| task == 0 || task >= TASK_LIMIT || address % 4096 != 0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "resident PE placement geometry"));
+    }
+    let mut body = Vec::with_capacity(8 + entries.len() * 8);
+    body.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    for &(task, address) in entries {
+        body.extend_from_slice(&(u64::from(task) | (u64::from(address) << 32)).to_le_bytes());
+    }
+    Ok(frame(PLACE, 0, &body))
 }
 
 pub fn run_copies(task: u32, argv: &[u64], transfers: &[(u64, u64, u64)]) -> io::Result<Vec<u8>> {

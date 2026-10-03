@@ -3,7 +3,7 @@
 #![no_main]
 #![no_std]
 
-mod support;
+use wasm_direct_core as _;
 
 #[cfg(not(feature = "std"))]
 use polyasm::property::{EBPF, arch, require_not_always};
@@ -15,8 +15,7 @@ fn universal() -> u32 {
 }
 
 /// Instantiates the deliberately invalid negative proof.
-#[unsafe(no_mangle)]
-pub extern "C" fn reject_not_always() -> u32 {
+pub fn polyasm_entry() -> u32 {
     #[cfg(not(feature = "std"))]
     require_not_always::<EBPF, arch::Ebpf, _>(universal);
     0_u32

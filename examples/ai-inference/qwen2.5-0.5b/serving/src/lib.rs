@@ -6,7 +6,6 @@ pub mod model;
 
 use polyasm::property::{Accelerator, arch, marker};
 
-#[unsafe(no_mangle)]
 pub fn invoke(stage: u32, words: *const u64) {
     match stage {
         0 => marker::<Accelerator, arch::Npu, _>(model::first_tokenwise)(words),
@@ -19,6 +18,15 @@ pub fn invoke(stage: u32, words: *const u64) {
         7 => marker::<Accelerator, arch::Npu, _>(model::last_tokenwise_separate)(words),
         8 => marker::<Accelerator, arch::Npu, _>(model::prefill_attention)(words),
         9 => marker::<Accelerator, arch::Npu, _>(model::decode_attention)(words),
+        10 => marker::<Accelerator, arch::Npu, _>(model::cached_attention)(words),
+        11 => marker::<Accelerator, arch::Npu, _>(model::sequence_attention)(words),
+        12 => marker::<Accelerator, arch::Npu, _>(model::first_tokenwise_row)(words),
+        13 => marker::<Accelerator, arch::Npu, _>(model::mid_tokenwise_row)(words),
+        14 => marker::<Accelerator, arch::Npu, _>(model::last_tokenwise_row)(words),
+        15 => marker::<Accelerator, arch::Npu, _>(model::cached_attention_row)(words),
+        16 => marker::<Accelerator, arch::Npu, _>(model::first_tokenwise_rows)(words),
+        17 => marker::<Accelerator, arch::Npu, _>(model::mid_tokenwise_rows)(words),
+        18 => marker::<Accelerator, arch::Npu, _>(model::last_tokenwise_rows)(words),
         _ => {}
     }
 }

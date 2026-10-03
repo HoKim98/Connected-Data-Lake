@@ -4,20 +4,17 @@
 //! final image.  A successful build therefore proves that `Always`,
 //! `NotAlways`, statement scopes, closures, architecture admission, and exact
 //! board clocks all survived monomorphization and PolyASM emission together.
-//! The `wasm-direct` feature additionally publishes one completing and one
-//! refusing work so `.poly` conversions must preserve linked data, names, and
-//! distinct lifecycle bodies before Wasmtime can pass the boundary test.
+//! `wasm-direct-core` owns the allocator, its `wasm-direct::alloc` entries,
+//! and the panic handler of every build. The `wasm-direct` feature
+//! additionally publishes one completing and one refusing work through
+//! `#[export]`, so each `.poly` conversion keeps linked data, names, and
+//! distinct lifecycle bodies for the Wasmtime run.
 
 #![cfg(target_abi = "polyasm")]
 #![cfg_attr(target_abi = "polyasm", no_std)]
+#![cfg_attr(feature = "wasm-direct", feature(type_alias_impl_trait))]
 
-use core::{
-    alloc::{GlobalAlloc, Layout},
-    cmp::Ordering,
-    num::NonZeroU64,
-    panic::PanicInfo,
-    ptr,
-};
+use core::{cmp::Ordering, num::NonZeroU64, ptr};
 
 use polyasm::property::{
     Accelerator, CUDA, DPA, EBPF, LLVMBridge, LinuxSafe, Native, P4, PTX,
@@ -28,164 +25,14 @@ use polyasm::property::{
     require_always, require_not_always, require_statement, runtime_tick_cmp,
     runtime_tick_eq, static_tick_cmp, static_tick_eq,
 };
+use wasm_direct_core as _;
 #[cfg(feature = "wasm-direct")]
-use wasm_direct_core::error::ErrorKind;
-
-#[cfg(not(feature = "wasm-direct"))]
-struct NoAllocation;
-
-#[cfg(not(feature = "wasm-direct"))]
-unsafe impl GlobalAlloc for NoAllocation {
-    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
-        ptr::null_mut()
-    }
-
-    unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {}
-}
-
-#[cfg(not(feature = "wasm-direct"))]
-#[global_allocator]
-static GUEST_ALLOCATOR: NoAllocation = NoAllocation;
-
-/// One bounded allocator for the exported work lifecycle validation.
-///
-/// The host allocates one temporary layout and one future state in each fresh
-/// module instance.  A fixed guest-owned arena makes both pointers real guest
-/// addresses, while deallocation remains a no-op because the instance owns
-/// the arena for its entire lifetime.
-#[cfg(feature = "wasm-direct")]
-struct WorkAllocation;
-
-#[cfg(feature = "wasm-direct")]
-const WORK_HEAP_ALIGNMENT: usize = 64;
-#[cfg(feature = "wasm-direct")]
-const WORK_HEAP_BYTES: usize = 16 * 1024;
-
-#[cfg(feature = "wasm-direct")]
-#[repr(C, align(64))]
-struct WorkHeap([u8; WORK_HEAP_BYTES]);
-
-#[cfg(feature = "wasm-direct")]
-static mut WORK_HEAP: WorkHeap = WorkHeap([0; WORK_HEAP_BYTES]);
-#[cfg(feature = "wasm-direct")]
-static mut WORK_HEAP_CURSOR: usize = 0;
-
-#[cfg(feature = "wasm-direct")]
-unsafe impl GlobalAlloc for WorkAllocation {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let alignment = layout.align();
-        let size = layout.size().max(1);
-        if alignment > WORK_HEAP_ALIGNMENT || size > WORK_HEAP_BYTES {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: work execution is single-threaded within one module
-        // instance, and only this allocator advances the cursor.
-        let cursor = unsafe { ptr::read_volatile(&raw const WORK_HEAP_CURSOR) };
-        let aligned = (cursor + alignment - 1) & !(alignment - 1);
-        if aligned > WORK_HEAP_BYTES - size {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: `aligned + size` was proved to fit in the fixed arena, and
-        // `aligned` is a multiple of the requested power-of-two alignment.
-        unsafe {
-            ptr::write_volatile(&raw mut WORK_HEAP_CURSOR, aligned + size);
-            ptr::addr_of_mut!(WORK_HEAP.0).cast::<u8>().add(aligned)
-        }
-    }
-
-    unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {
-        // SAFETY: the volatile observation keeps the compiler-provided heap
-        // deallocation entry as a concrete lifecycle record.
-        let _ = unsafe { ptr::read_volatile(&raw const WORK_HEAP_CURSOR) };
-    }
-}
-
-#[cfg(feature = "wasm-direct")]
-#[global_allocator]
-static GUEST_ALLOCATOR: WorkAllocation = WorkAllocation;
-
-/// Allocates state and layout slots from the guest-owned work arena.
-#[cfg(feature = "wasm-direct")]
-#[unsafe(export_name = "wasm-direct::alloc::alloc")]
-extern "C" fn build_heap_alloc(size: usize, alignment: usize) -> *mut u8 {
-    let Ok(layout) = Layout::from_size_align(size, alignment) else {
-        return ptr::null_mut();
-    };
-    // SAFETY: `layout` was constructed from the checked ABI size and
-    // alignment immediately above.
-    unsafe { GUEST_ALLOCATOR.alloc(layout) }
-}
-
-/// Keeps the guest heap deallocator as a concrete lifecycle authority.
-#[cfg(feature = "wasm-direct")]
-#[unsafe(export_name = "wasm-direct::alloc::dealloc")]
-extern "C" fn build_heap_dealloc(
-    pointer: *mut u8,
-    size: usize,
-    alignment: usize,
-) {
-    if let Ok(layout) = Layout::from_size_align(size, alignment) {
-        // SAFETY: the host passes the same pointer and layout returned by the
-        // guest heap allocator.
-        unsafe { GUEST_ALLOCATOR.dealloc(pointer, layout) }
-    }
-}
+use wasm_direct_core::{error::ErrorKind, export, result::Result};
 
 #[cfg(feature = "wasm-direct")]
 const BUILD_LIFECYCLE_VALUE: u32 = 0x504f_4c59;
 #[cfg(feature = "wasm-direct")]
 static BUILD_LIFECYCLE_MARKER: u32 = BUILD_LIFECYCLE_VALUE;
-
-/// One pointer-width-specific field of the wasm-direct work layout ABI.
-#[cfg(feature = "wasm-direct")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-struct BuildGuestLayout {
-    size: u32,
-    alignment: u32,
-}
-
-/// The future, parameters, and return layouts copied to the Wasmtime host.
-#[cfg(feature = "wasm-direct")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-struct BuildGuestFutureLayout {
-    future: BuildGuestLayout,
-    params: BuildGuestLayout,
-    result: BuildGuestLayout,
-}
-
-/// The exact `Return<()>` wire state consumed by wasm-direct-core.
-#[cfg(feature = "wasm-direct")]
-#[expect(
-    dead_code,
-    reason = "all four discriminants are fixed by the host ABI"
-)]
-#[repr(u8)]
-enum BuildReturn {
-    Pending,
-    Closed,
-    Ok,
-    Err(ErrorKind),
-}
-
-#[cfg(feature = "wasm-direct")]
-const BUILD_FUTURE_LAYOUT: BuildGuestFutureLayout = BuildGuestFutureLayout {
-    future: BuildGuestLayout {
-        size: 0,
-        alignment: 1,
-    },
-    params: BuildGuestLayout {
-        size: 0,
-        alignment: 1,
-    },
-    result: BuildGuestLayout {
-        size: core::mem::size_of::<BuildReturn>() as u32,
-        alignment: core::mem::align_of::<BuildReturn>() as u32,
-    },
-};
 
 /// Reads initialized linked data from the generated machine-wasm module.
 #[cfg(feature = "wasm-direct")]
@@ -196,88 +43,23 @@ fn build_lifecycle_marker() -> u32 {
     unsafe { ptr::read_volatile(&raw const BUILD_LIFECYCLE_MARKER) }
 }
 
+/// Completes when the linked marker reaches the converted module intact.
 #[cfg(feature = "wasm-direct")]
-macro_rules! define_build_work {
-    (
-        alloc = $alloc:ident => $alloc_name:literal,
-        start = $start:ident => $start_name:literal,
-        poll = $poll:ident => $poll_name:literal,
-        drop = $drop:ident => $drop_name:literal,
-        dealloc = $dealloc:ident => $dealloc_name:literal,
-        result = $result:expr $(,)?
-    ) => {
-        #[unsafe(export_name = $alloc_name)]
-        extern "C" fn $alloc(layout: *mut BuildGuestFutureLayout) -> *mut u8 {
-            // SAFETY: the host allocated `layout` through this guest's heap
-            // authority for exactly one `BuildGuestFutureLayout` value.
-            unsafe { layout.write(BUILD_FUTURE_LAYOUT) };
-            build_heap_alloc(
-                core::mem::size_of::<BuildReturn>(),
-                core::mem::align_of::<BuildReturn>(),
-            )
-        }
-
-        #[unsafe(export_name = $start_name)]
-        extern "C" fn $start(state: *mut u8) -> u8 {
-            let result: BuildReturn = $result;
-            // SAFETY: `$alloc` returned `state` for one aligned
-            // `BuildReturn`, and the host retains it through this call.
-            unsafe { state.cast::<BuildReturn>().write(result) };
-            1
-        }
-
-        #[unsafe(export_name = $poll_name)]
-        extern "C" fn $poll(state: *mut u8) -> u8 {
-            $start(state)
-        }
-
-        #[unsafe(export_name = $drop_name)]
-        extern "C" fn $drop(_state: *mut u8) {
-            let _ = build_lifecycle_marker();
-        }
-
-        #[unsafe(export_name = $dealloc_name)]
-        extern "C" fn $dealloc(_state: *mut u8) {
-            let _ = build_lifecycle_marker();
-        }
-    };
-}
-
-#[cfg(feature = "wasm-direct")]
-define_build_work! {
-    alloc = build_success_alloc
-        => "wasm-direct::guest::build::success::alloc",
-    start = build_success_start
-        => "wasm-direct::guest::build::success::start",
-    poll = build_success_poll
-        => "wasm-direct::guest::build::success::poll",
-    drop = build_success_drop
-        => "wasm-direct::guest::build::success::drop",
-    dealloc = build_success_dealloc
-        => "wasm-direct::guest::build::success::dealloc",
-    result = if build_lifecycle_marker() == BUILD_LIFECYCLE_VALUE {
-        BuildReturn::Ok
+#[export(namespace = "build", name = "success")]
+async fn build_success() -> Result<()> {
+    if build_lifecycle_marker() == BUILD_LIFECYCLE_VALUE {
+        Ok(())
     } else {
-        BuildReturn::Err(ErrorKind::InvalidData)
-    },
+        Err(ErrorKind::InvalidData.into())
+    }
 }
 
+/// Reads the same linked marker and refuses, keeping a distinct body.
 #[cfg(feature = "wasm-direct")]
-define_build_work! {
-    alloc = build_failure_alloc
-        => "wasm-direct::guest::build::failure::alloc",
-    start = build_failure_start
-        => "wasm-direct::guest::build::failure::start",
-    poll = build_failure_poll
-        => "wasm-direct::guest::build::failure::poll",
-    drop = build_failure_drop
-        => "wasm-direct::guest::build::failure::drop",
-    dealloc = build_failure_dealloc
-        => "wasm-direct::guest::build::failure::dealloc",
-    result = {
-        let _ = build_lifecycle_marker();
-        BuildReturn::Err(ErrorKind::Other)
-    },
+#[export(namespace = "build", name = "failure")]
+async fn build_failure() -> Result<()> {
+    let _ = build_lifecycle_marker();
+    Err(ErrorKind::Other.into())
 }
 
 static mut RUNTIME_LEFT_CALLS: u32 = 0;
@@ -790,10 +572,4 @@ pub fn polyasm_entry() -> u32 {
     difference |= runtime_call_counts() ^ 0x0001_0002_u32;
     difference |= u32::from(!(RUNTIME_FAST && RUNTIME_EQUAL));
     difference | u32::from(!(STATIC_FAST && STATIC_EQUAL))
-}
-
-/// Halts this standalone guest, which owns no unwinder or reporting host.
-#[panic_handler]
-fn panic(_information: &PanicInfo<'_>) -> ! {
-    loop {}
 }

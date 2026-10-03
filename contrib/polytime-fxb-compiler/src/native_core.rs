@@ -49,6 +49,8 @@ pub enum Elementwise {
     MulBf16,
     /// `bf16(f32(a) + bf16(b))`.
     AddF32Bf16ToBf16,
+    /// `bf16(bf16(a) + bf16(b))`.
+    AddBf16,
     /// `bf16(f32(a) * f32(b))`.
     MulF32ToBf16,
     /// `f32(a) * scalar`.
@@ -61,11 +63,11 @@ pub enum Elementwise {
 
 impl Elementwise {
     fn left_bytes(self) -> u64 {
-        match self { Self::MulBf16 | Self::ScaleBf16 => 2, _ => 4 }
+        match self { Self::MulBf16 | Self::AddBf16 | Self::ScaleBf16 => 2, _ => 4 }
     }
     fn right_bytes(self) -> Option<u64> {
         match self {
-            Self::MulBf16 | Self::AddF32Bf16ToBf16 => Some(2),
+            Self::MulBf16 | Self::AddF32Bf16ToBf16 | Self::AddBf16 => Some(2),
             Self::MulF32ToBf16 => Some(4),
             Self::ScaleF32 | Self::ScaleBf16 | Self::SiluF32ToBf16 => None,
         }
@@ -114,8 +116,41 @@ pub(crate) fn narrow8(a: &mut RngdAssembler, lo: u8, hi: u8, dst: u8, scratch: u
 pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
     -> Result<NativeDeviceTask, String>
 {
+    emit_elementwise_with(operation, arguments, true)
+}
+
+/// [`emit_elementwise`] for a caller that streams whole-unit HBM spans
+/// itself: every span it hands over is PE-local or shorter than two chunks,
+/// so the body leaves out the chunk pipeline.
+pub fn emit_elementwise_local(operation: Elementwise, arguments: ElementwiseArguments)
+    -> Result<NativeDeviceTask, String>
+{
+    emit_elementwise_with(operation, arguments, false)
+}
+
+fn emit_elementwise_with(operation: Elementwise, arguments: ElementwiseArguments,
+    pipelined: bool) -> Result<NativeDeviceTask, String>
+{
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
+    emit_elementwise_into(&mut a, operation, arguments, pipelined, copy_entry)?;
+    // The copy routine: DMA for the aligned body, bytes for the tail.
+    append_copy(&mut a, copy_entry)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// The PE-local body of [`emit_elementwise_local`] at the assembler's
+/// position, staging through the copy routine at `copy_entry` that the
+/// caller places once for several bodies.
+pub(crate) fn emit_elementwise_local_into(a: &mut RngdAssembler, operation: Elementwise,
+    arguments: ElementwiseArguments, copy_entry: Label) -> Result<(), String>
+{
+    emit_elementwise_into(a, operation, arguments, false, copy_entry)
+}
+
+fn emit_elementwise_into(a: &mut RngdAssembler, operation: Elementwise,
+    arguments: ElementwiseArguments, pipelined: bool, copy_entry: Label) -> Result<(), String>
+{
     let done = a.label();
     let returned = a.label();
     let scalar_path = a.label();
@@ -142,7 +177,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
     a.load(Width::Word, 1, 1, 0)?;
     a.store(Width::Word, 1, 31, SCALAR)?;
     if operation == Elementwise::SiluF32ToBf16 {
-        exp_constants(&mut a, &ELEMENTWISE_EXP, 1)?;
+        exp_constants(a, &ELEMENTWISE_EXP, 1)?;
     }
     // Constants: v16 = splat(1), v17 = splat(0x7fff), v18 = splat(scalar).
     a.mov_imm64(1, 1)?;
@@ -172,7 +207,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
         a.bind(independent)?;
     }
 
-    pipeline(&mut a, operation, returned)?;
+    if pipelined { pipeline(a, operation, returned)?; }
     a.bind(next_chunk)?;
     a.load(Width::Dword, 3, 31, LEFT)?;
     a.cmp_imm64(3, 0)?;
@@ -191,13 +226,13 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
         a.mov_imm64(2, LOCAL_WINDOW)?;
         a.cmp_reg64(1, 2)?;
         a.b_cond(Condition::Cc, local)?;
-        buffer_address(&mut a, 9, buffer)?;
+        buffer_address(a, 9, buffer)?;
         a.store(Width::Dword, 9, 31, used)?;
         a.mov_reg64(10, 1)?;
         a.load(Width::Dword, 11, 31, COUNT)?;
         a.mov_imm64(12, bytes)?;
         a.mul_reg64(11, 11, 12)?;
-        call_copy(&mut a, copy_entry)?;
+        call_copy(a, copy_entry)?;
         a.b(ready)?;
         a.bind(local)?;
         a.store(Width::Dword, 1, 31, used)?;
@@ -210,7 +245,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
     a.mov_imm64(2, LOCAL_WINDOW)?;
     a.cmp_reg64(1, 2)?;
     a.b_cond(Condition::Cc, output_local)?;
-    buffer_address(&mut a, 1, 2)?;
+    buffer_address(a, 1, 2)?;
     a.bind(output_local)?;
     a.store(Width::Dword, 1, 31, O_USE)?;
     a.bind(output_ready)?;
@@ -219,7 +254,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
     a.load(Width::Dword, 2, 31, B_USE)?;
     a.load(Width::Dword, 3, 31, O_USE)?;
     a.load(Width::Dword, 4, 31, COUNT)?;
-    compute(&mut a, operation)?;
+    compute(a, operation)?;
     // Copy staged results out and advance every pointer.
     let written = a.label();
     a.load(Width::Dword, 1, 31, O_PTR)?;
@@ -231,7 +266,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
     a.load(Width::Dword, 11, 31, COUNT)?;
     a.mov_imm64(12, operation.output_bytes())?;
     a.mul_reg64(11, 11, 12)?;
-    call_copy(&mut a, copy_entry)?;
+    call_copy(a, copy_entry)?;
     a.bind(written)?;
     a.load(Width::Dword, 5, 31, COUNT)?;
     for (local, bytes) in [(A_PTR, operation.left_bytes()), (O_PTR, operation.output_bytes())]
@@ -253,7 +288,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
     a.load(Width::Dword, 2, 31, B_PTR)?;
     a.load(Width::Dword, 3, 31, O_PTR)?;
     a.load(Width::Dword, 4, 31, LEFT)?;
-    scalar_loop(&mut a, operation)?;
+    scalar_loop(a, operation)?;
 
     a.bind(done)?;
     a.mov_imm64(0, 0)?;
@@ -262,10 +297,7 @@ pub fn emit_elementwise(operation: Elementwise, arguments: ElementwiseArguments)
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
     a.release_stack(FRAME)?;
-    a.ret(30)?;
-    // The copy routine: DMA for the aligned body, bytes for the tail.
-    append_copy(&mut a, copy_entry)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    a.ret(30)
 }
 
 /// Apply `word` (`DC IVAC`/`DC CVAC` without its register) to the 64-byte
@@ -593,7 +625,8 @@ fn compute(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), String> 
     let tail = a.label();
     // Products and sums of BF16 right operands: sixteen elements a step as
     // two independent eight-lane groups for the in-order dual issue.
-    if matches!(operation, Elementwise::MulBf16 | Elementwise::AddF32Bf16ToBf16) {
+    if matches!(operation, Elementwise::MulBf16 | Elementwise::AddF32Bf16ToBf16
+        | Elementwise::AddBf16) {
         let wide = a.label();
         a.bind(wide)?;
         a.cmp_imm64(4, 16)?;
@@ -601,7 +634,7 @@ fn compute(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), String> 
         a.emit_word(prefetch(1, 512));
         a.emit_word(prefetch(2, 512));
         a.emit_word(0xacc1_5454); // ldp q20, q21, [x2], #32
-        if operation == Elementwise::MulBf16 {
+        if operation != Elementwise::AddF32Bf16ToBf16 {
             a.emit_word(0xacc1_0420); // ldp q0, q1, [x1], #32
             widen(a, 2, 3, 0);
             widen(a, 22, 23, 1);
@@ -630,13 +663,15 @@ fn compute(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), String> 
     a.emit_word(prefetch(1, 512));
     if operation.right_bytes().is_some() { a.emit_word(prefetch(2, 512)); }
     match operation {
-        Elementwise::MulBf16 => {
+        Elementwise::MulBf16 | Elementwise::AddBf16 => {
             a.emit_word(0x3cc1_0420); // ldr q0, [x1], #16
             a.emit_word(0x3cc1_0441); // ldr q1, [x2], #16
             widen(a, 2, 3, 0);
             widen(a, 4, 5, 1);
-            a.emit_word(three(0x6e20_dc00, 2, 2, 4)); // fmul
-            a.emit_word(three(0x6e20_dc00, 3, 3, 5));
+            // fmul for the product, fadd for the sum.
+            let op = if operation == Elementwise::MulBf16 { 0x6e20_dc00 } else { 0x4e20_d400 };
+            a.emit_word(three(op, 2, 2, 4));
+            a.emit_word(three(op, 3, 3, 5));
         }
         Elementwise::AddF32Bf16ToBf16 => {
             a.emit_word(0xacc1_0c22); // ldp q2, q3, [x1], #32
@@ -720,7 +755,7 @@ fn scalar_loop(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), Stri
         None => a.emit_word(0x1e20_4241), // fmov s1, s18
     }
     match operation {
-        Elementwise::AddF32Bf16ToBf16 => a.fadd_s(0, 0, 1)?,
+        Elementwise::AddF32Bf16ToBf16 | Elementwise::AddBf16 => a.fadd_s(0, 0, 1)?,
         Elementwise::SiluF32ToBf16 => {
             a.emit_word(0x4ea0_1c02); // mov v2.16b, v0.16b
             silu8(a, [2, 3]);
@@ -820,9 +855,15 @@ pub(crate) fn dup_lane(a: &mut RngdAssembler, d: u8, n: u8, lane: u8) {
 /// overflows; NaN stays NaN. Registers stay within the caller-saved set the
 /// assignment names.
 pub fn exp8(a: &mut RngdAssembler, registers: &ExpRegisters, x: [u8; 2]) {
-    let [k0, k1, k2, lower, upper, bias, one] = registers.constants;
+    exp_lanes(a, registers.constants, &x, &registers.temporaries);
+}
+
+/// [`exp8`] over the vectors `x`, vector i with temporaries `temporaries[i]`;
+/// the vectors' steps interleave.
+pub fn exp_lanes(a: &mut RngdAssembler, constants: [u8; 7], x: &[u8], temporaries: &[[u8; 4]]) {
+    let [k0, k1, k2, lower, upper, bias, one] = constants;
     let each = |a: &mut RngdAssembler, step: &dyn Fn(&mut RngdAssembler, u8, [u8; 4])| {
-        for (argument, temporaries) in x.into_iter().zip(registers.temporaries) {
+        for (&argument, &temporaries) in x.iter().zip(temporaries) {
             step(a, argument, temporaries);
         }
     };
@@ -882,6 +923,14 @@ pub struct PairArguments {
 /// pair of every group, four pairs per vector step. The products and the sum
 /// round separately, as the source's `left * a + right * b` does.
 pub fn emit_pairwise(arguments: PairArguments) -> Result<NativeDeviceTask, String> {
+    emit_pairwise_rows(arguments, None)
+}
+
+/// [`emit_pairwise`] over `rows` consecutive rows of `groups` groups, row r
+/// taking the coefficients `coefficients[r·pairs·4 ..]`: the source
+/// `transform_rows(input, coefficients, output, pairs, groups, rows)`.
+pub fn emit_pairwise_rows(arguments: PairArguments, rows: Option<u32>)
+    -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     a.sub_imm64(31, 31, SAVED as u16)?;
     for register in 19..=30_u8 {
@@ -893,13 +942,113 @@ pub fn emit_pairwise(arguments: PairArguments) -> Result<NativeDeviceTask, Strin
         a.add_reg64(register, 20, register)?;
     }
     a.load(Width::Dword, 4, 19, arguments.pairs * 8)?;
-    a.load(Width::Dword, 5, 19, arguments.groups * 8)?;
+    a.load(Width::Dword, 24, 19, arguments.groups * 8)?;
+    // X15 counts the rows left; one row without a rows slot.
+    match rows {
+        Some(slot) => a.load(Width::Dword, 15, 19, slot * 8)?,
+        None => a.mov_imm64(15, 1)?,
+    }
+    let (row, rows_done) = (a.label(), a.label());
+    a.bind(row)?;
+    a.cmp_imm64(15, 0)?;
+    a.b_cond(Condition::Eq, rows_done)?;
+    a.mov_reg64(5, 24)?;
     a.mov_imm64(12, 1)?;
     a.emit_word(three(0x4e04_0c00, ONE, 12, 0)); // dup v16.4s, w12
     a.mov_imm64(12, 0x7fff)?;
     a.emit_word(three(0x4e04_0c00, HALF, 12, 0)); // dup v17.4s, w12
     a.mov_imm64(12, 0x1_0000)?;
     a.emit_word(three(0x4e04_0c00, LSB, 12, 0)); // dup v30.4s, w12
+    // Rows of whole four-pair chunks: each chunk's coefficients widen once
+    // and serve every group, two groups per step.
+    let (by_group, chunk, chunk_done, two_groups, one_group, chunk_next) =
+        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    a.mov_imm64(12, 3)?;
+    a.and_reg64(12, 4, 12)?;
+    a.cmp_imm64(12, 0)?;
+    a.b_cond(Condition::Ne, by_group)?;
+    a.emit_word(0xd37e_f48d); // lsl x13, x4, #2: one group's bytes
+    a.mov_imm64(11, 0)?;
+    a.bind(chunk)?;
+    a.cmp_reg64(11, 4)?;
+    a.b_cond(Condition::Cs, chunk_done)?;
+    a.emit_word(0x8b0b_0c4a); // add x10, x2, x11, lsl #3
+    a.emit_word(0x0c40_0554); // ld4 {v20.4h-v23.4h}, [x10]
+    for register in [20_u8, 21, 22, 23] {
+        a.emit_word(three(0x2e61_3800, register, register, 0)); // shll v.4s, v.4h, #16
+    }
+    a.lsl_imm64(12, 11, 1)?;
+    a.add_reg64(6, 1, 12)?;
+    a.emit_word(0x8b04_04c7); // add x7, x6, x4, lsl #1
+    a.add_reg64(8, 3, 12)?;
+    a.emit_word(0x8b04_0509); // add x9, x8, x4, lsl #1
+    a.mov_reg64(5, 24)?;
+    a.bind(two_groups)?;
+    a.cmp_imm64(5, 2)?;
+    a.b_cond(Condition::Cc, one_group)?;
+    // Group g at X6..X9, group g + 1 one group's bytes (X13) further.
+    a.emit_word(0xfd40_00c0); // ldr d0, [x6]
+    a.emit_word(0xfd40_00e1); // ldr d1, [x7]
+    a.emit_word(0xfc6d_68c8); // ldr d8, [x6, x13]
+    a.emit_word(0xfc6d_68e9); // ldr d9, [x7, x13]
+    for register in [0_u8, 1, 8, 9] {
+        a.emit_word(three(0x2e61_3800, register, register, 0)); // shll v.4s, v.4h, #16
+    }
+    for (d, n, m) in [(2_u8, 0_u8, 20_u8), (3, 1, 21), (10, 8, 20), (11, 9, 21),
+        (4, 0, 22), (5, 1, 23), (12, 8, 22), (13, 9, 23)] {
+        a.emit_word(three(0x6e20_dc00, d, n, m)); // fmul
+    }
+    for (d, m) in [(2_u8, 3_u8), (10, 11), (4, 5), (12, 13)] {
+        a.emit_word(three(0x4e20_d400, d, d, m)); // fadd
+    }
+    for (source, target, scratch) in [(2_u8, 6_u8, 3_u8), (4, 7, 5), (10, 14, 11), (12, 15, 13)] {
+        a.emit_word(three(0x4e20_1c00, scratch, source, LSB)); // and vS, vX, v30
+        a.emit_word(three(0x6f30_1400, source, scratch, 0)); // usra vX.4s, vS.4s, #16
+        a.emit_word(three(0x0e60_4000, target, source, HALF)); // addhn vT.4h, vX.4s, v17.4s
+    }
+    a.emit_word(0xfd00_0106); // str d6, [x8]
+    a.emit_word(0xfd00_0127); // str d7, [x9]
+    a.emit_word(0xfc2d_690e); // str d14, [x8, x13]
+    a.emit_word(0xfc2d_692f); // str d15, [x9, x13]
+    for register in [6_u8, 7, 8, 9] {
+        a.emit_word(0x8b0d_0400 | (u32::from(register) << 5) | u32::from(register)); // add xR, xR, x13, lsl #1
+    }
+    a.sub_imm64(5, 5, 2)?;
+    a.b(two_groups)?;
+    a.bind(one_group)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Eq, chunk_next)?;
+    a.emit_word(0xfd40_00c0); // ldr d0, [x6]
+    a.emit_word(0xfd40_00e1); // ldr d1, [x7]
+    for register in [0_u8, 1] {
+        a.emit_word(three(0x2e61_3800, register, register, 0)); // shll v.4s, v.4h, #16
+    }
+    for (d, n, m) in [(2_u8, 0_u8, 20_u8), (3, 1, 21), (4, 0, 22), (5, 1, 23)] {
+        a.emit_word(three(0x6e20_dc00, d, n, m)); // fmul
+    }
+    for (d, m) in [(2_u8, 3_u8), (4, 5)] {
+        a.emit_word(three(0x4e20_d400, d, d, m)); // fadd
+    }
+    for (source, target, scratch) in [(2_u8, 6_u8, 3_u8), (4, 7, 5)] {
+        a.emit_word(three(0x4e20_1c00, scratch, source, LSB)); // and vS, vX, v30
+        a.emit_word(three(0x6f30_1400, source, scratch, 0)); // usra vX.4s, vS.4s, #16
+        a.emit_word(three(0x0e60_4000, target, source, HALF)); // addhn vT.4h, vX.4s, v17.4s
+    }
+    a.emit_word(0xfd00_0106); // str d6, [x8]
+    a.emit_word(0xfd00_0127); // str d7, [x9]
+    a.bind(chunk_next)?;
+    a.add_imm64(11, 11, 4)?;
+    a.b(chunk)?;
+    a.bind(chunk_done)?;
+    // Next row: X1 and X3 move one row (groups · X13 bytes), X2 past the
+    // row's pairs·4 coefficients.
+    a.mul_reg64(12, 24, 13)?;
+    a.add_reg64(1, 1, 12)?;
+    a.add_reg64(3, 3, 12)?;
+    for _ in 0..8 { a.add_reg64(2, 2, 4)?; }
+    a.sub_imm64(15, 15, 1)?;
+    a.b(row)?;
+    a.bind(by_group)?;
     let group = a.label();
     let done = a.label();
     a.bind(group)?;
@@ -989,6 +1138,12 @@ pub fn emit_pairwise(arguments: PairArguments) -> Result<NativeDeviceTask, Strin
     a.sub_imm64(5, 5, 1)?;
     a.b(group)?;
     a.bind(done)?;
+    // Next row: the groups advanced X1 and X3 by one row; X2 moves past the
+    // row's pairs·4 coefficients.
+    for _ in 0..8 { a.add_reg64(2, 2, 4)?; }
+    a.sub_imm64(15, 15, 1)?;
+    a.b(row)?;
+    a.bind(rows_done)?;
     a.mov_imm64(0, 0)?;
     for register in 19..=30_u8 {
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
@@ -996,6 +1151,42 @@ pub fn emit_pairwise(arguments: PairArguments) -> Result<NativeDeviceTask, Strin
     a.add_imm64(31, 31, SAVED as u16)?;
     a.ret(30)?;
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// Leaf lowering of the row-wise pair transforms `(input, coefficients,
+/// output, pairs, groups, rows)` of each marked closure, selected by structure.
+pub struct PairRowLeaves;
+
+impl crate::descriptor::LeafLowering for PairRowLeaves {
+    fn name(&self) -> &str { "source pair rows" }
+
+    fn lower(&self, context: &crate::descriptor::LeafContext<'_>)
+        -> Result<crate::descriptor::LeafLowered, String>
+    {
+        use crate::native_codegen::{Composite, composite};
+        let mut bodies = Vec::new();
+        // Stages whose calls carry fewer rows than the vector units' least
+        // row group at the widest admitted row keep the core body alone.
+        let rows = context.stage.get("bucket").and_then(|bucket| bucket.get("tokenwise"))
+            .and_then(|tokenwise| tokenwise.get("input_size"))
+            .and_then(serde_json::Value::as_u64);
+        let core_only = rows.is_some_and(|rows|
+            rows < crate::native_stream::CORE_PAIR_ELEMENTS / crate::native_stream::PAIR_ROW_ELEMENTS);
+        let arguments = PairArguments { input: 0, coefficients: 1, output: 2, pairs: 3, groups: 4 };
+        for &record in context.closure {
+            if composite(context.image, record) != Some(Composite::PairRows) { continue; }
+            // Row groups rotate on the vector units; the body keeps this
+            // core body for the shapes it leaves.
+            let (task, native_stack_bytes) = if core_only {
+                (emit_pairwise_rows(arguments, Some(5))?, SAVED as usize)
+            } else {
+                (crate::native_stream::emit_pair_rows(arguments, 5)?,
+                    crate::native_stream::PAIR_STACK_BYTES)
+            };
+            bodies.push(crate::descriptor::LeafBody { record, task, native_stack_bytes });
+        }
+        Ok(crate::descriptor::LeafLowered { bodies, workspace_bytes: 0 })
+    }
 }
 
 // Matrix-vector frame locals.
@@ -1217,6 +1408,13 @@ const NORM_LOCALS: u32 = 96;
 const NORM_FRAME: u32 = NORM_LOCALS + 64 + 256 + NORM_MAX_WIDTH as u32 * 2;
 /// Native stack of the RMSNorm body and its embedded copy routine.
 pub const NORM_STACK_BYTES: usize = NORM_FRAME as usize + crate::native_copy::STACK_BYTES + 16;
+/// Range sums of the ranged RMSNorm's lane path: `RANGE_UNITS` four-range
+/// units of a row block, plus three units of the last batch's spill.
+const RANGE_UNITS: u64 = 64;
+const RANGE_SUMS: u32 = NORM_FRAME;
+const RANGED_FRAME: u32 = NORM_FRAME + (RANGE_UNITS as u32 + 4) * 16;
+/// Native stack of the ranged RMSNorm body and its embedded copy routine.
+pub const RANGED_STACK_BYTES: usize = RANGED_FRAME as usize + crate::native_copy::STACK_BYTES + 16;
 
 /// `v{d}.4s = bf16(v{d})` kept as FP32 bits: round to nearest even and
 /// clear the low half. Uses v{scratch}; v16 = 1, v17 = 0x7fff, v18 = mask.
@@ -1230,6 +1428,57 @@ fn round_keep(a: &mut RngdAssembler, d: u8, scratch: u8) {
 /// The RMSNorm scale pass of block rows `rows` (one or two): `y = bf16(x ·
 /// inverse[row])`, then `bf16(y · gamma)`, eight columns a step. Row r
 /// reads X(6 + r), gamma X23, writes X24 + r · X26; v7 holds the inverses.
+/// Square sums of up to four BF16 rows in the source's lane order: lane j
+/// of a row adds the squares of columns j, j + 8, … (one FP32 product, one
+/// FP32 sum each) and the eight lanes combine as ((l0 + l4) + (l1 + l5)) +
+/// ((l2 + l6) + (l3 + l7)). Row r reads X{pointers[r]} (advanced past the
+/// row) over X{width} columns, a multiple of eight, and its sum lands in lane
+/// r of v{target}. Uses X5, v0..v3, v8..v15, v24..v31.
+pub(crate) fn lane_square_sums(a: &mut RngdAssembler, pointers: &[u8], width: u8, target: u8)
+    -> Result<(), String> {
+    let rows = pointers.len() as u8;
+    for register in (8..8 + 2 * rows).chain([target]) {
+        a.emit_word(0x6f00_e400 | u32::from(register)); // movi vR.2d, #0
+    }
+    a.mov_reg64(5, width)?;
+    let (sum, summed) = (a.label(), a.label());
+    a.bind(sum)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Eq, summed)?;
+    for (row, &pointer) in pointers.iter().enumerate() {
+        a.emit_word(prefetch(pointer, 512));
+        a.emit_word(0x3cc1_0400 | (u32::from(pointer) << 5) | row as u32); // ldr qR, [xP], #16
+    }
+    for row in 0..rows {
+        widen(a, 24 + 2 * row, 25 + 2 * row, row);
+    }
+    for row in 0..rows {
+        for half in 0..2_u8 {
+            let value = 24 + 2 * row + half;
+            a.emit_word(three(0x6e20_dc00, value, value, value)); // fmul x * x
+        }
+    }
+    for row in 0..rows {
+        for half in 0..2_u8 {
+            let lanes = 8 + 2 * row + half;
+            a.emit_word(three(0x4e20_d400, lanes, lanes, 24 + 2 * row + half)); // fadd lane += x * x
+        }
+    }
+    a.sub_imm64(5, 5, 8)?;
+    a.b(sum)?;
+    a.bind(summed)?;
+    for row in 0..rows {
+        let low = 8 + 2 * row;
+        a.emit_word(three(0x4e20_d400, low, low, low + 1)); // fadd l_j + l_(j+4)
+        a.emit_word(three(0x6e20_d400, low, low, low)); // faddp: (c0 + c1), (c2 + c3)
+        a.emit_word(0x7e30_d800 | (u32::from(low) << 5) | u32::from(low)); // faddp s: sum
+        // ins v{target}.s[row], v{low}.s[0]
+        a.emit_word(0x6e00_0400 | ((u32::from(row) << 3 | 4) << 16) | (u32::from(low) << 5)
+            | u32::from(target));
+    }
+    Ok(())
+}
+
 fn scale_rows(a: &mut RngdAssembler, rows: &[u8]) -> Result<(), String> {
     // Per row: input pointer, output pointer, raw, low, high, round scratch.
     const SLOTS: [(u8, u8, u8, u8, u8, u8); 2] = [(10, 12, 0, 2, 3, 4), (13, 14, 26, 24, 25, 27)];
@@ -1273,9 +1522,9 @@ fn scale_rows(a: &mut RngdAssembler, rows: &[u8]) -> Result<(), String> {
     a.bind(finished)
 }
 
-/// Qwen2 RMSNorm over rows on the core's vector unit: four rows at a time,
-/// each row's square sum in its own FP32 lane in column order (the source's
-/// sequential `sum += x * x`), then `1 / sqrt(sum / width + epsilon)`,
+/// Qwen2 RMSNorm over rows on the core's vector unit: four rows at a time
+/// (one row alone), each row's square sum in the source's eight column lanes
+/// ([`lane_square_sums`]), then `1 / sqrt(sum / width + epsilon)`,
 /// `y = bf16(x * inverse)` and `bf16(y * gamma)`. Rows outside the PE-local
 /// window, widths that are not whole eight-element steps and widths above
 /// 4096 take the element-ordered path.
@@ -1356,39 +1605,14 @@ pub fn emit_rms_norm_rows(arguments: NormArguments) -> Result<NativeDeviceTask, 
         a.add_reg64(6 + row, 21, 1)?;
     }
     for row in 0..4_u8 { a.mov_reg64(1 + row, 6 + row)?; }
-    a.emit_word(0x6f00_e416); // movi v22.2d, #0
-    a.mov_reg64(5, 22)?;
-    let sum = a.label();
-    let summed = a.label();
-    a.bind(sum)?;
-    a.cmp_imm64(5, 0)?;
-    a.b_cond(Condition::Eq, summed)?;
-    for row in 0..4_u8 {
-        a.emit_word(prefetch(1 + row, 512));
-        a.emit_word(0x3cc1_0400 | (u32::from(1 + row) << 5) | u32::from(row)); // ldr qR, [xR+1], #16
-    }
-    for row in 0..4_u8 {
-        widen(&mut a, 24 + 2 * row, 25 + 2 * row, row);
-    }
-    // Columns 0..3 from the low halves, 4..7 from the high halves; each
-    // column vector holds the four rows' values.
-    for half in 0..2_u8 {
-        let [r0, r1, r2, r3] = [24 + half, 26 + half, 28 + half, 30 + half];
-        a.emit_word(three(0x4e80_2800, 4, r0, r1)); // trn1 v4.4s
-        a.emit_word(three(0x4e80_6800, 5, r0, r1)); // trn2 v5.4s
-        a.emit_word(three(0x4e80_2800, 6, r2, r3)); // trn1 v6.4s
-        a.emit_word(three(0x4e80_6800, 23, r2, r3)); // trn2 v23.4s
-        a.emit_word(three(0x4ec0_2800, 0, 4, 6)); // trn1 v0.2d: column 0
-        a.emit_word(three(0x4ec0_2800, 1, 5, 23)); // trn1 v1.2d: column 1
-        a.emit_word(three(0x4ec0_6800, 2, 4, 6)); // trn2 v2.2d: column 2
-        a.emit_word(three(0x4ec0_6800, 3, 5, 23)); // trn2 v3.2d: column 3
-        for column in 0..4_u8 {
-            a.emit_word(three(0x6e20_dc00, column, column, column)); // fmul x * x
-            a.emit_word(three(0x4e20_d400, 22, 22, column)); // fadd sum += x * x
-        }
-    }
-    a.sub_imm64(5, 5, 8)?;
-    a.b(sum)?;
+    // One row takes its two lane chains alone; more rows share the pass.
+    let (block_sums, summed) = (a.label(), a.label());
+    a.cmp_imm64(27, 1)?;
+    a.b_cond(Condition::Ne, block_sums)?;
+    lane_square_sums(&mut a, &[1], 22, 22)?;
+    a.b(summed)?;
+    a.bind(block_sums)?;
+    lane_square_sums(&mut a, &[1, 2, 3, 4], 22, 22)?;
     a.bind(summed)?;
     // v7 = 1 / sqrt(sum / width + epsilon) per row lane.
     a.emit_word(three(0x6e20_fc00, 7, 22, 20)); // fdiv v7 = sum / width
@@ -1424,24 +1648,41 @@ pub fn emit_rms_norm_rows(arguments: NormArguments) -> Result<NativeDeviceTask, 
     a.bind(row_loop)?;
     a.cmp_imm64(25, 0)?;
     a.b_cond(Condition::Eq, done)?;
+    // Lane j (s8 + j) adds the squares of columns j, j + 8, … in order.
     a.mov_imm64(1, 0)?;
-    a.fmov_s_from_w(0, 1)?;
+    for lane in 8..16_u8 { a.fmov_s_from_w(lane, 1)?; }
     a.mov_reg64(10, 21)?;
     a.mov_reg64(5, 22)?;
-    let square = a.label();
-    let squared = a.label();
+    let (square, tail, squared) = (a.label(), a.label(), a.label());
     a.bind(square)?;
-    a.cmp_imm64(5, 0)?;
-    a.b_cond(Condition::Eq, squared)?;
-    a.load(Width::Half, 1, 10, 0)?;
-    a.lsl_imm64(1, 1, 16)?;
-    a.fmov_s_from_w(1, 1)?;
-    a.fmul_s(1, 1, 1)?;
-    a.fadd_s(0, 0, 1)?;
-    a.add_imm64(10, 10, 2)?;
-    a.sub_imm64(5, 5, 1)?;
+    a.cmp_imm64(5, 8)?;
+    a.b_cond(Condition::Cc, tail)?;
+    for lane in 0..8_u8 {
+        a.load(Width::Half, 1, 10, 2 * u32::from(lane))?;
+        a.lsl_imm64(1, 1, 16)?;
+        a.fmov_s_from_w(1, 1)?;
+        a.fmul_s(1, 1, 1)?;
+        a.fadd_s(8 + lane, 8 + lane, 1)?;
+    }
+    a.add_imm64(10, 10, 16)?;
+    a.sub_imm64(5, 5, 8)?;
     a.b(square)?;
+    a.bind(tail)?;
+    for lane in 0..7_u8 {
+        a.cmp_imm64(5, u16::from(lane))?;
+        a.b_cond(Condition::Ls, squared)?;
+        a.load(Width::Half, 1, 10, 2 * u32::from(lane))?;
+        a.lsl_imm64(1, 1, 16)?;
+        a.fmov_s_from_w(1, 1)?;
+        a.fmul_s(1, 1, 1)?;
+        a.fadd_s(8 + lane, 8 + lane, 1)?;
+    }
     a.bind(squared)?;
+    // ((l0 + l4) + (l1 + l5)) + ((l2 + l6) + (l3 + l7)).
+    for lane in 0..4_u8 { a.fadd_s(8 + lane, 8 + lane, 12 + lane)?; }
+    a.fadd_s(8, 8, 9)?;
+    a.fadd_s(10, 10, 11)?;
+    a.fadd_s(0, 8, 10)?;
     a.fdiv_s(0, 0, 20)?;
     a.fadd_s(0, 0, 19)?;
     a.fsqrt_s(0, 0)?;
@@ -1500,8 +1741,595 @@ pub fn emit_rms_norm_rows(arguments: NormArguments) -> Result<NativeDeviceTask, 
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }
 
-/// Leaf lowering of the source `rms_norm_rows(input, gamma, output, rows,
-/// width, epsilon)` records of each marked closure.
+/// Register-file slots of `rms_norm_rows(input, gamma, output, rows, width,
+/// epsilon, partials, mirrored)`: integer slots and the byte offset of the
+/// FP32 epsilon.
+#[derive(Clone, Copy, Debug)]
+pub struct RangedNormArguments {
+    pub input: u32,
+    pub gamma: u32,
+    pub output: u32,
+    pub rows: u32,
+    pub width: u32,
+    pub epsilon: u32,
+    pub partials: u32,
+    pub mirrored: u32,
+}
+
+/// `s{d} = f32(bf16 at [x{base}])`, the pointer advancing by two. Uses X1.
+fn bf16_scalar(a: &mut RngdAssembler, d: u8, base: u8) -> Result<(), String> {
+    a.load(Width::Half, 1, base, 0)?;
+    a.add_imm64(base, base, 2)?;
+    a.lsl_imm64(1, 1, 16)?;
+    a.fmov_s_from_w(d, 1)
+}
+
+/// RMSNorm rows with ranged square sums, one row at a time on the core.
+/// Per row: `partials` column ranges of `width / partials` columns (the last
+/// takes the rest); a range sums FP32 squares in column order, or with
+/// `mirrored` at 1 sums four-column blocks `(s0 + s3) + (s1 + s2)` in block
+/// order and its leftover columns after them; range sum `p` adds
+/// `p / width + epsilon / partials` to the total in range order; the
+/// inverse is `1 / sqrt(total)`; each output is `bf16((x · inverse) ·
+/// gamma)` with both products in FP32. Eight columns a step when the row,
+/// gamma and output addresses are 16-byte aligned, one column a step
+/// otherwise. A gamma row in HBM moves once into the frame.
+pub fn emit_rms_norm_ranged(arguments: RangedNormArguments) -> Result<NativeDeviceTask, String> {
+    emit_ranged(arguments, RangedOutput::Rows)
+}
+
+/// The ranged square sums and inverses of [`emit_rms_norm_ranged`] alone:
+/// row r's inverse `1 / sqrt(total)` fills the 256 bytes at `output +
+/// 256·r` as 64 FP32 copies, the run that the vector units' scale pass
+/// replicates across a row. The gamma slot goes unread.
+pub fn emit_rms_inverse_runs(arguments: RangedNormArguments) -> Result<NativeDeviceTask, String> {
+    emit_ranged(arguments, RangedOutput::InverseRuns)
+}
+
+/// What the ranged body writes per row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangedOutput {
+    /// `bf16((x · inverse) · gamma)` over the row.
+    Rows,
+    /// The row's inverse as a 256-byte FP32 run.
+    InverseRuns,
+}
+
+/// Bytes between the inverse runs of consecutive rows.
+pub const INVERSE_RUN_BYTES: u64 = 256;
+
+fn emit_ranged(arguments: RangedNormArguments, output: RangedOutput)
+    -> Result<NativeDeviceTask, String> {
+    let mut a = RngdAssembler::new();
+    let copy_entry = a.label();
+    let done = a.label();
+    a.reserve_stack(RANGED_FRAME)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    // X21 input, X23 gamma, X24 output, X25 rows, X22 width, X26 row bytes,
+    // X28 partials, X29 mirrored.
+    for (slot, register) in [(arguments.input, 21_u8), (arguments.gamma, 23), (arguments.output, 24)] {
+        a.load(Width::Dword, register, 19, slot * 8)?;
+        a.add_reg64(register, 20, register)?;
+    }
+    a.load(Width::Dword, 25, 19, arguments.rows * 8)?;
+    a.load(Width::Dword, 22, 19, arguments.width * 8)?;
+    a.load(Width::Dword, 28, 19, arguments.partials * 8)?;
+    a.load(Width::Dword, 29, 19, arguments.mirrored * 8)?;
+    a.add_reg64(26, 22, 22)?;
+    a.cmp_imm64(25, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    a.cmp_imm64(22, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    a.cmp_imm64(28, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    // X27 = width / partials.
+    a.udiv_reg64(27, 22, 28)?;
+    ranged_constants(&mut a, arguments.epsilon)?;
+    // Gamma in HBM moves once into the frame's 256-byte aligned buffer.
+    let gamma_local = a.label();
+    if output == RangedOutput::InverseRuns { a.b(gamma_local)?; }
+    a.mov_imm64(1, LOCAL_WINDOW)?;
+    a.cmp_reg64(23, 1)?;
+    a.b_cond(Condition::Cc, gamma_local)?;
+    a.mov_imm64(1, NORM_MAX_WIDTH)?;
+    a.cmp_reg64(22, 1)?;
+    a.b_cond(Condition::Hi, gamma_local)?;
+    a.add_imm64(9, 31, (NORM_LOCALS + 64 + 255) as u16)?;
+    a.align_down_256(9, 9)?;
+    a.mov_reg64(27, 9)?;
+    a.mov_reg64(10, 23)?;
+    a.mov_reg64(11, 26)?;
+    call_copy(&mut a, copy_entry)?;
+    a.mov_reg64(23, 27)?;
+    a.udiv_reg64(27, 22, 28)?;
+    a.bind(gamma_local)?;
+    let row_loop = a.label();
+    ranged_lanes(&mut a, arguments.epsilon, row_loop, done, output)?;
+
+    a.bind(row_loop)?;
+    a.cmp_imm64(25, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    // s8 = total over the ranges; X6 = range, X7 = its first column.
+    a.mov_imm64(1, 0)?;
+    a.fmov_s_from_w(8, 1)?;
+    a.mov_imm64(6, 0)?;
+    a.mov_imm64(7, 0)?;
+    let (range, blocks, columns, summed) = (a.label(), a.label(), a.label(), a.label());
+    a.bind(range)?;
+    // X11 = the range's columns: the span, or the rest for the last range.
+    a.add_imm64(5, 6, 1)?;
+    a.sub_reg64(11, 22, 7)?;
+    a.cmp_reg64(5, 28)?;
+    a.csel64(11, 27, 11, Condition::Cc)?;
+    a.add_reg64(10, 7, 7)?;
+    a.add_reg64(10, 21, 10)?;
+    a.add_reg64(7, 7, 11)?;
+    a.fmov_s_from_w(9, 1)?; // s9 = +0 (w1 holds 0)
+    a.cmp_imm64(29, 0)?;
+    a.b_cond(Condition::Eq, columns)?;
+    a.bind(blocks)?;
+    a.cmp_imm64(11, 4)?;
+    a.b_cond(Condition::Cc, columns)?;
+    for lane in 0..4_u8 {
+        bf16_scalar(&mut a, lane, 10)?;
+        a.fmul_s(lane, lane, lane)?;
+    }
+    a.fadd_s(4, 0, 3)?;
+    a.fadd_s(5, 1, 2)?;
+    a.fadd_s(4, 4, 5)?;
+    a.fadd_s(9, 9, 4)?;
+    a.sub_imm64(11, 11, 4)?;
+    a.mov_imm64(1, 0)?;
+    a.b(blocks)?;
+    a.bind(columns)?;
+    a.cmp_imm64(11, 0)?;
+    a.b_cond(Condition::Eq, summed)?;
+    bf16_scalar(&mut a, 0, 10)?;
+    a.fmul_s(0, 0, 0)?;
+    a.fadd_s(9, 9, 0)?;
+    a.sub_imm64(11, 11, 1)?;
+    a.b(columns)?;
+    a.bind(summed)?;
+    a.fdiv_s(9, 9, 20)?;
+    a.fadd_s(9, 9, 19)?;
+    a.fadd_s(8, 8, 9)?;
+    a.mov_imm64(1, 0)?;
+    a.add_imm64(6, 6, 1)?;
+    a.cmp_reg64(6, 28)?;
+    a.b_cond(Condition::Cc, range)?;
+    row_output(&mut a, output)?;
+    a.add_reg64(21, 21, 26)?;
+    a.sub_imm64(25, 25, 1)?;
+    a.b(row_loop)?;
+
+    a.bind(done)?;
+    a.mov_imm64(0, 0)?;
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(RANGED_FRAME)?;
+    a.ret(30)?;
+    append_copy(&mut a, copy_entry)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// The ranged RMSNorm constants: v20 = splat(width), v21 = splat(1.0),
+/// v19 = splat(epsilon / partials) from X22 and X28, and the BF16 rounding
+/// constants v17 = 0x7fff and v30 = 0x10000 of [`narrow8`]. Uses X1.
+fn ranged_constants(a: &mut RngdAssembler, epsilon: u32) -> Result<(), String> {
+    a.emit_word(0x9e23_02c0 | 20); // ucvtf s20, x22
+    dup_lane(a, 20, 20, 0);
+    a.mov_imm64(1, 0x3f80_0000)?;
+    a.emit_word(three(0x4e04_0c00, 21, 1, 0)); // dup v21.4s, w1
+    a.mov_imm64(1, u64::from(epsilon))?;
+    a.add_reg64(1, 19, 1)?;
+    a.load(Width::Word, 1, 1, 0)?;
+    a.fmov_s_from_w(19, 1)?;
+    a.emit_word(0x9e23_0380 | 18); // ucvtf s18, x28
+    a.fdiv_s(19, 19, 18)?;
+    dup_lane(a, 19, 19, 0);
+    for (register, value) in [(HALF, 0x7fff_u64), (LSB, 0x1_0000)] {
+        a.mov_imm64(1, value)?;
+        a.emit_word(three(0x4e04_0c00, register, 1, 0)); // dup vR.4s, w1
+    }
+    Ok(())
+}
+
+/// One finished row's output from its total in s8: the scaled row at X24
+/// (advancing X24 by the row bytes in X26), or its inverse run at X24
+/// (advancing X24 by [`INVERSE_RUN_BYTES`]). Uses the scale pass's
+/// registers.
+fn row_output(a: &mut RngdAssembler, output: RangedOutput) -> Result<(), String> {
+    match output {
+        RangedOutput::Rows => {
+            scale_ranged_row(a)?;
+            a.add_reg64(24, 24, 26)
+        }
+        RangedOutput::InverseRuns => {
+            a.fsqrt_s(8, 8)?;
+            a.fdiv_s(0, 21, 8)?;
+            dup_lane(a, 7, 0, 0);
+            for step in 0..(INVERSE_RUN_BYTES / 16) as u32 {
+                a.emit_word(0x3d80_0000 | (step << 10) | (24 << 5) | 7); // str q7, [x24, #16·step]
+            }
+            a.add_imm64(24, 24, INVERSE_RUN_BYTES as u16)
+        }
+    }
+}
+
+/// The scale pass of one row: `inverse = 1 / sqrt(s8)` into v7, then
+/// `bf16((x · inverse) · gamma)` from X21 and X23 into X24 over X22
+/// columns, sixteen a step in two interleaved halves and then eight a step
+/// when the three addresses are 16-byte aligned. Uses X1..X4, X10..X13,
+/// v0..v14, v24 and v25.
+fn scale_ranged_row(a: &mut RngdAssembler) -> Result<(), String> {
+    a.fsqrt_s(8, 8)?;
+    a.fdiv_s(0, 21, 8)?;
+    dup_lane(a, 7, 0, 0);
+    a.mov_reg64(10, 21)?;
+    a.mov_reg64(11, 23)?;
+    a.mov_reg64(12, 24)?;
+    a.mov_reg64(13, 22)?;
+    let (pair, vector, scalar, row_done) = (a.label(), a.label(), a.label(), a.label());
+    a.orr_reg64(1, 10, 11)?;
+    a.orr_reg64(1, 1, 12)?;
+    a.mov_imm64(2, 15)?;
+    a.and_reg64(1, 1, 2)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, scalar)?;
+    // Halves (x, gamma, low, high, gamma low, gamma high, packed, scratch).
+    const HALVES: [[u8; 8]; 2] = [[0, 1, 2, 3, 4, 5, 6, 24], [8, 9, 10, 11, 12, 13, 14, 25]];
+    a.bind(pair)?;
+    a.cmp_imm64(13, 16)?;
+    a.b_cond(Condition::Cc, vector)?;
+    for [x, _, ..] in HALVES { a.emit_word(0x3cc1_0540 | u32::from(x)); } // ldr qX, [x10], #16
+    for [_, g, ..] in HALVES { a.emit_word(0x3cc1_0560 | u32::from(g)); } // ldr qG, [x11], #16
+    for [x, g, low, high, g_low, g_high, ..] in HALVES {
+        widen(a, low, high, x);
+        widen(a, g_low, g_high, g);
+    }
+    for [_, _, low, high, ..] in HALVES {
+        a.emit_word(three(0x6e20_dc00, low, low, 7)); // fmul x · inverse
+        a.emit_word(three(0x6e20_dc00, high, high, 7));
+    }
+    for [_, _, low, high, g_low, g_high, ..] in HALVES {
+        a.emit_word(three(0x6e20_dc00, low, low, g_low)); // fmul · gamma
+        a.emit_word(three(0x6e20_dc00, high, high, g_high));
+    }
+    for part in [2_usize, 3] {
+        for half in HALVES {
+            a.emit_word(three(0x4e20_1c00, half[7], half[part], LSB)); // and vS, v, v30
+        }
+        for half in HALVES {
+            a.emit_word(three(0x6f30_1400, half[part], half[7], 0)); // usra v.4s, vS.4s, #16
+        }
+    }
+    for [_, _, low, _, _, _, packed, _] in HALVES {
+        a.emit_word(three(0x0e60_4000, packed, low, HALF)); // addhn vP.4h, vL.4s, v17.4s
+    }
+    for [_, _, _, high, _, _, packed, _] in HALVES {
+        a.emit_word(three(0x4e60_4000, packed, high, HALF)); // addhn2 vP.8h, vH.4s, v17.4s
+    }
+    for [.., packed, _] in HALVES { a.emit_word(0x3c81_0580 | u32::from(packed)); } // str qP, [x12], #16
+    a.sub_imm64(13, 13, 16)?;
+    a.b(pair)?;
+    a.bind(vector)?;
+    a.cmp_imm64(13, 8)?;
+    a.b_cond(Condition::Cc, scalar)?;
+    a.emit_word(0x3cc1_0540); // ldr q0, [x10], #16
+    a.emit_word(0x3cc1_0561); // ldr q1, [x11], #16
+    widen(a, 2, 3, 0);
+    widen(a, 4, 5, 1);
+    a.emit_word(three(0x6e20_dc00, 2, 2, 7)); // fmul x · inverse
+    a.emit_word(three(0x6e20_dc00, 3, 3, 7));
+    a.emit_word(three(0x6e20_dc00, 2, 2, 4)); // fmul · gamma
+    a.emit_word(three(0x6e20_dc00, 3, 3, 5));
+    narrow8(a, 2, 3, 6, 24);
+    a.emit_word(0x3c81_0586); // str q6, [x12], #16
+    a.sub_imm64(13, 13, 8)?;
+    a.b(vector)?;
+    a.bind(scalar)?;
+    a.cmp_imm64(13, 0)?;
+    a.b_cond(Condition::Eq, row_done)?;
+    bf16_scalar(a, 1, 10)?;
+    a.fmul_s(1, 1, 7)?; // s7: the inverse, lane 0 of v7
+    bf16_scalar(a, 2, 11)?;
+    a.fmul_s(1, 1, 2)?;
+    a.fmov_w_from_s(2, 1)?;
+    a.lsr_imm64(3, 2, 16)?;
+    a.mov_imm64(4, 1)?;
+    a.and_reg64(3, 3, 4)?;
+    a.add_reg64(2, 2, 3)?;
+    a.mov_imm64(4, 0x7fff)?;
+    a.add_reg64(2, 2, 4)?;
+    a.lsr_imm64(2, 2, 16)?;
+    a.store(Width::Half, 2, 12, 0)?;
+    a.add_imm64(12, 12, 2)?;
+    a.sub_imm64(13, 13, 1)?;
+    a.b(scalar)?;
+    a.bind(row_done)
+}
+
+/// Ranged square sums with the ranges in vector lanes. A row of `width =
+/// partials · span` columns is `partials` contiguous ranges, so the rows of a
+/// block are one run of ranges; four ranges form a unit whose four lanes sum
+/// their ranges' squares in the scalar path's order (column order, or
+/// four-column blocks `(s0 + s3) + (s1 + s2)` in block order). A step loads
+/// four columns of each range of four units (`ldr d` at range offsets),
+/// widens them, transposes each unit's 4×4 block so that a vector holds one
+/// column of its four ranges, squares and adds. Each block of at most
+/// `RANGE_UNITS` units stores its sums in the frame; each row then folds
+/// `sum / width + epsilon / partials` over its ranges in order and runs the
+/// scale pass. Shapes other than `partials` and `span` multiples of four with
+/// `partials ≤ 4 · RANGE_UNITS / 4`, `partials · span = width` and an 8-byte
+/// aligned input continue at `fallback`; the finished rows branch to `done`.
+fn ranged_lanes(a: &mut RngdAssembler, epsilon: u32, fallback: Label, done: Label,
+    output: RangedOutput) -> Result<(), String> {
+    a.mov_imm64(1, 3)?;
+    a.and_reg64(1, 28, 1)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    a.mov_imm64(1, 3)?;
+    a.and_reg64(1, 27, 1)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    a.cmp_imm64(27, 4)?;
+    a.b_cond(Condition::Cc, fallback)?;
+    a.cmp_imm64(28, RANGE_UNITS as u16)?;
+    a.b_cond(Condition::Hi, fallback)?;
+    a.mul_reg64(1, 27, 28)?;
+    a.cmp_reg64(1, 22)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    a.mov_imm64(1, 7)?;
+    a.and_reg64(1, 21, 1)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    // X14/X15/X16 = 2/4/6 · span bytes: range offsets in a unit; X17 = unit
+    // bytes; X8 = units per row; X7 = rows per block; X9 = range sums.
+    a.add_reg64(14, 27, 27)?;
+    a.add_reg64(15, 14, 14)?;
+    a.add_reg64(16, 15, 14)?;
+    a.add_reg64(17, 15, 15)?;
+    a.lsr_imm64(8, 28, 2)?;
+    a.mov_imm64(1, RANGE_UNITS)?;
+    a.udiv_reg64(7, 1, 8)?;
+    a.mov_sp(9)?;
+    a.mov_imm64(1, u64::from(RANGE_SUMS))?;
+    a.add_reg64(9, 9, 1)?;
+    let (block, batch, batch_done, sums_done) = (a.label(), a.label(), a.label(), a.label());
+    let (fold_row, fold, block_done) = (a.label(), a.label(), a.label());
+    let (seq_step, mirror_step) = (a.label(), a.label());
+    a.bind(block)?;
+    a.cmp_imm64(25, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    // X6 = rows of the block, X3 = its units left, X2 = the batch's first
+    // unit, X5 = the batch's sums.
+    a.cmp_reg64(25, 7)?;
+    a.csel64(6, 25, 7, Condition::Cc)?;
+    a.mul_reg64(3, 6, 8)?;
+    a.mov_reg64(2, 21)?;
+    a.mov_reg64(5, 9)?;
+    a.bind(batch)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Eq, sums_done)?;
+    // Unit k of the batch reads unit min(k, left - 1).
+    a.sub_imm64(4, 3, 1)?;
+    for unit in 0..4_u8 {
+        a.mov_imm64(1, u64::from(unit))?;
+        a.cmp_reg64(1, 4)?;
+        a.csel64(1, 1, 4, Condition::Cc)?;
+        a.mul_reg64(1, 1, 17)?;
+        a.add_reg64(10 + unit, 2, 1)?;
+    }
+    for unit in 0..4_u8 {
+        a.emit_word(0x6f00_e400 | u32::from(24 + unit)); // movi v(24 + k).2d, #0
+    }
+    // The lines of this batch and the next leave SCM ahead of their loads,
+    // one PRFM per 64-byte line: the in-order core otherwise waits on each
+    // line fill in turn.
+    let (prefetch, prefetched) = (a.label(), a.label());
+    a.lsl_imm64(1, 17, 3)?;
+    a.mov_reg64(0, 2)?;
+    a.add_reg64(1, 2, 1)?;
+    a.bind(prefetch)?;
+    a.cmp_reg64(0, 1)?;
+    a.b_cond(Condition::Cs, prefetched)?;
+    a.emit_word(0xf980_0000); // prfm pldl1keep, [x0]
+    a.add_imm64(0, 0, 64)?;
+    a.b(prefetch)?;
+    a.bind(prefetched)?;
+    a.mov_reg64(0, 27)?;
+    let lanes = |a: &mut RngdAssembler, mirrored: bool, wide: Label| -> Result<(), String> {
+        // Eight columns a step while eight remain and the unit pointers and
+        // the span bytes sit on 16-byte boundaries: `ldr q` per range, the
+        // 4×8 BF16 block transposed by TRN .8h then .4s, widened by SHLL and
+        // SHLL2 into one vector per column (lanes = the unit's ranges). Two
+        // units interleave: v0..v11 and v12..v23.
+        let step = a.label();
+        a.bind(wide)?;
+        a.cmp_imm64(0, 8)?;
+        a.b_cond(Condition::Cc, step)?;
+        a.orr_reg64(1, 10, 11)?;
+        a.orr_reg64(1, 1, 12)?;
+        a.orr_reg64(1, 1, 13)?;
+        a.orr_reg64(1, 1, 14)?;
+        a.mov_imm64(4, 15)?;
+        a.and_reg64(1, 1, 4)?;
+        a.cmp_imm64(1, 0)?;
+        a.b_cond(Condition::Ne, step)?;
+        for pair in [[0_u8, 1], [2, 3]] {
+            let bases = [0_u8, 12];
+            for (&unit, &v) in pair.iter().zip(&bases) {
+                let pointer = u32::from(10 + unit);
+                a.emit_word(0x3dc0_0000 | (pointer << 5) | u32::from(v)); // ldr q, [xP]
+                for (range, offset) in [(1_u8, 14_u32), (2, 15), (3, 16)] {
+                    // ldr q(v + range), [xP, xOffset]
+                    a.emit_word(0x3ce0_6800 | (offset << 16) | (pointer << 5) | u32::from(v + range));
+                }
+            }
+            for &v in &bases {
+                a.emit_word(three(0x4e40_2800, v + 4, v, v + 1)); // trn1 .8h
+                a.emit_word(three(0x4e40_6800, v + 5, v, v + 1)); // trn2 .8h
+                a.emit_word(three(0x4e40_2800, v + 6, v + 2, v + 3));
+                a.emit_word(three(0x4e40_6800, v + 7, v + 2, v + 3));
+            }
+            for &v in &bases {
+                a.emit_word(three(0x4e80_2800, v, v + 4, v + 6)); // columns 0 | 4
+                a.emit_word(three(0x4e80_6800, v + 1, v + 4, v + 6)); // columns 2 | 6
+                a.emit_word(three(0x4e80_2800, v + 2, v + 5, v + 7)); // columns 1 | 5
+                a.emit_word(three(0x4e80_6800, v + 3, v + 5, v + 7)); // columns 3 | 7
+            }
+            // Column c into v + 4 + c: low halves by SHLL, high halves by SHLL2.
+            for &v in &bases {
+                for (column, source, high) in [(0_u8, 0_u8, false), (1, 2, false), (2, 1, false),
+                    (3, 3, false), (4, 0, true), (5, 2, true), (6, 1, true), (7, 3, true)] {
+                    let base = if high { 0x6e61_3800 } else { 0x2e61_3800 };
+                    a.emit_word(three(base, v + 4 + column, v + source, 0));
+                }
+            }
+            if mirrored {
+                // Four-column blocks (s0 + s3) + (s1 + s2) in block order.
+                for block in [0_u8, 4] {
+                    for &v in &bases {
+                        for column in 0..4_u8 {
+                            let c = v + 4 + block + column;
+                            a.emit_word(three(0x6e20_dc00, c, c, c)); // fmul x · x
+                        }
+                    }
+                    for (target, other) in [(0_u8, 3_u8), (1, 2), (0, 1)] {
+                        for &v in &bases {
+                            let c = v + 4 + block;
+                            a.emit_word(three(0x4e20_d400, c + target, c + target, c + other));
+                        }
+                    }
+                    for (&unit, &v) in pair.iter().zip(&bases) {
+                        a.emit_word(three(0x4e20_d400, 24 + unit, 24 + unit, v + 4 + block));
+                    }
+                }
+            } else {
+                // Column order; a BF16 square is exact in FP32, so the fused
+                // multiply-add rounds as the product and the sum do.
+                for column in 0..8_u8 {
+                    for (&unit, &v) in pair.iter().zip(&bases) {
+                        let c = v + 4 + column;
+                        a.emit_word(three(0x4e20_cc00, 24 + unit, c, c)); // fmla acc, x, x
+                    }
+                }
+            }
+        }
+        for unit in 0..4_u8 {
+            a.add_imm64(10 + unit, 10 + unit, 16)?;
+        }
+        a.sub_imm64(0, 0, 8)?;
+        a.b(wide)?;
+        a.bind(step)?;
+        a.cmp_imm64(0, 0)?;
+        a.b_cond(Condition::Eq, batch_done)?;
+        for unit in 0..4_u8 {
+            let (pointer, first) = (u32::from(10 + unit), u32::from(4 * unit));
+            a.emit_word(0xfd40_0000 | (pointer << 5) | first); // ldr d, [xP]
+            for (range, offset) in [(1_u32, 14_u32), (2, 15), (3, 16)] {
+                // ldr d(first + range), [xP, xOffset]
+                a.emit_word(0xfc60_6800 | (offset << 16) | (pointer << 5) | (first + range));
+            }
+        }
+        for unit in 0..4_u8 {
+            a.add_imm64(10 + unit, 10 + unit, 8)?;
+        }
+        for register in 0..16_u8 {
+            a.emit_word(three(0x2e61_3800, register, register, 0)); // shll v.4s, v.4h, #16
+        }
+        for pair in [0_u8, 2] {
+            for unit in pair..pair + 2 {
+                let (v, t) = (4 * unit, 16 + 4 * (unit - pair));
+                a.emit_word(three(0x4e80_2800, t, v, v + 1)); // trn1 .4s
+                a.emit_word(three(0x4e80_6800, t + 1, v, v + 1)); // trn2 .4s
+                a.emit_word(three(0x4e80_2800, t + 2, v + 2, v + 3));
+                a.emit_word(three(0x4e80_6800, t + 3, v + 2, v + 3));
+            }
+            for unit in pair..pair + 2 {
+                let (v, t) = (4 * unit, 16 + 4 * (unit - pair));
+                a.emit_word(three(0x4ec0_2800, v, t, t + 2)); // trn1 .2d: column 0
+                a.emit_word(three(0x4ec0_6800, v + 2, t, t + 2)); // trn2 .2d: column 2
+                a.emit_word(three(0x4ec0_2800, v + 1, t + 1, t + 3)); // column 1
+                a.emit_word(three(0x4ec0_6800, v + 3, t + 1, t + 3)); // column 3
+            }
+        }
+        for register in 0..16_u8 {
+            a.emit_word(three(0x6e20_dc00, register, register, register)); // fmul x · x
+        }
+        if mirrored {
+            for (target, other) in [(0_u8, 3_u8), (1, 2), (0, 1)] {
+                for unit in 0..4_u8 {
+                    let v = 4 * unit;
+                    a.emit_word(three(0x4e20_d400, v + target, v + target, v + other));
+                }
+            }
+            for unit in 0..4_u8 {
+                a.emit_word(three(0x4e20_d400, 24 + unit, 24 + unit, 4 * unit));
+            }
+        } else {
+            for column in 0..4_u8 {
+                for unit in 0..4_u8 {
+                    a.emit_word(three(0x4e20_d400, 24 + unit, 24 + unit, 4 * unit + column));
+                }
+            }
+        }
+        a.sub_imm64(0, 0, 4)?;
+        a.b(step)
+    };
+    a.cmp_imm64(29, 0)?;
+    a.b_cond(Condition::Ne, mirror_step)?;
+    lanes(a, false, seq_step)?;
+    lanes(a, true, mirror_step)?;
+    a.bind(batch_done)?;
+    for unit in 0..4_u32 {
+        // str q(24 + k), [x5, #16k]
+        a.emit_word(0x3d80_0000 | (unit << 10) | (5 << 5) | (24 + unit));
+    }
+    a.add_imm64(5, 5, 64)?;
+    a.lsl_imm64(1, 17, 2)?;
+    a.add_reg64(2, 2, 1)?;
+    a.mov_imm64(1, 4)?;
+    a.cmp_reg64(3, 1)?;
+    a.csel64(1, 3, 1, Condition::Cc)?;
+    a.sub_reg64(3, 3, 1)?;
+    a.b(batch)?;
+    a.bind(sums_done)?;
+    // The transposes reused v16..v23; restore the constants.
+    ranged_constants(a, epsilon)?;
+    a.mov_reg64(5, 9)?;
+    a.bind(fold_row)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Eq, block_done)?;
+    a.mov_imm64(1, 0)?;
+    a.fmov_s_from_w(8, 1)?;
+    a.mov_reg64(1, 8)?;
+    a.bind(fold)?;
+    a.emit_word(0x3cc1_04a0); // ldr q0, [x5], #16
+    a.emit_word(three(0x6e20_fc00, 0, 0, 20)); // fdiv sum / width
+    a.emit_word(three(0x4e20_d400, 0, 0, 19)); // fadd + epsilon / partials
+    a.fadd_s(8, 8, 0)?;
+    for lane in 1..4_u8 {
+        dup_lane(a, 1, 0, lane);
+        a.fadd_s(8, 8, 1)?;
+    }
+    a.sub_imm64(1, 1, 1)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, fold)?;
+    row_output(a, output)?;
+    a.add_reg64(21, 21, 26)?;
+    a.sub_imm64(25, 25, 1)?;
+    a.sub_imm64(6, 6, 1)?;
+    a.b(fold_row)?;
+    a.bind(block_done)?;
+    a.b(block)
+}
+
+/// Leaf lowering of the row-wise RMS normalizations `(input, gamma, output,
+/// rows, width, epsilon)` of each marked closure, selected by structure.
 pub struct NormLeaves;
 
 impl crate::descriptor::LeafLowering for NormLeaves {
@@ -1510,22 +2338,39 @@ impl crate::descriptor::LeafLowering for NormLeaves {
     fn lower(&self, context: &crate::descriptor::LeafContext<'_>)
         -> Result<crate::descriptor::LeafLowered, String>
     {
-        use polyasm_format::executable::ScalarType;
+        use crate::native_codegen::{Composite, composite};
         let mut bodies = Vec::new();
         for &record in context.closure {
-            let Some(symbol) = context.image.record_name(record) else { continue };
-            let Some(function) = context.image.program().function_by_record(record) else { continue };
-            let types = function.params.iter().map(|parameter| parameter.ty).collect::<Vec<_>>();
-            if !crate::native_codegen::names(symbol, "rms_norm_rows")
-                || types != [ScalarType::I64, ScalarType::I64, ScalarType::I64, ScalarType::I64,
-                    ScalarType::I64, ScalarType::F32]
-                || !function.returns.is_empty() { continue; }
-            // Scale and gamma products on the vector units; the body keeps
-            // this core body for the shapes it leaves.
-            let task = crate::native_stream::emit_rms_norm(NormArguments { input: 0, gamma: 1,
-                output: 2, rows: 3, width: 4, epsilon: crate::native_codegen::float_offset(0) })?;
-            bodies.push(crate::descriptor::LeafBody { record, task,
-                native_stack_bytes: crate::native_stream::NORM_STACK_BYTES });
+            match composite(context.image, record) {
+                Some(Composite::NormRows) => {
+                    // Scale and gamma products on the vector units; the body
+                    // keeps this core body for the shapes it leaves.
+                    let task = crate::native_stream::emit_rms_norm(NormArguments { input: 0,
+                        gamma: 1, output: 2, rows: 3, width: 4,
+                        epsilon: crate::native_codegen::float_offset(0) })?;
+                    bodies.push(crate::descriptor::LeafBody { record, task,
+                        native_stack_bytes: crate::native_stream::NORM_STACK_BYTES });
+                }
+                Some(Composite::NormRanges) => {
+                    let arguments = RangedNormArguments { input: 0, gamma: 1, output: 2,
+                        rows: 3, width: 4, epsilon: crate::native_codegen::float_offset(0),
+                        partials: 5, mirrored: 6 };
+                    // Stages whose calls carry at most the core's row count
+                    // keep the core body; more rows scale on the slices.
+                    let rows = context.stage.get("bucket").and_then(|bucket| bucket.get("tokenwise"))
+                        .and_then(|tokenwise| tokenwise.get("input_size"))
+                        .and_then(serde_json::Value::as_u64);
+                    let (task, native_stack_bytes) = if rows.is_some_and(|rows|
+                        rows <= crate::native_stream::CORE_NORM_ROWS) {
+                        (emit_rms_norm_ranged(arguments)?, RANGED_STACK_BYTES)
+                    } else {
+                        (crate::native_stream::emit_rms_norm_ranged(arguments)?,
+                            crate::native_stream::RANGED_NORM_STACK_BYTES)
+                    };
+                    bodies.push(crate::descriptor::LeafBody { record, task, native_stack_bytes });
+                }
+                _ => {}
+            }
         }
         Ok(crate::descriptor::LeafLowered { bodies, workspace_bytes: 0 })
     }

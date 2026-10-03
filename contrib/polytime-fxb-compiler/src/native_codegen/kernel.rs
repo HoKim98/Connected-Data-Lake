@@ -32,6 +32,9 @@ pub enum Kernel {
     Scalar { operation: BinaryOperation, format: BinaryFormat,
         input: u8, output: u8, length: u8, scalar: u8 },
     Unary { operation: UnaryOperation, input: u8, output: u8, length: u8 },
+    /// `bf16((f32(input[i]) · scalar) · f32(gamma[i]))` of BF16 `input` and
+    /// `gamma`, both products in FP32.
+    ScaledProduct { input: u8, gamma: u8, output: u8, length: u8, scalar: u8 },
     Compare { input: u8, output: u8, threshold: u8, length: u8 },
     Reduce { operation: ReduceOperation, square_bf16: bool, input: u8, length: u8 },
     Argmax { input: u8, length: u8 },
@@ -399,6 +402,24 @@ fn elementwise(summary: &mut Summary) -> Option<Kernel> {
                 if swapped || left != right { return None; }
                 return Some(Kernel::Binary { operation: BinaryOperation::SigmoidMul, format,
                     lhs: *lhs, rhs: *rhs, output, length });
+            }
+        }
+        if *op == Op::FMul && out == Elem::Bf16 && let [a, b] = operands.as_slice() {
+            let scaled = |term: &Term| match term {
+                Term::Apply(Op::FMul, inner) => match inner.as_slice() {
+                    [Term::Array(input, Elem::Bf16), Term::Scalar(scalar)]
+                    | [Term::Scalar(scalar), Term::Array(input, Elem::Bf16)] => Some((*input, *scalar)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let found = match (a, b) {
+                (Term::Array(gamma, Elem::Bf16), other) | (other, Term::Array(gamma, Elem::Bf16)) =>
+                    scaled(other).map(|(input, scalar)| (input, *gamma, scalar)),
+                _ => None,
+            };
+            if let Some((input, gamma, scalar)) = found {
+                return Some(Kernel::ScaledProduct { input, gamma, output, length, scalar });
             }
         }
         match (op, operands.as_slice()) {

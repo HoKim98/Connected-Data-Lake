@@ -10,15 +10,16 @@
 //! stream through `stream::{Chunk, Delta}`, one event per generated token.
 //! Every failure answers as a value through `error::Error`.
 //!
-//! The decoder is [`decoder`]: grouped-query attention with learned per-head
-//! sinks and alternating sliding windows, YaRN-scaled rotary position
-//! encoding, RMS normalization, and a 128-expert mixture whose four active
-//! experts run a clamped gated activation over MXFP4 weights. Every
-//! elementary kernel comes from `wasm_direct_core::math`.
+//! The decoder is [`stage_model`] over the stages of [`serving`]:
+//! grouped-query attention with learned per-head sinks and alternating
+//! sliding windows, YaRN-scaled rotary position encoding, RMS normalization,
+//! and a 128-expert mixture whose four active experts run a clamped gated
+//! activation over MXFP4 weights. The elementary, mixture and MXFP4 math
+//! comes from `wasm_direct_core::math`. Every stage call carries the
+//! accelerator placement request at its call site.
 //!
-//! The full decoder checkpoint stays borrowed. [`checkpoint::hold`] installs
-//! fully bound tensors and vocabulary once. The optional projection fixture
-//! reads a bounded published tensor directly from the safetensors shards.
+//! [`checkpoint::ensure_loaded`] places the published tensors once; every
+//! request borrows them afterwards.
 
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
@@ -28,29 +29,23 @@ extern crate alloc;
 pub mod checkpoint;
 pub mod config;
 pub mod consts;
-pub mod contraction;
-pub mod decoder;
 pub mod engine;
-pub mod model;
+pub mod harmony;
+pub mod serving;
 pub mod stage_model;
-mod harmony;
-#[path = "../../serving/src/model.rs"]
-mod stage_functions;
-#[cfg(feature = "projection-fixture")]
-pub mod projection;
 pub mod tokenizer;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use consts::*;
 use core::fmt::Write;
-#[cfg(all(feature = "export", not(feature = "projection-fixture")))]
+#[cfg(feature = "export")]
 use wasm_direct_core::export;
 use wasm_direct_core::{
-    builtins::clock, error::ErrorKind, math::{consts::*, elementary::Portable}, result::Result,
+    builtins::clock, error::ErrorKind, math::consts::*, result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
-#[cfg(all(feature = "export", not(feature = "projection-fixture")))]
+#[cfg(feature = "export")]
 use wasm_direct_http::{LazyHttpHandle, offload};
 use wasm_direct_service_ai_inference_protocol::{
     error::Error,
@@ -58,18 +53,6 @@ use wasm_direct_service_ai_inference_protocol::{
     response::Completion,
     stream::{Chunk, Delta},
 };
-
-/// Keeps the direct model call in a PolyASM entry, with a placement request
-/// on its call instruction. The HTTP route remains available in this image.
-pub fn polyasm_entry(
-    model: &decoder::Model<'_>,
-    state: &mut decoder::Decode,
-    token: usize,
-) -> usize {
-    let mut math = Portable;
-    model::requested_decode_step(&mut math, model, state, token)
-        .unwrap_or(usize::MAX)
-}
 
 /// Answers one refusal as the status code and the JSON error body the client
 /// receives.
@@ -96,7 +79,7 @@ async fn failure(
 /// The one record `wasm-direct gateway` enters for every request this
 /// container's manifest selects.
 #[cfg_attr(
-    all(feature = "export", not(feature = "projection-fixture")),
+    feature = "export",
     offload(
         route = r"^/v1/chat/completions/?$",
         method = "POST",
@@ -156,19 +139,12 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     }
     let created = u64::try_from(clock::wall_clock_now().await?.as_second())
         .map_err(|_| ErrorKind::InvalidData)?;
-    let inference = if checkpoint::held().is_some() {
-        engine::infer(&request, created)
-    } else {
-        engine::infer_streamed(&request, created).await
-    };
-    let output = match inference {
+    let output = match engine::infer(&request, created) {
         Ok(output) => output,
         Err(refusal) => {
             if refusal == engine::Refusal::UnencodablePrompt {
                 let tokenizer = checkpoint::held()
-                    .map(|placement| &placement.tokenizer)
-                    .or_else(|| checkpoint::streamed()
-                        .map(|placement| &placement.tokenizer));
+                    .map(|placement| &placement.tokenizer);
                 if let (Ok(prompt), Some(tokenizer)) =
                     (engine::conversation(&request, created), tokenizer)
                 {
@@ -201,7 +177,6 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         write!(&mut id, "{byte:02x}").map_err(|_| ErrorKind::OutOfMemory)?;
     }
     let tokenizer = checkpoint::held().map(|placement| &placement.tokenizer)
-        .or_else(|| checkpoint::streamed().map(|placement| &placement.tokenizer))
         .ok_or(ErrorKind::InvalidData)?;
     let reasoning_deltas = tokenizer.channel_deltas(&output.token_ids, b"analysis")
         .ok_or(ErrorKind::InvalidData)?;
@@ -255,9 +230,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         Some(output.cached_prompt_tokens),
         Some(&reasoning),
         request.logprobs.then_some(output.samples.as_slice()),
-        |token| checkpoint::held().map(|placement| &placement.tokenizer)
-            .or_else(|| checkpoint::streamed().map(|placement| &placement.tokenizer))?
-            .piece_bytes(token),
+        |token| checkpoint::held()?.tokenizer.piece_bytes(token),
     )
     .map_err(|_| ErrorKind::OutOfMemory)?;
     let mut response = handle.ok().await?;

@@ -16,7 +16,7 @@ example-gpu = ["example-runtime"]
 reference = []
 model-tests = []
 example-guest = []
-example-polytime = ["example-runtime", "dep:polyasm-format", "dep:polytime-backend-interpret", "dep:polytime-backend-jit", "dep:polytime-core"]
+example-polytime = ["example-runtime", "dep:polyasm-format", "dep:polytime", "dep:polytime-backend-interpret", "dep:polytime-backend-jit", "dep:polytime-core"]
 example-runtime = ["example-builtins", "wasm-direct-core/edma-blocking"]
 tracing = ["dep:tracing", "polytime-backend-interpret?/tracing"]
 tracing-debug = ["tracing", "polytime-backend-interpret?/tracing-debug"]
@@ -25,6 +25,7 @@ tracing-debug = ["tracing", "polytime-backend-interpret?/tracing-debug"]
 example-runner = { workspace = true }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 polyasm-format = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = ["runtime-interpreter"] }
 polytime-backend-interpret = { workspace = true, optional = true }
 polytime-backend-jit = { workspace = true, optional = true }
 polytime-core = { workspace = true, optional = true }

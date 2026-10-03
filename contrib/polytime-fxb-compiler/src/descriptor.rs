@@ -96,7 +96,7 @@ pub trait LeafLowering: Send + Sync {
 fn source_leaf_lowerings() -> Vec<Box<dyn LeafLowering>> {
     vec![crate::device::NativeSplitBf16OnlineAttention::source_leaf_lowering(),
         Box::new(crate::native_core::NormLeaves), Box::new(crate::native_softmax::SoftmaxLeaves),
-        Box::new(crate::native_softmax::TransposeLeaves)]
+        Box::new(crate::native_softmax::TransposeLeaves), Box::new(crate::native_rows::RowLeaves), Box::new(crate::native_core::PairRowLeaves)]
 }
 
 impl DescriptorLowering {
@@ -197,6 +197,29 @@ fn kernelwise_argument(word: &Value, stage: &KernelStage, symbols: &BTreeMap<Str
         return Ok(json!({"f32": evaluate(expression, symbols)?}));
     }
     if object.contains_key("constant_tensor") { return Ok(word.clone()); }
+    if let Some(table) = object.get("constant_layers") {
+        let number = |key: &str| -> Result<Option<u64>, String> {
+            table.get(key).map(|expression| evaluate(expression, symbols).and_then(whole))
+                .transpose()
+        };
+        let from = number("from")?.unwrap_or(0);
+        let to = number("to")?.ok_or_else(|| format!("constant_layers requires to: {word}"))?;
+        // One tensor pattern, or several whose tensors join into each row.
+        let mut resolved = match (table.get("tensor").and_then(Value::as_str),
+            table.get("tensors").and_then(Value::as_array)) {
+            (Some(tensor), None) => json!({"tensor": tensor, "from": from, "to": to}),
+            (None, Some(tensors)) if tensors.iter().all(Value::is_string) =>
+                json!({"tensors": tensors, "from": from, "to": to}),
+            _ => return Err(format!("constant_layers requires a tensor pattern: {word}")),
+        };
+        if let Some(bytes) = number("bytes")? { resolved["bytes"] = Value::from(bytes); }
+        let mut resolved = json!({"constant_layers": resolved});
+        // A byte offset into the table: the word names that position.
+        if let Some(expression) = object.get("offset") {
+            resolved["offset"] = Value::from(whole(evaluate(expression, symbols)?)?);
+        }
+        return Ok(resolved);
+    }
     Err(format!("kernelwise argument {word}"))
 }
 
@@ -210,8 +233,8 @@ fn bucket_value(bucket: KernelBucket) -> Value {
 }
 
 /// Expand role templates over the dense kernelwise plan of `config.json`.
-/// Template: `{"roles": {role: {"entry", "arguments", "scratch_bytes",
-/// "contraction_widths", "source_conditions"}}}` plus [`KernelwiseOptions`]
+/// Template: `{"roles": {role: {"entry", "bucket_entries", "arguments",
+/// "scratch_bytes", "inner_widths", "port_widths", "source_conditions"}}}` plus [`KernelwiseOptions`]
 /// fields. Expressions see
 /// every numeric config field, `head_dim`, `layers` and `T`, `B`, `Q`, `A`, `K`.
 pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &CheckpointCatalog)
@@ -237,20 +260,39 @@ pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &Che
         let scratch_bytes = role.get("scratch_bytes")
             .map(|expression| evaluate(expression, &symbols).and_then(whole))
             .transpose()?.unwrap_or(0);
-        // Contraction widths beyond the port shapes that the stage's matrix
+        // Inner (K) widths beyond the port shapes that the stage's matrix
         // bodies dispatch on.
-        let contraction_widths = role.get("contraction_widths").and_then(Value::as_array)
+        let inner_widths = role.get("inner_widths").and_then(Value::as_array)
             .map(|widths| widths.iter().map(|expression| evaluate(expression, &symbols)
                 .and_then(whole)).collect::<Result<Vec<_>, _>>()).transpose()?
             .unwrap_or_default();
+        // `bucket_entries`: `{"symbol", "value", "entry"}` items; the first
+        // whose bucket symbol equals its value names the stage's entry.
+        let bucket_entry = role.get("bucket_entries").and_then(Value::as_array)
+            .and_then(|items| items.iter().find(|item| {
+                item.get("symbol").and_then(Value::as_str)
+                    .and_then(|symbol| symbols.get(symbol))
+                    .zip(item.get("value").and_then(Value::as_f64))
+                    .is_some_and(|(bound, value)| *bound == value)
+            }))
+            .and_then(|item| item.get("entry"));
         Ok(json!({
-            "entry": role.get("entry").cloned()
+            "entry": bucket_entry.or_else(|| role.get("entry")).cloned()
                 .ok_or_else(|| format!("kernelwise role {} requires entry", stage.role.key()))?,
             "role": stage.role.manifest_role(),
             "bucket": bucket_value(stage.bucket),
             "inputs": ports(&stage.inputs), "outputs": ports(&stage.outputs),
             "arguments": arguments, "scratch_bytes": scratch_bytes,
-            "contraction_widths": contraction_widths,
+            "inner_widths": inner_widths,
+            "port_widths": role.get("port_widths").and_then(Value::as_bool).unwrap_or(true),
+            // Role key `dense_attention`: the attention leaf carries the
+            // tensor-unit path (`device_separate_attention.rs`).
+            "dense_attention": role.get("dense_attention").and_then(Value::as_bool)
+                .unwrap_or(false),
+            // Role key `tensor_scores`: the attention leaf's row path takes
+            // its query-key dot products from the tensor unit.
+            "tensor_scores": role.get("tensor_scores").and_then(Value::as_bool)
+                .unwrap_or(false),
             "source_conditions": role.get("source_conditions").cloned().unwrap_or(json!([])),
             "clusters_per_chip": clusters,
         }))
@@ -332,6 +374,56 @@ pub(crate) fn json(value: &Value) -> Result<JsonValue, String> {
         Value::Object(v) => JsonValue::Object(v.iter()
             .map(|(k,v)| Ok((k.clone(), json(v)?))).collect::<Result<_, String>>()?),
     })
+}
+
+/// Arena key of a constant argument: the checkpoint name of a
+/// `constant_tensor`, or the resolved `constant_layers` table.
+fn constant_key(value: &Value) -> Option<String> {
+    if let Some(name) = value.get("constant_tensor").and_then(Value::as_str) {
+        return Some(name.to_owned());
+    }
+    value.get("constant_layers").map(Value::to_string)
+}
+
+/// The rows of one per-layer checkpoint tensor for layers `from..to`
+/// (`{layer}` in the pattern names the layer), concatenated in layer order.
+/// `tensors` lists several patterns whose tensors join into each layer's
+/// row in list order. With `bytes`, each row keeps its leading `bytes`
+/// bytes: a key that identifies its layer by the tensor's leading bytes,
+/// distinct per layer.
+fn layer_table(checkpoint: &CheckpointCatalog, table: &Value) -> Result<Vec<u8>, String> {
+    let patterns = match table.get("tensors").and_then(Value::as_array) {
+        Some(list) => list.iter().map(|value| value.as_str().map(str::to_owned)
+            .ok_or("constant_layers tensors names a non-string"))
+            .collect::<Result<Vec<_>, _>>()?,
+        None => vec![text(table, "tensor")?.to_owned()],
+    };
+    let pattern = patterns.join("+");
+    let (from, to) = (integer(&table["from"])?, integer(&table["to"])?);
+    let bytes = table.get("bytes").map(integer).transpose()?;
+    let mut rows: Vec<Vec<u8>> = Vec::new();
+    for layer in from..to {
+        let mut row = Vec::new();
+        for part in &patterns {
+            let name = part.replace("{layer}", &layer.to_string());
+            let tensor = checkpoint.get(&name)
+                .ok_or_else(|| format!("constant_layers tensor {name}"))?;
+            let elements = match bytes {
+                Some(bytes) => bytes.div_ceil(tensor.element_bytes()?).min(tensor.element_count()?),
+                None => tensor.element_count()?,
+            };
+            tensor.copy_elements(0, elements, &mut row)?;
+        }
+        if let Some(bytes) = bytes {
+            row.resize(bytes as usize, 0);
+            if rows.contains(&row) {
+                return Err(format!("constant_layers {pattern}: layer {layer} repeats a \
+                    {bytes}-byte key; a wider key separates the layers"));
+            }
+        }
+        rows.push(row);
+    }
+    Ok(rows.concat())
 }
 
 fn block(size: u64, buffer: Vec<u8>) -> EdfBlock {
@@ -442,6 +534,10 @@ impl DeviceLowering for DescriptorLowering {
             .unwrap_or(11) as u8;
         let stream_pes = self.deployment.get("stream_pes").and_then(Value::as_u64)
             .unwrap_or(4) as usize;
+        // Layout `one_row_k_groups: false` leaves the K-group text out of
+        // one-row matrix bodies (`MatmulPlan::one_row_groups`).
+        let one_row_groups = self.deployment.get("one_row_k_groups").and_then(Value::as_bool)
+            .unwrap_or(true);
         let matmul_functions = native_matmul::find_leaves(input.image);
         // Single-value functions stay on the core: one scalar result costs a
         // few core instructions against a device round trip of microseconds.
@@ -474,7 +570,12 @@ impl DeviceLowering for DescriptorLowering {
         let array_comparison_functions = find_array_comparison_functions(input.image);
         let native_stack_bytes = self.deployment.get("native_stack_bytes")
             .and_then(Value::as_u64).unwrap_or(1024 * 1024);
+        // Layout `profile`: true times the stage, its bodies, bulk copies,
+        // matrix phases and memory probes; "stages" times the stage alone.
+        let profile_stages = self.deployment.get("profile").and_then(Value::as_str) == Some("stages");
         let profile = self.deployment.get("profile").and_then(Value::as_bool).unwrap_or(false);
+        let subdivided = self.deployment.get("subdivided_widths").and_then(Value::as_bool)
+            .unwrap_or(true);
         let deployment_clusters = self.deployment.get("clusters_per_chip")
             .and_then(Value::as_u64).unwrap_or(2);
         let mut result = Vec::with_capacity(stages.len());
@@ -490,9 +591,12 @@ impl DeviceLowering for DescriptorLowering {
                 continue;
             }
             let record = entries[ordinal].ok_or("native stage entry")?;
+            let stage_base = (profile || profile_stages)
+                .then_some(PROFILE_BASE + PROFILE_STRIDE * ordinal as u64)
+                .filter(|base| base + PROFILE_STRIDE <= PROFILE_END);
             let profile_base = profile.then_some(PROFILE_BASE + PROFILE_STRIDE * ordinal as u64)
                 .filter(|base| base + PROFILE_STRIDE <= PROFILE_END);
-            if let Some(base) = profile_base {
+            if let Some(base) = stage_base {
                 eprintln!("{}: profile slot {:#x} stage", variant.edf_path, base - PROFILE_BASE);
             }
             let baseline = callables.iter().find(|callable| callable.root_record == record)
@@ -530,20 +634,27 @@ impl DeviceLowering for DescriptorLowering {
                         .ok_or("argument offset exceeds its input allocation")?,
                 });
             }
-            let widths = input_values.iter().chain(output_values)
+            // Role `port_widths: false` keeps the listed inner widths
+            // alone; the port shapes' trailing extents join them otherwise.
+            let port_widths = stage.get("port_widths").and_then(Value::as_bool).unwrap_or(true);
+            let widths = input_values.iter().chain(output_values).filter(|_| port_widths)
                 .filter_map(|value| value.get("shape").and_then(Value::as_array))
                 .filter(|shape| shape.len() >= 2)
                 .filter_map(|shape| shape.last().and_then(Value::as_u64))
-                .chain(stage.get("contraction_widths").and_then(Value::as_array).into_iter()
+                .chain(stage.get("inner_widths").and_then(Value::as_array).into_iter()
                     .flatten().filter_map(Value::as_u64))
                 .filter(|&width| NativeGroupedBf16Gemv::new(width).is_ok())
                 .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
             let closure = input.source.roots().iter()
                 .find(|root| root.root_record == baseline.root_record)
                 .ok_or("source callable closure")?;
-            let widths = subdivided_widths(input.image, &widths, &closure.reachable_records)
+            // Layout `subdivided_widths: false` keeps the port and listed
+            // inner widths without their power-of-two subdivisions.
+            let widths = if subdivided { subdivided_widths(input.image, &widths,
+                &closure.reachable_records) } else { widths }
                 .into_iter().filter(|&width| NativeGroupedBf16Gemv::new(width).is_ok())
                 .collect::<Vec<_>>();
+            eprintln!("{}: inner widths {widths:?}", variant.edf_path);
             let matrix_tasks = matrix_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .filter(|_| device_matrix || core_bodies)
@@ -560,16 +671,38 @@ impl DeviceLowering for DescriptorLowering {
                 eprintln!("{}: {} matrix-vector bodies", variant.edf_path, matrix_tasks.len());
             }
             let matmul_offset = (matrix_offset + matrix_bytes).next_multiple_of(256);
-            let matmul_tasks = matmul_functions.iter()
+            let matmul_plan = native_matmul::MatmulPlan {
+                phases: profile.then_some(PROFILE_PHASES),
+                stationary: stationary_matmul,
+                // A tokenwise stage's calls carry at most its T rows.
+                max_rows: stage.get("bucket").and_then(|bucket| bucket.get("tokenwise"))
+                    .and_then(|tokenwise| tokenwise.get("input_size")).and_then(Value::as_u64),
+                one_row_groups,
+                ..native_matmul::MatmulPlan::default()
+            };
+            // Leaves with one argument layout share one body: each record's
+            // text sets X9 to its output element and branches to the body.
+            let reachable_matmuls = matmul_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
-                .map(|function| Ok((function.record,
-                    native_matmul::emit_callable_planned(function.arguments, &widths,
-                        matmul_offset, &read_only, function.output, native_matmul::MatmulPlan {
-                            phases: profile.then_some(PROFILE_PHASES),
-                            stationary: stationary_matmul,
-                            ..native_matmul::MatmulPlan::default()
-                        })?)))
-                .collect::<Result<Vec<_>, String>>()?;
+                .collect::<Vec<_>>();
+            let mut matmul_shared: Vec<(Vec<u32>, NativeDeviceTask)> = Vec::new();
+            let mut matmul_tasks = Vec::new();
+            // Every matrix leaf enters one body through its own entry text,
+            // which passes its argument slots and output element in registers.
+            for function in &reachable_matmuls {
+                let thunk = native_matmul::shared_entry(function.arguments, function.output);
+                match matmul_shared.first_mut() {
+                    Some((records, _)) => records.push(function.record),
+                    None => matmul_shared.push((vec![function.record],
+                        native_matmul::emit_callable_shared(&widths, matmul_plan)?)),
+                }
+                matmul_tasks.push((function.record,
+                    NativeDeviceTask { bytes: thunk, required_load_alignment: 4 }));
+            }
+            for (records, body) in &matmul_shared {
+                eprintln!("{}: shared matrix body {} bytes for records {records:?}",
+                    variant.edf_path, body.bytes.len());
+            }
             let matmul_bytes = if matmul_tasks.is_empty() { 0 }
                 else { native_matmul::workspace_bytes(&widths)? };
             if !matmul_tasks.is_empty() {
@@ -616,19 +749,35 @@ impl DeviceLowering for DescriptorLowering {
                     (BinaryOperation::Mul, BinaryFormat::F32ToBf16) => Some(Elementwise::MulF32ToBf16),
                     (BinaryOperation::Add, BinaryFormat::F32Bf16ToBf16) =>
                         Some(Elementwise::AddF32Bf16ToBf16),
+                    (BinaryOperation::Add, BinaryFormat::Bf16) => Some(Elementwise::AddBf16),
                     _ => None,
                 }
             };
+            // Streamed leaves enter one shared engine through their entry
+            // text; the engine holds each stream's Main images and core body.
+            let mut streams: Vec<crate::native_stream::Stream> = Vec::new();
+            let mut stream_records = Vec::new();
             let binary_tasks = binary_functions.iter()
                 .filter(|function| closure.reachable_records.contains(&function.record))
                 .map(|function| Ok((function.record,
                     match core_binary(function.operation, function.format,
                         function.arguments.lhs == function.arguments.rhs) {
                         Some(operation) if stream_bodies
-                            && crate::native_stream::Stream::for_elementwise(operation).is_some() =>
-                            crate::native_stream::emit_elementwise(operation, function.arguments.lhs,
-                                function.arguments.rhs, function.arguments.output,
-                                function.arguments.length, stream_pes)?,
+                            && crate::native_stream::Stream::for_elementwise(operation).is_some() => {
+                            let stream = crate::native_stream::Stream::for_elementwise(operation)
+                                .ok_or("stream operation")?;
+                            let index = match streams.iter().position(|&known| known == stream) {
+                                Some(index) => index,
+                                None => { streams.push(stream); streams.len() - 1 }
+                            };
+                            stream_records.push(function.record);
+                            NativeDeviceTask { bytes: crate::native_stream::shared_entry(index as u32,
+                                stream, crate::native_stream::StreamArguments {
+                                    inputs: [Some(function.arguments.lhs), Some(function.arguments.rhs)],
+                                    output: function.arguments.output,
+                                    length: function.arguments.length })?,
+                                required_load_alignment: 4 }
+                        }
                         Some(operation) => crate::native_core::emit_elementwise(operation,
                             crate::native_core::ElementwiseArguments {
                                 left: function.arguments.lhs,
@@ -785,17 +934,24 @@ impl DeviceLowering for DescriptorLowering {
             let mut constant_offsets = BTreeMap::new();
             let mut constant_data = Vec::new();
             for value in argument_values {
-                let Some(name) = value.get("constant_tensor").and_then(Value::as_str) else { continue };
-                if constant_offsets.contains_key(name) { continue; }
-                let tensor = input.checkpoint.get(name)
-                    .ok_or_else(|| format!("source constant tensor {name}"))?;
-                let mut data = Vec::with_capacity(usize::try_from(tensor.byte_len)
-                    .map_err(|_| format!("source constant tensor {name} exceeds host width"))?);
-                tensor.copy_elements(0, tensor.element_count()?, &mut data)?;
-                constant_offsets.insert(name.to_owned(), memory_bytes);
-                constant_data.push((memory_bytes, data));
-                memory_bytes = memory_bytes.checked_add(tensor.byte_len)
+                let Some(key) = constant_key(value) else { continue };
+                if constant_offsets.contains_key(&key) { continue; }
+                let data = match value.get("constant_layers") {
+                    Some(table) => layer_table(input.checkpoint, table)?,
+                    None => {
+                        let tensor = input.checkpoint.get(&key)
+                            .ok_or_else(|| format!("source constant tensor {key}"))?;
+                        let mut data = Vec::with_capacity(usize::try_from(tensor.byte_len)
+                            .map_err(|_| format!("source constant tensor {key} exceeds host width"))?);
+                        tensor.copy_elements(0, tensor.element_count()?, &mut data)?;
+                        data
+                    }
+                };
+                constant_offsets.insert(key, memory_bytes);
+                let offset = memory_bytes;
+                memory_bytes = memory_bytes.checked_add(data.len() as u64)
                     .ok_or("source constant arena overflows")?.next_multiple_of(256);
+                constant_data.push((offset, data));
             }
             let lowered;
             let callable = if matrix_tasks.is_empty() && matmul_tasks.is_empty() && unary_tasks.is_empty()
@@ -870,6 +1026,9 @@ impl DeviceLowering for DescriptorLowering {
                         .filter(|leaf| leaf.len() > 2 && !leaf.starts_with('_')).unwrap_or(name);
                     format!("{leaf}#{}", replacement.record)
                 }).collect::<Vec<_>>();
+                eprintln!("{}: body bytes {}", variant.edf_path, replaced.iter().zip(&replacements)
+                    .map(|(name, body)| format!("{name}={}", body.text.len()))
+                    .collect::<Vec<_>>().join(" "));
                 if let Some(base) = profile_base {
                     for (slot, name) in replaced.iter().enumerate() {
                         eprintln!("{}: profile slot {:#x} {name}", variant.edf_path,
@@ -891,6 +1050,17 @@ impl DeviceLowering for DescriptorLowering {
                 } else { replacements };
                 replaced.sort();
                 eprintln!("{}: device bodies {}", variant.edf_path, replaced.join(" "));
+                let stream_shared = if streams.is_empty() { None } else {
+                    let body = crate::native_stream::emit_shared(&streams, stream_pes)?;
+                    eprintln!("{}: shared stream body {} bytes for records {stream_records:?}",
+                        variant.edf_path, body.bytes.len());
+                    Some((stream_records.clone(), body))
+                };
+                let shared_bodies = matmul_shared.iter().chain(stream_shared.iter())
+                    .map(|(records, body)| raw::Aarch64SharedBody {
+                    text: &body.bytes, alignment: body.required_load_alignment as usize,
+                    records,
+                }).collect::<Vec<_>>();
                 let bulk_copy = crate::native_copy::emit()?;
                 // Profiled layouts time the bulk copies in the stage's last pair.
                 let bulk_copy = match profile_base {
@@ -905,7 +1075,7 @@ impl DeviceLowering for DescriptorLowering {
                 lowered = NativeCallable { root_record: baseline.root_record,
                     image: raw::aarch64_with_services(input.polyasm_bytes,
                         baseline.root_record, &replacements, raw::Aarch64GuestStack::Caller,
-                        raw::Aarch64Services { bulk_copy: Some(raw::Aarch64BulkCopy {
+                        raw::Aarch64Services { shared: &shared_bodies, bulk_copy: Some(raw::Aarch64BulkCopy {
                             text: &bulk_copy, alignment: 64,
                             threshold: crate::native_copy::THRESHOLD,
                             native_stack_bytes: crate::native_copy::STACK_BYTES + 64,
@@ -947,10 +1117,12 @@ impl DeviceLowering for DescriptorLowering {
             }
             let arguments = argument_values.iter().map(|value| {
                 if let Some(v) = value.as_u64() { return Ok(InvocationValue::Immediate(v)); }
-                if let Some(name) = value.get("constant_tensor").and_then(Value::as_str) {
-                    let offset = constant_offsets.get(name)
-                        .ok_or_else(|| format!("source constant tensor {name}"))?;
-                    return Ok(InvocationValue::Immediate(*offset));
+                if let Some(key) = constant_key(value) {
+                    let offset = constant_offsets.get(&key)
+                        .ok_or_else(|| format!("source constant {key}"))?;
+                    // `offset` names a byte position inside the constant.
+                    let within = value.get("offset").map(integer).transpose()?.unwrap_or(0);
+                    return Ok(InvocationValue::Immediate(*offset + within));
                 }
                 if let Some(v) = value.get("input") {
                     let mut slice = slices.get(integer(v)? as usize).copied()
@@ -970,6 +1142,17 @@ impl DeviceLowering for DescriptorLowering {
                     }
                     return Ok(InvocationValue::TensorAddress(slice));
                 }
+                // A runtime value word: the task reads it from its input
+                // port at entry.
+                if let Some(v) = value.get("value") {
+                    let mut source = slices.get(integer(v)? as usize).copied()
+                        .ok_or("argument value index")?;
+                    source.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
+                    if source.offset + 8 > source.block_bytes {
+                        return Err("argument value exceeds its input allocation".into());
+                    }
+                    return Ok(InvocationValue::TensorValue { source, width: crate::isa::Width::Dword });
+                }
                 if let Some(v) = value.get("scratch") {
                     return Ok(InvocationValue::Immediate(scratch_offset + integer(v)?));
                 }
@@ -981,7 +1164,11 @@ impl DeviceLowering for DescriptorLowering {
             }).collect::<Result<Vec<_>, String>>()?;
             let task = emit_callable(callable, &NativeTaskLayout {
                 registers, linear_memory, native_stack, invocation_offset, arguments, dirty, invalidate,
-                profile: profile_base,
+                profile: stage_base, probes: profile_base.is_some(),
+                // The device matrix-vector body finds read-only weights by
+                // their invocation words in linear memory.
+                linear_words: device_matrix && !matrix_tasks.is_empty(),
+                port_records: stage_base.filter(|_| profile_stages).map(|base| base + 16 * 16),
             })?;
             let mut tasks = vec![ClusterTask { chip: 0, cluster: 0, task }];
             for cluster in 1..clusters {

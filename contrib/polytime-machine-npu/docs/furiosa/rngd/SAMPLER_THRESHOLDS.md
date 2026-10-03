@@ -32,7 +32,7 @@ Main `0x134a0` applies signed saturating subtraction to `key_i−cutoff`; the 16
 
 The sampler softmax produces FP32 probabilities and a Q30 integer mass for each. Converter raw word3 at Main `+0x3f1` enables width1; calculator `0x82e20d0` scales an FP32 value by `2^30`, rounds finite halves away from zero and clamps to signed32 range. The same converter handles public top-p and probability masses. Let `q_i=Q30(probability_i)` and `P=Q30(top_p)`.
 
-The PE's sixteen-pass mass/key path stores the candidate key in E500 and boundary key in E400; Main `0x17f90` fetches their paired scalar cells with signed stride `−256`. Main `0x134a0` subtracts key and candidate; Main `0x14fc8` sums selected Q30 masses. Main `0x1b3a0` pairs selected mass with public P from EA00. Main `0x1b8c8` writes the candidate on its comparison-false condition; Main `0x189e0` retains the E400 boundary on its comparison-true condition. The corresponding source computes cutoff c from the mass at or above each key and these post-cutoff quantities:
+The PE's sixteen-pass mass/key path stores the candidate key in E500 and boundary key in E400; Main `0x17f90` fetches their paired scalar cells with signed stride `−256`. Main `0x134a0` subtracts key and candidate; Main `0x14fc8` sums selected Q30 masses. Main `0x1b3a0` pairs selected mass with public P from EA00. Main `0x1b8c8` writes the candidate on its comparison-false condition; Main `0x189e0` retains the E400 boundary on its comparison-true condition. The source computes cutoff c from the mass at or above each key and these post-cutoff quantities:
 
 ```text
 strong_i = I[key_i > c]

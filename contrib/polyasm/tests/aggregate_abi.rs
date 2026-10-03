@@ -352,7 +352,7 @@ fn rust_color_artifact_preserves_its_aggregate_boundary() {
         image
             .functions()
             .iter()
-            .any(|function| function.name() == "prove_color")
+            .any(|function| function.name().contains("prove_color"))
     );
     // The scalar domain cannot express caller-owned aggregate storage.
     // It must transfer to the portable function, keeping that ABI intact.

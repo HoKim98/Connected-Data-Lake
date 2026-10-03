@@ -1,11 +1,5 @@
 //! Independent numerical checks for the math learning primitives.
-#![feature(specialization)]
-#![expect(
-    incomplete_features,
-    reason = "tensor storage uses nightly specialization"
-)]
-#[path = "../../../../crates/wasm-direct-core/src/math/mod.rs"]
-pub mod math;
+use wasm_direct_core::math;
 
 use math::{
     consts::*,

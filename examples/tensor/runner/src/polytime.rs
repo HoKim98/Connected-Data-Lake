@@ -7,7 +7,11 @@ use alloc::{string::String, vec, vec::Vec};
 use core::fmt::Write;
 use wasm_direct_core::{builtins::clock, fs, path::Path};
 
-use polyasm_format::executable::REGISTER_SET_WIDTH;
+use ::polytime::RuntimeWorkModule;
+use polyasm_format::{
+    executable::REGISTER_SET_WIDTH,
+    work::{Symbol, compiler_id},
+};
 use polytime_backend_interpret::{
     Calling, Environment, InterpretOptions, run as interpret,
 };
@@ -16,7 +20,14 @@ use polytime_core::{
     Result,
     capability::{Capabilities, Windows},
 };
-use wasm_direct_core::{error::bail, math::consts::*};
+use wasm_direct_core::{
+    dylib::handle::{GuestWorkHandleExt, TypedGuestWork},
+    error::bail,
+    math::consts::*,
+};
+
+/// The namespace `#[export]` publishes every tensor work under.
+const WORK_NAMESPACE: &str = "env";
 
 struct State {
     memory: Vec<u8>,
@@ -86,15 +97,15 @@ impl Environment for State {
 #[derive(Clone, Copy, Debug)]
 pub struct Measurement {
     pub name: &'static str,
-    pub record: u32,
+    pub work: u32,
     pub seed: u32,
     pub samples: usize,
     pub elapsed_nanoseconds: i128,
 }
 
-/// Runs every kernel with two inputs. A clock regression rejects the run.
-/// The optional memory snapshot contains linked data and the cleared guest
-/// arena.
+/// Runs every kernel work with two inputs through the work ABI `#[export]`
+/// publishes. A clock regression rejects the run. The optional memory
+/// snapshot contains linked data and the cleared guest arena.
 pub async fn run(
     path: &Path,
     samples: usize,
@@ -104,63 +115,54 @@ pub async fn run(
         bail!(InvalidInput, "samples must be positive");
     }
     let image = fs::read(path).await?;
-    let bodies = Bodies::open(&image)?;
-    let options = InterpretOptions::default();
-    if bodies.data().len() > BENCH_STACK_BASE {
-        bail!(InvalidData, "linked data overlaps benchmark stack");
-    }
-    let mut state = State {
-        memory: vec![u8::try_from(U32_ZERO).unwrap(); BENCH_MEMORY_BYTES],
-        registers: [u64::from(U32_ZERO); REGISTER_SET_WIDTH],
-        floats: [u64::from(U32_ZERO); REGISTER_SET_WIDTH],
-    };
-    let data = state
-        .memory
-        .get_mut(..bodies.data().len())
-        .ok_or(wasm_direct_core::error::ErrorKind::InvalidData)?;
-    data.copy_from_slice(bodies.data());
     if let Some(path) = initial_memory {
+        let bodies = Bodies::open(&image)?;
+        if bodies.data().len() > BENCH_STACK_BASE {
+            bail!(InvalidData, "linked data overlaps benchmark stack");
+        }
+        let mut memory =
+            vec![u8::try_from(U32_ZERO).unwrap(); BENCH_MEMORY_BYTES];
+        memory[..bodies.data().len()].copy_from_slice(bodies.data());
         let file = fs::File::create(path, false).await?;
-        let result = file.write_all(&state.memory[..]).await;
+        let result = file.write_all(&memory[..]).await;
         file.close().await?;
         result?;
     }
+    let module = RuntimeWorkModule::decode(&image)?;
     let mut measurements = Vec::new();
     for name in [
-        "tensor_matmul",
-        "tensor_fused",
-        "tensor_dot",
-        "tensor_cube",
-        "tensor_hypercube",
+        "tensor-matmul",
+        "tensor-fused",
+        "tensor-dot",
+        "tensor-cube",
+        "tensor-hypercube",
     ] {
-        let body = bodies
-            .bodies()
-            .iter()
-            .find(|body| bodies.name(body) == name.as_bytes())
-            .ok_or(wasm_direct_core::error::ErrorKind::InvalidData)?;
+        let work = compiler_id(Symbol {
+            namespace: WORK_NAMESPACE,
+            name,
+        });
+        let mut instance: TypedGuestWork<(u32,), u32, _> =
+            module.get(work)?.instantiate()?.typed()?;
         for seed in BENCH_SEEDS {
             let expected = match name {
-                "tensor_matmul" => {
+                "tensor-matmul" => {
                     seed * BENCH_RIGHT
                         * u32::try_from(BENCH_EDGE).unwrap()
                         * u32::try_from(BENCH_LEN).unwrap()
                 }
-                "tensor_fused" => {
+                "tensor-fused" => {
                     (seed * seed + BENCH_RIGHT)
                         * u32::try_from(BENCH_LEN).unwrap()
                 }
-                "tensor_dot" => {
+                "tensor-dot" => {
                     seed * BENCH_RIGHT * u32::try_from(BENCH_LEN).unwrap()
                 }
-                "tensor_cube" => seed * u32::try_from(BENCH_CUBE_LEN).unwrap(),
+                "tensor-cube" => seed * u32::try_from(BENCH_CUBE_LEN).unwrap(),
                 _ => seed * u32::try_from(BENCH_HYPERCUBE_LEN).unwrap(),
             };
             let start = clock::wall_clock_now().await?;
             for _ in ZERO..samples {
-                state.registers.fill(u64::from(U32_ZERO));
-                state.registers[ZERO] = u64::from(seed);
-                interpret(&bodies, body.record, &mut state, &options, &())?;
-                if state.registers[ZERO] != u64::from(expected) {
+                if instance(seed).await? != expected {
                     bail!(InvalidData, "tensor kernel result mismatch");
                 }
             }
@@ -173,7 +175,7 @@ pub async fn run(
             #[cfg(feature = "tracing")]
             tracing::info!(
                 name,
-                record = body.record,
+                work,
                 seed,
                 samples,
                 elapsed_nanoseconds,
@@ -181,7 +183,7 @@ pub async fn run(
             );
             measurements.push(Measurement {
                 name,
-                record: body.record,
+                work,
                 seed,
                 samples,
                 elapsed_nanoseconds,
@@ -191,8 +193,9 @@ pub async fn run(
     Ok(measurements)
 }
 
-/// Runs the checkpoint projection entrypoint with buffers in guest memory.
-/// Pointer values are explicit byte offsets; f32 buffers use little endian.
+/// Runs the compiler-selected checkpoint projection entry with buffers in
+/// guest memory. Pointer values are explicit byte offsets; f32 buffers use
+/// little endian.
 pub async fn project(
     path: &Path,
     checkpoint: &[u8],
@@ -205,11 +208,7 @@ pub async fn project(
     };
     let image = fs::read(path).await?;
     let bodies = Bodies::open(&image)?;
-    let body = bodies
-        .bodies()
-        .iter()
-        .find(|body| bodies.name(body) == b"tensor_checkpoint_project")
-        .ok_or_else(invalid)?;
+    let entry = bodies.entry().ok_or_else(invalid)?;
     let checkpoint_start = bodies
         .data()
         .len()
@@ -251,7 +250,7 @@ pub async fn project(
     }
     interpret(
         &bodies,
-        body.record,
+        entry,
         &mut state,
         &InterpretOptions::default(),
         &(),

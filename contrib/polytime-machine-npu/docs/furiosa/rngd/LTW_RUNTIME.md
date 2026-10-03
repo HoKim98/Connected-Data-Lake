@@ -1,20 +1,21 @@
 # Qwen RMS 식, PE 부분합, VPU temporal 축
 
-Qwen 논리 hidden 폭은 896이고 epsilon은 FP32 `1e−6`이다. 공급 `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/artifact.json`의 `model.model_metadata.hf_configs`는 `dtype=bfloat16`, `rms_norm_eps=0.000001`을 준다. 일반 함수는 `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs::{rms_inverse,normalize}`에 있다. 공급 first T128 EDF `7482236ed330efa3c9df12377cc7f3a5.edf`는 PE image를 EDF byte `1753`에 두며 길이는 `51712`B다. 이 문서의 SPM 주소는 해당 PE image 기준이다.
+Qwen 논리 hidden 폭은 896이고 epsilon은 FP32 `1e−6`이다. 공급 `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/artifact.json`의 `model.model_metadata.hf_configs`는 `dtype=bfloat16`, `rms_norm_eps=0.000001`을 준다. 일반 함수는 `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs::{rms_inverse,normalize}`에 있다. 공급 first T128 EDF `7482236ed330efa3c9df12377cc7f3a5.edf`는 PE image를 EDF byte `1753`에 두며 길이는 `51712`B다. 이 문서의 SPM 주소는 그 PE image 기준이다.
 
 ## 일반 함수의 FP32 계산
 
-`rms_inverse`는 `project_f32(input,input,null,&sum,1,width)`로 BF16 열을 FP32 곱·누산하고 `reciprocal_sqrt(sum,width,epsilon)`으로 `1/sqrt(sum/width+epsilon)`을 만든다. `normalize`는 최대 256개 FP32 원소의 `scaled`와 `gamma` 배열에 BF16 값을 확장하고 `scale_f32`의 FP32 입력×inverse, `mul_f32_to_bf16`의 FP32 gamma 곱→BF16 결과를 사용한다. `pre_attention`은 inputnorm, `post_attention`은 postnorm, last stage는 finalnorm에 이 함수를 호출한다.
+`rms_inverse(input,width,epsilon,partials,mirrored)`는 row를 연속 열 구간 `partials`개로 나누고 마지막 구간이 나머지 열을 맡는다. 구간은 FP32 제곱을 열 순서로 더하거나, `mirrored`가 1이면 4열 block을 `(s0+s3)+(s1+s2)`로 묶어 block 순서로 더한다. 구간 합 p는 `p/width+epsilon/partials`로 구간 순서에 따라 합쳐지고 역수는 `1/sqrt(합)`이다. `rms_norm_rows`는 `BF16_RNE(FP32(x·r)·gamma)`로 한 번 반올림한다. `serving.rs::partition`이 site와 단계마다 구간을 고른다: 한 row 단계(decode)는 input G16 seq, post-attention G32 seq, 다음 layer input G16 mirror4, final G64 seq이고 여러 row 단계(prefill)는 input G16 mirror4, post-attention G4 seq, 다음 layer input G16 mirror4, final G4 seq이다. 이 표는 공급 EDF 측정값이다([OFFICIAL_QWEN_NUMERICS.md](OFFICIAL_QWEN_NUMERICS.md)). NPU에서는 composite `NormRanges`가 이 구조를 고른다: T ≤ 4 bucket은 `native_core::emit_rms_norm_ranged`, 여러 row bucket은 `native_stream::emit_rms_norm_ranged`(core 구간 역수 run과 slice의 FP32 곱 두 개·BF16 반올림 한 번)로 낮추고, 호출 측이 gamma row를 SCM window에 한 번 옮긴다.
 
 ```text
-s₀=FP32(0)
-s(c+1)=FP32(s(c)+FP32(x(c)*x(c))), 0≤c<width
-r=FP32(1/sqrt(FP32(s(width)/width)+epsilon))
-z(c)=FP32(x(c)*r)
-y(c)=BF16_RNE(FP32(z(c)*gamma(c)))
+p(g)=FP32 합(구간 g, c 오름차순) FP32(x(c)*x(c))
+     mirror4: FP32 합(block 오름차순) FP32(FP32(s0+s3)+FP32(s1+s2))
+q(g)=FP32(FP32(p(g)/width)+FP32(epsilon/G))
+u=FP32 합(g 오름차순) q(g)
+r=FP32(1/sqrt(u))
+y(c)=BF16_RNE(FP32(FP32(x(c)*r)*gamma(c)))
 ```
 
-`serving.rs::bf16_bits`는 `bits+0x7fff+((bits>>16)&1)`의 nearest-even 변환을 사용한다. `square_sum`과 `partial_square_mean`은 각각 소스에 독립적으로 정의된 함수이며 `normalize`의 호출은 위 `project_f32` 경로다. 공급 설치 모델의 `core/operators/layernorm.py::RMSNormOp.compute`는 `x.float().pow(2).mean`, `rsqrt(var+eps)`, 입력 dtype 변환, gamma 곱을 연결한다. 공급 PE의 결합된 gamma 연산은 FP32 곱 두 개와 마지막 BF16 변환을 사용한다.
+`serving.rs::bf16_bits`는 `bits+0x7fff+((bits>>16)&1)`의 nearest-even 변환을 사용한다. 공급 설치 모델의 `core/operators/layernorm.py::RMSNormOp.compute`는 `x.float().pow(2).mean`, `rsqrt(var+eps)`, 입력 dtype 변환, gamma 곱을 연결한다. 공급 PE의 결합된 gamma 연산은 FP32 곱 두 개와 마지막 BF16 변환을 사용한다.
 
 ## 공급 PE의 RMS main
 
@@ -43,7 +44,7 @@ u(g+1)=FP32(u(g)+q(g+1)), 0≤g<15
 inverse=FP32(1/sqrt(u(15)))
 ```
 
-`0x9468`의 `+0x3d8=0xf0000121`은 FP divide, `+0x3e0=0x3f800000`은 FP32 1, `+0x3f8=0x4000`은 Clip output route다. Gamma main `0x9990`은 route `+0x338=0x00546000`의 Mul0→Mul1, 두 곱 mode `0x00f0000000010001`, cast `+0x1c2=0x16`, Commit 입력·출력 16B를 사용한다. 원형 gamma는 BF16[896]이고 `0x89c0`의 fetch `[4,2]`·strides `[32,112]`B가 112원소 DMA chunk를 56 gamma 쌍으로 나눈다. 자체 Rust 경로의 전열 FP32 합과 원형 PE의 56×16 group 합은 같은 RMS 식에 별도 FP32 rounding 좌표를 둔다.
+`0x9468`의 `+0x3d8=0xf0000121`은 FP divide, `+0x3e0=0x3f800000`은 FP32 1, `+0x3f8=0x4000`은 Clip output route다. Gamma main `0x9990`은 route `+0x338=0x00546000`의 Mul0→Mul1, 두 곱 mode `0x00f0000000010001`, cast `+0x1c2=0x16`, Commit 입력·출력 16B를 사용한다. 원형 gamma는 BF16[896]이고 `0x89c0`의 fetch `[4,2]`·strides `[32,112]`B가 112원소 DMA chunk를 56 gamma 쌍으로 나눈다. 자체 Rust 경로도 decode input site에서 같은 56×16 구간 합을 쓴다.
 
 ## Temporal VPU access 폭과 자체 reduction
 

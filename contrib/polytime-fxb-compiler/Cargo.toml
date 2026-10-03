@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 polyasm-format = { workspace = true, features = ["std"] }
 polytime = { workspace = true, features = ["std", "runtime-interpreter"] }
+polytime-backend-interpret = { workspace = true, features = ["std"] }
 polytime-core = { workspace = true, features = ["std"] }
 polytime-machine-host = { workspace = true, features = ["std"] }
 polytime-machine-npu = { workspace = true, features = ["std"] }

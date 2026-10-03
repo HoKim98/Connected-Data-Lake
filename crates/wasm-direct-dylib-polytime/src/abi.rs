@@ -96,6 +96,8 @@ linked_calls! {
     SocketConnectTcpRaw,
         "wasm-direct::interface::socket::connect-tcp-raw", p w;
     SocketListen, "wasm-direct::interface::socket::listen", p i i;
+    SocketConnectUnixRaw,
+        "wasm-direct::interface::socket::connect-unix-raw", p p w;
     FilesystemOpenFileRaw,
         "wasm-direct::interface::filesystem::open-file-raw", p p w u;
     FilesystemOpenFileWithStatxRaw,

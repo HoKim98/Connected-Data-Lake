@@ -33,7 +33,7 @@ GPT 공급 FXB의 역할별 EDF 수는 RC0 372개, legacy 297개다. Qwen 공급
 | `model` | `architecture`, `hub_repo_id`, 모델 차원·RoPE·양자화 설정의 JSON 객체 |
 | `parallel_config` | `{tensor_parallel_size, pipeline_parallel_size}`; GPT 공급 파일은 `{32,1}` |
 | `kernels` | `{역할: [{bucket, file}, …]}`; bucket이 실행 형상을 고르고 file이 ZIP 항목을 고름 |
-| `extras` | 확장 객체; 공급 GPT manifest에는 키가 없으며 자체 작성기는 빈 객체도 직렬화 |
+| `extras` | 공급 GPT manifest 키 집합 밖의 확장 객체; 자체 작성기는 빈 객체도 직렬화 |
 
 `model` 공통 키: `architecture, hub_repo_id, hidden_size, intermediate_size, max_position_embeddings,
 num_attention_heads, num_hidden_layers, num_key_value_heads, rms_norm_eps, sliding_window, vocab_size`.
@@ -102,8 +102,8 @@ CBOR 규칙(관측)
 - `backtraces`: `{"inner": [항목…], "max_profile_count": {Trace, Warn, Debug, Error, Info}}`.
   항목 = `input_tensors, output_tensors, backtrace_target, executed_context, notes, op_name,
   profile_uid, end_profile_uid, cycle_estimation, profile_level`. `backtrace_target` 는
-  `Task | LirInstruction | Synchronization | AsyncLoadStore`. `Task` 항목의 `cycle_estimation` 이
-  태스크 전체 추정 사이클이다. Qwen 공식은 `Task` 항목 1 개만 싣는다.
+  `Task | LirInstruction | Synchronization | AsyncLoadStore`. `Task` 항목의 `cycle_estimation`은
+  태스크 전체 cycle 예측값이다. Qwen 공식은 `Task` 항목 1 개만 싣는다.
 - PE 이미지는 AArch64 기계어다. 0번 명령 `b <entry>`가 body 시작점으로 분기한다.
 
 `task_data`
@@ -150,7 +150,7 @@ PE의 X0 주소 표는 `[0]` weight block, `[1]` 예약, `[2,2+stack_count)` DRA
 | `model.model_metadata.hf_configs` | `model` |
 | `metadata.furiosa_compiler_version` | `versions.furiosa_compiler` |
 | `pipelines[0].devices {"0": "npu:0:0-3"}` | `binary_shape` 앞 두 값 + serve 인자 |
-| `tasks[].inputs` → `tensors[].value.name` (`param_files`) | `artifact_export.rs::export_kernelwise_artifact`가 해당 이름·shape를 checkpoint catalog 항목에 연결하고 `model.safetensors` 경로를 `param_files`에 기록 |
+| `tasks[].inputs` → `tensors[].value.name` (`param_files`) | `artifact_export.rs::export_kernelwise_artifact`가 그 이름·shape를 checkpoint catalog 항목에 연결하고 `model.safetensors` 경로를 `param_files`에 기록 |
 
 ## 9. 바이트 접근 절차
 

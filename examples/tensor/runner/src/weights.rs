@@ -1,16 +1,12 @@
 //! Exhaustive scalar decoding checks for imported checkpoints.
-#![feature(specialization, core_intrinsics)]
+#![feature(core_intrinsics, generic_const_exprs)]
+#![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 #![expect(internal_features, reason = "independent exponential test oracle")]
-#![expect(
-    incomplete_features,
-    reason = "tensor storage uses nightly specialization"
-)]
-#[path = "../../../../crates/wasm-direct-core/src/math/mod.rs"]
-pub mod math;
 use math::{
     consts::*,
     weights::{BFloat16, Dtype, Encoding, Float16, Float32, Weights},
 };
+use wasm_direct_core::math;
 
 #[test]
 fn every_half_encoding_matches_an_arithmetic_reference() {
@@ -319,6 +315,7 @@ fn static_and_runtime_embeddings_share_lookup_and_tied_logits() {
     use math::{
         embedding::{Embedding, Vocabulary},
         quantized::Q8_0,
+        shape::Dynamic,
     };
     let mut bytes = Vec::new();
     let values: Vec<f32> = (0..96).map(|i| (i % 17) as f32 - 8.0).collect();
@@ -328,10 +325,14 @@ fn static_and_runtime_embeddings_share_lookup_and_tied_logits() {
     }
     let weights = Weights::new(&bytes, Q8_0).unwrap();
     let fixed = Vocabulary::<6, 16, _>::new(&weights, [6, 16]).unwrap();
-    let dynamic = Embedding::<_>::new(&weights, [6, 16]).unwrap();
+    let dynamic =
+        Embedding::<_, Dynamic<MATRIX_RANK>>::new(&weights, [6, 16]).unwrap();
     assert_eq!(dynamic.dimensions(), &[6, 16]);
     assert!(Vocabulary::<6, 16, _>::new(&weights, [3, 32]).is_none());
-    assert!(Embedding::<_>::new(&weights, [usize::MAX, 2]).is_none());
+    assert!(
+        Embedding::<_, Dynamic<MATRIX_RANK>>::new(&weights, [usize::MAX, 2])
+            .is_none()
+    );
     for token in 0..6 {
         let mut row = [0.0; 16];
         fixed.lookup(token, &mut row).unwrap();

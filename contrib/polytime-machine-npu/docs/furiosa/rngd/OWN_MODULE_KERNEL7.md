@@ -2,7 +2,7 @@
 
 입력은 `examples/furiosa-npu-driver-rngd/guest/src/kmod`의 단일 모듈 소스다. `runner/src/main.rs::Layout`은 repository·work·target·kernel release를 받는다. `toolchain.rs`는 지정 kernel의 header·Rust crate·compiler를 배치하고, `shim.rs`는 freestanding `x86_64-unknown-none` staticlib를 만든다. Rust 옵션은 `panic=abort`, `relocation-model=static`, `-Z plt=yes`다.
 
-`shim.rs::fold`는 `nm --defined-only -g`가 반환한 export symbol을 `ld -r -u <symbol>`에 전달해 `wdcshim.o`로 접는다. `kbuild.rs::build`는 canonical Rust·C 소스와 해당 객체를 kbuild에 전달한다. Makefile의 모듈 구성은 아래와 같다.
+`shim.rs::fold`는 `nm --defined-only -g`가 반환한 export symbol을 `ld -r -u <symbol>`에 전달해 `wdcshim.o`로 접는다. `kbuild.rs::build`는 canonical Rust·C 소스와 그 객체를 kbuild에 전달한다. Makefile의 모듈 구성은 아래와 같다.
 
 ```make
 obj-m += furiosa_rngd.o

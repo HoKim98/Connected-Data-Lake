@@ -1762,6 +1762,23 @@ pub struct Lowering<'a, 'ctx> {
     /// again beside it.
     defined_in: HashMap<usize, usize>,
     guarded: Vec<Register>,
+
+    /// Registers of held values the instruction under selection has already
+    /// been answered as operands.
+    ///
+    /// An operand is read by a step that does not exist yet, so its register
+    /// stays the operand's until that step is written. Eviction answering
+    /// one of these registers to a later operand of the same instruction
+    /// writes the later operand over the earlier one: a selection whose
+    /// condition was written to the frame for a call after it took the
+    /// condition's register for its untaken constant, and chose the taken
+    /// value for every row count. A call places its arguments through its
+    /// own moves and answers nothing here.
+    acquired: Vec<Register>,
+
+    /// Whether the instruction under selection enters its operands in
+    /// [`Self::acquired`]: every instruction other than a call.
+    recording: bool,
     layout: Vec<BasicBlock<'ctx>>,
     ordinal: HashMap<usize, usize>,
     narrowing: usize,
@@ -1985,6 +2002,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             defined_in: HashMap::new(),
             function,
             guarded: Vec::new(),
+            acquired: Vec::new(),
+            recording: false,
             held: Vec::new(),
             sharing: HashMap::new(),
             layout: Vec::new(),
@@ -4439,6 +4458,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut carried_through_a_turn = 0_usize;
         let mut nothing_reads = 0_usize;
         let mut read_before_here = 0_usize;
+        let mut read_by_this_step = 0_usize;
         for (key, register) in
             self.registers.assigned.iter().chain(self.pinned.iter())
         {
@@ -4488,6 +4508,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             if self.guarded.contains(register) {
                 owed_to_an_edge += 1;
+                continue;
+            }
+            if self.acquired.contains(register) {
+                read_by_this_step += 1;
                 continue;
             }
             let live = self.last_use.get(key).copied().unwrap_or_default();
@@ -4543,7 +4567,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                  last reading already stood, of which {} are phis an edge \
                  writes, {} hold a \
                  frame slot, {} are argument places below the window at {}, \
-                 {} are sources an edge has still to read, and no frame \
+                 {} are sources an edge has still to read, {} are operands \
+                 the step under selection reads, and no frame \
                  writing answers for {} standing before any block, {} \
                  defined where the survey names no block, {} \
                  defined outside the turn this stands in, {} defined where \
@@ -4568,6 +4593,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 inside_the_window,
                 self.window,
                 owed_to_an_edge,
+                read_by_this_step,
                 no_block_stands_yet,
                 defined_where_the_survey_names_no_block,
                 defined_outside_the_turn,
@@ -6496,6 +6522,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(());
         }
         let opcode = instruction.get_opcode();
+        self.acquired.clear();
+        self.recording = opcode != InstructionOpcode::Call;
         if self.touches_broad(instruction) {
             return self.broad(instruction, order);
         }
@@ -43408,6 +43436,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         if let Some(register) = self.pinned.get(&key).copied() {
+            if self.recording { self.acquired.push(register); }
             return Ok(register);
         }
         if let Some((offset, width, bank)) = self.spilled.get(&key).copied() {
@@ -43614,6 +43643,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         if let Some(register) = self.registers.assigned.get(&key).copied() {
+            if self.recording { self.acquired.push(register); }
             return Ok(register);
         }
         if let Some(register) = self.addresses.get(&key).copied() {

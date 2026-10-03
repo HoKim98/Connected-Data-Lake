@@ -16,7 +16,7 @@
 
 원형 2026.2.2 Image `0x370698→0x36e150`은 `0x836e00+24*pe` SPM과 `0x836ec0+24*pe` IPC 자원의 physical·length를 읽고 4KiB zero page를 각 자원에 DMA로 게시한다. `0x370790→0x36e6d0`은 PE image DMA다. NPU_INIT caller `0x3703c4`는 선택된 PE 각각에 SFR·자원 초기화·image DMA를 연결하고 `0x370818/824/82c`의 별도 PE 루프로 core release를 연결한다.
 
-`native_boot::start`는 core `+4`의 bits0..4, `+0x58/+0x38=8`, `+0x70=0x3f`, `+0x90=0xc0`, `+0x94=0xff`, `+8`의 low8 clear를 게시한다. PEC `+0xc90..+0xc9c=0x0fffffff`, `+0xcb8=1`(원형 `0x370838→0x372f90`), `+0xc28`(2026.2.2 `0x00c0000f`, 2026.3.0 `0x00c00007`)이 뒤따른다. 원형 core release는 관리 Image `0x36ae04..0x36ae14`다. PE EL·MMU·callback은 [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md)에 있다.
+`native_boot::start`는 core `+4`의 bits0..4, `+0x58/+0x38=8`, `+0x70=0x3f`, `+0x90=0xc0`, `+0x94=0xff`, `+8`의 low8 clear를 게시한다. PEC 게시값은 `+0xc90..+0xc9c=0x0fffffff`, `+0xcb8=1`(원형 `0x370838→0x372f90`), `+0xc28`(2026.2.2 `0x00c0000f`, 2026.3.0 `0x00c00007`)이다. 원형 core release는 관리 Image `0x36ae04..0x36ae14`다. PE EL·MMU·callback은 [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md)에 있다.
 
 원형 2026.2.2의 `0x370848→0x3730f0→0x35d300→0x35c420`은 core release·PEC 설정에 묶인 TEE command10을 `{physical_pe,enabled=1,0,0}`으로 제출한다. 종료 caller `0x370204→0x373150→0x35d300`은 `enabled=0`을 제출한다. TEE command8의 PE 주소 설정은 `0x3704f0→0x35d224`에서 NEC·PEC와 slice 설정에 연결된다.
 

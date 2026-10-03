@@ -27,7 +27,6 @@ pub fn polyasm_entry(counter: &AtomicU64) -> u64 {
 }
 
 #[cfg(target_abi = "polyasm")]
-#[unsafe(no_mangle)]
 pub fn prove_increment() {
     use polyasm::property::{Verilog, arch, require_always};
     require_always::<Verilog, arch::Fpga, _>(increment);

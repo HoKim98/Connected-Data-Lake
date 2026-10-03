@@ -7,10 +7,12 @@ enum Phase {
     Format, Message, Body, Start, Assistant,
 }
 
-pub(crate) struct Harmony { phase: Phase }
+/// The position of the next assistant token in the Harmony grammar.
+pub struct Harmony { phase: Phase }
 
 impl Harmony {
-    pub(crate) fn new() -> Self { Self { phase: Phase::ChannelMarker } }
+    /// The grammar position before the first assistant token.
+    pub fn new() -> Self { Self { phase: Phase::ChannelMarker } }
 
     fn allows(&self, token: usize) -> bool {
         match self.phase {
@@ -30,13 +32,22 @@ impl Harmony {
         }
     }
 
-    pub(crate) fn mask(&self, logits: &mut [u16]) {
+    /// Writes 1 for each token the grammar allows next and 0 elsewhere.
+    pub fn allowed(&self, row: &mut [u8]) {
+        for (token, value) in row.iter_mut().enumerate() {
+            *value = u8::from(self.allows(token));
+        }
+    }
+
+    /// Replaces each logit the grammar refuses with BF16 negative infinity.
+    pub fn mask(&self, logits: &mut [u16]) {
         for (token, value) in logits.iter_mut().enumerate() {
             if !self.allows(token) { *value = 0xff80; }
         }
     }
 
-    pub(crate) fn advance(&mut self, token: usize) {
+    /// Moves past the selected token.
+    pub fn advance(&mut self, token: usize) {
         self.phase = match self.phase {
             Phase::ChannelMarker => Phase::Channel,
             Phase::Channel if token == 12_606 => Phase::CommentarySuffix,

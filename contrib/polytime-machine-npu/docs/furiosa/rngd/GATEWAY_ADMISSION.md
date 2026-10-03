@@ -1,10 +1,10 @@
 # Gateway 적재 판정·상주·FXB 캐시
 
-Gateway는 정적 이식성 검사와 차등 실행을 통과한 힌트 콜리만 NPU binding으로 연결한다. 나머지 호출 위치와 장치가 거절한 호출은 CPU 본문을 실행한다.
+Gateway는 정적 이식성 검사를 통과한 힌트 콜리를 binding으로 연결하고, warm-up에서 관측한 bucket 중 차등 실행을 통과한 bucket을 NPU에서 실행한다. 나머지 bucket은 CPU 본문을 실행한다.
 
 ## 정적 이식성 검사
 
-`polytime-fxb-compiler/src/source.rs::SourcePlan::admissions`가 콜리 폐포의 `ClosureIssue`를 기록한다. `discover_for(image, Architecture)`가 힌트 대상 장치를 고른다.
+`polytime-fxb-compiler/src/source.rs::SourcePlan::admissions`가 콜리 폐포의 `ClosureIssue`를 기록하고 `hinted.rs::hinted_callees`가 issue 0개 콜리를 binding한다. `discover_for(image, Architecture)`가 힌트 대상 장치를 고른다.
 
 | 항목 | 기록 사유 |
 |---|---|
@@ -14,21 +14,16 @@ Gateway는 정적 이식성 검사와 차등 실행을 통과한 힌트 콜리�
 | `DataAddress` | read-only 구간 밖의 relocation 주소 |
 | 폐포 안의 아키텍처 요청 | 중첩 offload |
 
-## 차등 실행
+## 관측과 포착 (`offload.rs::observe`)
 
-`wasm-direct-dylib-polytime/src/offload/admission.rs::admit`은 `open`의 binding마다 bucket별 세 사례(무작위 2행, 경계값 2행, 같은 host 버퍼의 무작위 1행)를 서빙 경로 `offload.rs::execute`와 interpreter(`differential::CpuReference`)로 실행한다. 사례 기호는 전체 bucket, 한 단계 작은 bucket+1, 단일 batch 행이다.
+관측 단계의 binding은 CPU 본문을 실행하고, bucket마다 첫 호출을 trace하며 port 단위로 host 입력 byte를 포착한다. 힌트 호출 진입 지점은 바로 앞 힌트 호출의 관측 port(callee가 전체를 덮어쓰는 `Output`, `Mutable`)를 CPU 결과로 포착한다. 힌트 호출을 거친 guest의 첫 work 응답 지점(`lane.rs::answered`)이 warm-up 경계이며, `OffloadModule::answered`가 입력만 있는 포착을 버리고 배치 thread를 시작한다.
 
-- 정수 포트는 부동소수·bool 입력의 최소 선두 차원 미만 순열이다. Bool 행은 끝 위치를 켠다(attention mask 계약 영역).
-- `differential::agreement`: 정수·bool은 바이트 일치, 부동소수는 값 종류 일치와 `|d−c| ≤ |c|/16 + rms/32`, 상대 L2 ≤ 1/64.
-- 불일치, 장치 오류, CPU trap, 실행 거절은 그 콜리의 binding을 제거한다.
-- Interpreter 사례 비용: first 2-4 s, mid 15-28 s, last 140-330 s, attention 1-27 s; 작업 스레드는 vCPU의 절반이다.
+## 차등 실행 (`offload/admission.rs::admit`)
 
-## 호출별 거절
-
-`execute`는 bucket 불일치, 계약 형상 오류, `source_conditions` 위반, `keyed_rows` 위반에 `Outcome::Declined`를 돌려준다. `keyed_rows`는 mask의 각 행이 key를 가진 위치(split 행의 현재 위치, 전체 행의 임의 위치)를 켜는 조건이다. Bucket padding은 이 조건에서 행 결과를 보존한다. AOT는 `OFFLOAD_DECLINED` 상태에서 callee를 CPU로 호출한다([LLVM_ABI.md](LLVM_ABI.md)).
+입력·결과 포착을 모두 가진 bucket마다 별도 guest memory에 포착 입력, 파일 영역 byte(live guest memory에서 복사), 새 주소의 인자 word를 놓고 서빙 경로 `execute`로 장치에서 실행한다. `differential::agreement`(정수 byte 일치, 부동소수 `|d−c| ≤ |c|/16 + rms/32`, 상대 L2 ≤ 1/64, 원소는 최소 쓰기 폭 2→BF16·4→FP32)로 CPU 결과와 비교한다. class stage는 low·high 값의 reference 호출도 재실행한다([RUNTIME_WORDS.md](RUNTIME_WORDS.md)). 허용치 초과·장치 오류·`Declined` 상태의 bucket·class plan은 지워지고 그 호출은 CPU 본문을 실행한다.
 
 ## 상주와 FXB 캐시
 
-`runtime/resident.rs::ResidentProgram::load`가 EDF 프로그램·상수·stack을 한 번 적재한다. `runtime/write_watch.rs::WriteWatch`(userfaultfd `WP_ASYNC`, `PAGEMAP_SCAN`)가 ReadOnly 입력의 host 쓰기를 관측한다([write-watch-scan](../../../../../benchmarks/write-watch-scan-20261001T055804/results.json)).
+`runtime/resident.rs::ResidentProgram::load`가 EDF 프로그램·상수·stack을 한 번 적재한다. `runtime/write_watch.rs::WriteWatch`가 ReadOnly 입력의 host 쓰기를 관측한다.
 
-`offload/cache.rs::prepare_hinted`의 `<root>/<.poly sha256>/`는 `model.fxb`, `stages.json`, `record.json`, `admission.json`을 담는다. Root는 `POLYTIME_FXB_CACHE`, `$XDG_CACHE_HOME/polytime-fxb`, `$HOME/.cache/polytime-fxb` 순이다. 같은 record의 시작은 `compile::restore_hinted_offloads`로 표를 복원하고 저장된 판정을 적용한다.
+`offload/cache.rs::prepare_stages`의 `<root>/<.poly sha256>/<stage 목록 sha256>/`는 `model.fxb`, `stages.json`, `record.json`(실행 파일 기록)을 담는다. Root는 `POLYTIME_FXB_CACHE`, `$XDG_CACHE_HOME/polytime-fxb`, `$HOME/.cache/polytime-fxb` 순이다. 같은 기록의 배치는 `compile::restore_offloads`로 표를 복원한다.

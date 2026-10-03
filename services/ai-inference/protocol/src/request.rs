@@ -29,6 +29,9 @@ impl Role {
     }
 }
 
+/// Alternatives per token a chat request may ask for (`top_logprobs`).
+pub const TOP_LOGPROBS: usize = 20;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Message<'a> {
     pub role: Role,
@@ -157,7 +160,7 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
                 logprobs = Some(boolean(&mut cursor)?);
             } else if key.is("top_logprobs") && top_logprobs.is_none() {
                 let count = cursor.integer()?;
-                if count > 20 { return None; }
+                if count > TOP_LOGPROBS { return None; }
                 top_logprobs = Some(count);
             } else {
                 return None;

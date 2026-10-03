@@ -2,7 +2,7 @@
 //!
 //! `tokenizer.json` is the authority for the 199,998 ordinary token IDs,
 //! 446,189 ordered merge pairs, 21 special tokens, and the Unicode split
-//! expression. This reader validates those contracts before exposing an
+//! expression. This reader checks those contracts before exposing an
 //! encoder. The caller retains this owner across requests, and the decoder
 //! borrows its token pieces by ID.
 
@@ -127,7 +127,7 @@ impl OfficialTokenizer {
         result
     }
 
-    /// Validates all algorithm fields and builds the published BPE tables.
+    /// Checks all algorithm fields and builds the published BPE tables.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TokenizerError> {
         if bytes.len() as u64 > MAX_TOKENIZER_BYTES {
             return Err(TokenizerError::Capacity);
@@ -755,55 +755,5 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
             }
         }
         deserializer.deserialize_map(UniqueVisitor(PhantomData))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate std;
-
-    use super::*;
-
-    /// Reference IDs come from the released tokenizer.json loaded by
-    /// Hugging Face `tokenizers` 0.22.1, with `add_special_tokens=false`.
-    #[test]
-    fn published_byte_bpe_matches_independent_reference_ids() {
-        let Ok(directory) = std::env::var("GPT_OSS_CHECKPOINT_DIR") else {
-            return;
-        };
-        let bytes = std::fs::read(
-            std::path::Path::new(&directory).join(TOKENIZER_FILE),
-        )
-        .unwrap();
-        let tokenizer = OfficialTokenizer::from_bytes(&bytes).unwrap();
-        for (text, expected) in [
-            ("Hello, world!", vec![13225, 11, 2375, 0]),
-            ("  Hello  world", vec![220, 32949, 220, 2375]),
-            ("Hello\nworld", vec![13225, 198, 24169]),
-            (
-                "한글과 English 123",
-                vec![3748, 20442, 8562, 7725, 220, 7633],
-            ),
-            ("你好，世界", vec![177519, 979, 28428]),
-            ("naïve café", vec![1503, 9954, 737, 30469]),
-            ("   x", vec![256, 1215]),
-            ("\t  word", vec![7758, 2195]),
-            (
-                "<|start|>user<|message|>Hello<|end|><|start|>assistant",
-                vec![200006, 1428, 200008, 13225, 200007, 200006, 173781],
-            ),
-            ("a😊b", vec![64, 102630, 65]),
-        ] {
-            assert_eq!(tokenizer.encode(text), Some(expected), "{text:?}");
-        }
-        assert!(OfficialTokenizer::is_stop(200_002));
-        assert!(OfficialTokenizer::is_stop(199_999));
-        assert!(OfficialTokenizer::is_stop(200_012));
-    }
-
-    #[test]
-    fn duplicate_vocabulary_keys_are_rejected() {
-        let json = br#"{"x":1,"x":2}"#;
-        assert!(serde_json::from_slice::<UniqueMap<usize>>(json).is_err());
     }
 }

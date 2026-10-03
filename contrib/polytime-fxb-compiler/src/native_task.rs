@@ -37,6 +37,13 @@ pub struct NativeTaskLayout {
     /// SPM address of this stage's `{count, ticks}` pair; the lowering
     /// accumulates the callable's CNTVCT ticks there.
     pub profile: Option<u64>,
+    /// With `profile`: time the memory and copy probes after the callable.
+    pub probes: bool,
+    /// Bodies read invocation words at `invocation_offset` in linear memory.
+    pub linear_words: bool,
+    /// Stage-profiled tasks record the device address of each of their first
+    /// fourteen tensor arguments in the `{count}` word of the pairs here.
+    pub port_records: Option<u64>,
 }
 
 const SAVED_CONTEXT_BYTES: u16 = 112;
@@ -63,6 +70,10 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.sub_imm64(31, 31, SAVED_CONTEXT_BYTES)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    // Profiled tasks time their own launch sequence from here.
+    if layout.profile.is_some() {
+        a.emit_word(0xd53b_e058); // mrs x24, cntvct_el0
     }
     // The raw entry preserves X19 through X22 across the PolyASM call.
     a.mov_reg64(19, 0)?;
@@ -94,10 +105,10 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.b(clear)?;
     a.bind(cleared)?;
 
-    // The invocation words go to linear memory and to an SCM copy below the
-    // register file. The callable receives the copy's guest address, linear
-    // base + offset with 64-bit wrap, so its word reads take the Normal WB
-    // mapping at SCM latency.
+    // The invocation words go to an SCM copy below the register file, and to
+    // linear memory when a body reads them there. The callable receives the
+    // copy's guest address, linear base + offset with 64-bit wrap, so its
+    // word reads take the Normal WB mapping at SCM latency.
     let words_bytes = (layout.arguments.len() as u64 * 8).next_multiple_of(64);
     a.mov_imm64(4, words_bytes)?;
     a.sub_reg64(4, 0, 4)?;
@@ -105,11 +116,17 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.mov_reg64(5, 4)?;
     a.mov_imm64(2, layout.invocation_offset)?;
     a.add_reg64(2, 1, 2)?;
-    for value in &layout.arguments {
+    for (index, value) in layout.arguments.iter().enumerate() {
         match *value {
             InvocationValue::Immediate(value) => a.mov_imm64(3, value)?,
             InvocationValue::TensorAddress(tensor) => {
                 tensor_address(&mut a, 3, tensor)?;
+                if let Some(base) = layout.port_records.filter(|_| index < 14) {
+                    a.mov_imm64(10, base + 16 * index as u64)?;
+                    a.store(Width::Dword, 3, 10, 0)?;
+                    a.store(Width::Dword, 31, 10, 8)?;
+                    a.dc_civac(10)?;
+                }
                 a.sub_reg64(3, 3, 1)?;
             }
             InvocationValue::TensorValue { source, width } => {
@@ -117,8 +134,10 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
                 a.load(width, 3, 3, 0)?;
             }
         }
-        a.store(Width::Dword, 3, 2, 0)?;
-        a.add_imm64(2, 2, 8)?;
+        if layout.linear_words {
+            a.store(Width::Dword, 3, 2, 0)?;
+            a.add_imm64(2, 2, 8)?;
+        }
         a.store(Width::Dword, 3, 5, 0)?;
         a.add_imm64(5, 5, 8)?;
     }
@@ -153,8 +172,12 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.adr(16, entry)?;
     a.mov_imm64(17, image.entry_offset as u64)?;
     a.add_reg64(16, 16, 17)?;
-    if layout.profile.is_some() {
+    if let Some(address) = layout.profile {
         a.emit_word(0xd53b_e057); // mrs x23, cntvct_el0
+        // The launch sequence's ticks accumulate in the stage's pair 30.
+        a.emit_word(0xcb18_02e9); // sub x9, x23, x24
+        a.mov_imm64(10, address + 16 * 30)?;
+        emit_tick_accumulate(&mut a)?;
     }
     a.emit_word(0xd63f_0200); // blr x16
     a.mov_reg64(22, 0)?;
@@ -163,8 +186,10 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
         a.emit_word(0xcb17_0129); // sub x9, x9, x23
         a.mov_imm64(10, address)?;
         emit_tick_accumulate(&mut a)?;
-        emit_memory_probe(&mut a, layout)?;
-        emit_copy_probe(&mut a, layout, copy_entry)?;
+        if layout.probes {
+            emit_memory_probe(&mut a, layout)?;
+            emit_copy_probe(&mut a, layout, copy_entry)?;
+        }
     }
 
     // Publish stores through the same Device mapping before task completion.
@@ -181,7 +206,7 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.mov_imm64(9, 0xfb000)?;
     a.load(Width::Dword, 10, 9, 0x4fc0)?;
     a.br(10)?;
-    if layout.profile.is_some() {
+    if layout.profile.is_some() && layout.probes {
         crate::native_core::append_copy(&mut a, copy_entry)?;
     }
 

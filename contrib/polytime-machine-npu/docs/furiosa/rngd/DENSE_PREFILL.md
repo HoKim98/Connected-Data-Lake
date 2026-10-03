@@ -1,6 +1,6 @@
 # 단일 sequence prefill의 dense attention
 
-`examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs::dense_prefill`은 batch 1 prefill을 두 contraction과 softmax 하나로 계산한다. CPU에서 값은 `attention_separate`와 같다: QK는 column 순서 FP32 합, softmax는 source 순서 그대로, PV는 위치 순서 합이고 다른 KV head 위치의 확률은 +0이다.
+`examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs::dense_prefill`은 batch 1 prefill을 두 행렬 곱과 softmax 하나로 계산한다. CPU에서 값은 `attention_separate`와 같다: QK는 column 순서 FP32 합, softmax는 source 순서 그대로, PV는 위치 순서 합이고 다른 KV head 위치의 확률은 +0이다.
 
 | 단계 | source 호출 | NPU 본문 |
 |---|---|---|
@@ -9,21 +9,23 @@
 | V 전치 | `transpose_bf16(V + kv·H, Vt + kv·A, A, H, KV·H, KV·A)` | `native_softmax.rs` 8×8 TRN 본문 |
 | PV | `matmul_bf16(P[R·QH, KV·A], Vt[H, KV·A])` → 출력 row | stationary wide BF16 (K=KV·A) |
 
-Row (t, h)의 확률은 `P[t·QH + h, g·A + p]`(g = h·KV/QH)에 놓이고 같은 row의 다른 KV block은 +0이다. 그래서 PV 결과 row가 곧 출력 `[T, QH, H]`의 row다.
+Row (t, h)의 확률은 `P[t·QH + h, g·A + p]`(g = h·KV/QH)에 놓이고 같은 row의 다른 KV block은 +0이므로 PV 결과 row가 출력 `[T, QH, H]`의 row다.
 
-Prefill attention의 word 17은 dense workspace byte 수다(layout `{"u64": dense}`, CPU runner는 0으로 row path를 쓴다). layout role의 `contraction_widths`가 K=KV·A를 matmul dispatch에 더한다. Workspace는 `min(A,128)` row 기준이라 A≤128 bucket이 dense path를 쓰고 큰 bucket은 `attention_separate`를 쓴다.
+Prefill attention의 word 17은 dense workspace byte 수다(layout `{"u64": dense}`, CPU runner는 0으로 row path를 쓴다). `--fxb` entry `sequence_attention`은 attention leaf 경로만 쓴다. layout role의 `inner_widths`가 K=KV·A를 matmul dispatch에 더한다. Workspace는 `min(A,128)` row 기준이다: A≤128 bucket은 dense path, 큰 bucket은 `attention_separate`다.
 
 ## softmax 본문
 
 | 항목 | 규칙 |
 |---|---|
-| 범위 | mask row의 마지막 enabled 위치 n까지 8 위치 묶음(n8); 뒤 위치는 floor라 지수가 +0 |
+| 범위 | mask row의 마지막 enabled 위치 n까지 8 위치 묶음(n8); n8 밖 위치는 floor 값이라 지수가 +0 |
 | pass | scale·BF16 반올림·mask floor·max(4 위치 vector, `ld2`로 KV 2 분리) → `exp8` → 위치 순서 합(0..n) → 나눗셈·BF16 |
 | 균일 row | mask가 모두 0인 token은 모든 head가 BF16(1/A) |
 | DMA | token t+1 score·mask 적재와 token t-1 확률 저장이 token t 계산과 겹친다 |
-| vector unit | 64 token·16 head 이하, A가 128의 배수: core는 BF16 masked score만 쓰고 max·지수 합·나눗셈은 vector unit이 한다([VECTOR_STREAM_FIELDS.md](VECTOR_STREAM_FIELDS.md)) |
+| vector unit | 64 token·16 head 이하, A가 32의 배수(head KV block은 64B fragment 단위): core는 BF16 masked score만 쓰고 max·지수 합·나눗셈은 vector unit이 한다([VECTOR_STREAM_FIELDS.md](VECTOR_STREAM_FIELDS.md)) |
+| bounded | KV ≤ 2, A ≤ 1024, token·A ≤ 8192(A ≤ 128이면 64 token 묶음을 차례로): 묶음마다 transfer 하나가 mask row 전체를, 하나가 확률 row에 +0을 쓰고, slice row 길이는 n8 최댓값의 16 배수(enabled 위치 0개 token을 포함하면 A)다 |
+| token batch | 최대 8 token이 score 적재(batch n8로 압축) 하나와 slice 저장 하나를 공유한다. mask는 token마다 lane mask로 한 번 펼치고 core pass는 8 위치씩 두 chain을 엇갈린다 |
 
-prefill layer당(48 token + 1 trailing row, A=128): QK 80 µs, softmax 530 µs, PV 118 µs, 전치 16 µs. attention stage 1690 → 1113 µs.
+prefill attention stage: A 128은 48 token 409 µs·68 token 474 µs, A 64(48 token) 261 µs, A 96(68 token) 506 µs. 단일 본문(49 token·14 head·A 128, causal mask): core 경로 565 µs, vector 경로 377.5 µs, bounded 275 µs, token batch 143 µs, CPU 값과 전부 같다.
 
 ```sh
 rg -n 'fn dense_prefill|fn softmax_rows|fn transpose_bf16' examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs

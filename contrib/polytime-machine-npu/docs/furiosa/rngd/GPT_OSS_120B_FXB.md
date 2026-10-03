@@ -44,7 +44,7 @@ config.json `layer_types` 는 sliding_attention, full_attention 을 번갈아 36
 | 합계 | 372 | 297 | `manifest.json`은 별도 항목 |
 
 `manifest.kernels[role][i]={bucket,file}`이며 각 `file`은 ZIP의 실제 EDF 항목이다.
-서로 다른 bucket이 같은 기계어 구조를 담을 수 있으므로 파일 이름과 공개 포트 형상을 함께 읽는다.
+파일 이름과 공개 포트 형상을 함께 읽어 bucket을 구별한다.
 
 ## 3. bucket
 

@@ -37,7 +37,7 @@ GEP는 `base+index×stride+displacement`다. LLVM 자료 배치가 구조체 fie
 
 ## 데이터·함수 주소
 
-`Bodies::open`과 `image::open`은 pointer 폭에 맞는 `stack_base_for(width)`를 사용한다. `LinkedAddress`, `DataPlacement`, `Reach`는 데이터 주소와 record 범위를 연결한다. `DataAddress` payload는 destination 1 B, data ordinal 4 B, offset 4 B의 9 B이고 opcode 2 B를 합친 명령은 11 B다. 32-bit 주소는 ordinal 자리의 실제 주소다. 해당 폭을 초과하는 주소는 `Xconst64`와 8-byte immediate로 표현한다. 코드 relocation offset은 destination offset+1, data 내부 `Absolute64`는 8-byte 전체 주소다.
+`Bodies::open`과 `image::open`은 pointer 폭에 맞는 `stack_base_for(width)`를 사용한다. `LinkedAddress`, `DataPlacement`, `Reach`는 데이터 주소와 record 범위를 연결한다. `DataAddress` payload는 destination 1 B, data ordinal 4 B, offset 4 B의 9 B이고 opcode 2 B를 합친 명령은 11 B다. 32-bit 주소는 ordinal 자리의 실제 주소다. 32-bit 폭을 넘는 주소는 `Xconst64`와 8-byte immediate로 표현한다. 코드 relocation offset은 destination offset+1, data 내부 `Absolute64`는 8-byte 전체 주소다.
 
 함수 값은 PolyASM 함수 PC다. `FunctionAddress`와 data에 저장한 함수 relocation은 같은 guest 주소 체계를 쓴다. 간접 호출 dispatcher는 guest PC를 native entry에 연결한다. AOT의 `addressed` 집합과 `by_record` 표가 이 연결을 소유한다.
 
@@ -45,11 +45,11 @@ GEP는 `base+index×stride+displacement`다. LLVM 자료 배치가 구조체 fie
 
 `module.rs`의 `polytime_heap_alloc/polytime_heap_dealloc`은 일반 heap lifecycle의 C ABI `unsafe extern "C" fn(*mut [u64;3])->u32`를 쓴다. 할당 word는 `[size,alignment,0]`, 해제 word는 `[address,size,alignment]`다. 할당 결과 word0은 guest 주소이고 native 결과는 상태다. `PolytimeWork::alloc_uninit`은 guest 주소를 `memory.base+address`에 연결한다. `AotAllocation`은 주소·크기·정렬·module·mapping을 소유한다.
 
-NPU offload binding의 정확한 키는 `(caller_record,call_pc,callee_record)`다. AOT entry는 `entry(file,memory,context)`이며 file word0은 guest word 배열 주소, memory는 guest base, context는 module 소유 호출 문맥이다. Entry 상태 `polytime_machine_host::library::OFFLOAD_DECLINED`는 장치 작업 전의 거절이고, 호출 위치는 같은 callee record를 일반 호출로 실행한다. AOT flow 분석은 binding 호출 위치를 일반 호출로 기록한다. Host 접근 게이트 `observe_guest_range`는 `MemorySet`과 `MemoryCopy/MemoryMove` 목적지 범위의 길이에 bit 63을 세워 전체 쓰기를 알리고(원본 범위가 먼저), runtime은 그 범위가 덮는 장치 행을 내려받지 않고 해당 tensor 기록을 무효화한다(`offload.rs::overwrite`). 이 ABI는 [GATEWAY_RESIDENT.md](GATEWAY_RESIDENT.md)의 stage·bucket 배치에 연결된다.
+NPU offload binding의 정확한 키는 `(caller_record,call_pc,callee_record)`다. AOT entry는 `entry(file,memory,context)`이며 file word0은 guest word 배열 주소, memory는 guest base, context는 module 소유 호출 문맥이다. Entry 상태 `polytime_machine_host::library::OFFLOAD_DECLINED`는 장치 작업 0회의 CPU 경로 표지이고, 호출 위치는 그 표지에서 같은 callee record를 일반 호출로 실행한다. AOT flow 분석은 binding 호출 위치를 일반 호출로 기록한다. load·store는 게이트 0회이고 장치 보유 page의 보호가 그 접근을 받는다([GATEWAY_HOST_VISIBILITY.md](GATEWAY_HOST_VISIBILITY.md)). Host 접근 게이트 `observe_guest_range`는 2048 B 이상의 `MemorySet`·`MemoryCopy/MemoryMove`와 heap 해제 호출에 남는다: 원본 범위(bit 60), 목적지 범위(bit 63·60, 덮인 tensor 기록을 D2H 0회로 무효화하는 `offload.rs::overwrite`), 연산 직후의 닫기(bit 61) 순서다. 이 ABI는 [GATEWAY_RESIDENT.md](GATEWAY_RESIDENT.md)의 stage·bucket 배치에 연결된다.
 
 ## Frame-save 약속
 
-`lower.rs::Registers`는 함수가 쓰는 R16..R31을 `PushFrameSave` 약속 mask로 모은다. `hand()`가 넘긴 register는 `unfiled` bit로 남고, 같은 번호를 float 값이 filing해도 integer 약속에 들어간다(`handed_bank`). frame 주소처럼 integer 값이 filing 없이 받은 register도 callee가 저장·복원한다. 원시 AArch64 lowering에서 호출자의 row stride 같은 값이 이 약속으로 보존된다.
+`lower.rs::Registers`는 함수가 쓰는 R16..R31을 `PushFrameSave` 약속 mask로 모은다. `hand()`가 넘긴 register는 `unfiled` bit로 남고, 같은 번호를 float 값이 filing해도 integer 약속에 들어간다(`handed_bank`). frame 주소처럼 integer 값을 직접 받은 register(filing 0회)도 callee가 저장·복원한다. 원시 AArch64 lowering에서 호출자의 row stride 같은 값이 이 약속으로 보존된다.
 
 Frame-save word는 integer file만 지정하므로 호출을 건너 읽히는 floating·vector 값은 정의 지점의 frame slot에 놓인다(`seat_across`, plan의 `unsaved_across`, calling body의 floating 매개변수). 호출을 건너는 aggregate field는 bank 좌석을 받고, floating field가 있거나 bank가 소진되면 전체가 frame slot에 놓인다(`define_spread`, `strew_at_definition`). AOT는 R0..R15와 모든 floating register를 호출의 답 집합으로 다룬다(`flow.rs::ANSWER_MASK`).
 

@@ -19,8 +19,10 @@ use crate::{device::{NativeDeviceTask, NativeGroupedBf16Gemv, sram_page_table},
 mod cross_slice;
 mod device;
 mod group_sum;
+mod row_copies;
 mod select;
 mod stationary;
+mod streamed;
 
 pub use crate::native_matrix::{MatrixOutput, ReadOnlyInput};
 pub use select::find_leaves;
@@ -66,16 +68,23 @@ pub struct MatmulPlan {
     pub phases: Option<u64>,
     /// Forms of the weight-stationary schedule: bit 0 wide FP32, bit 1
     /// wide BF16, bit 2 long K (four MAC rows, four K parts per entry),
-    /// bit 3 split-K wide FP32 parts with a core partial fold, bit 4 wide
-    /// K as eight-slice groups summed by the vector route's group
-    /// accumulator in place of the fold, bits 5..7 its Main variant.
+    /// bit 3 wide K: eight-slice K groups summed by the vector route's group
+    /// accumulator, bit 4 the split-K parts with a core partial fold in
+    /// place of the group sum, bits 5..7 the group-sum Main variant.
     pub stationary: u8,
+    /// Most rows any call of the stage passes; calls within one row block
+    /// leave the row-copy form out of the body.
+    pub max_rows: Option<u64>,
+    /// One-row bodies keep the K-group form for the streamed widths' calls
+    /// that the streamed form declines at run time; without it those calls
+    /// run on the core and the body drops the K-group text.
+    pub one_row_groups: bool,
 }
 
 impl Default for MatmulPlan {
     fn default() -> Self {
         Self { k_split: KSplit::Fit, placement: Placement::CLUSTER, phases: None,
-            stationary: 11 }
+            stationary: 11, max_rows: None, one_row_groups: true }
     }
 }
 
@@ -103,7 +112,7 @@ fn phase_stop(a: &mut RngdAssembler, phases: Option<u64>, index: u64) -> Result<
 
 /// Integer-register slots for X[M,input_stride], W[N,weight_stride], Y[M,N],
 /// M, N, and K. Optional row strides use BF16 elements and default to K.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatmulArguments {
     pub input: u32,
     pub weights: u32,
@@ -197,7 +206,31 @@ const CUR_SRC: u32 = 968;
 const CUR_SET: u32 = 976;
 const PANEL_OWN: u32 = 984;
 const PANEL_NEXT: u32 = 992;
-const SCALAR_BYTES: u32 = 1024;
+/// Shared-body frame words: the output kind at entry (0 FP32, 1 BF16), its
+/// element bytes and K.
+const OUT_KIND: u32 = 1000;
+const OUT_ELEMENT: u32 = 1008;
+const OUT_K: u32 = 1016;
+const SCALAR_BYTES: u32 = 1280;
+
+/// Output element bytes of a schedule: fixed at emission, or the shared
+/// body's frame word.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ElementSource { Fixed(u64), Frame }
+
+impl ElementSource {
+    fn of(output: MatrixOutput) -> Self {
+        Self::Fixed(match output { MatrixOutput::F32 => 4, MatrixOutput::Bf16 => 2 })
+    }
+
+    /// X{register} = the element bytes.
+    pub(super) fn load(self, a: &mut RngdAssembler, register: u8) -> Result<(), String> {
+        match self {
+            Self::Fixed(bytes) => a.mov_imm64(register, bytes),
+            Self::Frame => a.load(Width::Dword, register, 31, OUT_ELEMENT),
+        }
+    }
+}
 
 // Region offsets from the 256-byte aligned base above the scalar words.
 const DESC_W: u64 = 0;
@@ -459,11 +492,12 @@ pub fn emit_callable_planned(arguments: MatmulArguments, columns: &[u64],
     let resident = schedules.iter().any(|&(_, groups, _)| groups == 1);
     let resident_entry = a.label();
     let stationary_entry = a.label();
+    let copies_entry = a.label();
     let stationary_done = a.label();
     let mut stationary_widths = false;
     let mut cross_widths = Vec::new();
     let wide = plan.stationary & stationary::SPLIT != 0;
-    let cross = plan.stationary & cross_slice::CROSS != 0;
+    let cross = plan.stationary & cross_slice::FOLD == 0;
     for &(width, groups, label) in &schedules {
         a.bind(label)?;
         if groups == 1 {
@@ -475,9 +509,11 @@ pub fn emit_callable_planned(arguments: MatmulArguments, columns: &[u64],
             } else { None };
             let split = (output == MatrixOutput::F32 && wide)
                 .then(|| stationary::split_parts(width)).flatten();
-            if let Some(stationary_block) = stationary_block {
+            // K groups take the narrow widths too under cross_slice::NARROW.
+            let narrow = cross_slice::narrow(plan.stationary) && cross_block.is_some();
+            if let (Some(stationary_block), false) = (stationary_block, narrow) {
                 a.adr(22, stationary_block)?;
-                a.b(stationary_entry)?;
+                a.b(copies_entry)?;
                 stationary_widths = true;
             } else if let Some(cross_block) = cross_block {
                 let entry = a.label();
@@ -515,13 +551,17 @@ pub fn emit_callable_planned(arguments: MatmulArguments, columns: &[u64],
         let shared = resident_shared(&mut a, output)?;
         for (width, entry) in cross_widths {
             a.bind(entry)?;
-            cross_slice::emit(&mut a, width, output, pes, plan.stationary, shared.fill,
+            cross_slice::emit(&mut a, width, ElementSource::of(output), pes, plan.stationary, shared.fill,
                 resident_entry, done, returned, plan.phases)?;
         }
         if stationary_widths {
-            a.bind(stationary_entry)?;
-            stationary::emit(&mut a, output, pes, shared.fill, resident_entry,
+            // Narrow outputs over many rows take row copies of the panel.
+            a.bind(copies_entry)?;
+            row_copies::emit(&mut a, ElementSource::of(output), pes, shared.fill, stationary_entry,
                 stationary_done, returned, plan.phases)?;
+            a.bind(stationary_entry)?;
+            stationary::emit(&mut a, ElementSource::of(output), pes, shared.fill, resident_entry,
+                stationary_done, returned, plan.phases, true, false)?;
             // A split part returns to its driver; a whole call finishes.
             a.bind(stationary_done)?;
             a.load(Width::Dword, 1, 31, SPLIT_RETURN)?;
@@ -546,6 +586,293 @@ pub fn emit_callable_planned(arguments: MatmulArguments, columns: &[u64],
     a.release_stack(FRAME_BYTES)?;
     a.ret(30)?;
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// The entry text of one matrix leaf into [`emit_callable_shared`]: its
+/// argument slots into X10..X17 (input, weights, output, rows, outputs,
+/// columns, input stride, weight stride; a leaf without strides passes its
+/// columns), its output element into X9 (0 FP32, 1 BF16), then the `B` that
+/// the image links to the shared body.
+pub fn shared_entry(arguments: MatmulArguments, output: MatrixOutput) -> Vec<u8> {
+    let load = |register: u32, slot: u32| 0xf940_0260 | (slot << 10) | register; // ldr xR, [x19, #8·slot]
+    let mut words = [arguments.input, arguments.weights, arguments.output, arguments.rows,
+        arguments.outputs, arguments.columns].iter().zip(10..)
+        .map(|(&slot, register)| load(register, slot)).collect::<Vec<_>>();
+    for (stride, register) in [(arguments.input_stride, 16_u32), (arguments.weight_stride, 17)] {
+        words.push(match stride {
+            Some(slot) => load(register, slot),
+            None => 0xaa0f_03e0 | register, // mov xR, x15
+        });
+    }
+    let kind = match output { MatrixOutput::F32 => 0_u32, MatrixOutput::Bf16 => 1 };
+    words.extend([0xd280_0009 | (kind << 5), 0x1400_0000]);
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// One matrix body for both output elements and every argument layout. The
+/// leaf's [`shared_entry`] text passes its arguments in X10..X17 and its
+/// output in X9: 0 writes FP32 rows, 1 BF16 rows rounded to nearest even.
+/// Each K width takes the weight-stationary or K-group form with the data
+/// block of the selected output; every other width, and every call outside
+/// a form's shape or alignment, takes the core loop, which adds the column
+/// products in column order as the source does.
+pub fn emit_callable_shared(columns: &[u64], plan: MatmulPlan)
+    -> Result<NativeDeviceTask, String>
+{
+    let pes = plan.placement.pes()?;
+    let mut a = RngdAssembler::new();
+    let (done, core, returned) = (a.label(), a.label(), a.label());
+    a.reserve_stack(FRAME_BYTES)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.store(Width::Dword, 9, 31, OUT_KIND)?;
+    a.mov_imm64(1, 4)?;
+    a.mov_imm64(2, 2)?;
+    a.cmp_imm64(9, 0)?;
+    a.csel64(1, 1, 2, Condition::Eq)?;
+    a.store(Width::Dword, 1, 31, OUT_ELEMENT)?;
+    for word in [SPLIT_RETURN, Y_PITCH, WEIGHT_PENDING, PART_NEXT_BLOCK] {
+        a.store(Width::Dword, 31, 31, word)?;
+    }
+    for (register, local) in [(10_u8, X_BASE), (11, W_BASE), (12, Y_BASE)] {
+        a.add_reg64(1, 20, register)?;
+        a.store(Width::Dword, 1, 31, local)?;
+    }
+    for (register, local) in [(13_u8, ROWS), (14, OUTPUTS)] {
+        a.cmp_imm64(register, 0)?;
+        a.b_cond(Condition::Eq, done)?;
+        a.store(Width::Dword, register, 31, local)?;
+    }
+    a.mov_reg64(1, 15)?;
+    a.store(Width::Dword, 1, 31, OUT_K)?;
+    for (register, local) in [(16_u8, X_STRIDE), (17, W_STRIDE)] {
+        a.lsl_imm64(2, register, 1)?;
+        a.store(Width::Dword, 2, 31, local)?;
+    }
+    // K = 0: zero rows of the selected element.
+    let nonempty = a.label();
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, nonempty)?;
+    a.load(Width::Dword, 2, 31, Y_BASE)?;
+    a.load(Width::Dword, 3, 31, ROWS)?;
+    a.load(Width::Dword, 4, 31, OUTPUTS)?;
+    a.mul_reg64(3, 3, 4)?;
+    a.load(Width::Dword, 4, 31, OUT_ELEMENT)?;
+    a.mul_reg64(3, 3, 4)?;
+    a.lsr_imm64(3, 3, 1)?;
+    zero_halfwords(&mut a, 2, 3)?;
+    a.b(done)?;
+    a.bind(nonempty)?;
+    a.store(Width::Dword, 31, 31, WINDOW)?;
+    if pes > 1 {
+        a.mov_imm64(3, 0xfffe0)?;
+        a.load(Width::Dword, 2, 3, 0)?;
+        a.load(Width::Dword, 4, 3, 8)?;
+        a.add_imm64(2, 2, 0x80)?;
+        a.lsl_imm64(2, 2, 3)?;
+        a.mov_imm64(3, 3)?;
+        a.and_reg64(4, 4, 3)?;
+        a.add_reg64(2, 2, 4)?;
+        a.lsl_imm64(2, 2, 29)?;
+        a.store(Width::Dword, 2, 31, WINDOW)?;
+    }
+    let widths = columns.iter().copied().filter(|&columns| columns > 0)
+        .collect::<std::collections::BTreeSet<_>>();
+    let labels = widths.iter().map(|&width| (width, a.label())).collect::<Vec<_>>();
+    for &(width, label) in &labels {
+        a.mov_imm64(2, width)?;
+        a.cmp_reg64(1, 2)?;
+        a.b_cond(Condition::Eq, label)?;
+    }
+    // A K that no width compiled takes the stationary form over a block
+    // rewritten for that K, when the forms hold it. One-row buckets carry
+    // the K of their compiled widths only.
+    let templates = if plan.max_rows == Some(1) { None } else { match (
+        stationary::block(&mut a, stationary::TEMPLATE_K, MatrixOutput::F32, plan.stationary)?,
+        stationary::block(&mut a, stationary::TEMPLATE_K, MatrixOutput::Bf16, plan.stationary)?) {
+        (Some(f32_block), Some(bf16_block)) => Some((f32_block, bf16_block)),
+        _ => None,
+    } };
+    let runtime_entry = a.label();
+    a.b(if templates.is_some() { runtime_entry } else { core })?;
+    // X22 = the block of the selected output.
+    let select = |a: &mut RngdAssembler, f32_block: Label, bf16_block: Label| -> Result<(), String> {
+        a.adr(22, f32_block)?;
+        a.adr(1, bf16_block)?;
+        a.load(Width::Dword, 2, 31, OUT_KIND)?;
+        a.cmp_imm64(2, 0)?;
+        a.csel64(22, 22, 1, Condition::Eq)
+    };
+    let wide = plan.stationary & stationary::SPLIT != 0;
+    let cross = plan.stationary & cross_slice::FOLD == 0;
+    let (stationary_entry, copies_entry, stationary_done) = (a.label(), a.label(), a.label());
+    let mut stationary_widths = false;
+    let mut cross_widths = Vec::new();
+    // One-row buckets stream the weights of K wider than a stationary panel
+    // through the DPE against the input row in the TRF; a call outside that
+    // form continues at its width.
+    let streamed_entry = a.label();
+    let mut streamed_widths = false;
+    for (width, label) in labels {
+        a.bind(label)?;
+        // Plan `one_row_groups` off: a one-row width the streamed form holds
+        // continues on the core for the calls that form declines.
+        let mut streamed_width = false;
+        if plan.max_rows == Some(1) && width > stationary::MAX_K {
+            if let Some(block) = streamed::block(&mut a, width)? {
+                let continued = a.label();
+                a.adr(1, continued)?;
+                a.store(Width::Dword, 1, 31, streamed::FALLBACK)?;
+                a.adr(22, block)?;
+                a.b(streamed_entry)?;
+                a.bind(continued)?;
+                streamed_widths = true;
+                streamed_width = !plan.one_row_groups;
+            }
+        }
+        let stationary_blocks = (stationary::block(&mut a, width, MatrixOutput::F32, plan.stationary)?,
+            stationary::block(&mut a, width, MatrixOutput::Bf16, plan.stationary)?);
+        let cross_blocks = if wide && cross && !streamed_width {
+            (cross_slice::block(&mut a, width, MatrixOutput::F32, plan.stationary)?,
+                cross_slice::block(&mut a, width, MatrixOutput::Bf16, plan.stationary)?)
+        } else { (None, None) };
+        // Multi-row buckets take K groups for widths of whole eight-slice
+        // groups: each slice then loads an eighth of every input row.
+        let narrow = (cross_slice::narrow(plan.stationary)
+            || (plan.max_rows != Some(1) && cross_slice::whole_groups(width)))
+            && cross_blocks.0.is_some();
+        match (stationary_blocks, cross_blocks) {
+            ((Some(f32_block), Some(bf16_block)), _) if !narrow => {
+                select(&mut a, f32_block, bf16_block)?;
+                a.b(copies_entry)?;
+                stationary_widths = true;
+            }
+            (_, (Some(f32_block), Some(bf16_block))) => {
+                let entry = a.label();
+                select(&mut a, f32_block, bf16_block)?;
+                a.b(entry)?;
+                cross_widths.push((width, entry));
+            }
+            _ => a.b(core)?,
+        }
+    }
+    if let Some(templates) = templates {
+        a.bind(runtime_entry)?;
+        stationary::runtime_block(&mut a, templates, OUT_K, OUT_KIND, core)?;
+        a.b(copies_entry)?;
+        stationary_widths = true;
+    }
+    let skip = a.label();
+    a.b(skip)?;
+    let fill = a.append_data_aligned(&sram_page_table(), 64)?;
+    a.bind(skip)?;
+    if streamed_widths {
+        a.bind(streamed_entry)?;
+        streamed::emit(&mut a, pes, fill, done, returned, plan.phases)?;
+    }
+    for (width, entry) in cross_widths {
+        a.bind(entry)?;
+        cross_slice::emit(&mut a, width, ElementSource::Frame, pes, plan.stationary, fill,
+            core, done, returned, plan.phases)?;
+    }
+    if stationary_widths {
+        a.bind(copies_entry)?;
+        if plan.max_rows.is_none_or(|rows| rows > stationary::MAX_BLOCK_ROWS) {
+            row_copies::emit(&mut a, ElementSource::Frame, pes, fill, stationary_entry,
+                stationary_done, returned, plan.phases)?;
+        }
+        a.bind(stationary_entry)?;
+        stationary::emit(&mut a, ElementSource::Frame, pes, fill, core, stationary_done,
+            returned, plan.phases, plan.max_rows.is_none_or(|rows| rows > 64),
+            plan.max_rows.is_none_or(|rows| rows >= u64::from(stationary::PART_MIN_ROWS)))?;
+        a.bind(stationary_done)?;
+        a.b(done)?;
+    }
+    a.bind(core)?;
+    emit_core_rows(&mut a)?;
+    a.bind(done)?;
+    a.dsb_sy();
+    a.mov_imm64(0, 0)?;
+    a.bind(returned)?;
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(FRAME_BYTES)?;
+    a.ret(30)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// `Y[r, n] = sum_k W[n, k] · X[r, k]` on the core: one FP32 product and one
+/// FP32 sum per column in column order, the sum written as FP32 or as BF16
+/// rounded to nearest even (frame word OUT_KIND). Uses X0..X8, X21..X29.
+fn emit_core_rows(a: &mut RngdAssembler) -> Result<(), String> {
+    for (register, word) in [(21_u8, X_BASE), (22, W_BASE), (23, Y_BASE), (24, ROWS),
+        (25, OUTPUTS), (26, OUT_K), (27, X_STRIDE), (28, W_STRIDE), (29, OUT_KIND)] {
+        a.load(Width::Dword, register, 31, word)?;
+    }
+    let (row, rows_done, channel, channels_done, column, columns_done) =
+        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    a.mov_imm64(0, 0)?;
+    a.bind(row)?;
+    a.cmp_reg64(0, 24)?;
+    a.b_cond(Condition::Cs, rows_done)?;
+    a.mov_imm64(1, 0)?;
+    a.mov_reg64(2, 22)?;
+    a.bind(channel)?;
+    a.cmp_reg64(1, 25)?;
+    a.b_cond(Condition::Cs, channels_done)?;
+    a.mul_reg64(3, 0, 27)?;
+    a.add_reg64(3, 21, 3)?;
+    a.mov_reg64(4, 2)?;
+    a.mov_reg64(5, 26)?;
+    a.emit_word(0x1e27_03e3); // fmov s3, wzr
+    a.bind(column)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Eq, columns_done)?;
+    a.load(Width::Half, 6, 4, 0)?;
+    a.load(Width::Half, 7, 3, 0)?;
+    a.add_imm64(4, 4, 2)?;
+    a.add_imm64(3, 3, 2)?;
+    a.lsl_imm64(6, 6, 16)?;
+    a.lsl_imm64(7, 7, 16)?;
+    a.emit_word(0x1e27_00c0); // fmov s0, w6
+    a.emit_word(0x1e27_00e1); // fmov s1, w7
+    a.emit_word(0x1e21_0802); // fmul s2, s0, s1
+    a.emit_word(0x1e22_2863); // fadd s3, s3, s2
+    a.sub_imm64(5, 5, 1)?;
+    a.b(column)?;
+    a.bind(columns_done)?;
+    // X8 = row · N + channel.
+    a.mul_reg64(8, 0, 25)?;
+    a.add_reg64(8, 8, 1)?;
+    a.emit_word(0x1e26_0066); // fmov w6, s3
+    let (half, stored) = (a.label(), a.label());
+    a.cmp_imm64(29, 0)?;
+    a.b_cond(Condition::Ne, half)?;
+    a.lsl_imm64(8, 8, 2)?;
+    a.add_reg64(8, 23, 8)?;
+    a.store(Width::Word, 6, 8, 0)?;
+    a.b(stored)?;
+    a.bind(half)?;
+    a.lsr_imm64(7, 6, 16)?;
+    a.mov_imm64(5, 1)?;
+    a.and_reg64(7, 7, 5)?;
+    a.add_reg64(6, 6, 7)?;
+    a.mov_imm64(5, 0x7fff)?;
+    a.add_reg64(6, 6, 5)?;
+    a.lsr_imm64(6, 6, 16)?;
+    a.lsl_imm64(8, 8, 1)?;
+    a.add_reg64(8, 23, 8)?;
+    a.store(Width::Half, 6, 8, 0)?;
+    a.bind(stored)?;
+    a.add_imm64(1, 1, 1)?;
+    a.add_reg64(2, 2, 28)?;
+    a.b(channel)?;
+    a.bind(channels_done)?;
+    a.add_imm64(0, 0, 1)?;
+    a.b(row)?;
+    a.bind(rows_done)
 }
 
 /// Load X4..X9 with the page-table, TRF and Main LOADSFR operands for the
@@ -2034,4 +2361,35 @@ fn cache_lines(a: &mut RngdAssembler, address: u8, operation: CacheOperation)
     a.bind(done)?;
     a.dsb_sy();
     Ok(())
+}
+
+/// Slice SRAM areas of the weight-stationary DPE pass that
+/// [`stationary_pass_images`] describes: channel rows, input rows and
+/// Commit output, as offsets within one slice.
+pub(crate) const PASS_CHANNELS: u32 = 0x0_0000;
+pub(crate) const PASS_INPUT: u32 = 0x2_8000;
+pub(crate) const PASS_COMMIT: u32 = 0x2_0000;
+/// Lead PE window of slice 0; slice s sits `PASS_SLICE_STRIDE · s` further.
+pub(crate) const PASS_SLICE_WINDOW: u64 = SLICE_WINDOW;
+pub(crate) const PASS_SLICE_STRIDE: u64 = 0x40_0000;
+
+/// Images of one weight-stationary DPE pass of `rows` input rows of K =
+/// `columns` against the 16 channel rows at [`PASS_CHANNELS`], FP32
+/// Commit: the Main image with its row fields set, the TRF image, and the
+/// SRAM page table, all for LOADSFR. Input row r reads `PASS_INPUT + r·2K`;
+/// output row r lands at `PASS_COMMIT + 64·r` (channels 0..8, then 8..16).
+/// `None` for K outside the stationary schedule.
+pub(crate) fn stationary_pass_images(columns: u64, rows: u16)
+    -> Result<Option<(Vec<u8>, [u8; 256], [u8; 128])>, String> {
+    let Some(shape) = stationary::Shape::of(columns, MatrixOutput::F32) else { return Ok(None) };
+    if shape.slots() * shape.part_flits() * u64::from(rows) > u64::from(u32::MAX) {
+        return Ok(None);
+    }
+    let mut main = stationary::main_template(shape, MatrixOutput::F32)?;
+    for offset in [stationary::FETCH_ROWS, stationary::ITER_ROWS, stationary::COMMIT_ROWS] {
+        main.set_u16(offset as usize, rows)?;
+    }
+    main.set_u32(stationary::FETCH_FLITS as usize,
+        (shape.slots() * shape.part_flits() * u64::from(rows)) as u32)?;
+    Ok(Some((main.bytes().to_vec(), stationary::trf_image(shape)?, sram_page_table())))
 }

@@ -1,33 +1,32 @@
-//! Cross-slice K contraction for K wider than one slice's TRF.
+//! K-group contraction: slices of one K group split K and the vector
+//! route's group accumulator adds their partial packets.
 //!
-//! Eight consecutive slices form a K group. Slice `8g + j` holds the 16
-//! weight channels of group g over K chunk j (`128·u` columns; the last
-//! chunk carries zero columns past K) and reads chunk j of every input row.
-//! The DPE output of the group meets in the vector route (Main route 11,
-//! VRU route mask 7): the group accumulator adds the eight partial packets of
-//! one row and delivers the sum to slice `8g + t mod 8`, whose Commit writes
-//! it. One DMA gathers each row's channel groups into slice `t mod 8`; a
-//! second writes the rows into Y. The core builds descriptors only.
+//! G consecutive slices (8 or 16) form a K group. Slice `G·g + j` holds the
+//! `8E` weight channels of group g (E accumulator entries of eight MAC rows)
+//! over K chunk j: the first `hi` slices of a group carry `u` 128-column
+//! units, the others `u − 1` units and one zero unit. Every slice reads chunk
+//! j of each input row. The DPE output meets in the vector route (Main route
+//! 11, VRU route mask G−1): the group accumulator adds the G partial packets
+//! of one row and entry and delivers the sum to slice `G·g + t mod G`, whose
+//! Commit writes it. One DMA gathers each row's channel groups into slice
+//! `t mod G`; a second writes the rows into Y. The core builds descriptors
+//! only. Every transfer of a batch carries its own DMA tag and WAIT: a tag
+//! tracks one outstanding transfer.
 
 use crate::isa::{Condition, Label, MainSfrImage, RngdAssembler, TucCommand, TucOperand, Width};
 use crate::native_matrix::MatrixOutput;
 
 use super::stationary::{self, clear_descriptor, destination_stride, fragment, fused, limit,
-    slots, source_stride, Shape};
+    slots, source_stride, tagged_slots, Shape};
 use super::{cache_lines, globalize, phase_start, phase_stop, preamble, publish_span,
-    publish_span_register, region_address, submit, CacheOperation, OUTPUTS, REGION, ROWS,
+    publish_span_register, region_address, submit, submit_posted, CacheOperation, OUTPUTS, REGION, ROWS,
     SCALAR_BYTES, SLICE_WINDOW, W_BASE, W_STRIDE, X_BASE, X_STRIDE, Y_BASE};
 
-/// Slices per K group and its log2.
-const GROUP: u64 = 8;
-const LOG_GROUP: u8 = 3;
 /// Columns per 256-byte K unit.
 const UNIT: u64 = 128;
-/// Channels per slice: eight MAC rows of two accumulator entries.
-const CHANNELS: u64 = 16;
-/// Channels per PE panel: one 16-channel group per K group of 64 slices.
-const PANEL_CHANNELS: u64 = CHANNELS * 64 / GROUP;
 const MAX_BLOCK_ROWS: u64 = 128;
+/// Accumulator entries per slice at most.
+const MAX_ENTRIES: u64 = 8;
 
 /// Slice SRAM offsets.
 const WEIGHTS: u64 = 0x0_0000;
@@ -35,7 +34,6 @@ const GATHER: u64 = 0x1_0000;
 const COMMIT: u64 = 0x2_0000;
 const INPUT: u64 = 0x2_8000;
 const SLICE_STRIDE: u64 = 0x40_0000;
-const GROUP_STRIDE: u64 = GROUP * SLICE_STRIDE;
 
 // Frame words in the resident schedule's scalar area (exclusive per call).
 const ROW0: u32 = 256;
@@ -52,8 +50,13 @@ const FINAL_A: u32 = 336;
 const FINAL_D: u32 = 344;
 const FINAL_SPLIT: u32 = 352;
 const PANEL_GROUPS: u32 = 360;
-/// Source step of one weight channel group: 16 · W_STRIDE.
+/// Source step of one weight channel group: channels · W_STRIDE.
 const W_GROUP_STEP: u32 = 368;
+/// Address of the zero fragment.
+const ZERO_ADDRESS: u32 = 376;
+/// Channels per slice (8E) and the gathered piece of one slice row.
+const SLICE_CHANNELS: u32 = 640;
+const PIECE: u32 = 648;
 const SL_IN_A: u32 = 384;
 const SL_IN_B: u32 = 416;
 const SL_W_A: u32 = 448;
@@ -63,7 +66,22 @@ const SL_GATHER: u32 = 544;
 const SL_FIN_A: u32 = 576;
 const SL_FIN_B: u32 = 608;
 const SL_IN_Z: u32 = 672;
-const SL_IN_P: u32 = 704;
+/// Weight slot tables of the second SRAM weight buffer.
+const SL_W2_A: u32 = 704;
+const SL_W2_B: u32 = 736;
+const SL_W2_Z: u32 = 768;
+/// Weight buffer of the current panel (0 or 1) and the next panel of the
+/// block: its first channel, channels per PE and channel groups.
+const CUR_SET: u32 = 800;
+const NEXT_BASE: u32 = 808;
+const NEXT_CHANNELS: u32 = 816;
+const NEXT_GROUPS: u32 = 824;
+/// The chosen entry count's Main and TRF images in the block.
+const IMAGES: u32 = 832;
+/// Nonzero when the block's first batch already started the next panel's
+/// weights; the panel batch's own flag for posting the next weights.
+const NEXT_POSTED: u32 = 840;
+const POST_NEXT: u32 = 848;
 
 // Region offsets: one 256-byte descriptor per fused PE and kind.
 const R_IN_A: u64 = 0x0000;
@@ -77,11 +95,23 @@ const R_FIN_B: u64 = 0x1c00;
 const R_IN_Z: u64 = 0x2000;
 const R_MAIN: u64 = 0x2400;
 const R_ZERO: u64 = 0x2a00;
-const R_IN_P: u64 = 0x2c00;
+/// Weight descriptors of the second SRAM weight buffer: R_W_A, R_W_B and
+/// R_W_Z each `R_W2_A - R_W_A` bytes further.
+const R_W2_A: u64 = 0x2c00;
+/// SRAM weight buffers: panels alternate; the next panel's weights load
+/// while the current panel computes.
+const WEIGHTS_B: u64 = 0x0_8000;
+/// Weight transfers carry tags 3..5 (buffer A) and 6..8 (buffer B): they
+/// stay outstanding across batch boundaries while tags 0..2 serve the
+/// input and the batch's own transfers.
+const WEIGHT_TAG: u64 = 3;
 
 const MAIN_BYTES: u64 = 1320;
+/// Block data: per entry count a Main image and the TRF images of the two
+/// SRAM weight buffers.
+const B_MAIN_STEP: u64 = 2048;
 const B_TRF: u64 = 1536;
-const B_BYTES: usize = 1792;
+const B_TRF_B: u64 = 1792;
 
 /// Main image patch offsets for the padded block row count.
 const FETCH_ROWS: u32 = 0x26;
@@ -90,48 +120,80 @@ const ITER_ROWS: u32 = 0xa6;
 const COMMIT_ROWS: u32 = 0x112;
 const ROUTE_ROWS: u32 = 0x16c;
 
-/// Layout `stationary_forms` bit that runs wide K through this form in
-/// place of the split-K core fold.
-pub(super) const CROSS: u8 = 16;
+/// Layout `stationary_forms` bit that runs wide K as split-K parts with the
+/// core fold in place of this form.
+pub(super) const FOLD: u8 = 16;
+/// Layout `stationary_forms` variant (bits 5..7) under which K groups also
+/// take widths of 256..1024 columns.
+const NARROW: u8 = 7;
 
-/// K chunks of one width: `units` 256-byte units per slice; slices
-/// `0..full` carry whole chunks and slice `full` the `rem` remaining units.
+/// K groups take the narrow widths under FORMS.
+pub(super) fn narrow(forms: u8) -> bool { forms >> 5 == NARROW }
+
+/// Widths of whole eight-slice groups of 128-column units: every slice of a
+/// group carries one chunk and no zero unit, and the slices hold one
+/// eighth of each input row (`benchmarks/rngd-matmul-bodies-20261003T021853`:
+/// 64 rows of K = 1024, N = 896 take 26.5 µs against 39.0 µs stationary).
+pub(super) fn whole_groups(columns: u64) -> bool { columns % (8 * UNIT) == 0 }
+
+/// K chunks of one width: `group` slices per K group (`log` its log2); the
+/// first `hi` slices carry `units` 128-column units, the others `units − 1`
+/// and one zero unit; up to `entries` accumulator entries per slice.
 #[derive(Clone, Copy)]
 struct Chunks {
+    group: u64,
+    log: u8,
     units: u64,
-    full: u64,
-    rem: u64,
+    hi: u64,
+    entries: u64,
 }
 
 impl Chunks {
-    fn of(columns: u64) -> Option<Self> {
-        if columns <= stationary::MAX_K || columns % UNIT != 0 { return None; }
+    /// Eight-slice groups whenever their chunks fit a slice, else sixteen:
+    /// weight transfers from HBM run faster in long contiguous runs, so the
+    /// widest chunks move in the fewest runs.
+    fn of(columns: u64, narrow: bool) -> Option<Self> {
+        let least = if narrow || whole_groups(columns) { 2 * UNIT } else { stationary::MAX_K + 1 };
+        if columns < least || columns % UNIT != 0 { return None; }
         let total = columns / UNIT;
-        let units = total.div_ceil(GROUP);
-        let (full, rem) = (total / units, total % units);
-        // Every slice of a group carries K columns.
-        (units * UNIT <= stationary::MAX_K && full + u64::from(rem > 0) == GROUP)
-            .then_some(Self { units, full, rem })
+        [(8_u64, 3_u8), (16, 4)].into_iter().filter_map(|(group, log)| {
+            let units = total.div_ceil(group);
+            let fit = (16 / units).min(MAX_ENTRIES);
+            let entries = if fit >= 2 { 1 << fit.ilog2() } else { 0 };
+            (units * UNIT <= stationary::MAX_K && entries >= 2)
+                .then_some(Self { group, log, units, hi: total - group * (units - 1), entries })
+        }).next()
     }
+    fn lo(self) -> u64 { self.group - self.hi }
     fn columns(self) -> u64 { self.units * UNIT }
     fn row_bytes(self) -> u64 { 2 * self.columns() }
+    fn group_stride(self) -> u64 { self.group * SLICE_STRIDE }
+    /// K groups of one fused PE.
+    fn groups(self) -> u64 { 64 / self.group }
+    /// Entry counts of the block, widest first.
+    fn entry_counts(self) -> Vec<u64> {
+        let mut counts = Vec::new();
+        let mut entries = self.entries;
+        while entries >= 2 { counts.push(entries); entries /= 2; }
+        counts
+    }
 }
 
-/// Widths the cross-slice form takes: FP32 output, K a whole number of
-/// 128-column units in eight chunks of at most 1024 columns.
-pub(super) fn admits(columns: u64, output: MatrixOutput) -> bool {
-    output == MatrixOutput::F32 && Chunks::of(columns)
-        .and_then(|chunks| Shape::of(chunks.columns(), output)).is_some()
+/// Widths the K-group form takes: K a whole number of 128-column units in
+/// 8 or 16 chunks of at most 1024 columns.
+pub(super) fn admits(columns: u64, forms: u8) -> bool {
+    Chunks::of(columns, narrow(forms))
+        .is_some_and(|chunks| Shape::with_entries(chunks.columns(), 2).is_some())
 }
 
-/// Route-11 Main of one chunk width: the stationary DPE walk, the eight-slice
-/// group accumulator and a Commit of `rows / 8` rows per slice. Layout
-/// `stationary_forms` bits 5..7 pick the Main variant: 1 sets the fetch
-/// network geometry of the supplied DPE Mains (`+0x59 = 8`), 2 routes the
-/// reduce unit's cluster IO straight from its input, 3 commits each slice's
-/// own packets through route 9, 4 runs route 11 with groups of one slice, 5
-/// sends rows `Q·d..Q·d+Q` to group ordinal d.
-fn main_template(shape: Shape, output: MatrixOutput, variant: u8)
+/// Route-11 Main of one chunk width and entry count: the stationary DPE
+/// walk, the group accumulator and a Commit of `rows / G` rows per slice.
+/// Layout `stationary_forms` bits 5..7 pick the Main variant: 1 sets the
+/// fetch network geometry of the supplied DPE Mains (`+0x59 = 8`), 2 routes
+/// the reduce unit's cluster IO straight from its input, 3 commits each
+/// slice's own packets through route 9, 4 runs route 11 with groups of one
+/// slice, 5 sends rows `Q·d..Q·d+Q` to group ordinal d.
+fn main_template(shape: Shape, output: MatrixOutput, chunks: Chunks, variant: u8)
     -> Result<MainSfrImage, String> {
     let mut sfr = stationary::main_template(shape, output)?;
     if variant == 3 { return Ok(sfr); }
@@ -139,11 +201,13 @@ fn main_template(shape: Shape, output: MatrixOutput, variant: u8)
     if variant == 1 { sfr.set_u8(0x59, 8)?; }
     // VRU: IO ← DistributeChannel, GACC ← VRU, Reduce ← DataPath.
     sfr.set_u16(0x160, 0x0143)?;
+    let entries = shape.entries as u16;
+    let group = chunks.group as u16;
     let (mask, log, route) = match variant {
-        4 => (0, 0, [(2_u16, 0_u16), (1, 0), (1, 0)]),
-        5 => ((GROUP - 1) as u8, LOG_GROUP, [(2, 0), (1, 0), (GROUP as u16, 1)]),
-        // Packet n = e + 2t of the group sum goes to group ordinal t mod 8.
-        _ => ((GROUP - 1) as u8, LOG_GROUP, [(2, 0), (GROUP as u16, 1), (1, 0)]),
+        4 => (0, 0, [(entries, 0_u16), (1, 0), (1, 0)]),
+        5 => ((group - 1) as u8, chunks.log, [(entries, 0), (1, 0), (group, 1)]),
+        // Packet n = e + E·t of the group sum goes to group ordinal t mod G.
+        _ => ((group - 1) as u8, chunks.log, [(entries, 0), (group, 1), (1, 0)]),
     };
     sfr.set_u8(0x164, mask)?;
     sfr.set_u8(0x165, log)?;
@@ -168,15 +232,23 @@ fn main_template(shape: Shape, output: MatrixOutput, variant: u8)
     Ok(sfr)
 }
 
-/// Main template and TRF image of COLUMNS, or `None` outside the form.
+/// Main templates and TRF images of COLUMNS per entry count, widest first,
+/// or `None` outside the form.
 pub(super) fn block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, forms: u8)
     -> Result<Option<Label>, String> {
-    if !admits(columns, output) { return Ok(None); }
-    let chunks = Chunks::of(columns).ok_or("cross-slice chunks")?;
-    let shape = Shape::of(chunks.columns(), output).ok_or("cross-slice shape")?;
-    let mut data = vec![0_u8; B_BYTES];
-    data[..MAIN_BYTES as usize].copy_from_slice(main_template(shape, output, forms >> 5)?.bytes());
-    data[B_TRF as usize..][..256].copy_from_slice(&stationary::trf_image(shape)?);
+    if !admits(columns, forms) { return Ok(None); }
+    let chunks = Chunks::of(columns, narrow(forms)).ok_or("K-group chunks")?;
+    let counts = chunks.entry_counts();
+    let mut data = vec![0_u8; B_MAIN_STEP as usize * counts.len()];
+    for (index, &entries) in counts.iter().enumerate() {
+        let shape = Shape::with_entries(chunks.columns(), entries).ok_or("K-group shape")?;
+        let at = B_MAIN_STEP as usize * index;
+        data[at..][..MAIN_BYTES as usize]
+            .copy_from_slice(main_template(shape, output, chunks, forms >> 5)?.bytes());
+        data[at + B_TRF as usize..][..256].copy_from_slice(&stationary::trf_image(shape)?);
+        data[at + B_TRF_B as usize..][..256]
+            .copy_from_slice(&stationary::trf_image_at(shape, WEIGHTS_B as u32)?);
+    }
     let entry = a.label();
     a.b(entry)?;
     let label = a.append_data_aligned(&data, 256)?;
@@ -216,8 +288,15 @@ fn fragments(a: &mut RngdAssembler, frag: u32, bytes: u64) -> Result<(), String>
     limit(a, 1, 3)
 }
 
-/// Descriptor at region offset TABLE + 256·PE with SOURCE (X1) and
-/// DESTINATION (X2) bases, globalized for fused PE PE. Uses X10, X22.
+/// Axes 0 and 1 of the descriptor at X22: BYTES of zero fragments from a
+/// stride-0 source. Uses X4..X6.
+fn zero_fragments(a: &mut RngdAssembler, bytes: u64) -> Result<(), String> {
+    axis(a, 0, Value::Const(1), Value::Const(256), Value::Const(256))?;
+    axis(a, 1, Value::Const(bytes / 256), Value::Const(0), Value::Const(256))
+}
+
+/// Descriptor at region offset TABLE + 256·PE with SOURCE (X7) and
+/// DESTINATION (X8) bases, globalized for fused PE PE. Uses X10, X22.
 fn open(a: &mut RngdAssembler, table: u64, pe: usize) -> Result<(), String> {
     region_address(a, 22, table + 256 * pe as u64)?;
     clear_descriptor(a)?;
@@ -241,12 +320,15 @@ fn input_row(a: &mut RngdAssembler, offset: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// X7 = W_BASE + (PANEL_BASE + PE · PE_CHANNELS) · W_STRIDE + OFFSET.
-fn weight_row(a: &mut RngdAssembler, pe: usize, offset: u64) -> Result<(), String> {
-    a.load(Width::Dword, 7, 31, PE_CHANNELS)?;
+/// X7 = W_BASE + (BASE + PE · CHANNELS) · W_STRIDE + OFFSET for the frame
+/// words BASE and CHANNELS.
+fn weight_row(a: &mut RngdAssembler, words: [u32; 2], pe: usize, offset: u64)
+    -> Result<(), String> {
+    let [base, channels] = words;
+    a.load(Width::Dword, 7, 31, channels)?;
     a.mov_imm64(1, pe as u64)?;
     a.mul_reg64(7, 7, 1)?;
-    a.load(Width::Dword, 1, 31, PANEL_BASE)?;
+    a.load(Width::Dword, 1, 31, base)?;
     a.add_reg64(7, 7, 1)?;
     a.load(Width::Dword, 1, 31, W_STRIDE)?;
     a.mul_reg64(7, 7, 1)?;
@@ -265,111 +347,189 @@ fn slice_address(a: &mut RngdAssembler, slice: u64, offset: u64) -> Result<(), S
 }
 
 /// Input descriptors of the row block: chunk j of each row into slices
-/// `8g + j` of every group.
+/// `G·g + j` of every group: A for the `hi` whole chunks, B for the short
+/// chunks and Z for their zero unit.
 fn input_descriptors(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Result<(), String> {
     let row = chunks.row_bytes();
+    let groups = chunks.groups();
+    let (hi, lo, units) = (chunks.hi, chunks.lo(), chunks.units);
     for pe in 0..pes {
         input_row(a, 0)?;
         slice_address(a, 0, INPUT)?;
         open(a, R_IN_A, pe)?;
-        fragments(a, FRAG_X, chunks.units * 256)?;
+        fragments(a, FRAG_X, units * 256)?;
         axis(a, 2, Value::Word(BLOCK_ROWS), Value::Word(X_STRIDE), Value::Const(row))?;
-        axis(a, 3, Value::Const(chunks.full), Value::Const(row), Value::Const(SLICE_STRIDE))?;
-        axis(a, 4, Value::Const(GROUP), Value::Const(0), Value::Const(GROUP_STRIDE))?;
-        if chunks.rem > 0 {
-            input_row(a, chunks.full * row)?;
-            slice_address(a, chunks.full, INPUT)?;
+        axis(a, 3, Value::Const(hi), Value::Const(row), Value::Const(SLICE_STRIDE))?;
+        axis(a, 4, Value::Const(groups), Value::Const(0), Value::Const(chunks.group_stride()))?;
+        if lo > 0 && units > 1 {
+            input_row(a, hi * row)?;
+            slice_address(a, hi, INPUT)?;
             open(a, R_IN_B, pe)?;
-            fragments(a, FRAG_X, chunks.rem * 256)?;
+            fragments(a, FRAG_X, (units - 1) * 256)?;
             axis(a, 2, Value::Word(BLOCK_ROWS), Value::Word(X_STRIDE), Value::Const(row))?;
-            axis(a, 3, Value::Const(GROUP), Value::Const(0), Value::Const(GROUP_STRIDE))?;
+            axis(a, 3, Value::Const(lo), Value::Const(row - 256), Value::Const(SLICE_STRIDE))?;
+            axis(a, 4, Value::Const(groups), Value::Const(0), Value::Const(chunks.group_stride()))?;
+        }
+        if lo > 0 {
             // Zero input columns past K: the MAC evaluates 0 × NaN as NaN, so
             // both factors of the padding carry zero.
-            region_address(a, 7, R_ZERO)?;
-            slice_address(a, chunks.full, INPUT + chunks.rem * 256)?;
+            a.load(Width::Dword, 7, 31, ZERO_ADDRESS)?;
+            slice_address(a, hi, INPUT + (units - 1) * 256)?;
             open(a, R_IN_Z, pe)?;
-            axis(a, 0, Value::Const(1), Value::Const(256), Value::Const(256))?;
-            axis(a, 1, Value::Const(chunks.units - chunks.rem), Value::Const(0),
-                Value::Const(256))?;
+            zero_fragments(a, 256)?;
             axis(a, 2, Value::Word(BLOCK_ROWS), Value::Const(0), Value::Const(row))?;
-            axis(a, 3, Value::Const(GROUP), Value::Const(0), Value::Const(GROUP_STRIDE))?;
+            axis(a, 3, Value::Const(lo), Value::Const(0), Value::Const(SLICE_STRIDE))?;
+            axis(a, 4, Value::Const(groups), Value::Const(0), Value::Const(chunks.group_stride()))?;
         }
-    }
-    // Zero the eight rows after the block in every slice: the padded rows
-    // of the last row group carry zero products.
-    for pe in 0..pes {
-        region_address(a, 7, R_ZERO)?;
-        a.load(Width::Dword, 8, 31, BLOCK_ROWS)?;
-        a.mov_imm64(1, row)?;
-        a.mul_reg64(8, 8, 1)?;
-        a.mov_imm64(1, SLICE_WINDOW + INPUT)?;
-        a.add_reg64(8, 8, 1)?;
-        open(a, R_IN_P, pe)?;
-        axis(a, 0, Value::Const(1), Value::Const(256), Value::Const(256))?;
-        axis(a, 1, Value::Const(chunks.units), Value::Const(0), Value::Const(256))?;
-        axis(a, 2, Value::Const(GROUP), Value::Const(0), Value::Const(row))?;
-        axis(a, 3, Value::Const(64), Value::Const(0), Value::Const(SLICE_STRIDE))?;
     }
     region_address(a, 22, R_IN_A)?;
     publish_span(a, 22, R_W_A - R_IN_A)?;
     region_address(a, 22, R_IN_Z)?;
     publish_span(a, 22, 256 * pes as u64)?;
-    region_address(a, 22, R_IN_P)?;
-    publish_span(a, 22, 256 * pes as u64)?;
-    slots(a, R_IN_P, SL_IN_P, pes, None)?;
     slots(a, R_IN_A, SL_IN_A, pes, None)?;
-    if chunks.rem > 0 {
-        slots(a, R_IN_B, SL_IN_B, pes, None)?;
-        slots(a, R_IN_Z, SL_IN_Z, pes, None)?;
-    }
+    if lo > 0 && units > 1 { tagged_slots(a, R_IN_B, SL_IN_B, pes, None, 1)?; }
+    if lo > 0 { tagged_slots(a, R_IN_Z, SL_IN_Z, pes, None, 2)?; }
     Ok(())
 }
 
-/// Panel descriptors: weights of the PE's channel groups, the zero tail of
-/// the last chunk, the gather into slice `t mod 8` and the final Y rows.
-fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element: u64,
-    pes: usize) -> Result<(), String> {
+/// Frame words of the weight descriptor routine: the buffer set's SRAM
+/// offset, region table offset, slot word offset and DMA tag bits, then the
+/// panel's first channel, channels per PE and channel groups.
+const WD_BUFFER: u32 = 936;
+const WD_TABLE: u32 = 944;
+const WD_SLOTS: u32 = 952;
+const WD_TAG: u32 = 960;
+const WD_BASE: u32 = 968;
+const WD_CHANNELS: u32 = 976;
+const WD_GROUPS: u32 = 984;
+/// Buffer B's offsets from buffer A: SRAM, descriptor tables and slot words.
+const SET_BUFFER: u64 = WEIGHTS_B - WEIGHTS;
+const SET_TABLE: u64 = R_W2_A - R_W_A;
+const SET_SLOTS: u64 = (SL_W2_A - SL_W_A) as u64;
+
+/// Body of the weight descriptor routine (entered by `bl`, returns through
+/// X30): one panel's weight descriptors into the buffer set the WD_* frame
+/// words name, for the panel words WD_BASE, WD_CHANNELS and WD_GROUPS: the
+/// PE's channel groups (A whole chunks, B short chunks, Z their zero unit).
+/// Tags 3..5 for buffer A, 6..8 for buffer B. Uses X1..X10, X22.
+fn weight_routine(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Result<(), String> {
     let row = chunks.row_bytes();
+    let (hi, lo, units) = (chunks.hi, chunks.lo(), chunks.units);
+    let gs = chunks.group_stride();
+    let tables = [R_W_A, R_W_B, R_W_Z];
+    let table_slots = [SL_W_A, SL_W_B, SL_W_Z];
+    // X8 = SLICE_WINDOW + SLICE · SLICE_STRIDE + OFFSET in the set's buffer.
+    let set_slice = |a: &mut RngdAssembler, slice: u64, offset: u64| -> Result<(), String> {
+        slice_address(a, slice, WEIGHTS + offset)?;
+        a.load(Width::Dword, 1, 31, WD_BUFFER)?;
+        a.add_reg64(8, 8, 1)
+    };
+    // `open` on the set's table.
+    let set_open = |a: &mut RngdAssembler, table: u64, pe: usize| -> Result<(), String> {
+        region_address(a, 22, table + 256 * pe as u64)?;
+        a.load(Width::Dword, 1, 31, WD_TABLE)?;
+        a.add_reg64(22, 22, 1)?;
+        clear_descriptor(a)?;
+        globalize(a, 7, pe)?;
+        globalize(a, 8, pe)?;
+        a.store(Width::Dword, 7, 22, 0x10)?;
+        a.store(Width::Dword, 8, 22, 0x18)
+    };
     a.load(Width::Dword, 9, 31, W_STRIDE)?;
-    a.lsl_imm64(9, 9, 4)?;
+    a.load(Width::Dword, 1, 31, SLICE_CHANNELS)?;
+    a.mul_reg64(9, 9, 1)?;
     a.store(Width::Dword, 9, 31, W_GROUP_STEP)?;
     for pe in 0..pes {
-        weight_row(a, pe, 0)?;
-        slice_address(a, 0, WEIGHTS)?;
-        open(a, R_W_A, pe)?;
-        fragments(a, FRAG_W, chunks.units * 256)?;
-        axis(a, 2, Value::Const(CHANNELS), Value::Word(W_STRIDE), Value::Const(row))?;
-        axis(a, 3, Value::Const(chunks.full), Value::Const(row), Value::Const(SLICE_STRIDE))?;
-        axis(a, 4, Value::Word(PANEL_GROUPS), Value::Word(W_GROUP_STEP),
-            Value::Const(GROUP_STRIDE))?;
-        if chunks.rem > 0 {
-            weight_row(a, pe, chunks.full * row)?;
-            slice_address(a, chunks.full, WEIGHTS)?;
-            open(a, R_W_B, pe)?;
-            fragments(a, FRAG_W, chunks.rem * 256)?;
-            axis(a, 2, Value::Const(CHANNELS), Value::Word(W_STRIDE), Value::Const(row))?;
-            axis(a, 3, Value::Word(PANEL_GROUPS), Value::Word(W_GROUP_STEP),
-                Value::Const(GROUP_STRIDE))?;
-            region_address(a, 7, R_ZERO)?;
-            slice_address(a, chunks.full, WEIGHTS + chunks.rem * 256)?;
-            open(a, R_W_Z, pe)?;
-            axis(a, 0, Value::Const(1), Value::Const(256), Value::Const(256))?;
-            axis(a, 1, Value::Const(chunks.units - chunks.rem), Value::Const(0),
-                Value::Const(256))?;
-            axis(a, 2, Value::Const(CHANNELS), Value::Const(0), Value::Const(row))?;
-            axis(a, 3, Value::Word(PANEL_GROUPS), Value::Const(0), Value::Const(GROUP_STRIDE))?;
+        weight_row(a, [WD_BASE, WD_CHANNELS], pe, 0)?;
+        set_slice(a, 0, 0)?;
+        set_open(a, tables[0], pe)?;
+        fragments(a, FRAG_W, units * 256)?;
+        axis(a, 2, Value::Word(SLICE_CHANNELS), Value::Word(W_STRIDE), Value::Const(row))?;
+        axis(a, 3, Value::Const(hi), Value::Const(row), Value::Const(SLICE_STRIDE))?;
+        axis(a, 4, Value::Word(WD_GROUPS), Value::Word(W_GROUP_STEP), Value::Const(gs))?;
+        if lo > 0 && units > 1 {
+            weight_row(a, [WD_BASE, WD_CHANNELS], pe, hi * row)?;
+            set_slice(a, hi, 0)?;
+            set_open(a, tables[1], pe)?;
+            fragments(a, FRAG_W, (units - 1) * 256)?;
+            axis(a, 2, Value::Word(SLICE_CHANNELS), Value::Word(W_STRIDE), Value::Const(row))?;
+            axis(a, 3, Value::Const(lo), Value::Const(row - 256), Value::Const(SLICE_STRIDE))?;
+            axis(a, 4, Value::Word(WD_GROUPS), Value::Word(W_GROUP_STEP), Value::Const(gs))?;
         }
-        // Gather: group g's piece of row t = 8a + d, held by slice 8g + d at
-        // COMMIT + piece·a, lands in slice d at GATHER + RB·a + piece·g.
+        if lo > 0 {
+            a.load(Width::Dword, 7, 31, ZERO_ADDRESS)?;
+            set_slice(a, hi, (units - 1) * 256)?;
+            set_open(a, tables[2], pe)?;
+            zero_fragments(a, 256)?;
+            axis(a, 2, Value::Word(SLICE_CHANNELS), Value::Const(0), Value::Const(row))?;
+            axis(a, 3, Value::Const(lo), Value::Const(0), Value::Const(SLICE_STRIDE))?;
+            axis(a, 4, Value::Word(WD_GROUPS), Value::Const(0), Value::Const(gs))?;
+        }
+    }
+    for (index, &table) in tables.iter().enumerate() {
+        region_address(a, 22, table)?;
+        a.load(Width::Dword, 1, 31, WD_TABLE)?;
+        a.add_reg64(22, 22, 1)?;
+        publish_span(a, 22, 256 * pes as u64)?;
+        // Slot words at SP + WD_SLOTS + table_slots[index] + 8·pe.
+        a.load(Width::Dword, 9, 31, WD_SLOTS)?;
+        a.add_imm64(10, 31, 0)?;
+        a.add_reg64(9, 9, 10)?;
+        for pe in 0..super::MAX_PES {
+            if pe >= pes {
+                a.mov_imm64(1, super::EMPTY_SLOT)?;
+                a.store(Width::Dword, 1, 9, table_slots[index] + 8 * pe as u32)?;
+                continue;
+            }
+            region_address(a, 22, table + 256 * pe as u64)?;
+            a.load(Width::Dword, 1, 31, WD_TABLE)?;
+            a.add_reg64(22, 22, 1)?;
+            globalize(a, 22, pe)?;
+            a.mov_imm64(1, (WEIGHT_TAG + index as u64) << 40)?;
+            a.orr_reg64(22, 22, 1)?;
+            a.load(Width::Dword, 1, 31, WD_TAG)?;
+            a.add_reg64(22, 22, 1)?;
+            a.store(Width::Dword, 22, 9, table_slots[index] + 8 * pe as u32)?;
+        }
+    }
+    a.ret(30)
+}
+
+/// Weight descriptors of the panel words WORDS into buffer set X1 (0 or 1)
+/// through the routine at ROUTINE. Uses X1..X10, X22, X30.
+fn call_weights(a: &mut RngdAssembler, routine: Label, words: [u32; 3]) -> Result<(), String> {
+    for (offset, scale) in [(WD_BUFFER, SET_BUFFER), (WD_TABLE, SET_TABLE),
+        (WD_SLOTS, SET_SLOTS), (WD_TAG, 3 << 40)] {
+        a.mov_imm64(2, scale)?;
+        a.mul_reg64(2, 2, 1)?;
+        a.store(Width::Dword, 2, 31, offset)?;
+    }
+    for (from, to) in words.into_iter().zip([WD_BASE, WD_CHANNELS, WD_GROUPS]) {
+        a.load(Width::Dword, 2, 31, from)?;
+        a.store(Width::Dword, 2, 31, to)?;
+    }
+    a.bl(routine)
+}
+
+/// Output descriptors of the current panel: the gather into slice
+/// `t mod G` and the final Y rows.
+fn output_descriptors(a: &mut RngdAssembler, chunks: Chunks, element: super::ElementSource,
+    pes: usize)
+    -> Result<(), String> {
+    let group = chunks.group;
+    let gs = chunks.group_stride();
+    for pe in 0..pes {
+        // Gather: group g's piece of row t = G·b + d, held by slice G·g + d at
+        // COMMIT + piece·b, lands in slice d at GATHER + RB·b + piece·g.
         slice_address(a, 0, COMMIT)?;
         a.mov_reg64(7, 8)?;
         slice_address(a, 0, GATHER)?;
         open(a, R_GATHER, pe)?;
-        axis(a, 0, Value::Const(1), Value::Const(piece), Value::Const(piece))?;
-        axis(a, 1, Value::Word(PANEL_GROUPS), Value::Const(GROUP_STRIDE), Value::Const(piece))?;
-        axis(a, 2, Value::Word(ROW_GROUPS), Value::Const(piece), Value::Word(GATHER_ROW))?;
-        axis(a, 3, Value::Const(GROUP), Value::Const(SLICE_STRIDE), Value::Const(SLICE_STRIDE))?;
-        // Final: slice d's gathered rows into Y rows ROW0 + 8a + d.
+        axis(a, 0, Value::Const(1), Value::Word(PIECE), Value::Word(PIECE))?;
+        axis(a, 1, Value::Word(PANEL_GROUPS), Value::Const(gs), Value::Word(PIECE))?;
+        axis(a, 2, Value::Word(ROW_GROUPS), Value::Word(PIECE), Value::Word(GATHER_ROW))?;
+        axis(a, 3, Value::Const(group), Value::Const(SLICE_STRIDE), Value::Const(SLICE_STRIDE))?;
+        // Final: slice d's gathered rows into Y rows ROW0 + G·b + d.
         for (table, second) in [(R_FIN_A, false), (R_FIN_B, true)] {
             let skip = a.label();
             if second {
@@ -377,11 +537,11 @@ fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element:
                 a.cmp_imm64(1, 0)?;
                 a.b_cond(Condition::Eq, skip)?;
             }
-            // X24 = Y + (ROW0 + 8·first) · Y_ROW + channel base · element.
+            // X24 = Y + (ROW0 + G·first) · Y_ROW + channel base · element.
             a.load(Width::Dword, 1, 31, ROW0)?;
             if second {
                 a.load(Width::Dword, 2, 31, FINAL_A)?;
-                a.lsl_imm64(2, 2, LOG_GROUP)?;
+                a.lsl_imm64(2, 2, chunks.log)?;
                 a.add_reg64(1, 1, 2)?;
             }
             a.load(Width::Dword, 2, 31, Y_ROW)?;
@@ -391,12 +551,12 @@ fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element:
             a.mul_reg64(2, 2, 3)?;
             a.load(Width::Dword, 3, 31, PANEL_BASE)?;
             a.add_reg64(2, 2, 3)?;
-            a.mov_imm64(3, element)?;
+            element.load(a, 3)?;
             a.mul_reg64(2, 2, 3)?;
             a.add_reg64(1, 1, 2)?;
             a.load(Width::Dword, 2, 31, Y_BASE)?;
             a.add_reg64(24, 2, 1)?;
-            // Source: slice 0's gathered rows from group `first`.
+            // Source: slice 0's gathered rows from row group `first`.
             slice_address(a, 0, GATHER)?;
             if second {
                 a.load(Width::Dword, 1, 31, FINAL_A)?;
@@ -407,12 +567,12 @@ fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element:
             a.mov_reg64(7, 8)?;
             a.mov_reg64(8, 24)?;
             open(a, table, pe)?;
-            // Fragment: the widest that divides the destination, the
-            // gathered row and Y's row pitch.
+            // Fragment: the whole gathered row, or the widest that divides
+            // the destination, the gathered row and Y's row pitch.
             a.load(Width::Dword, 2, 31, Y_ROW)?;
             a.orr_reg64(2, 2, 24)?;
             a.load(Width::Dword, 3, 31, GATHER_ROW)?;
-            fragment(a)?;
+            stationary::run_fragment(a)?;
             for index in 0..2 {
                 source_stride(a, index, 1)?;
                 destination_stride(a, index, 1)?;
@@ -421,7 +581,7 @@ fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element:
             a.udiv_reg64(3, 3, 1)?;
             limit(a, 1, 3)?;
             a.load(Width::Dword, 6, 31, Y_ROW)?;
-            a.lsl_imm64(6, 6, LOG_GROUP)?;
+            a.lsl_imm64(6, 6, chunks.log)?;
             a.load(Width::Dword, 5, 31, GATHER_ROW)?;
             if second { a.mov_imm64(4, 1)?; } else { a.load(Width::Dword, 4, 31, FINAL_A)?; }
             limit(a, 2, 4)?;
@@ -429,7 +589,7 @@ fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element:
             destination_stride(a, 2, 6)?;
             if second {
                 a.load(Width::Dword, 4, 31, BLOCK_ROWS)?;
-                a.mov_imm64(5, GROUP - 1)?;
+                a.mov_imm64(5, group - 1)?;
                 a.and_reg64(4, 4, 5)?;
             } else {
                 a.load(Width::Dword, 4, 31, FINAL_D)?;
@@ -442,23 +602,17 @@ fn panel_descriptors(a: &mut RngdAssembler, chunks: Chunks, piece: u64, element:
             a.bind(skip)?;
         }
     }
-    region_address(a, 22, R_W_A)?;
-    publish_span(a, 22, R_IN_Z - R_W_A)?;
-    slots(a, R_W_A, SL_W_A, pes, None)?;
-    if chunks.rem > 0 {
-        slots(a, R_W_B, SL_W_B, pes, None)?;
-        slots(a, R_W_Z, SL_W_Z, pes, None)?;
-    }
+    region_address(a, 22, R_GATHER)?;
+    publish_span(a, 22, R_IN_Z - R_GATHER)?;
     slots(a, R_GATHER, SL_GATHER, pes, None)?;
     slots(a, R_FIN_A, SL_FIN_A, pes, None)?;
-    slots(a, R_FIN_B, SL_FIN_B, pes, None)
+    tagged_slots(a, R_FIN_B, SL_FIN_B, pes, None, 1)
 }
 
-/// Cross-slice schedule for COLUMNS. Entry: X22 names the width's block.
-/// Calls outside the shape and alignment continue at RESIDENT with X21
-/// intact.
+/// K-group schedule for COLUMNS. Entry: X22 names the width's block. Calls
+/// outside the shape and alignment continue at RESIDENT with X21 intact.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pes: usize,
+pub(super) fn emit(a: &mut RngdAssembler, columns: u64, element: super::ElementSource, pes: usize,
     forms: u8, fill: Label, resident: Label, done: Label, returned: Label, phases: Option<u64>)
     -> Result<(), String> {
     let variant = forms >> 5;
@@ -466,21 +620,15 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
     // that carries the per-block count.
     let padded_commit = matches!(variant, 3 | 4);
     let route_axis = match variant { 3 => None, 4 | 5 => Some(0x16a_u32), _ => Some(ROUTE_ROWS) };
-    let chunks = Chunks::of(columns).ok_or("cross-slice chunks")?;
-    let shape = Shape::of(chunks.columns(), output).ok_or("cross-slice shape")?;
-    let element = match output { MatrixOutput::F32 => 4_u64, MatrixOutput::Bf16 => 2 };
-    let piece = shape.entries * shape.packet(output);
-    let flits = shape.slots() * shape.part_flits();
-    // Admission: whole 16-channel slices per fused PE, 32-byte bases and
-    // strides.
+    let chunks = Chunks::of(columns, narrow(forms)).ok_or("K-group chunks")?;
+    let counts = chunks.entry_counts();
+    let (group, log) = (chunks.group, chunks.log);
+    let flits_per_entry = chunks.columns() / 16;
+    // Admission: 32-byte bases and strides, and whole slices of an entry
+    // count per fused PE: the widest entry count whose channels divide each
+    // PE's share takes the call (X21 its Main and TRF images).
     let reject = a.label();
     let admitted = a.label();
-    a.mov_imm64(2, CHANNELS * pes as u64)?;
-    a.load(Width::Dword, 1, 31, OUTPUTS)?;
-    a.udiv_reg64(3, 1, 2)?;
-    a.mul_reg64(3, 3, 2)?;
-    a.cmp_reg64(3, 1)?;
-    a.b_cond(Condition::Ne, reject)?;
     for (base, stride) in [(X_BASE, Some(X_STRIDE)), (W_BASE, Some(W_STRIDE)), (Y_BASE, None)] {
         a.load(Width::Dword, 1, 31, base)?;
         if let Some(stride) = stride {
@@ -492,7 +640,27 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
         a.cmp_imm64(1, 0)?;
         a.b_cond(Condition::Ne, reject)?;
     }
-    a.b(admitted)?;
+    for (index, &entries) in counts.iter().enumerate() {
+        let next = a.label();
+        a.mov_imm64(2, 8 * entries * pes as u64)?;
+        a.load(Width::Dword, 1, 31, OUTPUTS)?;
+        a.udiv_reg64(3, 1, 2)?;
+        a.mul_reg64(3, 3, 2)?;
+        a.cmp_reg64(3, 1)?;
+        a.b_cond(Condition::Ne, next)?;
+        a.mov_imm64(1, 8 * entries)?;
+        a.store(Width::Dword, 1, 31, SLICE_CHANNELS)?;
+        // A piece: `entries` packets of eight elements.
+        element.load(a, 1)?;
+        a.lsl_imm64(1, 1, 3)?;
+        a.mov_imm64(4, entries)?;
+        a.mul_reg64(1, 1, 4)?;
+        a.store(Width::Dword, 1, 31, PIECE)?;
+        a.mov_imm64(21, B_MAIN_STEP * index as u64)?;
+        a.add_reg64(21, 22, 21)?;
+        a.b(admitted)?;
+        a.bind(next)?;
+    }
     a.bind(reject)?;
     a.b(resident)?;
     a.bind(admitted)?;
@@ -502,11 +670,11 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
     a.lsr_imm64(1, 1, 8)?;
     a.lsl_imm64(1, 1, 8)?;
     a.store(Width::Dword, 1, 31, REGION)?;
-    // Main copy for the per-block row counts; the TRF image stays in the
-    // block.
+    // Main copy of the chosen entry count (X21) for the per-block row
+    // counts; the TRF image stays in the block.
     region_address(a, 23, R_MAIN)?;
     a.store(Width::Dword, 23, 31, MAIN_COPY)?;
-    a.mov_reg64(1, 22)?;
+    a.mov_reg64(1, 21)?;
     a.mov_reg64(2, 23)?;
     a.mov_imm64(3, MAIN_BYTES.div_ceil(8))?;
     let copy = a.label();
@@ -518,9 +686,11 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
     a.sub_imm64(3, 3, 1)?;
     a.cmp_imm64(3, 0)?;
     a.b_cond(Condition::Ne, copy)?;
-    a.add_imm64(28, 22, B_TRF as u16)?;
-    // 256 zero bytes fill the K columns past the last chunk.
+    a.store(Width::Dword, 21, 31, IMAGES)?;
+    a.store(Width::Dword, 31, 31, CUR_SET)?;
+    // 256 zero bytes fill the K columns past each short chunk.
     region_address(a, 24, R_ZERO)?;
+    a.store(Width::Dword, 24, 31, ZERO_ADDRESS)?;
     for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 24, offset)?; }
     publish_span(a, 24, 256)?;
     // Fragments: 256 bytes for 256-byte bases and row strides.
@@ -533,7 +703,7 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
         a.store(Width::Dword, 1, 31, word)?;
     }
     a.load(Width::Dword, 1, 31, OUTPUTS)?;
-    a.mov_imm64(2, element)?;
+    element.load(a, 2)?;
     a.mul_reg64(1, 1, 2)?;
     a.store(Width::Dword, 1, 31, Y_ROW)?;
     // Inputs in lead SCM reach the DMA engines through a cache clean.
@@ -549,44 +719,115 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
         publish_span_register(a, 24, 25)?;
         a.bind(far)?;
     }
+    // Y in lead SCM: its lines leave the cache before the DMA writes them,
+    // so no dirty line returns over the written rows.
+    let far = a.label();
+    a.load(Width::Dword, 24, 31, Y_BASE)?;
+    a.mov_imm64(1, SLICE_WINDOW)?;
+    a.cmp_reg64(24, 1)?;
+    a.b_cond(Condition::Cs, far)?;
+    a.load(Width::Dword, 1, 31, ROWS)?;
+    a.load(Width::Dword, 2, 31, Y_ROW)?;
+    a.mul_reg64(9, 1, 2)?;
+    cache_lines(a, 24, CacheOperation::CleanInvalidate)?;
+    a.bind(far)?;
     phase_stop(a, phases, 8)?;
 
     let imm = TucOperand::Immediate;
     let empty = [imm(0); 4];
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
-    let wait_dma = TucCommand::wait(false, 1, 0);
-    let remainder = chunks.rem > 0;
-    let mut input_batch = preamble()?;
-    input_batch.push((dma, fused(SL_IN_P)));
-    input_batch.push((dma, fused(SL_IN_A)));
-    if remainder {
-        input_batch.push((dma, fused(SL_IN_B)));
-        input_batch.push((dma, fused(SL_IN_Z)));
-    }
-    input_batch.push((wait_dma, empty));
-    let mut panel_batch = preamble()?;
-    panel_batch.push((dma, fused(SL_W_A)));
-    if remainder {
-        panel_batch.push((dma, fused(SL_W_B)));
-        panel_batch.push((dma, fused(SL_W_Z)));
-    }
-    panel_batch.push((wait_dma, empty));
-    for register in 5..=8 {
-        panel_batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
-    }
-    panel_batch.extend([
-        (TucCommand::execute(true, 0, 0x141), empty),
-        (TucCommand::wait(true, 0, 0), empty),
-        (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
-        (TucCommand::execute(false, 0, 0x2f), empty),
-        (TucCommand::wait(false, 0, 0), empty),
-        (dma, fused(SL_GATHER)), (wait_dma, empty),
-        (dma, fused(SL_FIN_A)),
-    ]);
-    let mut split_batch = panel_batch.clone();
-    panel_batch.push((wait_dma, empty));
-    split_batch.extend([(dma, fused(SL_FIN_B)), (wait_dma, empty)]);
+    let wait_tag = |tag: u64| (TucCommand::wait(false, 1, tag as u16), empty);
+    let (short, zero) = (chunks.lo() > 0 && chunks.units > 1, chunks.lo() > 0);
+    // Weight transfers of buffer SET (tags 3..5) and their WAITs.
+    let weight_slots = |set: usize| if set == 0 { [SL_W_A, SL_W_B, SL_W_Z] }
+        else { [SL_W2_A, SL_W2_B, SL_W2_Z] };
+    let weights = |set: usize| {
+        let [whole, part, fill] = weight_slots(set);
+        let mut steps = vec![(dma, fused(whole))];
+        if short { steps.push((dma, fused(part))); }
+        if zero { steps.push((dma, fused(fill))); }
+        steps
+    };
+    let weight_waits = |set: usize| {
+        let tag = WEIGHT_TAG + 3 * set as u64;
+        let mut steps = vec![wait_tag(tag)];
+        if short { steps.push(wait_tag(tag + 1)); }
+        if zero { steps.push(wait_tag(tag + 2)); }
+        steps
+    };
+    // First batches of a row block, posted: the first panel's weights
+    // (buffer SET) as soon as their descriptors exist, then the block's
+    // inputs and, with NEXT, the second panel's weights (the other buffer),
+    // in this order on each PE's DMA queue.
+    let weights_batch = |set: usize| -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
+        let mut batch = preamble()?;
+        batch.extend(weights(set));
+        Ok(batch)
+    };
+    let input_batch = |set: usize, next: bool| -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
+        let mut batch = preamble()?;
+        batch.push((dma, fused(SL_IN_A)));
+        if short { batch.push((dma, fused(SL_IN_B))); }
+        if zero { batch.push((dma, fused(SL_IN_Z))); }
+        if next { batch.extend(weights(1 - set)); }
+        Ok(batch)
+    };
+    // Panel batch of buffer SET: its weights arrive, the next panel's
+    // weights (NEXT) start into the other buffer, then TRF, the block's
+    // inputs, DPE and route, gather and final rows (SPLIT: the short last
+    // row group too).
+    let panel_steps = |set: usize, next: bool, split: bool|
+        -> [Vec<(TucCommand, [TucOperand; 4])>; 5] {
+        let mut weights_step = weight_waits(set);
+        if next { weights_step.extend(weights(1 - set)); }
+        let mut trf = Vec::new();
+        for register in 5..=8 {
+            trf.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+        }
+        trf.extend([(TucCommand::execute(true, 0, 0x141), empty),
+            (TucCommand::wait(true, 0, 0), empty)]);
+        let mut main = vec![wait_tag(0)];
+        if short { main.push(wait_tag(1)); }
+        if zero { main.push(wait_tag(2)); }
+        main.extend([
+            (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
+            (TucCommand::execute(false, 0, 0x2f), empty),
+            (TucCommand::wait(false, 0, 0), empty),
+        ]);
+        let gather = vec![(dma, fused(SL_GATHER)), wait_tag(0)];
+        let mut finals = vec![(dma, fused(SL_FIN_A))];
+        if split { finals.push((dma, fused(SL_FIN_B))); }
+        finals.push(wait_tag(0));
+        if split { finals.push(wait_tag(1)); }
+        [weights_step, trf, main, gather, finals]
+    };
+    // Panel shape at frame word BASE: channels per PE (CHANNELS) and channel
+    // groups (GROUPS). Uses X1..X4.
+    let panel_shape = |a: &mut RngdAssembler, base: u32, channels: u32, groups: u32|
+        -> Result<(), String> {
+        a.load(Width::Dword, 1, 31, base)?;
+        a.load(Width::Dword, 2, 31, OUTPUTS)?;
+        a.sub_reg64(2, 2, 1)?;
+        a.mov_imm64(3, pes as u64)?;
+        a.udiv_reg64(2, 2, 3)?;
+        a.load(Width::Dword, 3, 31, SLICE_CHANNELS)?;
+        a.mov_imm64(4, chunks.groups())?;
+        a.mul_reg64(3, 3, 4)?;
+        a.cmp_reg64(2, 3)?;
+        a.csel64(2, 2, 3, Condition::Cc)?;
+        a.store(Width::Dword, 2, 31, channels)?;
+        a.load(Width::Dword, 4, 31, SLICE_CHANNELS)?;
+        a.udiv_reg64(3, 2, 4)?;
+        a.store(Width::Dword, 3, 31, groups)
+    };
+    // Branch on frame word CUR_SET: SET 0 code, then SET 1 code.
+
+    let (weights_entry, routine_end) = (a.label(), a.label());
+    a.b(routine_end)?;
+    a.bind(weights_entry)?;
+    weight_routine(a, chunks, pes)?;
+    a.bind(routine_end)?;
 
     let next_block = a.label();
     let finished = a.label();
@@ -602,29 +843,33 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
     a.cmp_reg64(2, 3)?;
     a.csel64(2, 2, 3, Condition::Cc)?;
     a.store(Width::Dword, 2, 31, BLOCK_ROWS)?;
-    // Padded rows: whole row groups of eight.
-    a.add_imm64(3, 2, (GROUP - 1) as u16)?;
-    a.lsr_imm64(3, 3, LOG_GROUP)?;
+    // Padded rows: whole row groups of G.
+    a.add_imm64(3, 2, (group - 1) as u16)?;
+    a.lsr_imm64(3, 3, log)?;
     a.store(Width::Dword, 3, 31, ROW_GROUPS)?;
     a.load(Width::Dword, 23, 31, MAIN_COPY)?;
-    a.lsl_imm64(5, 3, LOG_GROUP)?;
+    a.lsl_imm64(5, 3, log)?;
     a.store(Width::Half, if padded_commit { 5 } else { 3 }, 23, COMMIT_ROWS)?;
     if let Some(route) = route_axis {
         a.store(Width::Half, if variant == 4 { 5 } else { 3 }, 23, route)?;
     }
-    a.lsl_imm64(3, 3, LOG_GROUP)?;
+    a.lsl_imm64(3, 3, log)?;
     a.store(Width::Half, 3, 23, FETCH_ROWS)?;
     a.store(Width::Half, 3, 23, ITER_ROWS)?;
-    a.mov_imm64(4, flits)?;
+    // Fetch flits per row: E entries of K/16 flits each.
+    a.load(Width::Dword, 4, 31, SLICE_CHANNELS)?;
+    a.lsr_imm64(4, 4, 3)?;
+    a.mov_imm64(5, flits_per_entry)?;
+    a.mul_reg64(4, 4, 5)?;
     a.mul_reg64(4, 4, 3)?;
     a.store(Width::Word, 4, 23, FETCH_FLITS)?;
     publish_span(a, 23, MAIN_BYTES)?;
-    // Final rows: 8a + d for a < FINAL_A, d < FINAL_D, then (FINAL_SPLIT)
-    // the remaining BLOCK_ROWS mod 8 rows of group FINAL_A.
+    // Final rows: G·b + d for b < FINAL_A, d < FINAL_D, then (FINAL_SPLIT)
+    // the remaining BLOCK_ROWS mod G rows of row group FINAL_A.
     let (whole, written) = (a.label(), a.label());
     a.load(Width::Dword, 2, 31, BLOCK_ROWS)?;
-    a.lsr_imm64(1, 2, LOG_GROUP)?;
-    a.mov_imm64(3, GROUP - 1)?;
+    a.lsr_imm64(1, 2, log)?;
+    a.mov_imm64(3, group - 1)?;
     a.and_reg64(3, 2, 3)?;
     a.store(Width::Dword, 31, 31, FINAL_SPLIT)?;
     a.cmp_imm64(1, 0)?;
@@ -633,56 +878,154 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, pe
     a.b(written)?;
     a.bind(whole)?;
     a.store(Width::Dword, 3, 31, FINAL_SPLIT)?;
-    a.mov_imm64(3, GROUP)?;
+    a.mov_imm64(3, group)?;
     a.bind(written)?;
     a.store(Width::Dword, 1, 31, FINAL_A)?;
     a.store(Width::Dword, 3, 31, FINAL_D)?;
-    input_descriptors(a, chunks, pes)?;
-    a.adr(29, fill)?;
-    submit(a, &input_batch, returned)?;
-    phase_stop(a, phases, 9)?;
-
-    // Panels of up to 128 channels per fused PE.
-    let next_panel = a.label();
-    let block_done = a.label();
+    // The first panel and, when the block has one, the second: their
+    // weights and the block's inputs start in one posted batch.
     a.store(Width::Dword, 31, 31, PANEL_BASE)?;
-    a.bind(next_panel)?;
-    a.load(Width::Dword, 1, 31, PANEL_BASE)?;
+    panel_shape(a, PANEL_BASE, PE_CHANNELS, PANEL_GROUPS)?;
+    let (single, shaped) = (a.label(), a.label());
+    a.load(Width::Dword, 1, 31, PE_CHANNELS)?;
+    a.mov_imm64(2, pes as u64)?;
+    a.mul_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, NEXT_BASE)?;
     a.load(Width::Dword, 2, 31, OUTPUTS)?;
     a.cmp_reg64(1, 2)?;
-    a.b_cond(Condition::Cs, block_done)?;
+    a.b_cond(Condition::Cs, single)?;
+    panel_shape(a, NEXT_BASE, NEXT_CHANNELS, NEXT_GROUPS)?;
+    a.b(shaped)?;
+    a.bind(single)?;
+    a.store(Width::Dword, 31, 31, NEXT_CHANNELS)?;
+    a.bind(shaped)?;
+    // Panel batches complete before the next block, so each block starts
+    // in buffer A.
+    a.store(Width::Dword, 31, 31, CUR_SET)?;
+    a.adr(29, fill)?;
+    a.mov_imm64(1, 0)?;
+    call_weights(a, weights_entry, [PANEL_BASE, PE_CHANNELS, PANEL_GROUPS])?;
+    submit_posted(a, &weights_batch(0)?, returned)?;
+    let (alone, described, posted) = (a.label(), a.label(), a.label());
+    a.load(Width::Dword, 1, 31, NEXT_CHANNELS)?;
+    a.cmp_imm64(1, 0)?;
+    a.mov_imm64(1, 1)?;
+    a.csel64(1, 1, 31, Condition::Ne)?;
+    a.store(Width::Dword, 1, 31, NEXT_POSTED)?;
+    a.b_cond(Condition::Eq, described)?;
+    a.mov_imm64(1, 1)?;
+    call_weights(a, weights_entry, [NEXT_BASE, NEXT_CHANNELS, NEXT_GROUPS])?;
+    a.bind(described)?;
+    input_descriptors(a, chunks, pes)?;
+    a.adr(29, fill)?;
+    a.load(Width::Dword, 1, 31, NEXT_POSTED)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, alone)?;
+    submit_posted(a, &input_batch(0, true)?, returned)?;
+    a.b(posted)?;
+    a.bind(alone)?;
+    submit_posted(a, &input_batch(0, false)?, returned)?;
+    a.bind(posted)?;
+    phase_stop(a, phases, 9)?;
+
+    // Panels of up to `groups · 8E` channels per fused PE.
+    let next_panel = a.label();
+    let block_done = a.label();
+    a.bind(next_panel)?;
     phase_start(a, phases)?;
-    a.sub_reg64(2, 2, 1)?;
-    a.mov_imm64(3, pes as u64)?;
-    a.udiv_reg64(2, 2, 3)?;
-    a.mov_imm64(3, PANEL_CHANNELS)?;
-    a.cmp_reg64(2, 3)?;
-    a.csel64(2, 2, 3, Condition::Cc)?;
-    a.store(Width::Dword, 2, 31, PE_CHANNELS)?;
-    a.lsr_imm64(3, 2, 4)?;
-    a.store(Width::Dword, 3, 31, PANEL_GROUPS)?;
-    a.mov_imm64(4, piece)?;
+    a.load(Width::Dword, 3, 31, PANEL_GROUPS)?;
+    a.load(Width::Dword, 4, 31, PIECE)?;
     a.mul_reg64(3, 3, 4)?;
     a.store(Width::Dword, 3, 31, GATHER_ROW)?;
-    panel_descriptors(a, chunks, piece, element, pes)?;
-    a.adr(29, fill)?;
-    a.load(Width::Dword, 23, 31, MAIN_COPY)?;
-    let (split, submitted) = (a.label(), a.label());
-    a.load(Width::Dword, 1, 31, FINAL_SPLIT)?;
+    output_descriptors(a, chunks, element, pes)?;
+    // The next panel of the block: shape and weights into the other buffer,
+    // unless the block's first batch started them.
+    let (no_next, next_ready, started) = (a.label(), a.label(), a.label());
+    a.store(Width::Dword, 31, 31, POST_NEXT)?;
+    a.load(Width::Dword, 1, 31, NEXT_POSTED)?;
+    a.store(Width::Dword, 31, 31, NEXT_POSTED)?;
     a.cmp_imm64(1, 0)?;
-    a.b_cond(Condition::Ne, split)?;
-    submit(a, &panel_batch, returned)?;
-    a.b(submitted)?;
-    a.bind(split)?;
-    submit(a, &split_batch, returned)?;
-    a.bind(submitted)?;
-    phase_stop(a, phases, 10)?;
+    a.b_cond(Condition::Ne, started)?;
     a.load(Width::Dword, 1, 31, PE_CHANNELS)?;
     a.mov_imm64(2, pes as u64)?;
     a.mul_reg64(1, 1, 2)?;
     a.load(Width::Dword, 2, 31, PANEL_BASE)?;
     a.add_reg64(1, 1, 2)?;
-    a.store(Width::Dword, 1, 31, PANEL_BASE)?;
+    a.store(Width::Dword, 1, 31, NEXT_BASE)?;
+    a.load(Width::Dword, 2, 31, OUTPUTS)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Cs, no_next)?;
+    panel_shape(a, NEXT_BASE, NEXT_CHANNELS, NEXT_GROUPS)?;
+    a.load(Width::Dword, 1, 31, CUR_SET)?;
+    a.mov_imm64(2, 1)?;
+    a.eor_reg64(1, 1, 2)?;
+    call_weights(a, weights_entry, [NEXT_BASE, NEXT_CHANNELS, NEXT_GROUPS])?;
+    a.mov_imm64(1, 1)?;
+    a.store(Width::Dword, 1, 31, POST_NEXT)?;
+    a.b(next_ready)?;
+    a.bind(no_next)?;
+    a.store(Width::Dword, 31, 31, NEXT_CHANNELS)?;
+    a.bind(started)?;
+    a.bind(next_ready)?;
+    // Batch variant: buffer, next weights, short last row group.
+    a.adr(29, fill)?;
+    a.load(Width::Dword, 23, 31, MAIN_COPY)?;
+    a.load(Width::Dword, 1, 31, IMAGES)?;
+    a.load(Width::Dword, 2, 31, CUR_SET)?;
+    a.mov_imm64(3, B_TRF_B - B_TRF)?;
+    a.mul_reg64(3, 2, 3)?;
+    a.add_reg64(1, 1, 3)?;
+    a.add_imm64(28, 1, B_TRF as u16)?;
+    a.load(Width::Dword, 3, 31, POST_NEXT)?;
+    a.cmp_imm64(3, 0)?;
+    a.mov_imm64(3, 2)?;
+    a.csel64(3, 3, 31, Condition::Ne)?;
+    a.orr_reg64(24, 2, 3)?;
+    a.load(Width::Dword, 3, 31, FINAL_SPLIT)?;
+    a.cmp_imm64(3, 0)?;
+    a.mov_imm64(3, 4)?;
+    a.csel64(3, 3, 31, Condition::Ne)?;
+    a.orr_reg64(24, 24, 3)?;
+    let submitted = a.label();
+    for variant_index in 0..8_usize {
+        let skip = a.label();
+        a.cmp_imm64(24, variant_index as u16)?;
+        a.b_cond(Condition::Ne, skip)?;
+        let steps = panel_steps(variant_index & 1, variant_index & 2 != 0,
+            variant_index & 4 != 0);
+        if phases.is_some() {
+            phase_stop(a, phases, 11)?;
+            phase_start(a, phases)?;
+            for (index, step) in steps.iter().enumerate() {
+                let mut batch = preamble()?;
+                batch.extend_from_slice(step);
+                submit(a, &batch, returned)?;
+                phase_stop(a, phases, 12 + index as u64)?;
+                phase_start(a, phases)?;
+            }
+        } else {
+            let mut batch = preamble()?;
+            for step in &steps { batch.extend_from_slice(step); }
+            submit(a, &batch, returned)?;
+        }
+        a.b(submitted)?;
+        a.bind(skip)?;
+    }
+    a.bind(submitted)?;
+    phase_stop(a, phases, 10)?;
+    // Advance: the next panel in the other buffer.
+    a.load(Width::Dword, 1, 31, NEXT_CHANNELS)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, block_done)?;
+    for (from, to) in [(NEXT_BASE, PANEL_BASE), (NEXT_CHANNELS, PE_CHANNELS),
+        (NEXT_GROUPS, PANEL_GROUPS)] {
+        a.load(Width::Dword, 1, 31, from)?;
+        a.store(Width::Dword, 1, 31, to)?;
+    }
+    a.load(Width::Dword, 1, 31, CUR_SET)?;
+    a.mov_imm64(2, 1)?;
+    a.eor_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, CUR_SET)?;
     a.b(next_panel)?;
     a.bind(block_done)?;
     a.load(Width::Dword, 1, 31, ROW0)?;

@@ -8,11 +8,11 @@ Qwen의 `first_argmax`·`greedy_sample`은 `examples/ai-inference/qwen2.5-0.5b/g
 
 Native stage는 `role:"argmax"`, `bucket:{"tokenwise":{"input_size":T}}`를 사용한다. 공개 tensor는 BF16 logits `[T,V]`, RawInt32 row index `[1]`, RawInt32 result `[1]`이다. Qwen V=151936, GPT V=201088이다. `arguments`는 `[input0,input1,output0,1,V]`로 포트를 연결한다. EDF의 HtoD Copy는 `1→0` logits, `3→2` row index이고 DtoH Copy는 `4→5` result다. Device ID 0·2·4는 I/O block 0·1·2를 사용한다. `edf.rs::EdfStage::write_file`가 이 공개 graph를 기록한다.
 
-`native_codegen/argmax.rs::find_argmax_functions`는 BF16 load, FP32 확장, strict `Flt32`, value/index 선택, loop 분기, 반환 index를 담은 72-step typed dataflow를 포착한다. `native_argmax.rs::emit_callable`는 이 leaf의 native 본문을 구성한다. Wrapper의 row 주소 계산과 결과 store는 source closure에 남는다. Private X0 table은 weight slot 0, 예약 slot 1, stack 2·3, public I/O slot 4+다. `isa.rs::edf_hbm_slot`은 slot 값에 PE HBM base `0xc000000000`을 더한다. Native wrapper는 X19·X20, 다섯 invocation word, DSB, runtime 반환 포인터 `0xfffc0`을 사용한다. EDF register stack 1032 B, native stack 1 MiB, leaf frame 144 B, yield stack 160 B가 해당 주소 공간을 구성한다.
+`native_codegen/argmax.rs::find_argmax_functions`는 BF16 load, FP32 확장, strict `Flt32`, value/index 선택, loop 분기, 반환 index를 담은 72-step typed dataflow를 포착한다. `native_argmax.rs::emit_callable`는 이 leaf의 native 본문을 구성한다. Wrapper의 row 주소 계산과 결과 store는 source closure에 남는다. Private X0 table은 weight slot 0, 예약 slot 1, stack 2·3, public I/O slot 4+다. `isa.rs::edf_hbm_slot`은 slot 값에 PE HBM base `0xc000000000`을 더한다. Native wrapper는 X19·X20, 다섯 invocation word, DSB, runtime 반환 포인터 `0xfffc0`을 사용한다. EDF register stack 1032 B, native stack 1 MiB, leaf frame 144 B, yield stack 160 B가 이 주소 공간을 구성한다.
 
 ## 값·위치 key
 
-`device_reduce`는 packet당 4개의 32-bit 후보, 묶음당 64 packet을 사용한다. 한 묶음의 256 후보 중 slot 0은 보유 우승자, 나머지 255개는 BF16 입력이다. 각 word의 bits31:16은 BF16 값, bits15:0은 감소하는 위치 tag다. 보유 우승자의 tag는 `0xffff`, 입력의 tag는 `0xfffe,0xfffd,…`다. 빈 word는 `0xffff0000`으로 채운다. Main0은 BF16 부호·지수·tag를 signed ordered key로 변환하고 Main1은 IntMax를 누산한다. 같은 수치 값에서 감소 tag는 작은 위치를 선택한다. Signed zero는 수치 순위를 공유하며 tag로 원래 위치를 유지한다. 반환 위치는 `0xffff−tag`; 위치 0은 보유 global index, 양수 위치는 `batch_start+position−1`이다. 어휘 폭 V는 `ceil((V−1)/255)` 묶음을 사용한다.
+`device_reduce`는 packet당 4개의 32-bit 후보, 묶음당 64 packet을 사용한다. 한 묶음의 256 후보 중 slot 0은 보유 우승자, 나머지 255개는 BF16 입력이다. 각 word의 bits31:16은 BF16 값, bits15:0은 감소하는 위치 tag다. 보유 우승자의 tag는 `0xffff`, 입력의 tag는 `0xfffe,0xfffd,…`다. 빈 word는 `0xffff0000`으로 채운다. Main0은 BF16 부호·지수·tag를 signed ordered key로 변환하고 Main1은 IntMax를 누산한다. 같은 수치 값에서 감소 tag는 작은 위치를 선택한다. Signed zero는 수치 순위를 공유하며 tag로 입력 위치를 유지한다. 반환 위치는 `0xffff−tag`; 위치 0은 보유 global index, 양수 위치는 `batch_start+position−1`이다. 어휘 폭 V는 `ceil((V−1)/255)` 묶음을 사용한다.
 
 | Main offset | 값·기능 |
 |---|---|

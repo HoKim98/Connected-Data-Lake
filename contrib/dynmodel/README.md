@@ -140,7 +140,9 @@ monotonic-clock guarantee. Default execution is silent.
 `tensor-model-guest` loads a matrix named `weight` with shape `[4,16]`
 from Safetensors or float GGUF and projects a 16-element input into four
 outputs. It uses a bounded decoding workspace and no host services.
-The exported memory entrypoint documents its pointer and aliasing contract.
+Its compiler-selected `polyasm_entry` documents its register and aliasing
+contract; the tensor runner `project` command enters that record with the
+buffers placed in guest memory.
 
 Set `POLYASM_TOOLCHAIN` to a Rust toolchain providing the PolyASM target,
 and `GUEST_BUILD` to an isolated Cargo output directory.

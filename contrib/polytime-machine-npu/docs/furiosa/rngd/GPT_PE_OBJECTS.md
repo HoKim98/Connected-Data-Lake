@@ -2,14 +2,14 @@
 
 ## Inputs and source calls
 
-`examples/ai-inference/gpt-oss-120b/serving/src/lib.rs::invoke` marks six ordinary Rust calls. `serving/src/model.rs` implements first tokenwise at line94, middle MoE at224, last MoE at247, attention at271, random sampling at404 and greedy sampling at536. The four tensor roots bind to the Apache-2.0 GPT PE library. The sampler functions retain ordinary source bodies; their own NPU bindings require scheduler roles and public ports.
+`examples/ai-inference/gpt-oss-120b/serving/src/lib.rs::invoke` marks seven ordinary Rust calls into `guest/src/serving.rs`: first_tokenwise, mid_tokenwise_moe, last_tokenwise_moe_with_lm_head, full_attention, sliding_window_attention, random_sample and greedy_sample. Their current word order is in [GPT_FXB_SERVE_PORTS.md](GPT_FXB_SERVE_PORTS.md); the tables below record the word order of the PE-object link schedule. The four tensor roots bind to the Apache-2.0 GPT PE library. The sampler functions retain ordinary source bodies; their own NPU bindings require scheduler roles and public ports.
 
 | Input | Concrete location / extent |
 |---|---|
 | Licensed PE archive | `/mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb` |
 | License text | `/mnt/build/models/furiosa-ai/gpt-oss-120b/LICENSE`, Apache-2.0 |
 | Packed checkpoint catalog | model directory `model.safetensors.index.json`, 687 tensors, 65,248,815,744 payload bytes |
-| Portable library | `examples/ai-inference/gpt-oss-120b/serving/src/model.rs` |
+| Portable library | `examples/ai-inference/gpt-oss-120b/guest/src/serving.rs` |
 | Call markers | `examples/ai-inference/gpt-oss-120b/serving/src/lib.rs::invoke` |
 | Own compiler | `contrib/polytime-fxb-compiler/src/{source,pe_object,target_contract,manifest}.rs` |
 
@@ -38,7 +38,7 @@ Scratch stores normalized/residual BF16 vectors, FP32 MoE intermediates, selecte
 | Stage | Inputs in ordinal order | Outputs |
 |---|---|---|
 | first, 14 ports | embedding, IDs, Q weight/bias, K weight/bias, V weight/bias, RoPE table, positions, scatter indices, K cache, V cache, input RMS gamma | BF16 query `[T,4096]`; BF16 hidden `[T,2880]` |
-| middle, 28 ports | weighted V, hidden, O weight/bias, post-attention gamma, router weight/bias, Up blocks/scales/bias, Gate blocks/scales/bias, Down blocks/scales/bias, then first inputs2..13 | BF16 query and hidden |
+| middle, 28 ports | weighted V, hidden, O weight/bias, post-attention gamma, router weight/bias, Up blocks/scales/bias, Gate blocks/scales/bias, Down blocks/scales/bias, first inputs2..13 | BF16 query and hidden |
 | last, 18 ports | middle inputs0..15, final RMS gamma, vocabulary weight | BF16 logits `[T,201088]` |
 | attention, six ports | BF16 query `[B×q,4096]`, I32 gather `[B,A]`, BF16 K/V cache `[8192,1,8,64]`, Bool mask `[B,q,A]`, BF16 sinks `[64]` | BF16 weighted V `[B×q,4096]` |
 
@@ -62,8 +62,8 @@ First cache Copy aliases 75→814 and 76→815 connect mutable public cache buff
 
 ## Own object binding and FXB assembly
 
-The deployment `pe_object_link` names `source_polyasm` and the model's Apache license file. Each stage declares `entry`, `role`, `bucket`, `pe_object`, public `inputs/outputs`, source `arguments`, `scratch_bytes` and `source_conditions`. `pe_object.rs::lower_stage` locates the marked source root and its ordinary source-library record; `source.rs::bind_source_contract` compares their typed reachable instruction graphs. The linker relates each source pointer word to a public port and evaluates scalar/extent conditions. `PeObject::link` writes public names and reordered signature while retaining private PE nodes, binaries, constants, layouts, Copy order and cache aliases. `manifest.rs::plan_manifest` supplies scheduler buckets and FXB archive paths. [SOURCE_OBJECT_CONTRACT.md](SOURCE_OBJECT_CONTRACT.md) gives the condition-expression grammar.
+The deployment `pe_object_link` names `source_polyasm` and the model's Apache license file. Each stage declares `entry`, `role`, `bucket`, `pe_object`, public `inputs/outputs`, source `arguments`, `scratch_bytes` and `source_conditions`. `pe_object.rs::lower_stage` locates the marked source root and its ordinary source-library record; `source.rs::bind_source_contract` compares their typed reachable instruction graphs. The linker relates each source pointer word to a public port and evaluates scalar/extent conditions. `PeObject::link` writes public names and reordered signature and retains private PE nodes, binaries, constants, layouts, Copy order and cache aliases. `manifest.rs::plan_manifest` supplies scheduler buckets and FXB archive paths. [SOURCE_OBJECT_CONTRACT.md](SOURCE_OBJECT_CONTRACT.md) gives the condition-expression grammar.
 
-The 297-member schedule binds first, middle, last and attention. Its sampler and greedy marked source roots remain ordinary PolyASM functions because the schedule gives them no stage entry. The 372-member schedule binds the sampler through eleven declared random-sample EDF entries. An `argmax` role and the host SDK sampling callback are separate contracts; [NATIVE_SAMPLER_CONTRACT.md](NATIVE_SAMPLER_CONTRACT.md) gives the callback and row-selection addresses. All stage binaries use the same source word ABI and public tensor port map declared in the deployment.
+The 297-member schedule binds first, middle, last and attention. Its stage entries cover these four roles; its sampler and greedy marked source roots run as ordinary PolyASM functions. The 372-member schedule binds the sampler through eleven declared random-sample EDF entries. An `argmax` role and the host SDK sampling callback are separate contracts; [NATIVE_SAMPLER_CONTRACT.md](NATIVE_SAMPLER_CONTRACT.md) gives the callback and row-selection addresses. All stage binaries use the same source word ABI and public tensor port map declared in the deployment.
 
 The own `polytime-fxb compile` command receives `--polyasm`, `--model`, `--layout`, `--loader-identity` and `--output`. The source build supplies PolyASM; the stage layout supplies licensed EDF objects, public ports, word bindings and bucket schedules. The resulting FXB contains 297 scheduler EDF entries and 687 checkpoint tensor catalog entries.

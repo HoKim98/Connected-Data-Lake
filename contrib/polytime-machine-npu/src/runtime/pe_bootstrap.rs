@@ -16,12 +16,28 @@ const PROGRAM_CACHE: u64 = 0x10_0000;
 /// Task images past the first cache region live above the task stack window.
 const PROGRAM_CACHE_EXTRA: u64 = 0x36_0000;
 const PROGRAM_CACHE_LIMIT: u64 = 0x38_0000;
+/// The two PE SPM regions that keep task programs between runs, `[start, end)`.
+/// A task outside them streams its program to PE address 0 before each run.
+pub const PROGRAM_CACHE_REGIONS: [(u32, u32); 2] =
+    [(PROGRAM_CACHE as u32, BASE as u32), (PROGRAM_CACHE_EXTRA as u32, PROGRAM_CACHE_LIMIT as u32)];
 /// The task stack pointer at entry: the serving firmware's task ABI, whose
 /// Normal write-back window `[0x314000, 0x360000)` holds compiled frames and
 /// the SPM images their tensor-unit commands load.
 const TASK_STACK: u64 = 0x36_0000;
 const CACHED_TASKS: u64 = TASKS + 0x1_0000;
 const COMMAND_CACHE: u64 = INPUT - wire::COMMAND_CACHE_BYTES as u64;
+/// RUN_BATCH state words, relative to STATE: active flag, entry count, next
+/// entry, summed program copy ticks, summed task ticks, and the batch frame's
+/// queue header word for its single reply.
+const BATCH_ACTIVE: u32 = 0x100;
+const BATCH_COUNT: u32 = 0x108;
+const BATCH_NEXT: u32 = 0x110;
+const BATCH_COPY: u32 = 0x118;
+const BATCH_RUN: u32 = 0x120;
+const BATCH_HEADER: u32 = 0x128;
+/// The batch entries (task | slot << 32) leave the input frame here: each
+/// entry restores its remembered frame into the input frame.
+const BATCH_ENTRIES: u64 = STATE + 0x2000;
 const CQ: u64 = 0x50_0020_0000;
 /// HBM as the PE sees it: 48 GiB from [`super::driver::HBM_BASE`].
 const HBM_GIB: u64 = 48;
@@ -130,6 +146,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(21, INPUT); a.ldr(8, 21, 0, 4); a.mov(9, u64::from(wire::MAGIC));
     a.cmp(8, 9); a.cond(1, "bad_frame");
     a.ldr(22, 21, 4, 2); a.ldr(23, 21, 8, 4);
+    a.cmpi(22, u64::from(wire::RUN_BATCH)); a.cond(0, "batch");
     a.cmpi(22, u64::from(wire::RUN_CACHED)); a.cond(0, "cached_run");
     a.cmpi(22, u64::from(wire::RUN)); a.cond(0, "remember_run");
     a.cmpi(22, u64::from(wire::RUN_COPIES)); a.cond(1, "dispatch");
@@ -145,6 +162,8 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.label("cached_run");
     a.cmpi(20, 24); a.cond(3, "bad_task");
     a.ldr(13, 21, 16, 4); a.cbz(13, "bad_task");
+    // A batch entry enters with its slot in X13 and its task in X23.
+    a.label("cached_slot");
     a.subi(8, 13, 1); a.lsl(8, 8, 3); a.mov(9, COMMAND_CACHE); a.add(9, 9, 8);
     a.mov(10, STATE); a.ldr(10, 10, 0xe0, 8); a.addi(11, 9, 16);
     a.cmp(11, 10); a.cond(8, "bad_task");
@@ -162,6 +181,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.label("dispatch");
     a.cmpi(22, u64::from(wire::INIT)); a.cond(0, "init");
     a.cmpi(22, u64::from(wire::COPY)); a.cond(0, "copy_hbm");
+    a.cmpi(22, u64::from(wire::PLACE)); a.cond(0, "place");
     a.cmpi(23, 0); a.cond(0, "bad_task");
     a.mov(8, u64::from(wire::TASK_LIMIT)); a.cmp(23, 8); a.cond(2, "bad_task");
     a.mov(24, TASKS); a.lsl(8, 23, 4); a.add(24, 24, 8);
@@ -258,10 +278,77 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.label("copy_hbm_done");
     a.addi(24, 24, 24); a.cmp(24, 18); a.cond(3, "copy_hbm_record");
     a.mov(0, 0); a.b("reply");
+    // PLACE: u32 count, u32 zero, then count u64 (task | cache address << 32).
+    // Pass one drops every listed task whose address changes, so no cached
+    // entry names bytes pass two overwrites; pass two copies each program
+    // whose task names no address yet.
+    a.label("place");
+    a.cmpi(20, 24); a.cond(3, "bad_task");
+    a.ldr(25, 21, 16, 4); a.cbz(25, "bad_task");
+    a.cmpi(25, wire::BATCH_LIMIT as u64); a.cond(8, "bad_task");
+    a.lsl(9, 25, 3); a.addi(9, 9, 24); a.cmp(9, 20); a.cond(8, "bad_task");
+    a.mov(24, 0);
+    a.label("place_clear");
+    a.cmp(24, 25); a.cond(2, "place_copy_start");
+    a.lsl(9, 24, 3); a.add(9, 21, 9); a.ldr(26, 9, 24, 8); a.addi(24, 24, 1);
+    a.mov(10, 0xffff_ffff); a.and(10, 26, 10); a.lsr(28, 26, 32);
+    a.cbz(10, "bad_task"); a.mov(11, u64::from(wire::TASK_LIMIT)); a.cmp(10, 11); a.cond(2, "bad_task");
+    a.mov(27, CACHED_TASKS); a.lsl(11, 10, 2); a.add(27, 27, 11);
+    a.ldr(11, 27, 0, 4); a.cmp(11, 28); a.cond(0, "place_clear");
+    a.str(31, 27, 0, 4); a.b("place_clear");
+    a.label("place_copy_start");
+    // The host owns placement from here on: a first run takes no slot.
+    a.mov(8, STATE); a.mov(9, PROGRAM_CACHE_LIMIT); a.str(9, 8, 0xd0, 8);
+    a.mov(24, 0);
+    a.label("place_copy");
+    a.cmp(24, 25); a.cond(2, "place_done");
+    a.lsl(9, 24, 3); a.add(9, 21, 9); a.ldr(26, 9, 24, 8); a.addi(24, 24, 1);
+    a.lsr(28, 26, 32); a.cbz(28, "place_copy");
+    a.mov(10, 0xffff_ffff); a.and(10, 26, 10);
+    a.mov(27, CACHED_TASKS); a.lsl(11, 10, 2); a.add(27, 27, 11);
+    a.ldr(11, 27, 0, 4); a.cbnz(11, "place_copy");
+    a.mov(12, TASKS); a.lsl(11, 10, 4); a.add(12, 12, 11);
+    a.ldr(1, 12, 0, 8); a.ldr(2, 12, 8, 4); a.cbz(2, "bad_task");
+    // The program lies inside one cache region from a page boundary.
+    a.mov(9, 4095); a.and(9, 28, 9); a.cbnz(9, "bad_task");
+    a.add(9, 28, 2);
+    a.mov(10, PROGRAM_CACHE); a.cmp(28, 10); a.cond(3, "bad_task");
+    a.mov(10, BASE); a.cmp(28, 10); a.cond(2, "place_extra");
+    a.cmp(9, 10); a.cond(8, "bad_task"); a.b("place_fits");
+    a.label("place_extra");
+    a.mov(10, PROGRAM_CACHE_EXTRA); a.cmp(28, 10); a.cond(3, "bad_task");
+    a.mov(10, PROGRAM_CACHE_LIMIT); a.cmp(9, 10); a.cond(8, "bad_task");
+    a.label("place_fits");
+    a.copy(0, 28); a.copy(8, 28); a.dsb();
+    a.label("place_invalidate");
+    a.word(0xd508_7628); // DC IVAC, X8
+    a.addi(8, 8, 64); a.cmp(8, 9); a.cond(3, "place_invalidate"); a.dsb();
+    a.bl("copy_program"); a.cbnz(0, "reply");
+    a.mov(10, 0xffff_ffff); a.and(10, 26, 10);
+    a.mov(12, TASKS); a.lsl(11, 10, 4); a.add(12, 12, 11);
+    a.ldr(9, 12, 8, 4); a.add(9, 28, 9); a.copy(8, 28);
+    a.label("place_clean");
+    a.word(0xd50b_7a28); // DC CVAC, X8
+    a.addi(8, 8, 64); a.cmp(8, 9); a.cond(3, "place_clean"); a.dsb();
+    a.str(28, 27, 0, 4); a.b("place_copy");
+    a.label("place_done");
+    a.word(0xd508_751f); a.isb(); // IC IALLU after fresh copies
+    a.mov(0, 0); a.b("reply");
     a.label("bad_frame");
     a.ldr(22, 21, 4, 2); a.ldr(23, 21, 8, 4);
     a.label("bad_task"); a.mov(0, (-22i64) as u64);
     a.label("reply");
+    // Inside a batch, a finished task adds its ticks and the next entry
+    // runs; a failure ends the batch with its status.
+    a.mov(9, STATE); a.ldr(10, 9, BATCH_ACTIVE, 8); a.cbz(10, "reply_plain");
+    a.ldr(11, 9, 0xc0, 8); a.ldr(12, 9, BATCH_COPY, 8); a.add(12, 12, 11); a.str(12, 9, BATCH_COPY, 8);
+    a.ldr(11, 9, 0xc8, 8); a.ldr(12, 9, BATCH_RUN, 8); a.add(12, 12, 11); a.str(12, 9, BATCH_RUN, 8);
+    a.cbnz(0, "batch_failed");
+    a.bl("tuc_events"); a.b("batch_next");
+    a.label("batch_failed");
+    a.str(31, 9, BATCH_ACTIVE, 8); a.ldr(19, 9, BATCH_HEADER, 8);
+    a.mov(22, u64::from(wire::RUN_BATCH)); a.mov(23, 0);
+    a.label("reply_plain");
     // A failed command leaves the tensor-unit queue words in the boot report.
     a.cbz(0, "reply_frame");
     a.mov(8, TUC); a.mov(10, BOOT_REPORT);
@@ -285,6 +372,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(8, 0xff00_ffff_ffff_ffff); a.and(0, 19, 8); a.mov(8, 2u64 << 48);
     a.or(0, 0, 8); a.mov(2, 2);
     a.cmpi(22, u64::from(wire::RUN)); a.cond(0, "reply_timing");
+    a.cmpi(22, u64::from(wire::RUN_BATCH)); a.cond(0, "reply_timing");
     a.cmpi(22, u64::from(wire::RUN_COPIES)); a.cond(1, "reply_publish");
     a.label("reply_timing");
     a.mov(8, STATE); a.ldr(9, 8, 0xc0, 8); a.str(9, 1, 16, 8);
@@ -295,6 +383,38 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(8, 255); a.and(8, 19, 8); a.mov(9, STATE + 0x1000);
     a.lsl(8, 8, 3); a.add(9, 9, 8); a.mov(8, INPUT); a.ldr(8, 8, 0, 8);
     a.str(8, 9, 0, 8); a.b("event_loop");
+
+    // RUN_BATCH: u32 count, u32 zero, then count u64 (task | slot << 32).
+    // Every entry runs its remembered frame as RUN_CACHED would; the batch
+    // answers once with the summed ticks.
+    a.label("batch");
+    a.cmpi(20, 24); a.cond(3, "bad_task");
+    a.ldr(8, 21, 16, 4); a.cbz(8, "bad_task");
+    a.cmpi(8, wire::BATCH_LIMIT as u64); a.cond(8, "bad_task");
+    a.lsl(9, 8, 3); a.addi(9, 9, 24); a.cmp(9, 20); a.cond(8, "bad_task");
+    a.mov(10, 0); a.mov(11, BATCH_ENTRIES);
+    a.label("batch_copy");
+    a.cmp(10, 8); a.cond(2, "batch_start");
+    a.lsl(12, 10, 3); a.add(13, 21, 12); a.ldr(14, 13, 24, 8); a.add(13, 11, 12); a.str(14, 13, 0, 8);
+    a.addi(10, 10, 1); a.b("batch_copy");
+    a.label("batch_start");
+    a.mov(9, STATE); a.str(8, 9, BATCH_COUNT, 8); a.str(31, 9, BATCH_NEXT, 8);
+    a.str(31, 9, BATCH_COPY, 8); a.str(31, 9, BATCH_RUN, 8); a.str(19, 9, BATCH_HEADER, 8);
+    a.mov(10, 1); a.str(10, 9, BATCH_ACTIVE, 8);
+    a.label("batch_next");
+    a.mov(9, STATE); a.ldr(10, 9, BATCH_NEXT, 8); a.ldr(8, 9, BATCH_COUNT, 8);
+    a.cmp(10, 8); a.cond(2, "batch_done");
+    a.lsl(11, 10, 3); a.mov(12, BATCH_ENTRIES); a.add(12, 12, 11); a.ldr(13, 12, 0, 8);
+    a.addi(10, 10, 1); a.str(10, 9, BATCH_NEXT, 8);
+    a.mov(14, 0xffff_ffff); a.and(23, 13, 14); a.lsr(13, 13, 32);
+    a.mov(14, 0xffff); a.and(13, 13, 14);
+    a.mov(21, INPUT); a.cbz(13, "bad_task"); a.b("cached_slot");
+    a.label("batch_done");
+    a.str(31, 9, BATCH_ACTIVE, 8);
+    a.ldr(10, 9, BATCH_COPY, 8); a.str(10, 9, 0xc0, 8);
+    a.ldr(10, 9, BATCH_RUN, 8); a.str(10, 9, 0xc8, 8);
+    a.ldr(19, 9, BATCH_HEADER, 8);
+    a.mov(22, u64::from(wire::RUN_BATCH)); a.mov(23, 0); a.mov(0, 0); a.b("reply");
 
     // The PE DMA queue accepts a local descriptor and reports a modulo32 tail.
     a.label("copy_program");

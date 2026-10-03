@@ -23,6 +23,53 @@ pub const PF_HBM_OFFSET: u64 = 256 << 20;
 pub const HBM_USABLE: u64 = (48 << 30) - (512 << 20);
 pub const MAX_PE_REQUEST: usize = 1000;
 pub const MAX_PE_REPLY: usize = 2032;
+/// How long a caller spins on the completion queue before it sleeps in the
+/// kernel. Queued PE work of one decode step and every DMA finish within it,
+/// so a waiting caller resumes on the completion itself instead of after the
+/// wake-up of a sleeping thread and its halted vCPU.
+const COMPLETION_SPIN: Duration = Duration::from_millis(50);
+/// Device-to-host spans of at least this many bytes land in the session's
+/// staging pages first.
+const STAGE_MIN: u64 = 16 << 10;
+/// Staging bytes: four 2 MiB pages.
+const STAGE_BYTES: usize = 8 << 20;
+const HUGE_PAGE: usize = 2 << 20;
+
+/// Physically contiguous host pages that large device-to-host spans land in.
+///
+/// The PLDA engine writes a host span at full rate only when the span is
+/// physically contiguous and agrees with its device source modulo 64 B: a
+/// 303872 B logits row takes 20 us that way, 65 us into scattered 4 KiB pages
+/// and 105-145 us when the two addresses differ modulo 64 B (benchmarks
+/// rngd-d2h-dest-*). Guest buffers sit on 4 KiB pages at 16 B alignment, so
+/// a large span lands in these 2 MiB pages at its device address's page
+/// offset and reaches its destination through one CPU copy.
+struct Staging { mapping: *mut libc::c_void, base: *mut u8 }
+
+// SAFETY: the session owns the mapping exclusively and moves it with itself.
+unsafe impl Send for Staging {}
+
+impl Staging {
+    fn new() -> io::Result<Self> {
+        let length = STAGE_BYTES + HUGE_PAGE;
+        let mapping = unsafe { libc::mmap(core::ptr::null_mut(), length, libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
+        if mapping == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
+        let base = unsafe { mapping.cast::<u8>().add(HUGE_PAGE - mapping as usize % HUGE_PAGE) };
+        unsafe {
+            libc::madvise(base.cast(), STAGE_BYTES, libc::MADV_HUGEPAGE);
+            for page in (0..STAGE_BYTES).step_by(4096) { base.add(page).write_volatile(0); }
+            libc::madvise(base.cast(), STAGE_BYTES, 25); // MADV_COLLAPSE
+        }
+        Ok(Self { mapping, base })
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.mapping, STAGE_BYTES + HUGE_PAGE); }
+    }
+}
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -48,6 +95,10 @@ pub struct DriverConfig {
     pub direct_scatter: bool,
     pub direct_pe: bool,
     pub cache_programs: bool,
+    /// Task runs whose frames the PE remembers join one RUN_BATCH request,
+    /// submitted while the PE is idle and completed before any other device
+    /// operation ([`RngdSession::queue_task`]).
+    pub batch_runs: bool,
     /// PF-local HBM base supplied to the management ATU and PDMA commands.
     pub hbm_base: u64,
     pub hbm_size: u64,
@@ -58,6 +109,7 @@ impl Default for DriverConfig {
         Self {
             devfs: PathBuf::from("/dev/rngd"), chip: 0, pe_mask: 0x0f,
             ring_entries: 1024, sq_thread_idle: Some(1000), direct_scatter: false, direct_pe: false, cache_programs: false,
+            batch_runs: false,
             hbm_base: PE_MEMORY_BASE,
             hbm_size: HBM_USABLE - (PE_MEMORY_BASE - HBM_BASE),
         }
@@ -111,6 +163,15 @@ struct PeGroup { mask: u8, files: Vec<(u8, File)> }
 #[derive(Default)]
 struct CommandCache { bytes: usize, frames: BTreeMap<Vec<u8>, u16> }
 
+/// One group's loaded task programs: their bytes, their runs since the
+/// previous placement and the PE cache address each keeps.
+#[derive(Default)]
+struct ProgramCache { sizes: BTreeMap<u32, u32>, calls: BTreeMap<u32, u64>, placed: BTreeMap<u32, u32> }
+
+/// One submitted RUN_BATCH: its command identity and the reply buffer the
+/// kernel fills before the CQE.
+struct InFlight { id: u64, reply: Vec<u8> }
+
 /// One chip's descriptor ring and resident HBM allocation arena.
 pub struct RngdSession {
     config: DriverConfig,
@@ -131,6 +192,21 @@ pub struct RngdSession {
     task_timings: BTreeMap<u32, (u64, u64, u64)>,
     dma_totals: [u64; 2],
     command_cache: BTreeMap<usize, CommandCache>,
+    programs: BTreeMap<usize, ProgramCache>,
+    staging: Option<Staging>,
+    /// While `POLYTIME_RESIDENT_TIMING` is set: device operations that
+    /// completed queued runs first (H2D, D2H, PE requests, other commands,
+    /// answered works), then queues sent to an idle PE; and the PE timing
+    /// totals at the previous answered work.
+    flushes: [u64; 6],
+    reported: (u64, u64, u64),
+    /// Channel commands by opcode (D2H, H2D, local copy): count and wall
+    /// nanoseconds from submission to their CQE.
+    commands: [(u64, u64); 3],
+    /// Queued (task, frame slot) runs of `batch_group`, in call order.
+    batch: Vec<(u32, u16)>,
+    batch_group: usize,
+    in_flight: Option<InFlight>,
     /// Declared last: the claim releases the PCI function after every file above closes.
     claim: Option<Arc<DeviceClaim>>,
 }
@@ -159,7 +235,8 @@ impl RngdSession {
             window_ready: false, bootstrap_ready: false,
             virtual_id: 0, peer_count: 1,
             pe_timing: std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| (0, 0, 0)),
-            task_timings: BTreeMap::new(), dma_totals: [0; 2], command_cache: BTreeMap::new(), claim: None })
+            task_timings: BTreeMap::new(), dma_totals: [0; 2], command_cache: BTreeMap::new(),
+            programs: BTreeMap::new(), staging: None, flushes: [0; 6], reported: (0, 0, 0), commands: [(0, 0); 3], batch: Vec::new(), batch_group: 0, in_flight: None, claim: None })
     }
 
     /// Keep the runtime device claim alive for the session's lifetime.
@@ -271,6 +348,7 @@ impl RngdSession {
     }
 
     pub fn stop_pe(&mut self) {
+        let _ = self.flush_runs();
         for group in &self.groups {
             let _ = super::management_atu::set_run(self, group.mask, false);
         }
@@ -373,6 +451,8 @@ impl RngdSession {
         transfers: &[DmaTransfer]) -> io::Result<()>
     {
         if transfers.is_empty() { return Ok(()); }
+        self.note_flush(if matches!(direction, DmaDirection::DeviceToHost) { 1 } else { 0 });
+        self.flush_runs()?;
         let fd = self.channels.get(channel).ok_or_else(|| invalid("PDMA channel"))?.as_raw_fd();
         let total = transfers.iter().try_fold(0u64, |total, item| total.checked_add(item.len))
             .ok_or_else(|| invalid("PDMA total extent"))?;
@@ -384,14 +464,40 @@ impl RngdSession {
                 DmaDirection::DeviceToDevice => {},
             }
         }
+        // Large device-to-host spans land in the staging pages at their
+        // device page offset, then reach their destinations.
+        let mut staged = Vec::new();
+        let mut restaged;
+        let transfers = if matches!(direction, DmaDirection::DeviceToHost)
+            && transfers.iter().any(|transfer| transfer.len >= STAGE_MIN) {
+            if self.staging.is_none() { self.staging = Some(Staging::new()?); }
+            let base = self.staging.as_ref().map_or(0, |staging| staging.base as u64);
+            restaged = transfers.to_vec();
+            let mut cursor = 0u64;
+            for transfer in restaged.iter_mut().filter(|transfer| transfer.len >= STAGE_MIN) {
+                let slot = cursor.next_multiple_of(4096) + transfer.src % 4096;
+                if slot + transfer.len > STAGE_BYTES as u64 { continue; }
+                staged.push((transfer.dst, base + slot, transfer.len));
+                transfer.dst = base + slot;
+                cursor = slot + transfer.len;
+            }
+            restaged.as_slice()
+        } else { transfers };
         let mut header = [0u8; 16];
         header[..8].copy_from_slice(&(transfers.len() as u64).to_le_bytes());
         header[8..].copy_from_slice(&(transfers.as_ptr() as u64).to_le_bytes());
         if self.config.direct_scatter && direction.opcode() <= 1 {
-            return control(&self.channels[channel], 0x40 + direction.opcode() as u8,
-                16, header.as_mut_ptr().cast()).map(|_| ());
+            control(&self.channels[channel], 0x40 + direction.opcode() as u8,
+                16, header.as_mut_ptr().cast())?;
+        } else {
+            self.command(fd, direction.opcode(), header)?;
         }
-        self.command(fd, direction.opcode(), header).map(|_| ())
+        for (destination, slot, length) in staged {
+            // SAFETY: the caller hands each destination over for its length;
+            // the staging slot holds the bytes the device just wrote.
+            unsafe { core::ptr::copy_nonoverlapping(slot as *const u8, destination as *mut u8, length as usize); }
+        }
+        Ok(())
     }
 
     /// DMA-BUF descriptors use byte offsets in the exported buffer.
@@ -425,6 +531,8 @@ impl RngdSession {
     /// The default IPC lane accepts a small request through write_iter.
     pub fn pe_write(&mut self, group: usize, input: &[u8]) -> io::Result<()> {
         if input.is_empty() || input.len() > MAX_PE_REQUEST { return Err(invalid("PE default request extent")); }
+        self.note_flush(3);
+        self.flush_runs()?;
         self.groups.get_mut(group).ok_or_else(|| invalid("PE group"))?.files
             .first_mut().ok_or_else(|| invalid("physical PE"))?.1.write_all(input)
     }
@@ -446,6 +554,71 @@ impl RngdSession {
         let requests = self.groups.get(group).ok_or_else(|| invalid("PE group"))?.files.iter()
             .map(|(_, file)| (file.as_raw_fd(), frame.clone())).collect::<Vec<_>>();
         for reply in self.pe_batch(&requests, 32)? { wire::reply(&reply, wire::LOAD, task_id)?; }
+        let programs = self.programs.entry(group).or_default();
+        programs.sizes.insert(task_id, program_size);
+        programs.placed.remove(&task_id);
+        Ok(())
+    }
+
+    /// Keep the most run task programs in the lead PE's program cache.
+    ///
+    /// The PE copies a program into its cache on the task's first run while
+    /// room is left and streams every other program before each run. Runs
+    /// since the previous placement rank the loaded programs; the most run
+    /// fill the two cache regions, and a layout that changes reaches the PE
+    /// as PLACE frames. Each placement halves the run counts, so the ranking
+    /// follows the recent calls.
+    pub fn place_programs(&mut self) -> io::Result<()> {
+        if let Some(totals) = self.pe_timing {
+            let (calls, copying, running) = (totals.0 - self.reported.0, totals.1 - self.reported.1,
+                totals.2 - self.reported.2);
+            eprintln!("Polytime PE answer chip={} replies={calls} copy_us={} task_us={} flushes={:?} commands={:?} placed={:?}",
+                self.config.chip, copying / 25, running / 25, core::mem::take(&mut self.flushes),
+                core::mem::take(&mut self.commands).map(|(count, nanos)| (count, nanos / 1000)),
+                self.programs.iter().map(|(group, programs)| (*group, programs.placed.iter()
+                    .map(|(task, address)| (*task, *address, programs.sizes.get(task).copied().unwrap_or(0)))
+                    .collect::<Vec<_>>())).collect::<Vec<_>>());
+            if self.reported == (0, 0, 0) {
+                eprintln!("Polytime PE programs chip={} {:?}", self.config.chip, self.programs.iter()
+                    .map(|(group, programs)| (*group, programs.sizes.clone())).collect::<Vec<_>>());
+            }
+            self.reported = totals;
+        }
+        if !self.config.cache_programs { return Ok(()); }
+        let regions = pe_bootstrap::PROGRAM_CACHE_REGIONS;
+        let page = |size: u32| size.div_ceil(4096) * 4096;
+        for group in 0..self.groups.len() {
+            let Some(programs) = self.programs.get_mut(&group) else { continue };
+            let mut ranked = programs.calls.iter().filter(|&(_, &calls)| calls > 0)
+                .filter_map(|(&task, &calls)| programs.sizes.get(&task).map(|&size| (calls, page(size), task)))
+                .collect::<Vec<_>>();
+            ranked.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)).then(left.2.cmp(&right.2)));
+            let mut free = regions.map(|(start, end)| end - start);
+            let mut chosen = [Vec::new(), Vec::new()];
+            for &(_, bytes, task) in &ranked {
+                if let Some(region) = (0..regions.len()).find(|&region| free[region] >= bytes) {
+                    free[region] -= bytes;
+                    chosen[region].push((task, bytes));
+                }
+            }
+            // One chosen set has one layout: addresses follow task order per region.
+            let mut layout = BTreeMap::new();
+            for (region, members) in chosen.iter_mut().enumerate() {
+                members.sort_unstable();
+                let mut cursor = regions[region].0;
+                for &(task, bytes) in members.iter() { layout.insert(task, cursor); cursor += bytes; }
+            }
+            for calls in programs.calls.values_mut() { *calls /= 2; }
+            if layout == programs.placed { continue; }
+            let entries = programs.sizes.keys().map(|&task| (task, layout.get(&task).copied().unwrap_or(0)))
+                .collect::<Vec<_>>();
+            programs.placed = layout;
+            for chunk in entries.chunks(wire::BATCH_LIMIT) {
+                let frame = wire::place(chunk)?;
+                let reply = self.pe_request(group, &frame, frame.len())?;
+                wire::reply(&reply, wire::PLACE, 0)?;
+            }
+        }
         Ok(())
     }
 
@@ -494,6 +667,7 @@ impl RngdSession {
         let mut owners = Vec::new();
         let mut capacity = wire::REPLY_BYTES + 16;
         for &(group, task, argv) in tasks {
+            *self.programs.entry(group).or_default().calls.entry(task).or_default() += 1;
             let mut frame = wire::run_copies(task, argv, copies)?;
             let cache = self.command_cache.entry(group).or_default();
             if let Some(&slot) = cache.frames.get(&frame) {
@@ -540,6 +714,8 @@ impl RngdSession {
         -> io::Result<Vec<Vec<u8>>>
     {
         if requests.is_empty() { return Ok(Vec::new()); }
+        self.note_flush(2);
+        self.flush_runs()?;
         if capacity > MAX_PE_REPLY || requests.len() as u32 > self.config.ring_entries
             || requests.iter().any(|(_, frame)| frame.is_empty() || frame.len() > MAX_PE_REQUEST
                 || frame.len() > capacity) { return Err(invalid("PE batch geometry")); }
@@ -578,7 +754,7 @@ impl RngdSession {
                 Err(failure) => return Err(failure),
             }
         }
-        let spinning = Instant::now() + Duration::from_millis(1);
+        let spinning = Instant::now() + COMPLETION_SPIN;
         while remaining > 0 {
             for done in self.ring.completion() {
                 let index = done.user_data().checked_sub(first_id).and_then(|value| usize::try_from(value).ok())
@@ -600,6 +776,118 @@ impl RngdSession {
             }
         }
         if let Some(error) = error { Err(error) } else { Ok(buffers) }
+    }
+
+    /// Run one task after its HBM `copies`, queued behind the session's
+    /// earlier queued runs when the PE remembers its frame. A queued run
+    /// starts with the next RUN_BATCH the session submits while no batch
+    /// runs; the PE performs the copies of each entry right before its task,
+    /// so they follow every earlier queued run. Every other device operation
+    /// first completes every queued run.
+    pub fn queue_task(&mut self, group: usize, task: u32, argv: &[u64], copies: &[(u64, u64, u64)])
+        -> io::Result<()>
+    {
+        let single = self.groups.get(group).is_some_and(|item| item.files.len() == 1);
+        let Some(frame) = wire::run_copies(task, argv, copies).ok().filter(|_| self.config.batch_runs && single) else {
+            return self.run_tasks_with_copies(&[(group, task, argv)], copies);
+        };
+        let Some(slot) = self.command_cache.get(&group).and_then(|cache| cache.frames.get(&frame)).copied() else {
+            // The first run of a frame goes alone and leaves it remembered.
+            return self.run_tasks_with_copies(&[(group, task, argv)], copies);
+        };
+        if !self.batch.is_empty() && self.batch_group != group { self.flush_runs()?; }
+        if self.batch.len() == wire::BATCH_LIMIT { self.flush_runs()?; }
+        self.batch_group = group;
+        self.batch.push((task, slot));
+        *self.programs.entry(group).or_default().calls.entry(task).or_default() += 1;
+        // An idle PE takes the queue at once; a running batch keeps it.
+        if self.in_flight.is_none() || self.reap_batch(false)? {
+            if self.pe_timing.is_some() { self.flushes[5] += 1; }
+            self.submit_batch()?;
+        }
+        Ok(())
+    }
+
+    /// Count one device operation that completes queued runs first, by `cause`.
+    pub fn note_flush(&mut self, cause: usize) {
+        if self.pe_timing.is_some() && (self.in_flight.is_some() || !self.batch.is_empty()) {
+            self.flushes[cause] += 1;
+        }
+    }
+
+    /// Complete the running batch and every queued run.
+    pub fn flush_runs(&mut self) -> io::Result<()> {
+        if self.in_flight.is_some() { self.reap_batch(true)?; }
+        if self.batch.is_empty() { return Ok(()); }
+        self.submit_batch()?;
+        self.reap_batch(true)?;
+        Ok(())
+    }
+
+    fn submit_batch(&mut self) -> io::Result<()> {
+        if self.batch.is_empty() { return Ok(()); }
+        let frame = wire::run_batch(&self.batch)?;
+        let fd = self.groups.get(self.batch_group).and_then(|group| group.files.first())
+            .ok_or_else(|| invalid("PE batch group"))?.1.as_raw_fd();
+        let capacity = wire::REPLY_BYTES + 16;
+        let mut reply = vec![0u8; capacity.max(frame.len())];
+        reply[..frame.len()].copy_from_slice(&frame);
+        let id = self.next_command;
+        self.next_command = id.checked_add(1).ok_or_else(|| invalid("PE batch command sequence"))?;
+        let mut header = [0u8; 16];
+        header[..8].copy_from_slice(&(reply.as_mut_ptr() as u64).to_le_bytes());
+        header[8..10].copy_from_slice(&(reply.len() as u16).to_le_bytes());
+        header[10..12].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+        let entry = opcode::UringCmd16::new(types::Fd(fd), 0).cmd(header).build().user_data(id);
+        // The reply buffer stays owned by `in_flight` until its CQE.
+        unsafe { self.ring.submission().push(&entry) }
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "PE batch submission queue"))?;
+        loop {
+            match self.ring.submit() {
+                Ok(_) => break,
+                Err(failure) if failure.kind() == io::ErrorKind::Interrupted => continue,
+                Err(failure) => return Err(failure),
+            }
+        }
+        self.batch.clear();
+        self.in_flight = Some(InFlight { id, reply });
+        Ok(())
+    }
+
+    /// Reap the running batch: `wait` spins until its CQE; otherwise one
+    /// look. Answers whether no batch runs any more.
+    fn reap_batch(&mut self, wait: bool) -> io::Result<bool> {
+        let Some(id) = self.in_flight.as_ref().map(|flight| flight.id) else { return Ok(true) };
+        let spinning = Instant::now() + COMPLETION_SPIN;
+        let result = loop {
+            if let Some(done) = self.ring.completion().next() {
+                if done.user_data() != id { return Err(io::Error::new(io::ErrorKind::InvalidData, "PE batch CQE identity")); }
+                break done.result();
+            }
+            if !wait { return Ok(false); }
+            if Instant::now() < spinning { core::hint::spin_loop(); }
+            else {
+                match self.ring.submit_and_wait(1) {
+                    Ok(_) => {}, Err(failure) if failure.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(failure) => return Err(failure),
+                }
+            }
+        };
+        let flight = self.in_flight.take().ok_or_else(|| invalid("PE batch flight"))?;
+        if result < 0 { return Err(io::Error::from_raw_os_error(-result)); }
+        if let Err(error) = wire::reply(&flight.reply, wire::RUN_BATCH, 0) {
+            let report = self.group_mask(self.batch_group).map(|mask| self.boot_report(mask)
+                .map_or_else(|failure| failure.to_string(), |rows| rows.join("; "))).unwrap_or_default();
+            return Err(io::Error::new(error.kind(), format!("{error}; PE batch report: {report}")));
+        }
+        if let Some((calls, copying, running)) = &mut self.pe_timing {
+            let copy = u64::from_le_bytes(flight.reply[16..24].try_into().unwrap());
+            let run = u64::from_le_bytes(flight.reply[24..32].try_into().unwrap());
+            *calls += 1; *copying += copy; *running += run;
+            let batch = self.task_timings.entry(0).or_default();
+            batch.0 += 1; batch.1 += copy; batch.2 += run;
+        }
+        Ok(true)
     }
 
     pub fn set_peer_group(&mut self, local_file_id: u32, ats: bool,
@@ -636,9 +924,12 @@ impl RngdSession {
     }
 
     fn command(&mut self, fd: RawFd, opcode: u32, header: [u8; 16]) -> io::Result<i32> {
+        self.note_flush(3);
+        self.flush_runs()?;
         let id = self.next_command;
         self.next_command = self.next_command.checked_add(1).ok_or_else(|| invalid("RNGD command sequence"))?;
         let entry = opcode::UringCmd16::new(types::Fd(fd), opcode).cmd(header).build().user_data(id);
+        let submitted = self.pe_timing.map(|_| Instant::now());
         // One mutable session owns the ring and the addressed request buffers.
         unsafe { self.ring.submission().push(&entry) }
             .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "RNGD submission queue full"))?;
@@ -649,11 +940,15 @@ impl RngdSession {
                 Err(error) => return Err(error),
             }
         }
-        let spinning = Instant::now() + Duration::from_millis(1);
+        let spinning = Instant::now() + COMPLETION_SPIN;
         loop {
             if let Some(done) = self.ring.completion().next() {
                 if done.user_data() != id { return Err(io::Error::new(io::ErrorKind::InvalidData, "RNGD CQE command identity")); }
                 let result = done.result();
+                if let (Some(submitted), Some(entry)) = (submitted, self.commands.get_mut(opcode as usize)) {
+                    entry.0 += 1;
+                    entry.1 += submitted.elapsed().as_nanos() as u64;
+                }
                 return if result < 0 { Err(io::Error::from_raw_os_error(-result)) } else { Ok(result) };
             }
             if Instant::now() < spinning { core::hint::spin_loop(); }

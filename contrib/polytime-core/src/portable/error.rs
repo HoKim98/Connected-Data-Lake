@@ -30,6 +30,10 @@ pub enum ErrorKind {
     UnsupportedEbpfArity,
     UnsupportedInstruction,
     UnsupportedSyscall,
+    /// The image publishes a record under the guest namespace that neither
+    /// its work table nor wasm-direct-core owns. It stands last so every
+    /// kind above keeps the number the compiled lane carries it as.
+    UnownedPublication,
 }
 
 /// A location-aware PolyASM execution error.
@@ -305,6 +309,11 @@ impl From<Error> for ::wasm_direct_core::error::Error {
             ErrorKind::KernelLoaderInfrastructure => refused!(
                 Other,
                 "the machinery that loads a PolyASM image failed: {error}"
+            ),
+            ErrorKind::UnownedPublication => refused!(
+                PermissionDenied,
+                "a PolyASM image publishes a record outside its work table \
+                 and wasm-direct-core: {error}"
             ),
             ErrorKind::KernelVerifierRejected | ErrorKind::MemoryReadOnly => {
                 refused!(

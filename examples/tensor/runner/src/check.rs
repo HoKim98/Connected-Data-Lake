@@ -1,11 +1,7 @@
 //! Independent oracles and boundary tests; no dependency or allocator in math.
-#![feature(specialization)]
-#![expect(
-    incomplete_features,
-    reason = "tensor storage uses nightly specialization"
-)]
-#[path = "../../../../crates/wasm-direct-core/src/math/mod.rs"]
-pub mod math;
+#![feature(generic_const_exprs)]
+#![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
+use wasm_direct_core::math;
 
 use math::{
     element::Value,

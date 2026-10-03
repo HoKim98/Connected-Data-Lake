@@ -12,14 +12,13 @@
 
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
-use wasm_direct_core::math::elementary::Portable;
 
 use wasm_direct_service_ai_inference_protocol::{
     request::{Chat, Role},
     response::Finish,
 };
 
-use crate::{checkpoint, consts::*, model, stage_model};
+use crate::{checkpoint, consts::*, stage_model};
 
 /// Why one request produced no completion.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -236,16 +235,10 @@ pub fn infer(
             samples: Vec::new(),
         });
     }
-    let (produced, finish, samples, cached_prompt_tokens) = match &placement.model {
-        checkpoint::ResidentModel::Stages(model) =>
-            stage_model::generate(model, &tokens, limit, placement.context,
-                request.logprobs.then_some(request.top_logprobs)),
-        checkpoint::ResidentModel::Portable(model) => {
-            let mut math = Portable;
-            model::generate(&mut math, model, &tokens, limit, placement.context)
-                .map(|(tokens, finish)| (tokens, finish, Vec::new(), 0))
-        }
-    }.ok_or(Refusal::DecodeRefused)?;
+    let (produced, finish, samples, cached_prompt_tokens) = stage_model::generate(
+        &placement.model, &tokens, limit, placement.context,
+        request.logprobs.then_some(request.top_logprobs),
+    ).ok_or(Refusal::DecodeRefused)?;
     let deltas = placement
         .tokenizer
         .final_deltas(&produced)
@@ -260,47 +253,5 @@ pub fn infer(
         finish,
         token_ids: produced,
         samples,
-    })
-}
-
-/// Decodes one parsed request from bounded checkpoint windows.
-pub async fn infer_streamed(
-    request: &Chat<'_, MESSAGES>,
-    unix_seconds: u64,
-) -> core::result::Result<Output, Refusal> {
-    if !request.model.is(MODEL) {
-        return Err(Refusal::UnknownModel);
-    }
-    let placement = checkpoint::streamed().ok_or(Refusal::CheckpointAbsent)?;
-    let prompt = conversation(request, unix_seconds)?;
-    let tokens = placement.tokenizer.encode(&prompt).ok_or(Refusal::UnencodablePrompt)?;
-    if tokens.is_empty() {
-        return Err(Refusal::EmptyConversation);
-    }
-    let limit = request.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
-    if tokens.len().saturating_add(limit) > placement.context {
-        return Err(Refusal::ContextExceeded);
-    }
-    if limit == 0 {
-        return Ok(Output {
-            content: String::new(), deltas: Vec::new(),
-            prompt_tokens: tokens.len(), cached_prompt_tokens: 0,
-            prompt_token_ids: tokens, completion_tokens: 0,
-            finish: Finish::Length, token_ids: Vec::new(),
-            samples: Vec::new(),
-        });
-    }
-    let mut math = Portable;
-    let (produced, finish) = model::generate_streamed(
-        &mut math, &placement.inventory, &placement.final_norm,
-        &tokens, limit, placement.context,
-    ).await.ok_or(Refusal::DecodeRefused)?;
-    let deltas = placement.tokenizer.final_deltas(&produced)
-        .ok_or(Refusal::UndecodableCompletion)?;
-    Ok(Output {
-        content: deltas.concat(), prompt_tokens: tokens.len(),
-        cached_prompt_tokens: 0, prompt_token_ids: tokens,
-        completion_tokens: produced.len(), deltas, finish, token_ids: produced,
-        samples: Vec::new(),
     })
 }

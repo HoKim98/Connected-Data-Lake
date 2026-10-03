@@ -42,6 +42,6 @@ Last head `0x117c0`은 `acc_info=0x1004001c`, iteration `[4,2,7,4,32]`, register
 
 `contrib/polytime-fxb-compiler/src/device.rs::NativeGroupedBf16Gemv::configuration`은 `F=P/16` reduction flit과 channel group 2개를 사용한다. TRF fetch 한도는 `8*F`개 8B word, network flit은 `2*F`, words/packet은 `8*F`, writer는 MAC row 1개 × `2*F` RF row다. Network와 writer의 byte 수는 `2*F*32=64*F`로 같다. Input/weight Direct DMA descriptor limits `[1,64,2,F]`은 32B BF16 packet을 64개 physical slice에 배포하고 slice stride `0x400000`B를 쓴다. Weight source row stride는 `2*G*P`B다. `src/native_matmul/device.rs::Tile`은 register read log 4와 `acc_info=0x10020000|F`를 설정한다. Partial packet과 group fold는 [DPE_TILING.md](DPE_TILING.md)에 있다.
 
-## 입력 row TRF·weight pair 흐름의 하드웨어 기록
+## 입력 row TRF·weight pair 구성의 하드웨어 결과
 
-입력 row 하나를 MAC row 1개 TRF에 두고 slice마다 weight channel row를 pair(fetch 축 0 stride = row byte)로 흘려 한 EXEC로 slice의 channel n개를 계산하는 구성을 decode T=1 Q·K·V·O·gate·down에 시험했다. mid T=1이 381 → 290 µs로 줄지만 값은 기준의 약 1/50 크기로 틀린다(Commit 구성 9가지 공통). 측정된 사실: acc column 2개는 pair row당 Commit packet 4개를 내고(`C·D/L`), Commit limit을 pair당 2로 두면 pair row 19개 batch가 정지한다. Commit base `0x70000`의 pull 값은 전부 0이고 `0x4000`은 값을 낸다. decode matmul은 [STATIONARY_MATMUL.md](STATIONARY_MATMUL.md)의 weight 상주 경로가 계산한다.
+구성: 입력 row 하나를 MAC row 1개 TRF에 두고, slice마다 weight channel row를 pair(fetch 축 0 stride = row byte)로 흘려 EXEC 한 번에 slice의 channel n개를 계산한다. decode T=1 Q·K·V·O·gate·down 적용 결과는 mid T=1 290 µs(weight 상주 순차 경로 381 µs)이고, 값은 기준의 약 1/50 크기로 틀린다(Commit 구성 9가지 공통). acc column 2개는 pair row당 Commit packet 4개를 낸다(`C·D/L`). Commit limit을 pair당 2로 둔 구성에서 pair row 19개 batch가 정지한다. Commit base `0x70000`의 pull 값은 전부 0이고 `0x4000`은 값을 낸다. decode matmul의 계산 경로는 [STATIONARY_MATMUL.md](STATIONARY_MATMUL.md)의 weight 상주 경로다.

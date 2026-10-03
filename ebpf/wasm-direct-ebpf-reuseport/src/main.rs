@@ -70,5 +70,5 @@ fn panic(_info: &::core::panic::PanicInfo) -> ! {
 }
 
 #[unsafe(link_section = "license")]
-#[unsafe(no_mangle)]
+#[used]
 static LICENSE: [u8; 4] = *b"GPL\0";

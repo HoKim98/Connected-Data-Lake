@@ -19,6 +19,32 @@ pub struct InputPort<'a> {
     pub bytes: &'a [u8],
     pub residency: InputResidency,
     pub zero_padded_prefix: bool,
+    /// The caller observed no host write to these bytes since this
+    /// identity's previous call: a read-only input skips the write watch and
+    /// a host-updated input skips its comparison.
+    pub unwritten: bool,
+}
+
+/// One device-held byte range of a tensor: an output port's bytes, or rows
+/// a call wrote in place into a mutable input, in the layout of `stage`.
+pub struct HeldPiece<'a> {
+    pub stage: usize,
+    pub port: usize,
+    pub identity: u64,
+    /// Mutable input rows in place of output bytes.
+    pub input: bool,
+    /// The tensor's public host bytes: pieces of one tensor share them.
+    pub bytes: *mut u8,
+    pub size: usize,
+    pub offset: u64,
+    pub length: u64,
+    pub marker: core::marker::PhantomData<&'a mut [u8]>,
+}
+
+impl HeldPiece<'_> {
+    /// SAFETY: the caller holds the tensor's host bytes for the piece's
+    /// lifetime, and no other reference to them is live.
+    unsafe fn host(&self) -> &mut [u8] { unsafe { std::slice::from_raw_parts_mut(self.bytes, self.size) } }
 }
 
 pub struct OutputPort<'a> {
@@ -146,6 +172,8 @@ struct ResidentTiming {
     mutable: Duration,
     total: Duration,
     ports: BTreeMap<(usize, usize, u8), (u64, u64)>,
+    /// Device-to-host spans of 64 KiB and more reported so far.
+    download_spans: u32,
 }
 
 impl ResidentTiming {
@@ -276,6 +304,18 @@ impl ResidentProgram {
 
     pub fn chip_count(&self) -> usize { self.sessions.len() }
 
+    /// Complete every queued task run of every chip.
+    /// Complete every queued device call; the programs the finished work ran
+    /// most keep their PE cache places for the next one.
+    pub fn flush(&mut self) -> Result<(), String> {
+        for session in &mut self.sessions {
+            session.note_flush(4);
+            session.flush_runs().map_err(|error| error.to_string())?;
+            session.place_programs().map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Drop the host records of every tensor identity `released` selects.
     /// Their device allocations stay with the program's sessions.
     pub fn release(&mut self, released: &dyn Fn(u64) -> bool) {
@@ -320,6 +360,43 @@ impl ResidentProgram {
         self.tensors.get(&identity).into_iter().flatten().any(|allocation|
             allocation.initialized && allocation.generation == generation
                 && allocation.layout.accepts(&plan.layout))
+    }
+
+    /// Carry a mutable input's latest device rows from the allocation of
+    /// another layout into this stage's layout on the device: the new layout
+    /// places every byte of the old one at the same device offset, so one
+    /// device copy moves the old allocation and the rest of the new one reads
+    /// as zero. Answers whether the stage's layout now holds the rows.
+    pub fn relayout_mutable_input(&mut self, stage_ordinal: usize, port_ordinal: usize,
+        identity: u64) -> Result<bool, String>
+    {
+        let Some(plan) = self.stages.get(stage_ordinal).and_then(|stage| stage.input_plans.get(port_ordinal)) else {
+            return Ok(false);
+        };
+        if identity == 0 || !plan.reusable { return Ok(false); }
+        let layout = plan.layout.clone();
+        let generation = self.generations.get(&identity).copied().unwrap_or(0);
+        let Some((source, buffers, output_padding, zero_tail_after)) = self.tensors.get(&identity).and_then(|list|
+            list.iter().find(|allocation| allocation.initialized && allocation.generation == generation))
+            .map(|allocation| (allocation.layout.clone(), allocation.buffers[allocation.current].clone(),
+                allocation.output_padding, allocation.zero_tail_after)) else { return Ok(false) };
+        if source.accepts(&layout) { return Ok(true); }
+        if source.size > layout.size || source.shared != layout.shared
+            || !layout.covers_prefix(&source, source.size) { return Ok(false); }
+        let target = tensor_allocation(&mut self.tensors, &mut self.sessions, identity, &layout)?;
+        let destinations = target.buffers[target.current].clone();
+        for (chip, (from, into)) in buffers.iter().zip(&destinations).enumerate() {
+            let zero = self.zero_buffers[chip].ok_or("resident zero buffer")?;
+            let mut copies = vec![(from.address, into.address, source.size)];
+            clear_chunks(&mut copies, zero, into.address + source.size, layout.size - source.size);
+            self.sessions[chip].copy_hbm_many(&copies).map_err(|error| error.to_string())?;
+        }
+        let target = tensor_allocation(&mut self.tensors, &mut self.sessions, identity, &layout)?;
+        target.initialized = true;
+        target.generation = generation;
+        target.output_padding = output_padding;
+        target.zero_tail_after = zero_tail_after;
+        Ok(true)
     }
 
     /// Whether two input ports keep one tensor in the same device layout, so
@@ -378,6 +455,110 @@ impl ResidentProgram {
             timing.total += elapsed;
         }
         Ok(())
+    }
+
+    /// Bring every piece back from its device allocation in one submission
+    /// per chip.
+    pub fn download_pieces(&mut self, pieces: &[HeldPiece<'_>]) -> Result<(), String> {
+        if pieces.is_empty() { return Ok(()); }
+        let started = self.timing.as_ref().map(|_| Instant::now());
+        let mut downloads = vec![Vec::new(); self.sessions.len()];
+        let mut disjoint = true;
+        for piece in pieces {
+            let start = usize::try_from(piece.offset).map_err(|error| error.to_string())?;
+            let count = usize::try_from(piece.length).map_err(|error| error.to_string())?;
+            let end = start.checked_add(count).ok_or("resident piece extent")?;
+            if end > piece.size { return Err("resident piece exceeds public bytes".into()); }
+            if count == 0 { continue; }
+            let stage = self.stages.get(piece.stage).ok_or("resident piece stage ordinal")?;
+            let (plan, buffers) = if piece.input {
+                let plan = stage.input_plans.get(piece.port).ok_or("resident input ordinal")?;
+                let buffers = self.tensors.get(&piece.identity).into_iter().flatten()
+                    .find(|allocation| allocation.initialized && allocation.layout.accepts(&plan.layout))
+                    .map(|allocation| allocation.buffers[allocation.current].clone())
+                    .ok_or("resident input range requires its device allocation")?;
+                (plan, buffers)
+            } else {
+                let plan = stage.output_plans.get(piece.port).ok_or("resident output ordinal")?;
+                let generation = self.generations.get(&piece.identity).copied().unwrap_or(0);
+                let buffers = self.tensors.get(&piece.identity).into_iter().flatten()
+                    .find(|allocation| piece.identity != 0 && allocation.initialized
+                        && allocation.generation == generation && allocation.layout.accepts(&plan.layout))
+                    .map(|allocation| allocation.buffers[allocation.current].clone())
+                    .ok_or("resident output range requires its device allocation")?;
+                (unsafe { piece.host() })[start..end].fill(0);
+                (plan, buffers)
+            };
+            disjoint &= plan.disjoint_downloads;
+            for (chip, session) in self.sessions.iter().enumerate() {
+                let selected = clip_host_spans(&plan.downloads[chip], &[(piece.offset, piece.length)],
+                    plan.ordered_downloads[chip])?;
+                host_transfers(session, buffers[chip], plan.binding.offset, &selected, &[],
+                    Some(unsafe { piece.host() }), true, &mut downloads[chip])?;
+            }
+        }
+        if let Some(timing) = &mut self.timing {
+            let spans = downloads.iter().map(Vec::len).sum::<usize>();
+            for transfer in downloads.iter().flatten().filter(|transfer| transfer.len >= 65536) {
+                if timing.download_spans < 64 {
+                    timing.download_spans += 1;
+                    eprintln!("Polytime resident download host={:#x} bytes={} spans={spans}", transfer.dst, transfer.len);
+                }
+            }
+        }
+        if disjoint {
+            sessions_parallel(&self.workers, &mut self.sessions, |chip, session|
+                submit_transfers(session, DmaDirection::DeviceToHost, &downloads[chip]))?;
+        } else {
+            for (session, transfers) in self.sessions.iter_mut().zip(&downloads) {
+                submit_transfers(session, DmaDirection::DeviceToHost, transfers)?;
+            }
+        }
+        for piece in pieces.iter() {
+            let (start, end) = (piece.offset as usize, (piece.offset + piece.length) as usize);
+            if piece.input {
+                // The host record follows the bytes the device now gave back.
+                if let Some(contents) = self.host_contents.get_mut(&piece.identity)
+                    .filter(|contents| contents.len() >= end) {
+                    contents[start..end].copy_from_slice(&(unsafe { piece.host() })[start..end]);
+                }
+            } else {
+                self.host_contents.remove(&piece.identity);
+            }
+        }
+        if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+            let elapsed = started.elapsed();
+            timing.outputs += elapsed;
+            timing.total += elapsed;
+        }
+        Ok(())
+    }
+
+    /// Whether a host-updated input's device copy holds the identity's
+    /// latest generation in this stage's layout: an unchanged call uploads
+    /// nothing and reads no host byte.
+    pub fn input_current(&self, stage_ordinal: usize, port_ordinal: usize, identity: u64, bytes: u64) -> bool {
+        let Some(plan) = self.stages.get(stage_ordinal).and_then(|stage| stage.input_plans.get(port_ordinal))
+            else { return false; };
+        if identity == 0 || !plan.reusable
+            || self.host_contents.get(&identity).is_none_or(|contents| contents.len() as u64 != bytes) {
+            return false;
+        }
+        let generation = self.generations.get(&identity).copied().unwrap_or(0);
+        let Some(layouts) = self.tensors.get(&identity) else { return false; };
+        // The two selections `execute_inner` makes for a host-updated input:
+        // an earlier output's allocation, else the allocation of this layout.
+        layouts.iter().any(|allocation| allocation.initialized && allocation.generation == generation
+            && allocation.buffers[allocation.current].iter().all(|buffer| buffer.size >= plan.layout.size)
+            && allocation.output_padding && allocation.layout.covers_prefix(&plan.layout, bytes))
+            || {
+                let shared = !plan.layout.shared && layouts.iter().any(|allocation| allocation.initialized
+                    && allocation.output_padding && allocation.layout.shared && allocation.generation == generation
+                    && allocation.layout.covers_prefix(&plan.layout, bytes));
+                layouts.iter().find(|allocation| allocation.layout.accepts(&plan.layout)
+                    && (allocation.layout.shared || !shared))
+                    .is_some_and(|allocation| allocation.initialized && allocation.generation == generation)
+            }
     }
 
     pub fn can_defer_output(&self, stage_ordinal: usize, port_ordinal: usize) -> bool {
@@ -448,7 +629,7 @@ impl ResidentProgram {
         let mut occupied = BTreeSet::new();
         // Host writes since each read-only input's last call, observed for
         // the whole call at once.
-        let watched = inputs.iter().filter(|input| input.identity != 0
+        let watched = inputs.iter().filter(|input| input.identity != 0 && !input.unwritten
             && input.residency == InputResidency::ReadOnly && input_plans[input.ordinal].reusable)
             .map(|input| (input.ordinal, (input.bytes.as_ptr() as u64, input.bytes.len() as u64)))
             .collect::<Vec<_>>();
@@ -457,6 +638,7 @@ impl ResidentProgram {
             None => vec![true; watched.len()],
         };
         let written = watched.iter().map(|(ordinal, _)| *ordinal).zip(written).collect::<BTreeMap<_, _>>();
+        let mut cleared = Vec::new();
         for input in inputs {
             let upload_mark: u64 = uploads.iter().flatten().map(|transfer: &DmaTransfer| transfer.len).sum();
             let plan = &input_plans[input.ordinal];
@@ -475,7 +657,8 @@ impl ResidentProgram {
                 if matches!(residency, InputResidency::HostUpdated | InputResidency::Mutable) {
                     let contents = self.host_contents.entry(input.identity).or_default();
                     let common = contents.len().min(input.bytes.len());
-                    let same = if mutable_prefix {
+                    let same = if input.unwritten && contents.len() == input.bytes.len() { true }
+                    else if mutable_prefix {
                         contents[..common] == input.bytes[..common]
                             && contents[common..].iter().chain(&input.bytes[common..])
                                 .all(|&byte| byte == 0)
@@ -507,6 +690,10 @@ impl ResidentProgram {
                     return Err("resident input requires matching device tensor layout".into());
                 }
                 if let Some(allocation) = resident_view {
+                    // Mutable state clears an output's padding once; later
+                    // calls keep extending the same zeroed tail.
+                    if residency == InputResidency::DeviceResidentMutable && mutable_prefix
+                        && allocation.output_padding { cleared.push((input.identity, input.ordinal)); }
                     (allocation.buffers[allocation.current].clone(), false,
                         mutable_prefix && allocation.output_padding, false, allocation.zero_tail_after)
                 } else {
@@ -615,6 +802,13 @@ impl ResidentProgram {
                 }
             }
         }
+        for (identity, ordinal) in cleared {
+            let layout = &input_plans[ordinal].layout;
+            if let Some(allocation) = self.tensors.get_mut(&identity).and_then(|layouts|
+                layouts.iter_mut().find(|allocation| allocation.initialized && allocation.layout.accepts(layout))) {
+                allocation.output_padding = false;
+            }
+        }
         for output in outputs.iter_mut() {
             let plan = &output_plans[output.ordinal];
             let binding = &plan.binding;
@@ -692,8 +886,7 @@ impl ResidentProgram {
         let barrier = Barrier::new(chips);
         let input_failed = AtomicBool::new(false);
         let sessions = self.sessions.iter_mut().map(Mutex::new).collect::<Vec<_>>();
-        let durations = self.workers.broadcast(|context| -> Result<Option<(Duration, Duration, Duration)>, String> {
-            let chip = context.index();
+        let run_chip = |chip: usize| -> Result<Option<(Duration, Duration, Duration)>, String> {
             let mut session = sessions[chip].lock().unwrap();
             let begin = prepared_at.map(|_| Instant::now());
             let input_result = session.copy_hbm_many(&clears[chip]).map_err(|error| error.to_string())
@@ -705,8 +898,13 @@ impl ResidentProgram {
             let uploaded_at = begin.map(|_| Instant::now());
             let commands = tasks.iter().filter(|task| task.chip == chip)
                 .map(|task| (task.group, task.task_id, argv[chip].as_slice())).collect::<Vec<_>>();
-            let task_result = session.run_tasks_with_copies(&commands, &task_clears[chip])
-                .map_err(|error| error.to_string());
+            // On one chip, one task joins the session's queued runs with its
+            // padding copies; its outputs reach the host through a later
+            // transfer, which completes the queue first.
+            let task_result = match (commands.as_slice(), chips == 1) {
+                ([(group, task, argv)], true) => session.queue_task(*group, *task, argv, &task_clears[chip]),
+                _ => session.run_tasks_with_copies(&commands, &task_clears[chip]),
+            }.map_err(|error| error.to_string());
             if task_result.is_err() { input_failed.store(true, Ordering::Release); }
             barrier.wait();
             task_result?;
@@ -715,7 +913,11 @@ impl ResidentProgram {
             submit_transfers(&mut session, DmaDirection::DeviceToHost, &downloads[chip])?;
             Ok(begin.map(|begin| (uploaded_at.unwrap() - begin,
                 executed_at.unwrap() - uploaded_at.unwrap(), executed_at.unwrap().elapsed())))
-        });
+        };
+        // One chip runs its schedule on the calling thread; chips beyond one
+        // run on the pool, one worker per chip.
+        let durations = if chips == 1 { vec![run_chip(0)] }
+            else { self.workers.broadcast(|context| run_chip(context.index())) };
         drop(sessions);
         let mut elapsed = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         for duration in durations {

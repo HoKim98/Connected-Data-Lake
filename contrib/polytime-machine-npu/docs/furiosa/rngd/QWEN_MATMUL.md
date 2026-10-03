@@ -12,7 +12,7 @@ Source matmul은 BF16 `X[M,K]`와 `W[N,K]`에서 `Y[M,N]`을 산출한다. `Matm
 
 ## Serving leaf와 device body
 
-`native_matmul/select.rs::find_leaves`는 loop counter의 곱셈·덧셈 위치로 역할을 정한다: 출력 주소는 row counter를 곱하고 channel counter를 더하며, input 주소는 row counter를, weight 주소는 channel counter를 곱한다. 비교 명령이 counter와 bound 인수를 묶는다. 6-인수와 8-인수(strided) 함수 모두 register 배치·명령 순서·unroll과 무관하게 선택된다. `native_codegen::find_matmul_functions`의 고정 형상 결과도 합친다.
+`native_matmul/select.rs::find_leaves`는 loop counter의 곱셈·덧셈 위치로 역할을 정한다: 출력 주소는 row counter를 곱하고 channel counter를 더하며, input 주소는 row counter를, weight 주소는 channel counter를 곱한다. 비교 명령이 counter와 bound 인수를 묶는다. 6-인수와 8-인수(strided) 함수 모두 register 배치·명령 순서·unroll 폭과 독립으로 같은 선택 결과를 낸다. `native_codegen::find_matmul_functions`의 고정 형상 결과도 합친다.
 
 | source leaf (`guest/src/serving.rs`) | 호출 위치 | M×N×K | 자체 body |
 |---|---|---|---|
@@ -32,7 +32,7 @@ rg -n 'GROUPS|struct Tile|fn find_leaves|fn emit_resident|fn resident_block|Plac
 
 ## 원본 TRF·DPE 수치
 
-표의 활성 limits만 표시한다. 비활성 limits는 1, strides는 0이다. TRF fetch stride는 byte, DPE register stride는 BF16 register index다. 공통 offset은 [SFR_FIELDS.md](SFR_FIELDS.md), bank 행은 [TRF_DPE_ROWS.md](TRF_DPE_ROWS.md)에 있다.
+표는 활성 limits를 표시한다. 그 밖의 limits는 1, strides는 0이다. TRF fetch stride는 byte, DPE register stride는 BF16 register index다. 공통 offset은 [SFR_FIELDS.md](SFR_FIELDS.md), bank 행은 [TRF_DPE_ROWS.md](TRF_DPE_ROWS.md)에 있다.
 
 | 원본 연산 | TRF fetch limits / byte strides | network flits / words | DPE limits / register strides |
 |---|---|---|---|

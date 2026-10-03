@@ -93,7 +93,9 @@ impl PeWindow {
     }
 
     /// Place `image` at PE `pe`'s SPM reset vector through the management CPU's
-    /// own SPM mapping (command 101) and clear the PE's boot report words.
+    /// own SPM mapping (command 101) and clear the PE's eight boot report words.
+    /// IPC memory keeps its contents across PCI reset and VM restart, so the
+    /// failed-command TUC words of an earlier session go with them.
     pub fn place_image(&self, session: &RngdSession, pe: u8, image: &[u8]) -> io::Result<()> {
         if pe >= 8 || image.is_empty() || image.len() as u64 > SPM_BYTES {
             return Err(invalid("PE SPM image geometry"));
@@ -107,7 +109,7 @@ impl PeWindow {
         }
         let report = u64::from(pe) * PE_STRIDE + BOOT_REPORT;
         let ipc = self.map(report & !(PAGE - 1), PAGE)?;
-        for word in 0..4 { ipc.store((report & (PAGE - 1)) + word * 8, 0)?; }
+        for word in 0..8 { ipc.store((report & (PAGE - 1)) + word * 8, 0)?; }
         drop(ipc);
         self.order(pe)
     }

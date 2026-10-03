@@ -40,6 +40,8 @@ mod square_sum;
 pub use square_sum::find_square_sum_functions;
 mod matmul;
 pub use matmul::{find_matmul_functions, MatmulCallable};
+mod composite;
+pub use composite::{Composite, composite};
 
 /// One whole marked callable, emitted as freestanding device instructions.
 pub struct NativeCallable {
@@ -167,20 +169,3 @@ pub fn compile_marked_with_replacements(
     }).collect()
 }
 
-/// Whether a linked symbol names `item`: plain, v0 `<length><item>` or
-/// legacy `<length><item>17h<16 hex>E`.
-pub(crate) fn names(symbol: &str, item: &str) -> bool {
-    if symbol == item { return true; }
-    let mut body = symbol;
-    if let Some(stripped) = body.strip_suffix('E') {
-        if stripped.len() > 19 {
-            let (head, tail) = stripped.split_at(stripped.len() - 19);
-            if tail.starts_with("17h") && tail[3..].bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                body = head;
-            }
-        }
-    }
-    body.strip_suffix(item)
-        .and_then(|prefix| prefix.strip_suffix(item.len().to_string().as_str()))
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_digit()))
-}

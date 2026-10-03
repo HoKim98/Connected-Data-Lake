@@ -84,9 +84,7 @@ fn guest(compilation: Compilation<'_>) -> PathBuf {
     artifact
 }
 const MEMORY_GUEST: &str = r#"#![no_std]
-#[unsafe(no_mangle)]
 pub static mut SEED: u64 = 7;
-#[unsafe(no_mangle)]
 pub static mut TOTAL: u64 = 0;
 #[inline(never)]
 fn sum(limit: u64) -> u64 {
@@ -704,13 +702,18 @@ fn ubpf_artifact_preserves_linked_memory_and_private_stack(backend: Backend) {
     )
     .unwrap();
     // Resolve named statics through the actual linker placements. LLVM's
-    // other data objects can contain the same bytes as SEED.
+    // other data objects can contain the same bytes as SEED. The statics keep
+    // ordinary Rust linkage, so each one is read by its demangled path.
     let static_offset = |name| {
+        let path = format!("polyasm_cpu_guest::{name}");
         let records: Vec<_> = executable
             .data()
             .iter()
             .enumerate()
-            .filter(|(_, object)| object.name == name)
+            .filter(|(_, object)| {
+                format!("{:#}", ::rustc_demangle::demangle(&object.name))
+                    == path
+            })
             .collect();
         assert_eq!(records.len(), 1, "expected one static named {name}");
         let (ordinal, object) = records[0];

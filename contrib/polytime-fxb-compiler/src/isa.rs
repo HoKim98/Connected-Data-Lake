@@ -46,6 +46,8 @@ pub struct RngdAssembler {
 
 const TUC_POLL_LIMIT: u64 = 0x100000;
 const TUC_TIMEOUT_STATUS: u8 = 37;
+/// Batches of at least this many commands publish from a table in the text.
+const TABLE_BATCH_COMMANDS: usize = 4;
 /// X0..X18 and LR retained while the serving firmware schedules another task.
 pub const TUC_YIELD_STACK_BYTES: usize = 160;
 
@@ -792,6 +794,10 @@ impl RngdAssembler {
 
         let [base, head, value, index] = scratch;
         self.drain_tuc_queue_with_timeout(tail_reg, base, head, index, timeout)?;
+        if prepared.len() >= TABLE_BATCH_COMMANDS
+            && prepared.iter().all(|(word, _)| *word != 0) {
+            return self.publish_tuc_table(&prepared, tail_reg, scratch);
+        }
         for (word, bound) in prepared {
             for (slot, operand) in bound {
                 match operand {
@@ -810,6 +816,72 @@ impl RngdAssembler {
             self.store(Width::Word, value, index, 0)?;
             self.add_imm64(tail_reg, tail_reg, 1)?;
         }
+        self.dsb_sy();
+        self.mov_imm64(index, 63)?;
+        self.and_reg64(tail_reg, tail_reg, index)?;
+        self.store(Width::Dword, tail_reg, base, 0x28)
+    }
+
+    /// Write a prepared batch from one table in the text: the operand cells
+    /// take the table's immediates in one copy loop, task-computed operands
+    /// overwrite their cells, and a second loop places the command words at
+    /// the ring tail up to the table's zero terminator. The tail store then
+    /// publishes the batch, as the straight-line form does.
+    fn publish_tuc_table(&mut self, prepared: &[(u32, Vec<(u8, TucOperand)>)], tail_reg: u8,
+        scratch: [u8; 4]) -> Result<(), String> {
+        let [base, head, value, index] = scratch;
+        let cells = prepared.iter().map(|(_, bound)| bound.len()).sum::<usize>();
+        let mut table = Vec::with_capacity(cells * 8 + prepared.len() * 4 + 8);
+        let mut computed = Vec::new();
+        for (_, bound) in prepared {
+            for &(slot, operand) in bound {
+                let immediate = match operand {
+                    TucOperand::Immediate(number) => number,
+                    other => { computed.push((slot, other)); 0 }
+                };
+                table.extend_from_slice(&immediate.to_le_bytes());
+            }
+        }
+        for (word, _) in prepared { table.extend_from_slice(&word.to_le_bytes()); }
+        table.extend_from_slice(&0_u32.to_le_bytes());
+        let skip = self.label();
+        self.b(skip)?;
+        let data = self.append_data_aligned(&table, 8)?;
+        self.bind(skip)?;
+        self.adr(head, data)?;
+        if cells > 0 {
+            // Operand cells 0..cells take the table's u64 values in order.
+            let copy = self.label();
+            self.add_imm64(index, base, 0x200)?;
+            self.bind(copy)?;
+            self.emit_word(0xf840_8400 | (u32::from(head) << 5) | u32::from(value)); // ldr x, [head], #8
+            self.emit_word(0xf800_8400 | (u32::from(index) << 5) | u32::from(value)); // str x, [index], #8
+            self.sub_reg64(value, index, base)?;
+            self.cmp_imm64(value, (0x200 + 8 * cells) as u16)?;
+            self.b_cond(Condition::Ne, copy)?;
+        }
+        for (slot, operand) in computed {
+            let register = match operand {
+                TucOperand::Register(register) => register,
+                TucOperand::Stack(offset) => { self.load(Width::Dword, value, 31, offset)?; value }
+                TucOperand::Immediate(_) => unreachable!(),
+            };
+            self.store(Width::Dword, register, base, 0x200 + u32::from(slot) * 8)?;
+        }
+        // Command words at ring cells (tail + i) mod 64 until the terminator.
+        let (place, placed) = (self.label(), self.label());
+        self.bind(place)?;
+        self.emit_word(0xb840_4400 | (u32::from(head) << 5) | u32::from(value)); // ldr w, [head], #4
+        self.cmp_imm64(value, 0)?;
+        self.b_cond(Condition::Eq, placed)?;
+        self.emit_word(0x9240_1400 | (u32::from(tail_reg) << 5) | u32::from(index)); // and index, tail, #63
+        // add index, base, index, lsl #2
+        self.emit_word(0x8b00_0800 | (u32::from(index) << 16) | (u32::from(base) << 5)
+            | u32::from(index));
+        self.store(Width::Word, value, index, 0x100)?;
+        self.add_imm64(tail_reg, tail_reg, 1)?;
+        self.b(place)?;
+        self.bind(placed)?;
         self.dsb_sy();
         self.mov_imm64(index, 63)?;
         self.and_reg64(tail_reg, tail_reg, index)?;

@@ -43,7 +43,7 @@ The object expands BF16 logits and BF16 penalty, applies the Bool mask and minim
 | 374 | `0x245f0` | FPU `0xf0000108` natural Log, FP32 commit |
 | 414/416/420/422/424 | `0x261d8/0x26700/0x22c28/0x26c28/0x27150` | CDF maximum, noise product, prefix comparison, sentinel replacement and minimum-index IntMin |
 
-Main `+0x338/+0x340/+0x360/+0x378/+0x3b0` hold FP route, FMA, FPU, Exp and Reduce. Main `+0x1c2` selects VRU Bfloat16 cast mode six with count one. The PE's FP32→BF16 converter corresponds to native routine `0x82e2ca0..0x82e2d38`: finite normals round to nearest with ties to even, FP32 subnormals become signed zero, NaNs become `0x7fc0`, finite overflow saturates at `0x7f7f/0xff7f`, and input infinities remain infinities. `0x21b50` commits the already-cast stream as BF16; `0x22078` expands that stored value for the min-p maximum.
+Main `+0x338/+0x340/+0x360/+0x378/+0x3b0` hold FP route, FMA, FPU, Exp and Reduce. Main `+0x1c2` selects VRU Bfloat16 cast mode six with count one. The PE's FP32→BF16 converter matches native routine `0x82e2ca0..0x82e2d38`: finite normals round to nearest with ties to even, FP32 subnormals become signed zero, NaNs become `0x7fc0`, finite overflow saturates at `0x7f7f/0xff7f`, and input infinities remain infinities. `0x21b50` commits the cast stream as BF16; `0x22078` expands that stored value for the min-p maximum.
 
 The natural-log image `0x245f0` has route `0x200060`, FPU mode `0xf0000108`, cast0 and FP32 32/32 B fetch/commit. Its source unary operation is Log: native parser `0x7e07cdd..cf2` maps RO `0x9d6e93="Log"` to unary9, lowerer `0x3aebb0b` maps unary9 to typed FPU7, family table `0x83081e2` maps typed7 to hardware8, and calculator `0x7e04e18` calls `logf`. The filtered-score probability supplies the final FP32 `ln(probability)`.
 
@@ -65,7 +65,7 @@ Public min-p input9 maps argv+104→`E600`→`E700`. Public noise input2 maps ar
 
 Main `0x26c28` uses Logic `0x0011000010020231`, scalar `204800` and Branch Greater311; Main `0x27150` uses IntMin mode `0x00000000c8220125`. PE `0xcf20` copies SRAM `F100` to private stack `190000`; `0xd038` reads public result argv+112 and `0xd068` schedules the public Copy. Output Copy IDs `1497→1508` return one RawInt32 token per chip. Main `0x245f0` writes FP32 natural logs through `C900`; a 352-byte prefix at SPM `0x25040` copies `C900→E400`. Profile390 writes E400 to private DRAM and profile402 maps the four chip pieces through IDs `1495→1509` into public Float32 `[4,201088]`. Each chip contributes `201088×4` public bytes.
 
-## Reproduction coordinates
+## Source coordinates
 
 ```sh
 python3 examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py /mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb --entry edfs/random_sample_sampler4.edf --depth 8

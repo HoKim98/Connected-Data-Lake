@@ -17,7 +17,7 @@
 | COPY 4 | 16B header + 24B 레코드 배열 | `copy_hbm_record` |
 | RUN_COPIES 5 | 16B header + argv count u32 + copy count u32 + argv u64 배열 + 24B 레코드 배열 | `run_copy_record` → `run_program` |
 
-복사 레코드는 `{source:u64,destination:u64,length:u64}`다. 두 PE 분기는 각 레코드를 최대 8MiB 구간으로 나눠 `copy_program`에 제출한다. `RngdSession::copy_hbm_many`는 opcode 4 레코드를 묶는다. `run_tasks_with_copies`는 단일 lead 작업과 1000B 이내 프레임을 opcode 5로 결합하고, 그 밖의 task 배열에는 COPY와 RUN 프레임을 발행한다. 응답 byte 16/24의 u64은 복사·작업 CNT tick을 담는다. resident cache의 비활성 구간 복사도 같은 HBM 주소 체계와 PE ATU 창을 사용한다.
+복사 레코드는 `{source:u64,destination:u64,length:u64}`다. 두 PE 분기는 각 레코드를 최대 8MiB 구간으로 나눠 `copy_program`에 제출한다. `RngdSession::copy_hbm_many`는 opcode 4 레코드를 묶는다. `run_tasks_with_copies`는 단일 lead 작업과 1000B 이내 프레임을 opcode 5로 결합하고, 그 밖의 task 배열에는 COPY와 RUN 프레임을 발행한다. 응답 byte 16/24의 u64은 복사·작업 CNT tick을 담는다. resident cache의 활성 범위 밖 구간 복사도 같은 HBM 주소 체계와 PE ATU 창을 사용한다.
 
 Task image는 [PE 상주 메모리](PE_LIVE_STATE.md)의 `0x100000..0x1fffff`, `0x300000..0x37ffff` 슬롯에 저장된다. `program_invalidate`의 `DC IVAC`, DMA·scalar copy, `program_clean`의 `DC CVAC`, `IC IALLU`, `ISB`가 instruction fetch 경계를 이룬다. 원형 Qwen first PE image의 `0x1758/0x1760` rodata 참조는 슬롯 base `B+0x7690`, `0x16b4..0x16d4` callback 참조는 PE 고정 주소 `0xfffa0`을 사용한다. 원형 `ADRP`·branch·call은 image-relative 주소를 유지한다. 실행 스택과 PE MMU 속성은 [PE bootstrap](PE_BOOTSTRAP_RUNTIME.md), callback slot은 [PE callback](PE_CALLBACK_ABI.md)에 있다.
 

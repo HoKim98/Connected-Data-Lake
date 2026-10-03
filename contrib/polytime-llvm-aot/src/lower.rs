@@ -807,6 +807,32 @@ fn constant(value: i64, bits: u32) -> String {
     }
 }
 
+/// Symbol suffix of rustc's global allocator release, `__rust_dealloc(pointer,
+/// bytes, align)`: Box, Vec and String release their heap bytes through it
+/// whatever allocator the guest installs.
+const RUST_HEAP_RELEASE: &str = "__rust_dealloc";
+
+/// Width from which a bulk copy or fill asks the host access gate: a
+/// narrower range meets the page protection of device-held bytes alone. The
+/// C library copies and fills this wide with string instructions, which no
+/// single step covers.
+const BULK_GATE_BYTES: u64 = 2048;
+
+/// How the host access gate reads one guest range.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The guest reads or writes part of the range.
+    Read,
+    /// The guest writes the whole range before anything reads it.
+    WholeWrite,
+    /// The guest returns the allocation at the pointer to its allocator.
+    Released,
+    /// A host operation reads the whole guest memory.
+    Whole,
+    /// The bulk copy or fill the preceding gates opened its range for ended.
+    Done,
+}
+
 /// 방출기 한 개. 이미지와 계획을 빌린다.
 pub(crate) struct Lowering<'i> {
     pub(crate) offloads: &'i [crate::OffloadBinding],
@@ -1483,53 +1509,68 @@ impl Lowering<'_> {
         }
     }
 
-    fn observe_guest_access(&self, fx: &mut Fx<'_>, pointer: &str, bytes: &str) {
-        self.observe_guest_range(fx, pointer, bytes, false);
+    /// Whether body `index` returns the allocation at its first argument to
+    /// the guest heap: the image's lifecycle release, or the global allocator
+    /// release every Rust allocation of the guest passes through
+    /// ([`RUST_HEAP_RELEASE`]).
+    fn releases_heap(&self, index: usize) -> bool {
+        let body = &self.image.bodies.bodies()[index];
+        body.record == self.image.lifecycle.heap_dealloc
+            || self.image.bodies.name(body).ends_with(RUST_HEAP_RELEASE.as_bytes())
     }
 
-    /// The host access gate for `bytes` at `pointer`. A `whole_write` range
-    /// is written in full before anything reads it, so the gate passes
-    /// `bytes` with bit 63 set and the runtime drops the device bytes it
-    /// covers in place of bringing them back.
-    fn observe_guest_range(&self, fx: &mut Fx<'_>, pointer: &str, bytes: &str, whole_write: bool) {
+    /// The host access gate for `bytes` at `pointer`. Page protection of the
+    /// device-held bytes answers every scalar, vector and narrow access with
+    /// no emitted check (`GATEWAY_HOST_VISIBILITY.md`); the gate stays where
+    /// one step names a whole range. A [`Gate::Read`] range of at least
+    /// [`BULK_GATE_BYTES`] comes back in one transfer. A [`Gate::WholeWrite`]
+    /// range of that width is written in full before anything reads it, so
+    /// the gate passes `bytes` with bit 63 set and the runtime drops the
+    /// device bytes it covers in place of bringing them back. A
+    /// [`Gate::Released`] pointer is an allocation the guest returns to its
+    /// allocator: when the page map counts a device tensor starting on its
+    /// page, the gate passes bit 62 and the runtime drops that tensor's
+    /// device bytes. [`Gate::Whole`] brings every device-held byte back. A
+    /// bulk gate (bit 60) leaves its range open for the copy or fill, and the
+    /// [`Gate::Done`] gate after it closes what still holds device bytes.
+    fn observe_guest_range(&self, fx: &mut Fx<'_>, pointer: &str, bytes: &str, mode: Gate) {
         let Some(binding) = self.offloads.first().filter(|binding| binding.host_access_entry != 0) else {
             return;
         };
         if fx.recording { return; }
+        let bulk = matches!(mode, Gate::Read | Gate::WholeWrite | Gate::Done);
+        let constant = bytes.parse::<u64>().ok();
+        if bulk && constant.is_some_and(|width| width < BULK_GATE_BYTES) { return; }
         let address = fx.op(format_args!("ptrtoint ptr {pointer} to i64"));
         let pages_at = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_pages));
         let pages = fx.op(format_args!("load atomic ptr, ptr {pages_at} acquire, align 8"));
-        let available = fx.op(format_args!("icmp ne ptr {pages}, null"));
+        let mut available = fx.op(format_args!("icmp ne ptr {pages}, null"));
+        if bulk && constant.is_none() {
+            let wide = fx.op(format_args!("icmp uge i64 {bytes}, {BULK_GATE_BYTES}"));
+            available = fx.op(format_args!("and i1 {available}, {wide}"));
+        }
         let probe = fx.split();
         let call = fx.split();
         let done = fx.split();
         fx.line(format_args!("  br i1 {available}, label %{probe}, label %{done}"));
         fx.line(format_args!("{probe}:"));
         fx.label = probe;
-        if let Some(width) = bytes.parse::<u64>().ok().filter(|width| *width > 0 && *width <= 16) {
+        if mode == Gate::Released {
+            // The released pointer's page counter decides.
             let base_at = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_base));
             let base = fx.op(format_args!("load atomic i64, ptr {base_at} acquire, align 8"));
             let count_at = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_page_count));
             let count = fx.op(format_args!("load atomic i64, ptr {count_at} acquire, align 8"));
             let relative = fx.op(format_args!("sub i64 {address}, {base}"));
-            let first = fx.op(format_args!("lshr i64 {relative}, 12"));
-            let last_offset = fx.op(format_args!("add i64 {relative}, {}", width - 1));
-            let last = fx.op(format_args!("lshr i64 {last_offset}, 12"));
+            let page = fx.op(format_args!("lshr i64 {relative}, 12"));
             let above_base = fx.op(format_args!("icmp uge i64 {address}, {base}"));
-            let ordered = fx.op(format_args!("icmp uge i64 {last_offset}, {relative}"));
-            let within_pages = fx.op(format_args!("icmp ult i64 {last}, {count}"));
-            let bounded = fx.op(format_args!("and i1 {above_base}, {ordered}"));
-            let in_range = fx.op(format_args!("and i1 {bounded}, {within_pages}"));
-            let safe_first = fx.op(format_args!("select i1 {in_range}, i64 {first}, i64 0"));
-            let safe_last = fx.op(format_args!("select i1 {in_range}, i64 {last}, i64 0"));
-            let first_at = fx.op(format_args!("getelementptr i32, ptr {pages}, i64 {safe_first}"));
-            let last_at = fx.op(format_args!("getelementptr i32, ptr {pages}, i64 {safe_last}"));
-            let first_count = fx.op(format_args!("load atomic i32, ptr {first_at} acquire, align 4"));
-            let last_count = fx.op(format_args!("load atomic i32, ptr {last_at} acquire, align 4"));
-            let total = fx.op(format_args!("or i32 {first_count}, {last_count}"));
-            let dirty = fx.op(format_args!("icmp ne i32 {total}, 0"));
-            let outside = fx.op(format_args!("xor i1 {in_range}, true"));
-            let needed = fx.op(format_args!("or i1 {outside}, {dirty}"));
+            let within_pages = fx.op(format_args!("icmp ult i64 {page}, {count}"));
+            let in_range = fx.op(format_args!("and i1 {above_base}, {within_pages}"));
+            let safe = fx.op(format_args!("select i1 {in_range}, i64 {page}, i64 0"));
+            let at = fx.op(format_args!("getelementptr i32, ptr {pages}, i64 {safe}"));
+            let held = fx.op(format_args!("load atomic i32, ptr {at} unordered, align 4"));
+            let some = fx.op(format_args!("icmp ne i32 {held}, 0"));
+            let needed = fx.op(format_args!("and i1 {in_range}, {some}"));
             fx.line(format_args!("  br i1 {needed}, label %{call}, label %{done}"));
         } else {
             fx.line(format_args!("  br label %{call}"));
@@ -1538,9 +1579,15 @@ impl Lowering<'_> {
         fx.label = call;
         let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_entry));
         let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
-        let extent = if whole_write {
-            fx.op(format_args!("or i64 {bytes}, -9223372036854775808"))
-        } else { bytes.to_string() };
+        // Bit 60 keeps a bulk range open for the copy or fill that follows
+        // until the done gate (bit 61) after it.
+        let extent = match mode {
+            Gate::Whole => bytes.to_string(),
+            Gate::Read => fx.op(format_args!("or i64 {bytes}, 1152921504606846976")),
+            Gate::WholeWrite => fx.op(format_args!("or i64 {bytes}, -8070450532247928832")),
+            Gate::Released => fx.op(format_args!("or i64 {bytes}, 4611686018427387904")),
+            Gate::Done => fx.op(format_args!("or i64 {bytes}, 2305843009213693952")),
+        };
         let status = fx.op(format_args!("call i64 {entry}(ptr {context}, i64 {address}, i64 {extent})"));
         let failed = fx.op(format_args!("icmp ne i64 {status}, 0"));
         fx.kind(6);
@@ -1633,9 +1680,6 @@ impl Lowering<'_> {
                     let low = fx.op(format_args!("and i64 {base}, 4294967295"));
                     let address = fx.op(format_args!("add i64 {low}, {}", step.immediate));
                     let pointer = fx.mapped(fx.redirect(index, 0), &address, 0);
-                    if fx.redirect(index, 0) == Redirect::Guest {
-                        self.observe_guest_access(fx, &pointer, "16");
-                    }
                     if opcode == Opcode::VectorStoreX128 {
                         let value = fx.rv(into);
                         fx.line(format_args!("  store <16 x i8> {value}, ptr {pointer}, align 1"));
@@ -1789,9 +1833,6 @@ impl Lowering<'_> {
                     None => Self::pointer(fx, &base, access.address_bytes, false, step.immediate),
                 }
             };
-            if redirect == Redirect::Guest {
-                self.observe_guest_access(fx, &pointer, &bytes.to_string());
-            }
             if let Some(operation) = access.atomic {
                 if bytes > 1 {
                     let address = fx.op(format_args!("ptrtoint ptr {pointer} to i64"));
@@ -2034,7 +2075,8 @@ impl Lowering<'_> {
                         "host call {named} reads {arity} registers past the file"
                     )
                 }
-                self.observe_guest_access(fx, "null", "18446744073709551615");
+                // The host dispatch gates the guest ranges this operation
+                // names before it serves the operation.
                 fx.host_file = true;
                 for slot in 0..arity {
                     let value = fx.rx(slot as u8);
@@ -2064,7 +2106,7 @@ impl Lowering<'_> {
             // `fn(*mut Return, *const u8, u64) -> WorkId`, the same entry the
             // machine-host emitter binds.
             Opcode::EpipeRunHost => {
-                self.observe_guest_access(fx, "null", "18446744073709551615");
+                self.observe_guest_range(fx, "null", "18446744073709551615", Gate::Whole);
                 let slot = fx.rx(Self::register(step, 1)?);
                 let command = fx.rx(Self::register(step, 2)?);
                 let length = fx.rx(Self::register(step, 3)?);
@@ -2240,10 +2282,10 @@ impl Lowering<'_> {
                 // The source comes back first: a move may read bytes the
                 // destination write then replaces.
                 if fx.redirect(index, 1) == Redirect::Guest {
-                    self.observe_guest_access(fx, &from, &count);
+                    self.observe_guest_range(fx, &from, &count, Gate::Read);
                 }
                 if fx.redirect(index, 0) == Redirect::Guest {
-                    self.observe_guest_range(fx, &to, &count, true);
+                    self.observe_guest_range(fx, &to, &count, Gate::WholeWrite);
                 }
                 let intrinsic = if opcode == Opcode::MemoryCopy {
                     "llvm.memcpy.p0.p0.i64"
@@ -2253,6 +2295,9 @@ impl Lowering<'_> {
                 fx.line(format_args!(
                     "  call void @{intrinsic}(ptr align 1 {to}, ptr align 1 {from}, i64 {count}, i1 false)"
                 ));
+                if fx.redirect(index, 0) == Redirect::Guest || fx.redirect(index, 1) == Redirect::Guest {
+                    self.observe_guest_range(fx, &to, &count, Gate::Done);
+                }
                 Ok(false)
             }
             Opcode::MemoryCopy8 | Opcode::MemoryCopy64 => {
@@ -2261,12 +2306,6 @@ impl Lowering<'_> {
                 let to = fx.memory_pointer(index, 0, &destination);
                 let from = fx.memory_pointer(index, 1, &source);
                 let count = if opcode == Opcode::MemoryCopy8 { 8 } else { 64 };
-                if fx.redirect(index, 0) == Redirect::Guest {
-                    self.observe_guest_access(fx, &to, &count.to_string());
-                }
-                if fx.redirect(index, 1) == Redirect::Guest {
-                    self.observe_guest_access(fx, &from, &count.to_string());
-                }
                 fx.line(format_args!(
                     "  call void @llvm.memmove.p0.p0.i64(ptr align 1 {to}, ptr align 1 {from}, i64 {count}, i1 false)"
                 ));
@@ -2278,12 +2317,15 @@ impl Lowering<'_> {
                 let count = fx.rx(Self::register(step, 2)?);
                 let to = fx.memory_pointer(index, 0, &destination);
                 if fx.redirect(index, 0) == Redirect::Guest {
-                    self.observe_guest_range(fx, &to, &count, true);
+                    self.observe_guest_range(fx, &to, &count, Gate::WholeWrite);
                 }
                 let byte = fx.op(format_args!("trunc i64 {fill} to i8"));
                 fx.line(format_args!(
                     "  call void @llvm.memset.p0.i64(ptr align 1 {to}, i8 {byte}, i64 {count}, i1 false)"
                 ));
+                if fx.redirect(index, 0) == Redirect::Guest {
+                    self.observe_guest_range(fx, &to, &count, Gate::Done);
+                }
                 Ok(false)
             }
             Opcode::MemoryCompare => {
@@ -2292,12 +2334,6 @@ impl Lowering<'_> {
                 let count = fx.rx(Self::register(step, 3)?);
                 let a = fx.memory_pointer(index, 0, &left);
                 let b = fx.memory_pointer(index, 1, &right);
-                if fx.redirect(index, 0) == Redirect::Guest {
-                    self.observe_guest_access(fx, &a, &count);
-                }
-                if fx.redirect(index, 1) == Redirect::Guest {
-                    self.observe_guest_access(fx, &b, &count);
-                }
                 let order = fx.op(format_args!("call i32 @memcmp(ptr {a}, ptr {b}, i64 {count})"));
                 let below = fx.op(format_args!("icmp slt i32 {order}, 0"));
                 let above = fx.op(format_args!("icmp sgt i32 {order}, 0"));
@@ -2893,6 +2929,19 @@ impl Lowering<'_> {
 
     /// 호출 한 개. `pc` 는 간접 호출의 대상 카운터다.
     fn call(&self, fx: &mut Fx<'_>, callee: Callee, pc: Option<String>) {
+        // A call of a heap release entry returns the allocation at x0 to the
+        // guest allocator: the gate drops the device bytes held for it. The
+        // pointer names the allocation; an optimizer keeps only the
+        // arguments the release body reads, so the gate passes the pointer.
+        if let Callee::Body(index) = callee
+            && !fx.recording
+            && self.offloads.first().is_some_and(|binding| binding.host_access_entry != 0)
+            && self.releases_heap(index)
+        {
+            let address = fx.rx(0);
+            let pointer = Self::pointer(fx, &address, self.image.width.bytes() as u8, false, 0);
+            self.observe_guest_range(fx, &pointer, "1", Gate::Released);
+        }
         // A resident entry answers the call, or declines it and the site
         // enters the callee as an ordinary call: both paths join below, and
         // the flow analysis reads the site as the ordinary call it may be.

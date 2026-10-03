@@ -1,5 +1,6 @@
 //! Checkpoint decoding and a projection in caller-owned guest memory.
 #![no_std]
+#![cfg_attr(not(test), feature(const_default, const_trait_impl))]
 #![feature(generic_const_exprs)]
 #![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 
@@ -11,6 +12,13 @@ use wasm_direct_core::math::{consts::*, linear};
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     wasm_direct_core::intrinsics::abort()
 }
+
+/// This artifact owns the lang items, so it installs the core allocator the
+/// `alloc` feature of its `wasm-direct-core` dependency links.
+#[cfg(not(test))]
+#[global_allocator]
+static ALLOCATOR: wasm_direct_core::alloc::GlobalAlloc =
+    wasm_direct_core::alloc::GlobalAlloc::default();
 
 /// Reads `weight` in exported `[output,input]` order and projects one input.
 /// No allocation, host filesystem, clock, or process arguments are required.
@@ -39,6 +47,9 @@ pub fn project<const WIDTH: usize, const OUTPUT: usize>(
 }
 
 /// The compiler-selected PolyASM entry uses borrowed guest buffers directly.
+/// Its registers carry the checkpoint offset and length, then the input and
+/// output offsets; it returns zero on success. The output must stay disjoint
+/// from the checkpoint and the input.
 #[cfg(target_abi = "polyasm")]
 pub fn polyasm_entry(
     checkpoint: &[u8],
@@ -46,36 +57,6 @@ pub fn polyasm_entry(
     output: &mut [f32; NN_CLASSES],
 ) -> u32 {
     if project(checkpoint, input, output).is_some() {
-        ZERO as u32
-    } else {
-        ONE as u32
-    }
-}
-
-/// Returns zero on success. Output is unspecified on failure.
-///
-/// # Safety
-/// The checkpoint is readable for `length` bytes. Input and output point to
-/// aligned initialized arrays of NN_WIDTH and NN_CLASSES f32 values
-/// respectively. Output must not overlap checkpoint or input; every range stays
-/// live during the call. These are guest-memory offsets when compiled for
-/// PolyASM.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tensor_checkpoint_project(
-    checkpoint: *const u8,
-    length: usize,
-    input: *const [f32; NN_WIDTH],
-    output: *mut [f32; NN_CLASSES],
-) -> u32 {
-    // SAFETY: the entrypoint contract guarantees these live disjoint regions.
-    let result = unsafe {
-        project(
-            core::slice::from_raw_parts(checkpoint, length),
-            &*input,
-            &mut *output,
-        )
-    };
-    if result.is_some() {
         ZERO as u32
     } else {
         ONE as u32
@@ -188,24 +169,12 @@ mod tests {
                 bytes.extend_from_slice(&(row as f32).to_le_bytes());
             }
         }
-        let input = core::array::from_fn(|index| (index + ONE) as f32);
+        let input: [f32; NN_WIDTH] =
+            core::array::from_fn(|index| (index + ONE) as f32);
         let sum: f32 = input.iter().sum();
         let expected = core::array::from_fn(|row| row as f32 * sum);
         let mut output = [F32_ZERO; NN_CLASSES];
         assert_eq!(project(&bytes, &input, &mut output), Some(()));
-        assert_eq!(output, expected);
-        // Exercise the same memory entrypoint exported by the guest artifact.
-        assert_eq!(
-            unsafe {
-                tensor_checkpoint_project(
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    &input,
-                    &mut output,
-                )
-            },
-            ZERO as u32
-        );
         assert_eq!(output, expected);
         for length in ZERO..bytes.len() {
             assert!(project(&bytes[..length], &input, &mut output).is_none());

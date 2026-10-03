@@ -33,5 +33,6 @@ tracing = ["cdl/tracing"]
 
 [dependencies]
 cdl = { workspace = true, features = ["serde-urlencoded", "serde-xml"] }
+wasm-direct-core = { workspace = true }
 futures = { workspace = true, features = ["alloc"] }
 serde = { workspace = true, features = ["alloc", "derive"] }

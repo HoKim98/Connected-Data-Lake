@@ -5,14 +5,14 @@ Linux PCI core는 BDF 함수 reset과 `/sys/bus/pci/devices/<BDF>/reset`을 소�
 | 접점 | 입력 | 작동 범위 |
 |---|---|---|
 | PCI sysfs `reset` | BDF, 값1 | PCI core가 선택한 function reset 방식 |
-| `runtime/claim.rs::DeviceClaim` | 자체 모듈 부재 상태의 선택 함수 | reset, PLDA HOST W1C, 적재·bind([DEVICE_CLAIM.md](DEVICE_CLAIM.md)) |
+| `runtime/claim.rs::DeviceClaim` | 자체 모듈 해제 상태의 선택 함수 | reset, PLDA HOST W1C, 적재·bind([DEVICE_CLAIM.md](DEVICE_CLAIM.md)) |
 | 관리 명령121 | 관리 SQE | 관리 firmware의 device restart |
 | 관리 명령102/103 | 정식 PE image·mask | 정식 PE group 실행·종료 |
 | `native_boot::start/stop` | chip·physical PE mask | 자체 image의 core·NEC 제어 |
 | PLDA HOST W1C | bit `c/c+8` | channel `c` end/error latch |
 | root-port DPC W1C | DPC capability status bit0 | [PCI_DPC.md](PCI_DPC.md)의 downstream containment |
 
-관리 ioctl 번호는 x86-64에서 `0xc0f84e02`이고 payload 폭은 248B다. SQE·CQE는 각각 124B이며 `command:u16,status/reserved:u16,count:u32,data:[u32;29]`를 담는다. `admin.rs::exchange_raw`는 BAR 관리 SQ/CQ의 head·tail과 응답 command를 연결한다. 완료 대기는 256회 poll 뒤 10–20 µs sleep 반복이고 상한은 monotonic 5 s다. 명령 100/101 한 개의 firmware 응답은 약 3.4 ms다.
+관리 ioctl 번호는 x86-64에서 `0xc0f84e02`이고 payload 폭은 248B다. SQE·CQE는 각각 124B이며 `command:u16,status/reserved:u16,count:u32,data:[u32;29]`를 담는다. `admin.rs::exchange_raw`는 BAR 관리 SQ/CQ의 head·tail과 응답 command를 연결한다. 완료 대기는 poll 256회와 10–20 µs sleep의 반복이고 상한은 monotonic 5 s다. 명령 100/101 한 개의 firmware 응답은 약 3.4 ms다.
 
 `/sys/bus/pci/devices/<BDF>/reset_method`는 PCI core의 사용 가능한 방법을 표시한다. `driver` symlink는 함수의 driver owner, `iommu_group`은 VFIO group을 표시한다. `power/runtime_status=active`는 BAR 접근의 장치 전원 상태이며 `power/control=on`은 runtime PM 활성 정책을 설정한다. VFIO 함수 소유권은 `driver_override=vfio-pci`와 `drivers_probe`의 PCI core 경로를 따른다.
 

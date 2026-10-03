@@ -23,7 +23,7 @@ cargo build -p tensor-runner --bin tensor-runner --profile nostd \
 | --- | --- |
 | `GUEST` | Compiled PolyASM image |
 | `MEMORY` | Initial-memory image generated from that guest |
-| `RECORD` | `tensor_verify` record from the inspection output |
+| `RECORD` | `polyasm_entry` record from the inspection output |
 | `PTX` | PTX output path |
 | `REPORT` | JSON result path |
 | `DEVICE` | CUDA device ordinal |

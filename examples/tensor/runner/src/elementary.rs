@@ -1,11 +1,8 @@
 //! Independent numerical checks for portable decoder arithmetic.
 #![no_std]
-#![feature(specialization, core_intrinsics)]
-#![expect(incomplete_features, reason = "tensor specialization")]
+#![feature(core_intrinsics)]
 #![expect(internal_features, reason = "independent numerical reference")]
-#[path = "../../../../crates/wasm-direct-core/src/math/mod.rs"]
-pub mod math;
-use math::{decoder::Math, elementary::Portable};
+use wasm_direct_core::math::{decoder::Math, elementary::Portable};
 
 fn close(actual: f32, expected: f32) {
     if expected.is_nan() {

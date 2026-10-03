@@ -112,8 +112,6 @@ mod work;
               so the import is read under that feature and idle without it"
 )]
 use alloc::{string::String, vec::Vec};
-#[cfg(feature = "std")]
-use core::fmt;
 use std::{fs, path::Path};
 
 pub use ::polyasm_format::syscall;
@@ -527,23 +525,12 @@ impl PolytimeEngine {
         &self.shape
     }
 
-    /// Decodes one container onto this process's own runtime.
+    /// Decodes one container from exact loaded bytes.
     ///
     /// Reached through [`PolytimeLane::open`] and by nothing else. What a
     /// caller holds is a container opened on the lane it declared, and a door
     /// that answered one lane's type directly would be a second way in that
     /// names a lane rather than declaring it.
-    #[cfg(feature = "std")]
-    #[inline]
-    pub(crate) fn load(
-        &self,
-        filename: impl AsRef<Path> + fmt::Debug,
-    ) -> Result<self::work::JitModule> {
-        let bytes = fs::read(filename)?;
-        self.load_bytes(&bytes)
-    }
-
-    /// Decodes one container from exact loaded bytes.
     ///
     /// The policy is handed over only where a lane reads it. A build with no
     /// switch loop shapes nothing on this path, so it hands nothing over

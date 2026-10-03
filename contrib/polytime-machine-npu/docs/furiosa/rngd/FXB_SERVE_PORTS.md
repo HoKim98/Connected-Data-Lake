@@ -1,41 +1,38 @@
 # --fxb 경로의 Qwen2 operand layout
 
-`furiosa-llm serve <dir> --fxb model.fxb`는 v3 engine을 켜고 로더 내장 아키텍처
-템플릿으로 operand layout을 만든다. 이 layout은 FXB EDF의 이름이 아니라
-`llm_native.so`의 아키텍처 정의에서 온다. `npu_module.rs:60`은 템플릿 길이를
-EDF I/O 수와 비교하고, `:129`는 템플릿 항목의 입력 index로 EDF 입력을 집는다.
+`furiosa-llm serve <dir> --fxb model.fxb`는 로더 내장 아키텍처 정의로 역할별 operand
+layout을 만들고 EDF 입출력을 순서대로 결선한다. `npu_module.rs:60`은 layout 길이와
+EDF I/O 수를, `:129`는 입력 ordinal을 쓴다. 근거는 `llm_native.so`(2026.3.0, a13b5a4ca)다.
 
 | 확인 | 값 |
 |---|---|
-| 로더 so | `furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` (2026.3.0, a13b5a4ca) |
-| 비교 | `assert operand_layout.len() == edf.io_count()` (`npu_module.rs:60`) |
-| 결속 | 템플릿 항목의 입력 ordinal로 EDF 입력 배열을 집는다 (`:129`) |
-| Qwen2 arch | config `architectures=[Qwen2ForCausalLM]`, `model_type=qwen2` → llama 계열 WTL 경로 |
-| 체크포인트 이름 | 로더가 `model.layers.<L>.self_attn.{q,k,v}_proj.{weight,bias}`, `o_proj.weight`, `input_layernorm.weight`, `post_attention_layernorm.weight`, `mlp.{gate,up,down}_proj.weight`, `model.norm.weight`, `model.embed_tokens.weight`를 직접 연다 |
+| 아키텍처 선택 | `0x2637cc2`: `LlamaForCausalLM`·`Qwen2ForCausalLM` 모두 llama 경로(`0x2638ed4`) |
+| operand enum | Debug `0x279c180`: 0 Weight, 1 ModelBuffer{name}, 2 Activation{direction,name}, 3 KvCache{kv}, 4 LoadBlockMapping, 6 TokenwiseBlockMapping, 7 AttentionMask, 8 InputIds, 9 PositionIds, 11 Logits |
+| Weight 결선 | Weight 항목이 아키텍처 weight 목록을 순서대로 받는다(llama mid `0x2642b4b`: o, post_ln, gate, up, down, 다음 층 q, k, v, input_ln) |
+| bias | llama weight 목록은 weight·norm 이름만 담는다. q/k/v bias 형식 문자열은 gpt_oss(`0x26081d1`)만 참조한다 |
 
-Qwen2 dense의 역할별 operand 수 (관측):
+llama layout(생성 위치) → 자체 EDF 포트 이름:
 
-| 역할 | operand layout 길이 | 구성 |
+| 역할 | 입력 | 출력 |
 |---|---|---|
-| `first_tokenwise` | 13 | 입력 11 + 출력 2(`query_flat`, `hidden_states`) |
+| first `0x26390a9` | embedding_table, input_ids[T], attn_q/k/v_proj_weight, rope_table(`rotary_cache`), position_ids[T], kv_scatter_index[1,T], k_cache*, v_cache*, input_norm_weight | query_flat[T,Q], hidden_states |
+| mid `0x29eb750` | weighted_v(`attn_out`), hidden_states(`residual`), attn_o_proj_weight, post_attention_norm_weight, mlp_gate_weight, mlp_up_weight, mlp_down_weight, 다음 층 q/k/v weight, rope_table, position_ids, kv_scatter_index, k_cache*, v_cache*, input_norm_weight | query_flat, hidden_states_out |
+| last `0x29eabd0` | weighted_v, hidden_states, o, post_ln, gate, up, down, final_norm_weight, lm_head_weight | logits[T,V] |
+| full_attention `0x2639416` | query[B·q,Q], kv_gather_index[B,A], k_cache, v_cache, attention_mask[B,q,A] | output |
 
-`first_tokenwise`의 입력 index 10이 참조되므로 입력은 11개다. GPT-OSS first(입력 14)는
-`embedding_table, input_ids, attn_q/k/v_proj_weight, attn_q/k/v_proj_bias, rope_table,
-position_ids, kv_scatter_index, k_cache, v_cache, input_norm_weight` 순이다. Qwen2는
-세 bias 포트를 빼 11개가 되고, bias는 weight_block 상수로 들어간다. first/mid는
-`kv_scatter_index`로 현재 K·V를 cache에 쓰고, attention은 `kv_gather_index`로
-전체 위치를 cache에서 읽는다(attention 입력 5: `query, kv_gather_index, k_cache,
-v_cache, attention_mask`, 출력 1). 이는 artifact 경로(first 9/4, attention 8·10/1)와
-다른 ABI다.
+`*`는 mutable 입력(`copies` 쌍)이다. cache는 모든 EDF에서 bf16[B_max·A_max+100, 1, kv, d]다.
 
-현재 구현: `manifest.rs::KernelInterface`가 layout `kernelwise.interface`로
-`"artifact"`(기본)와 `"fxb"`를 가른다. fxb 분기는 cache-writing tokenwise와
-gather attention 포트를 만든다. 미해결: fxb first/mid가 아직 bias 포트를 담아
-operand 수가 로더 템플릿(11+2)보다 많다. bias를 weight_block 상수로 옮기고
-공유 mid EDF가 layer별 bias를 담는 방식이 다음 단계다. artifact 경로는
-`interface` 기본값이라 영향받지 않는다.
+Qwen2 bias는 EDF 상수다. first(0층)·mid(1..L-1층)는 `constant_layers.tensors`로 층마다 V·K·Q bias를
+이은 row 표를 싣고 Q·K·V word가 `offset`으로 제 위치를 가리키며, mid word 38이 row 간격이다.
+`"bytes": 16`을 더한 q_proj.weight 표가 층별 key다(`descriptor.rs::layer_table`, key 중복은 컴파일 오류).
+`serving.rs::mid_tokenwise`는 Q weight operand 앞 16 B와 같은 key의 행을 고르고 연속 bias를 한 copy로 옮긴다.
+
+고정 VM·자체 모듈에서 이 FXB가 적재·서빙되고 48 → 16 token id가 공식과 같다.
+manifest 역할: first 6, mid 6, last 6, full_attention 15(B=1 prefill, B=128·1 decode).
+layout은 `prefill_attention`을 `sequence_attention`, `decode_attention`을 `cached_attention`
+entry에, T=1 tokenwise bucket을 `*_tokenwise_row`에 묶는다. 각 쌍은 같은 operand word를 읽는다([EDF_PROGRAM_BYTES.md](EDF_PROGRAM_BYTES.md)).
 
 ```sh
-rg -n 'KernelInterface|interface' contrib/polytime-fxb-compiler/src/manifest.rs
-unzip -p model.fxb manifest.json | jq .kernels.first_tokenwise
+polytime-fxb compile --polyasm qwen.poly --model MODEL --layout layout.json --loader-identity loader.json --output model.fxb --export-model model
+furiosa-llm serve model --fxb model.fxb --devices npu:0:0-3 --no-enable-jit-compilation
 ```

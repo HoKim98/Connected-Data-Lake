@@ -18,7 +18,6 @@ pub fn polyasm_entry(bytes: &[u8]) -> u64 {
 }
 
 #[cfg(target_abi = "polyasm")]
-#[unsafe(no_mangle)]
 pub fn prove_checksum() {
     use polyasm::property::{Wasm, arch, require_always};
     require_always::<Wasm, arch::Wasm32, _>(checksum);

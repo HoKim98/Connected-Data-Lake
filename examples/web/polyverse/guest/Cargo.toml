@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+wasm-direct-core = { workspace = true }
 curve = { package = "polyverse-curve-example", path = "../../../polyverse-curve/guest", features = ["std"] }
 gradient = { package = "polyverse-gradient-example", path = "../../../polyverse-gradient/guest", features = ["std"] }
 palette = { package = "polyverse-palette-example", path = "../../../polyverse-palette/guest", features = ["std"] }

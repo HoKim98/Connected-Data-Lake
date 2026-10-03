@@ -10,3 +10,6 @@ workspace = true
 
 [lib]
 crate-type = ["rlib"]
+
+[dependencies]
+wasm-direct-core = { workspace = true }

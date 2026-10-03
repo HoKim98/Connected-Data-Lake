@@ -33,4 +33,5 @@ tracing = ["cdl/tracing", "wasm-direct-service-s3-object-post/tracing"]
 
 [dependencies]
 cdl = { workspace = true, features = ["serde-xml"] }
+wasm-direct-core = { workspace = true }
 wasm-direct-service-s3-object-post = { path = "../object-post", default-features = false }

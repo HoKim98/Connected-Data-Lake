@@ -135,6 +135,7 @@ impl LlvmFrontend {
                 .set_data_layout(&machine.get_target_data().get_data_layout());
         }
         lower::packet::validate(&module, &machine.get_target_data())?;
+        keep_heap_release(&module, &self.options);
         self.optimize(&module, &machine)?;
         self.assemble(&module)
     }
@@ -1227,6 +1228,32 @@ fn imported_name(
         return import;
     }
     format!("{module_name}::{import}")
+}
+
+/// Symbol suffix of rustc's global allocator release, `__rust_dealloc(pointer,
+/// bytes, align)`, which Box, Vec and String release their heap bytes through.
+const RUST_HEAP_RELEASE: &str = "__rust_dealloc";
+
+/// Keeps every heap release a call of its own record: the image's lifecycle
+/// release and rustc's global allocator release. A runtime that holds guest
+/// bytes elsewhere (an accelerator copy) learns at each such call that the
+/// released range is dead, which an inlined release body would hide.
+fn keep_heap_release(module: &Module<'_>, options: &LlvmFrontendOptions) {
+    use ::inkwell::attributes::{Attribute, AttributeLoc};
+
+    let inline = Attribute::get_named_enum_kind_id("alwaysinline");
+    let kept = module
+        .get_context()
+        .create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
+    for function in module.get_functions() {
+        let name = function.get_name().to_string_lossy();
+        if function.count_basic_blocks() != 0
+            && (name == options.heap_dealloc.as_str() || name.ends_with(RUST_HEAP_RELEASE))
+        {
+            function.remove_enum_attribute(AttributeLoc::Function, inline);
+            function.add_attribute(AttributeLoc::Function, kept);
+        }
+    }
 }
 
 /// Answers the dedicated instruction one imported operation names.

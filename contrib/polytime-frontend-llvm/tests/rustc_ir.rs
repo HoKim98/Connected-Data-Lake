@@ -135,7 +135,6 @@ fn taken() -> String {
 /// of. Small enough that a refusal names one missing thing rather than many.
 const SUBJECT: &str = "\
 #![no_std]\n\
-#[unsafe(no_mangle)]\n\
 pub extern \"C\" fn total(count: u32) -> u32 {\n\
     let mut sum = 0_u32;\n\
     for step in 0..count {\n\

@@ -1,11 +1,10 @@
 //! Qwen2.5-0.5B-Instruct HTTP guest.
 
+#![feature(type_alias_impl_trait)]
 #![no_std]
 
 extern crate alloc;
 
-#[cfg(feature = "export")]
-mod entry;
 pub mod model;
 mod serving;
 #[cfg(any(feature = "wide-window", feature = "hybrid-functional"))]
@@ -22,7 +21,11 @@ use core::fmt::Write;
 #[cfg(feature = "repeat-prefix-cache")]
 use core::{ptr, sync::atomic::{AtomicPtr, Ordering}};
 use wasm_direct_core::{builtins::clock, error::ErrorKind, result::Result};
+#[cfg(feature = "export")]
+use wasm_direct_core::export;
 use wasm_direct_http::{HttpHandle, HttpResponse};
+#[cfg(feature = "export")]
+use wasm_direct_http::{LazyHttpHandle, offload};
 use wasm_direct_service_ai_inference_protocol::{error::Error, request::{Chat, Role}, response::{Completion, Finish}, stream::{Chunk, Delta}};
 
 const MODEL: &str = "furiosa-ai/Qwen2.5-0.5B-Instruct";
@@ -330,16 +333,21 @@ fn infer(request: &Chat<'_, MESSAGES>, model: &model::Model, _body: &[u8]) -> Op
     }
     let (last, prefix) = tokens.split_last()?;
     let mut decode = prepared_decode(model, &tokens, prefix, capacity)?;
-    let mut token = *last;
     let mut produced = Vec::new();
     let mut samples = Vec::new();
     let mut finish = Finish::Length;
-    while produced.len() < limit {
-        let next = requested_decode_step(model, &mut decode, token)?;
+    let mut next = requested_decode_step(model, &mut decode, *last)?;
+    loop {
         if tokenizer::OfficialTokenizer::is_stop(next) { finish = Finish::Stop; break; }
-        if request.logprobs { samples.push(decode.sample(next, request.top_logprobs)?); }
         produced.push(next);
-        token = next;
+        let more = produced.len() < limit;
+        // The next step runs while the report passes read the held logits;
+        // the report's answer is built once that step's logits are taken.
+        if more { decode.begin(model, next)?; }
+        if request.logprobs { decode.rank_sample(next, request.top_logprobs)?; }
+        if more { next = decode.finish()?; }
+        if request.logprobs { samples.push(decode.take_sample()?); }
+        if !more { break; }
     }
     let deltas = model.tokenizer.deltas(&produced)?;
     Some(Output {
@@ -350,6 +358,8 @@ fn infer(request: &Chat<'_, MESSAGES>, model: &model::Model, _body: &[u8]) -> Op
     })
 }
 
+#[cfg_attr(feature = "export", offload(route = "^/v1/chat/completions/?$", method = "POST",
+    protocol = "L7/http"))]
 pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let body = handle.body().await?;
     if body.len() > REQUEST_BYTES {

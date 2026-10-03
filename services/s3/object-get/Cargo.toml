@@ -33,3 +33,4 @@ tracing = ["cdl/tracing"]
 
 [dependencies]
 cdl = { workspace = true }
+wasm-direct-core = { workspace = true }

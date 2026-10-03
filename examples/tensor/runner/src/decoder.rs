@@ -1,14 +1,12 @@
 //! Independent scalar checks for composed decoder attention.
-#![feature(specialization, core_intrinsics)]
-#![expect(incomplete_features, reason = "tensor specialization")]
+#![feature(core_intrinsics)]
 #![expect(internal_features, reason = "independent transcendental test policy")]
-#[path = "../../../../crates/wasm-direct-core/src/math/mod.rs"]
-pub mod math;
 use math::{
     attention::{KeyValue, KvCache},
     decoder::{Attention, Math},
     weights::{Float32, Weights},
 };
+use wasm_direct_core::math;
 
 struct Native;
 impl Math for Native {

@@ -559,6 +559,27 @@ pub(crate) struct StoreFact {
     block: u32,
 }
 
+/// One counted byte run a record copies or fills.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunFact {
+    pub nest: Option<u16>,
+    pub destination: Id,
+    /// The source address of a copy; `None` marks a fill.
+    pub source: Option<Id>,
+    /// The byte a fill writes; `None` marks a copy.
+    pub byte: Option<Id>,
+    pub bytes: Id,
+}
+
+/// One kept call with its argument values in parameter order per bank.
+#[derive(Clone, Debug)]
+pub(crate) struct CallFact {
+    pub callee: u32,
+    pub nest: Option<u16>,
+    pub integers: Vec<Id>,
+    pub floats: Vec<Id>,
+}
+
 pub(crate) struct Summary {
     pub integer_parameters: u8,
     pub float_parameters: u8,
@@ -568,6 +589,10 @@ pub(crate) struct Summary {
     pub stores: Vec<StoreFact>,
     /// Callees kept as calls, each by record.
     pub calls: Vec<u32>,
+    /// Kept calls with their arguments, in call order.
+    pub call_facts: Vec<CallFact>,
+    /// Byte runs, read only by [`summarize_runs`].
+    pub runs: Vec<RunFact>,
     pub result: Option<Id>,
 }
 
@@ -608,6 +633,9 @@ struct Executor<'p> {
     loops: Vec<Option<LoopFacts>>,
     stores: Vec<StoreFact>,
     calls: Vec<u32>,
+    call_facts: Vec<CallFact>,
+    /// Present: copies and fills become run facts. Absent: a copy ends the read.
+    runs: Option<Vec<RunFact>>,
 }
 
 fn bank(ty: ScalarType) -> Option<Bank> {
@@ -704,11 +732,16 @@ fn branch_comparison(opcode: Opcode) -> Option<(Op, u8, bool)> {
 }
 
 impl<'p> Executor<'p> {
-    fn mark(&self) -> (usize, usize) { (self.stores.len(), self.calls.len()) }
+    fn mark(&self) -> [usize; 4] {
+        [self.stores.len(), self.calls.len(), self.call_facts.len(),
+            self.runs.as_ref().map_or(0, Vec::len)]
+    }
 
-    fn rewind(&mut self, mark: (usize, usize)) {
-        self.stores.truncate(mark.0);
-        self.calls.truncate(mark.1);
+    fn rewind(&mut self, mark: [usize; 4]) {
+        self.stores.truncate(mark[0]);
+        self.calls.truncate(mark[1]);
+        self.call_facts.truncate(mark[2]);
+        if let Some(runs) = &mut self.runs { runs.truncate(mark[3]); }
     }
 
     fn merge_states(&mut self, mut states: Vec<State>) -> Option<State> {
@@ -1101,7 +1134,15 @@ impl<'p> Executor<'p> {
             }
             O::Call | O::Call1 | O::Call2 | O::Call3 | O::Call4 =>
                 self.call(activation, state, local, step, block)?,
-            O::MemorySet => self.fill(activation, state, step)?,
+            O::MemorySet => self.fill(activation, state, step, block)?,
+            O::MemoryCopy | O::MemoryMove if self.runs.is_some() => {
+                if activation.mode == Mode::Pure { return None; }
+                let run = RunFact { nest: activation.nest(block),
+                    destination: state.int[int(0)?], source: Some(state.int[int(1)?]),
+                    byte: None, bytes: state.int[int(2)?] };
+                self.runs.as_mut()?.push(run);
+                state.frame.clear();
+            }
             opcode => {
                 if let Some((op, width, form)) = integer_operation(opcode) {
                     let lhs = state.int[int(1)?];
@@ -1214,6 +1255,15 @@ impl<'p> Executor<'p> {
             if activation.mode == Mode::Pure { return None; }
             let ordinal = self.calls.len() as u32;
             self.calls.push(callee);
+            let (mut integers, mut floats) = (Vec::new(), Vec::new());
+            for parameter in &function.params {
+                match bank(parameter.ty) {
+                    Some(Bank::Int) => integers.extend(state.int.get(integers.len()).copied()),
+                    Some(Bank::Float) => floats.extend(state.float.get(floats.len()).copied()),
+                    None => {}
+                }
+            }
+            self.call_facts.push(CallFact { callee, nest: activation.nest(block), integers, floats });
             state.frame.clear();
             value = result.map(|bank| self.graph.intern(Node::Result(ordinal, bank)));
         }
@@ -1263,8 +1313,8 @@ impl<'p> Executor<'p> {
 
     /// `MemorySet`: a counted byte fill. A constant fill of a frame run keeps
     /// its words; any other fill stays an effect of the record.
-    fn fill(&mut self, activation: &mut Activation<'_>, state: &mut State, step: &Instruction)
-        -> Option<()>
+    fn fill(&mut self, activation: &mut Activation<'_>, state: &mut State, step: &Instruction,
+        block: u32) -> Option<()>
     {
         let destination = state.int[register(step, 0)?];
         let byte = self.graph.constant(state.int[register(step, 1)?]);
@@ -1279,7 +1329,13 @@ impl<'p> Executor<'p> {
             return Some(());
         }
         if activation.mode == Mode::Pure { return None; }
-        self.calls.push(u32::MAX);
+        let nest = activation.nest(block);
+        match &mut self.runs {
+            Some(runs) => runs.push(RunFact { nest, destination,
+                source: None, byte: Some(state.int[register(step, 1)?]),
+                bytes: state.int[register(step, 2)?] }),
+            None => self.calls.push(u32::MAX),
+        }
         state.frame.clear();
         Some(())
     }
@@ -1308,6 +1364,15 @@ impl<'p> Executor<'p> {
 /// Reads one record into its dataflow summary when every step belongs to the
 /// modelled integer, floating-point, memory and call rows.
 pub(crate) fn summarize(image: &RuntimeImage, record: u32) -> Option<Summary> {
+    read_summary(image, record, false)
+}
+
+/// [`summarize`] that also reads counted copies and fills as [`RunFact`]s.
+pub(crate) fn summarize_runs(image: &RuntimeImage, record: u32) -> Option<Summary> {
+    read_summary(image, record, true)
+}
+
+fn read_summary(image: &RuntimeImage, record: u32, runs: bool) -> Option<Summary> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     if function.count > MAX_STEPS || function.returns.len() > 1 { return None; }
@@ -1322,7 +1387,8 @@ pub(crate) fn summarize(image: &RuntimeImage, record: u32) -> Option<Summary> {
     let shape = Shape::read(program, function)?;
     let mut executor = Executor {
         program, graph: Graph::default(), loops: vec![None; shape.loops.len()],
-        stores: Vec::new(), calls: Vec::new(),
+        stores: Vec::new(), calls: Vec::new(), call_facts: Vec::new(),
+        runs: runs.then(Vec::new),
     };
     let entry = State::entry(&mut executor.graph);
     let mut activation = Activation { record, shape: &shape, depth: 0, mode: Mode::Top,
@@ -1344,6 +1410,7 @@ pub(crate) fn summarize(image: &RuntimeImage, record: u32) -> Option<Summary> {
         returns: function.returns.iter().map(|parameter| parameter.ty).collect(),
         graph,
         loops,
-        stores: executor.stores, calls: executor.calls, result,
+        stores: executor.stores, calls: executor.calls, call_facts: executor.call_facts,
+        runs: executor.runs.unwrap_or_default(), result,
     })
 }

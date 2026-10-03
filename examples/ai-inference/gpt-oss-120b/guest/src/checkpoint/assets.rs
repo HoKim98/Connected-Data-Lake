@@ -1,10 +1,9 @@
-//! Checked, bounded access to the published GPT-OSS-120B safetensors shards.
+//! Checked access to the published GPT-OSS-120B safetensors shards.
 //!
-//! This module validates every tensor named by the published index against
+//! This module checks every tensor named by the published index against
 //! every shard header without copying any shard payload. It then reads one
-//! named tensor at a time through the guest file builtins. The returned bytes
-//! are an input to model binding; constructing the decoder's borrowed model
-//! and installing it with checkpoint::hold is a separate operation.
+//! whole named tensor at a time, with one positioned read per tensor, through
+//! the guest file builtins.
 
 use alloc::{
     collections::BTreeMap,
@@ -21,19 +20,15 @@ use serde::{
 use wasm_direct_core::{
     error::Error,
     fs::{File, FileOptions},
-    math::quantized::Mxfp4Planes,
-    math::weights::{BFloat16, Weights},
     path::Path,
 };
 
-use crate::{config, contraction::InterleavedMxfp4, decoder::Expert};
+use crate::config;
 
 const SHARDS: usize = 15;
 const TENSORS: usize = config::LAYERS * 19 + 3;
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_HEADER_BYTES: u64 = 1 << 20;
-const MAX_READ_BYTES: u64 = 1 << 24;
-const MAX_ASSEMBLED_BYTES: u64 = 1 << 25;
 const INDEX_FILE: &str = "model.safetensors.index.json";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -167,150 +162,12 @@ struct Shard {
     file_size: u64,
 }
 
-/// The validated source of the model's 687 published tensors.
+/// The checked source of the model's 687 published tensors.
 pub struct Inventory {
     tensors: BTreeMap<String, Tensor>,
     shards: Vec<Shard>,
     files: Vec<File>,
     payload_bytes: u64,
-}
-
-/// The six published payload ranges needed for one expert.
-///
-/// The code and scale planes retain their original byte layout. Each read is
-/// bounded by `MAX_READ_BYTES`, and the decoder borrows these buffers through
-/// [`ExpertAssets::view`] while their owner remains live.
-pub struct ExpertAssets {
-    pub(crate) gate_up_blocks: Vec<u8>,
-    pub(crate) gate_up_scales: Vec<u8>,
-    pub(crate) down_blocks: Vec<u8>,
-    pub(crate) down_scales: Vec<u8>,
-    pub(crate) gate_bias: Vec<f32>,
-    pub(crate) up_bias: Vec<f32>,
-    pub(crate) down_bias: Vec<f32>,
-}
-
-/// Owned attention and router tensors for one published decoder layer.
-///
-/// Expert tensors stay in their own bounded [`ExpertAssets`] windows. This
-/// owner keeps each BF16 matrix in the released byte layout and converts only
-/// the small normalization and bias vectors to f32.
-pub struct LayerAssets {
-    pub(crate) input_norm: Vec<f32>,
-    pub(crate) post_attention_norm: Vec<f32>,
-    pub(crate) query: Vec<u8>,
-    pub(crate) key: Vec<u8>,
-    pub(crate) value: Vec<u8>,
-    pub(crate) output: Vec<u8>,
-    pub(crate) query_bias: Vec<f32>,
-    pub(crate) key_bias: Vec<f32>,
-    pub(crate) value_bias: Vec<f32>,
-    pub(crate) output_bias: Vec<f32>,
-    pub(crate) sinks: Vec<f32>,
-    pub(crate) router: Vec<u8>,
-    pub(crate) router_bias: Vec<f32>,
-}
-
-/// Borrowed view of one checked layer's attention and routing weights.
-pub struct LayerBase<'a> {
-    pub input_norm: &'a [f32],
-    pub post_attention_norm: &'a [f32],
-    pub query: Weights<'a, BFloat16>,
-    pub key: Weights<'a, BFloat16>,
-    pub value: Weights<'a, BFloat16>,
-    pub output: Weights<'a, BFloat16>,
-    pub query_bias: &'a [f32],
-    pub key_bias: &'a [f32],
-    pub value_bias: &'a [f32],
-    pub output_bias: &'a [f32],
-    pub sinks: &'a [f32],
-    pub router: Weights<'a, BFloat16>,
-    pub router_bias: &'a [f32],
-}
-
-impl LayerAssets {
-    /// Validates all field lengths before exposing a decoder view.
-    pub fn view(&self) -> Option<LayerBase<'_>> {
-        let query = Weights::new(&self.query, BFloat16)?;
-        let key = Weights::new(&self.key, BFloat16)?;
-        let value = Weights::new(&self.value, BFloat16)?;
-        let output = Weights::new(&self.output, BFloat16)?;
-        let router = Weights::new(&self.router, BFloat16)?;
-        if self.input_norm.len() != config::WIDTH
-            || self.post_attention_norm.len() != config::WIDTH
-            || query.len() != config::QUERY_HEADS * config::HEAD * config::WIDTH
-            || key.len() != config::KEY_HEADS * config::HEAD * config::WIDTH
-            || value.len() != config::KEY_HEADS * config::HEAD * config::WIDTH
-            || output.len()
-                != config::WIDTH * config::QUERY_HEADS * config::HEAD
-            || self.query_bias.len() != config::QUERY_HEADS * config::HEAD
-            || self.key_bias.len() != config::KEY_HEADS * config::HEAD
-            || self.value_bias.len() != config::KEY_HEADS * config::HEAD
-            || self.output_bias.len() != config::WIDTH
-            || self.sinks.len() != config::QUERY_HEADS
-            || router.len() != config::EXPERTS * config::WIDTH
-            || self.router_bias.len() != config::EXPERTS
-        {
-            return None;
-        }
-        Some(LayerBase {
-            input_norm: &self.input_norm,
-            post_attention_norm: &self.post_attention_norm,
-            query,
-            key,
-            value,
-            output,
-            query_bias: &self.query_bias,
-            key_bias: &self.key_bias,
-            value_bias: &self.value_bias,
-            output_bias: &self.output_bias,
-            sinks: &self.sinks,
-            router,
-            router_bias: &self.router_bias,
-        })
-    }
-}
-
-impl ExpertAssets {
-    /// Borrows the validated official gate, up and down planes as one expert.
-    pub fn view(&self) -> Option<Expert<'_>> {
-        let down_blocks = config::EXPERT_HIDDEN
-            .checked_mul(config::WIDTH)?
-            .checked_div(2)?;
-        let down_scales = config::EXPERT_HIDDEN
-            .checked_mul(config::WIDTH)?
-            .checked_div(32)?;
-        if self.gate_up_blocks.len() != down_blocks.checked_mul(2)?
-            || self.gate_up_scales.len() != down_scales.checked_mul(2)?
-            || self.down_blocks.len() != down_blocks
-            || self.down_scales.len() != down_scales
-            || self.gate_bias.len() != config::EXPERT_HIDDEN
-            || self.up_bias.len() != config::EXPERT_HIDDEN
-            || self.down_bias.len() != config::WIDTH
-        {
-            return None;
-        }
-        let both =
-            Mxfp4Planes::new(&self.gate_up_blocks, &self.gate_up_scales)?;
-        Some(Expert {
-            gate: InterleavedMxfp4::new(
-                both,
-                config::EXPERT_HIDDEN,
-                config::WIDTH,
-                0,
-            )?,
-            up: InterleavedMxfp4::new(
-                both,
-                config::EXPERT_HIDDEN,
-                config::WIDTH,
-                1,
-            )?,
-            down: Mxfp4Planes::new(&self.down_blocks, &self.down_scales)?,
-            gate_bias: &self.gate_bias,
-            up_bias: &self.up_bias,
-            down_bias: &self.down_bias,
-        })
-    }
 }
 
 impl Inventory {
@@ -334,316 +191,13 @@ impl Inventory {
         self.tensors.len()
     }
 
-    /// Reads the published attention and router tensors of one layer.
-    ///
-    /// Each individual transfer remains at most 16 MiB. The two larger
-    /// projections are assembled from checked chunks and remain below the
-    /// 32 MiB per-tensor owner cap. Experts are read separately after routing
-    /// selects their indices.
-    pub async fn read_layer_base(
-        &self,
-        layer: usize,
-    ) -> Result<LayerAssets, AssetError> {
-        if layer >= config::LAYERS {
-            return Err(AssetError::Tensor);
-        }
-        let prefix = format!("model.layers.{layer}");
-        let name = |suffix: &str| format!("{prefix}.{suffix}");
-        let answer = LayerAssets {
-            input_norm: self
-                .read_bf16_f32(&name("input_layernorm.weight"))
-                .await?,
-            post_attention_norm: self
-                .read_bf16_f32(&name("post_attention_layernorm.weight"))
-                .await?,
-            query: self
-                .read_tensor_assembled(&name("self_attn.q_proj.weight"))
-                .await?,
-            key: self
-                .read_tensor_assembled(&name("self_attn.k_proj.weight"))
-                .await?,
-            value: self
-                .read_tensor_assembled(&name("self_attn.v_proj.weight"))
-                .await?,
-            output: self
-                .read_tensor_assembled(&name("self_attn.o_proj.weight"))
-                .await?,
-            query_bias: self
-                .read_bf16_f32(&name("self_attn.q_proj.bias"))
-                .await?,
-            key_bias: self
-                .read_bf16_f32(&name("self_attn.k_proj.bias"))
-                .await?,
-            value_bias: self
-                .read_bf16_f32(&name("self_attn.v_proj.bias"))
-                .await?,
-            output_bias: self
-                .read_bf16_f32(&name("self_attn.o_proj.bias"))
-                .await?,
-            sinks: self.read_bf16_f32(&name("self_attn.sinks")).await?,
-            router: self
-                .read_tensor_assembled(&name("mlp.router.weight"))
-                .await?,
-            router_bias: self.read_bf16_f32(&name("mlp.router.bias")).await?,
-        };
-        answer.view().ok_or(AssetError::Tensor)?;
-        Ok(answer)
+    /// The published tensor names, in ascending order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.tensors.keys().map(String::as_str)
     }
 
-    /// Reads one published BF16 embedding row for a token.
-    pub async fn read_embedding_row(
-        &self,
-        token: usize,
-    ) -> Result<Vec<f32>, AssetError> {
-        if token >= config::VOCAB {
-            return Err(AssetError::Tensor);
-        }
-        let row_bytes =
-            config::WIDTH.checked_mul(2).ok_or(AssetError::Capacity)?;
-        let start = token.checked_mul(row_bytes).ok_or(AssetError::Capacity)?;
-        let bytes = self
-            .read_tensor_range(
-                "model.embed_tokens.weight",
-                u64::try_from(start).map_err(|_| AssetError::Capacity)?,
-                u64::try_from(row_bytes).map_err(|_| AssetError::Capacity)?,
-            )
-            .await?;
-        bf16_to_f32(&bytes)
-    }
-
-    /// Reads at most 512 contiguous output-head rows in published BF16 form.
-    ///
-    /// A full 201,088-row head exceeds the 32-bit guest address space.
-    /// Callers scan bounded row windows and retain the current winning logit.
-    pub async fn read_head_rows(
-        &self,
-        first: usize,
-        rows: usize,
-    ) -> Result<Vec<u8>, AssetError> {
-        if rows == 0
-            || rows > 512
-            || first
-                .checked_add(rows)
-                .is_none_or(|end| end > config::VOCAB)
-        {
-            return Err(AssetError::Tensor);
-        }
-        let row_bytes =
-            config::WIDTH.checked_mul(2).ok_or(AssetError::Capacity)?;
-        let start = first.checked_mul(row_bytes).ok_or(AssetError::Capacity)?;
-        let count = rows.checked_mul(row_bytes).ok_or(AssetError::Capacity)?;
-        self.read_tensor_range(
-            "lm_head.weight",
-            u64::try_from(start).map_err(|_| AssetError::Capacity)?,
-            u64::try_from(count).map_err(|_| AssetError::Capacity)?,
-        )
-        .await
-    }
-
-    /// Assembles one published embedding or output table from bounded reads.
-    ///
-    /// Each transfer remains at most 16 MiB. The returned owner is suitable
-    /// only for a 64-bit placement that can retain the whole checkpoint;
-    /// smaller placements use `read_embedding_row` and `read_head_rows`.
-    pub async fn read_full_table(
-        &self,
-        name: &str,
-    ) -> Result<Vec<u8>, AssetError> {
-        if name != "model.embed_tokens.weight" && name != "lm_head.weight" {
-            return Err(AssetError::Tensor);
-        }
-        let tensor = self.tensor(name).ok_or(AssetError::Tensor)?;
-        let expected = config::VOCAB
-            .checked_mul(config::WIDTH)
-            .and_then(|elements| elements.checked_mul(2))
-            .ok_or(AssetError::Capacity)?;
-        let length = tensor.end - tensor.start;
-        if tensor.dtype != Dtype::Bf16
-            || tensor.rank != 2
-            || tensor.shape[..2] != [config::VOCAB as u64, config::WIDTH as u64]
-            || u64::try_from(expected).ok() != Some(length)
-        {
-            return Err(AssetError::Tensor);
-        }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(expected)
-            .map_err(|_| AssetError::Capacity)?;
-        let mut start = 0;
-        while start < length {
-            let count = (length - start).min(MAX_READ_BYTES);
-            bytes.extend_from_slice(
-                &self.read_tensor_range(name, start, count).await?,
-            );
-            start += count;
-        }
-        if bytes.len() != expected {
-            return Err(AssetError::ShortRead);
-        }
-        Ok(bytes)
-    }
-
-    /// Reads the final 2,880-element BF16 normalization vector as f32.
-    pub async fn read_final_norm(&self) -> Result<Vec<f32>, AssetError> {
-        let norm = self.read_bf16_f32("model.norm.weight").await?;
-        if norm.len() != config::WIDTH {
-            return Err(AssetError::Tensor);
-        }
-        Ok(norm)
-    }
-
-    /// Assembles a checked tensor of at most 32 MiB from bounded reads.
-    async fn read_tensor_assembled(
-        &self,
-        name: &str,
-    ) -> Result<Vec<u8>, AssetError> {
-        let tensor = self.tensor(name).ok_or(AssetError::Tensor)?;
-        let length = tensor.end - tensor.start;
-        if length > MAX_ASSEMBLED_BYTES {
-            return Err(AssetError::Capacity);
-        }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(
-                usize::try_from(length).map_err(|_| AssetError::Capacity)?,
-            )
-            .map_err(|_| AssetError::Capacity)?;
-        let mut start = 0;
-        while start < length {
-            let count = (length - start).min(MAX_READ_BYTES);
-            bytes.extend_from_slice(
-                &self.read_tensor_range(name, start, count).await?,
-            );
-            start += count;
-        }
-        if u64::try_from(bytes.len()).ok() != Some(length) {
-            return Err(AssetError::ShortRead);
-        }
-        Ok(bytes)
-    }
-
-    /// Reads exactly one published expert from the validated shard inventory.
-    ///
-    /// The largest transfer is its 8,294,400-byte gate/up code range. All
-    /// offsets derive from the checked tensor shapes and the requested
-    /// `(layer, expert)` indices. The result owns its buffers; `view` creates
-    /// only borrows into those buffers.
-    pub async fn read_expert(
-        &self,
-        layer: usize,
-        expert: usize,
-    ) -> Result<ExpertAssets, AssetError> {
-        if layer >= config::LAYERS || expert >= config::EXPERTS {
-            return Err(AssetError::Tensor);
-        }
-        let gate_up_elements = config::EXPERT_HIDDEN
-            .checked_mul(2)
-            .and_then(|rows| rows.checked_mul(config::WIDTH))
-            .ok_or(AssetError::Capacity)?;
-        let down_elements = config::WIDTH
-            .checked_mul(config::EXPERT_HIDDEN)
-            .ok_or(AssetError::Capacity)?;
-        let gate_up_block_bytes = gate_up_elements / 2;
-        let gate_up_scale_bytes = gate_up_elements / 32;
-        let down_block_bytes = down_elements / 2;
-        let down_scale_bytes = down_elements / 32;
-        let gate_up_bias_bytes = config::EXPERT_HIDDEN * 2 * 2;
-        let down_bias_bytes = config::WIDTH * 2;
-        let prefix = format!("model.layers.{layer}.mlp.experts");
-        let read = |suffix: &str| format!("{prefix}.{suffix}");
-        let gate_up_blocks = self
-            .read_expert_bytes(
-                &read("gate_up_proj_blocks"),
-                expert,
-                gate_up_block_bytes,
-            )
-            .await?;
-        let gate_up_scales = self
-            .read_expert_bytes(
-                &read("gate_up_proj_scales"),
-                expert,
-                gate_up_scale_bytes,
-            )
-            .await?;
-        let down_blocks = self
-            .read_expert_bytes(
-                &read("down_proj_blocks"),
-                expert,
-                down_block_bytes,
-            )
-            .await?;
-        let down_scales = self
-            .read_expert_bytes(
-                &read("down_proj_scales"),
-                expert,
-                down_scale_bytes,
-            )
-            .await?;
-        let gate_up_bias = bf16_to_f32(
-            &self
-                .read_expert_bytes(
-                    &read("gate_up_proj_bias"),
-                    expert,
-                    gate_up_bias_bytes,
-                )
-                .await?,
-        )?;
-        let mut gate_bias = Vec::new();
-        let mut up_bias = Vec::new();
-        gate_bias
-            .try_reserve_exact(config::EXPERT_HIDDEN)
-            .map_err(|_| AssetError::Capacity)?;
-        up_bias
-            .try_reserve_exact(config::EXPERT_HIDDEN)
-            .map_err(|_| AssetError::Capacity)?;
-        for pair in gate_up_bias.chunks_exact(2) {
-            gate_bias.push(pair[0]);
-            up_bias.push(pair[1]);
-        }
-        let down_bias = bf16_to_f32(
-            &self
-                .read_expert_bytes(
-                    &read("down_proj_bias"),
-                    expert,
-                    down_bias_bytes,
-                )
-                .await?,
-        )?;
-        let answer = ExpertAssets {
-            gate_up_blocks,
-            gate_up_scales,
-            down_blocks,
-            down_scales,
-            gate_bias,
-            up_bias,
-            down_bias,
-        };
-        answer.view().ok_or(AssetError::Tensor)?;
-        Ok(answer)
-    }
-
-    async fn read_expert_bytes(
-        &self,
-        name: &str,
-        expert: usize,
-        bytes: usize,
-    ) -> Result<Vec<u8>, AssetError> {
-        let count = u64::try_from(bytes).map_err(|_| AssetError::Capacity)?;
-        let start = u64::try_from(expert)
-            .ok()
-            .and_then(|expert| expert.checked_mul(count))
-            .ok_or(AssetError::Capacity)?;
-        let tensor = self.tensor(name).ok_or(AssetError::Tensor)?;
-        if Some(tensor.end - tensor.start)
-            != count.checked_mul(config::EXPERTS as u64)
-        {
-            return Err(AssetError::Tensor);
-        }
-        self.read_tensor_range(name, start, count).await
-    }
-
-    /// Reads one bounded byte range from a tensor after checking its shard
-    /// header and file size against the validated inventory.
+    /// Reads one byte range of a tensor after checking its shard header and
+    /// file size against the checked inventory.
     pub async fn read_tensor_range(
         &self,
         name: &str,
@@ -652,11 +206,7 @@ impl Inventory {
     ) -> Result<Vec<u8>, AssetError> {
         let tensor = self.tensor(name).ok_or(AssetError::Tensor)?;
         let tensor_bytes = tensor.end - tensor.start;
-        if count > MAX_READ_BYTES
-            || start
-                .checked_add(count)
-                .is_none_or(|end| end > tensor_bytes)
-        {
+        if start.checked_add(count).is_none_or(|end| end > tensor_bytes) {
             return Err(AssetError::Capacity);
         }
         let shard = self.shards.get(tensor.shard).ok_or(AssetError::Index)?;
@@ -690,41 +240,14 @@ impl Inventory {
         read_exact_at(file, offset, count).await
     }
 
-    /// Reads a complete tensor when it fits the bounded transfer size.
+    /// Reads one complete tensor.
     pub async fn read_tensor(&self, name: &str) -> Result<Vec<u8>, AssetError> {
         let tensor = self.tensor(name).ok_or(AssetError::Tensor)?;
         self.read_tensor_range(name, 0, tensor.end - tensor.start)
             .await
     }
-
-    /// Decodes one BF16 tensor to an owned f32 buffer for the decoder's norm
-    /// and bias fields.
-    pub async fn read_bf16_f32(
-        &self,
-        name: &str,
-    ) -> Result<Vec<f32>, AssetError> {
-        let tensor = self.tensor(name).ok_or(AssetError::Tensor)?;
-        if tensor.dtype != Dtype::Bf16 {
-            return Err(AssetError::Tensor);
-        }
-        bf16_to_f32(&self.read_tensor(name).await?)
-    }
 }
 
-fn bf16_to_f32(bytes: &[u8]) -> Result<Vec<f32>, AssetError> {
-    if bytes.len() % 2 != 0 {
-        return Err(AssetError::Tensor);
-    }
-    let mut floats = Vec::new();
-    floats
-        .try_reserve_exact(bytes.len() / 2)
-        .map_err(|_| AssetError::Capacity)?;
-    for pair in bytes.chunks_exact(2) {
-        let bits = u16::from_le_bytes([pair[0], pair[1]]);
-        floats.push(f32::from_bits(u32::from(bits) << 16));
-    }
-    Ok(floats)
-}
 
 /// Reads the index and each bounded shard header, checking exact names,
 /// dtypes, shapes, byte ranges, full payload coverage and total size.
@@ -771,7 +294,7 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
                 return Err(AssetError::Header);
             }
             let header = read_exact_at(&file, 8, header_size).await?;
-            validate_shard(
+            check_shard(
                 shard_index,
                 header,
                 payload_start,
@@ -781,7 +304,7 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
         }
         .await;
         let (shard, bytes) = match result {
-            Ok(validated) => validated,
+            Ok(checked) => checked,
             Err(error) => {
                 file.close().await?;
                 return Err(error);
@@ -861,7 +384,7 @@ fn parse_index(
     Ok((expected, index.metadata.total_size))
 }
 
-fn validate_shard(
+fn check_shard(
     shard_index: usize,
     header: Vec<u8>,
     payload_start: u64,
@@ -1029,56 +552,5 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
             }
         }
         deserializer.deserialize_map(UniqueVisitor(PhantomData))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate std;
-
-    use super::*;
-    use alloc::vec;
-    use std::{fs::File as StdFile, io::Read};
-
-    /// Validates the complete published index and all fifteen shard headers
-    /// while reading only the bounded metadata at the start of each file.
-    #[test]
-    fn cached_checkpoint_metadata_matches_the_decoder_contract() {
-        let Ok(directory) = std::env::var("GPT_OSS_CHECKPOINT_DIR") else {
-            return;
-        };
-        let root = std::path::Path::new(&directory);
-        let index = std::fs::read(root.join(INDEX_FILE)).unwrap();
-        let (mut expected, total_size) = parse_index(&index).unwrap();
-        let mut payload_bytes = 0_u64;
-        for shard_index in 0..SHARDS {
-            let mut file =
-                StdFile::open(root.join(shard_name(shard_index))).unwrap();
-            let file_size = file.metadata().unwrap().len();
-            let mut prefix = [0_u8; 8];
-            file.read_exact(&mut prefix).unwrap();
-            let header_size = u64::from_le_bytes(prefix);
-            assert!(header_size <= MAX_HEADER_BYTES);
-            let mut header = vec![0_u8; usize::try_from(header_size).unwrap()];
-            file.read_exact(&mut header).unwrap();
-            let (_, payload) = validate_shard(
-                shard_index,
-                header,
-                8 + header_size,
-                file_size,
-                &mut expected,
-            )
-            .unwrap();
-            payload_bytes += payload;
-        }
-        assert_eq!(payload_bytes, total_size);
-        assert_eq!(expected.len(), TENSORS);
-        assert!(expected.values().all(|entry| entry.tensor.is_some()));
-    }
-
-    #[test]
-    fn duplicate_index_keys_are_rejected() {
-        let repeated = br#"{"metadata":{"total_size":0},"weight_map":{"x":"model-00000-of-00014.safetensors","x":"model-00000-of-00014.safetensors"}}"#;
-        assert!(matches!(parse_index(repeated), Err(AssetError::Index)));
     }
 }

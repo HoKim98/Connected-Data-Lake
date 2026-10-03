@@ -10,7 +10,7 @@
 //! stores token t-1 while the core computes token t.
 //!
 //! On the vector-unit path (at most 64 tokens, 16 heads, key ranges of whole
-//! 128 positions) the core writes each head's BF16 masked scores into its KV
+//! 32 positions) the core writes each head's BF16 masked scores into its KV
 //! block and the floor past the last enabled position; the token's head
 //! blocks also go to slice t of the lead PE. After the last token three
 //! Mains reduce each row's maximum and exponential sum into vector register
@@ -40,6 +40,10 @@ const MAX_POSITIONS: u64 = 4096;
 const IN_BYTES: u64 = 16 * 1024;
 const OUT_BYTES: u64 = 8 * 1024;
 const MASK_BYTES: u64 = 256;
+/// Pipelined-path limits of one token: FP32 score bytes (`heads · kv ·
+/// positions · 4`) and mask positions. Wider tokens take the direct path.
+pub const TOKEN_SCORE_BYTES: u64 = IN_BYTES;
+pub const TOKEN_POSITIONS: u64 = MASK_BYTES;
 
 // Frame locals after the saved X19..X30.
 const S_PTR: u32 = 96;
@@ -58,6 +62,25 @@ const SCALE: u32 = 184;
 const VECTOR: u32 = 192;
 /// LOADSFR operand words of the vector-unit batch.
 const OPERANDS: u32 = 200;
+/// Positions of one head row in a slice on the vector-unit path.
+const RUN: u32 = 272;
+/// Nonzero when the bounded vector-unit path runs.
+const BOUNDED: u32 = 280;
+/// Bounded path token batches: start, count and largest bound of each of
+/// the two buffer sets, the next batch's start and the batch index.
+const SET_T0: u32 = 288;
+const SET_COUNT: u32 = 304;
+const SET_NB: u32 = 320;
+const NEXT_T0: u32 = 336;
+const BATCH: u32 = 344;
+/// Tokens of one bounded-path batch at most.
+const BATCH_TOKENS: u64 = 8;
+/// Bounded path chunks: rows left after the current chunk's first row and
+/// the rows of one chunk at most.
+const ROWS_LEFT: u32 = 352;
+const CHUNK_ROWS: u32 = 360;
+/// Counter of the last phase mark on the bounded path.
+const PHASE_TICKS: u32 = 368;
 const LOCALS: u32 = 384;
 // Buffer offsets from the 256-byte aligned base above the locals.
 const T_OFFSET: u64 = 0;
@@ -74,6 +97,15 @@ const MAINS_OFFSET: u64 = DESCRIPTOR_OFFSET + DESCRIPTORS * 256;
 const MAIN_STEP: u64 = 1344;
 const PIECES_OFFSET: u64 = MAINS_OFFSET + 3 * MAIN_STEP;
 const FRAME: u32 = LOCALS + 256 + (PIECES_OFFSET + 3 * 64) as u32;
+/// Bounded path buffers in the core path's T area: every token's mask row,
+/// a zero fragment and each token's eight-position bound.
+const MASKS_OFFSET: u64 = T_OFFSET;
+const MASKS_BYTES: u64 = 8192;
+const ZERO_OFFSET: u64 = MASKS_OFFSET + MASKS_BYTES;
+const BOUNDS_OFFSET: u64 = ZERO_OFFSET + 256;
+/// One token's lane masks: four bytes per position.
+const LANES_OFFSET: u64 = BOUNDS_OFFSET + 512;
+const LANES_BYTES: u64 = 4096;
 /// Native stack of the softmax body.
 pub const STACK_BYTES: usize = FRAME as usize + 16;
 
@@ -81,6 +113,37 @@ const DC_IVAC: u32 = 0xd508_7620;
 const DC_CVAC: u32 = 0xd50b_7a20;
 const DC_CIVAC: u32 = 0xd50b_7e20;
 const FLOOR: u32 = 0xff7f_0000;
+
+/// Base address of `{count, ticks}` pairs of the bounded path's phases when
+/// `POLYTIME_SOFTMAX_PHASES` names one: 0 setup and mask scan, 1 waits for
+/// the batch transfers, 2 the core's masked scores, 3 the vector-unit batch,
+/// 4 batch descriptors.
+fn phase_base() -> Option<u64> {
+    std::env::var("POLYTIME_SOFTMAX_PHASES").ok()
+        .and_then(|text| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok())
+}
+
+/// Start the phase clock. Uses X9.
+fn phase_reset(a: &mut RngdAssembler) -> Result<(), String> {
+    if phase_base().is_none() { return Ok(()); }
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.store(Width::Dword, 9, 31, PHASE_TICKS)
+}
+
+/// Add the ticks since the last mark to phase `index`. Uses X9..X12.
+fn phase_mark(a: &mut RngdAssembler, index: u64) -> Result<(), String> {
+    let Some(base) = phase_base() else { return Ok(()) };
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.load(Width::Dword, 10, 31, PHASE_TICKS)?;
+    a.store(Width::Dword, 9, 31, PHASE_TICKS)?;
+    a.sub_reg64(9, 9, 10)?;
+    a.mov_imm64(10, base + 16 * index)?;
+    a.emit_word(0xa940_314b); // ldp x11, x12, [x10]
+    a.emit_word(0x9100_056b); // add x11, x11, #1
+    a.emit_word(0x8b09_018c); // add x12, x12, x9
+    a.emit_word(0xa900_314b); // stp x11, x12, [x10]
+    a.dc_civac(10)
+}
 
 /// X{dst} = aligned buffer base + `offset` (+ X{set} · `stride`). Uses X5, X6.
 fn buffer(a: &mut RngdAssembler, dst: u8, offset: u64, set: Option<(u8, u64)>)
@@ -127,20 +190,12 @@ fn descriptor(a: &mut RngdAssembler, index: u8, destination: u8, source: u8, byt
     }
     a.store(Width::Dword, source, register, 0x10)?;
     a.store(Width::Dword, destination, register, 0x18)?;
-    let (fine, set) = (a.label(), a.label());
-    a.mov_imm64(5, 255)?;
+    // Fragment X7: the widest of 256, 128, 64 and 32 bytes dividing both
+    // bases and the span; X6 fragments.
     a.orr_reg64(6, source, destination)?;
     a.orr_reg64(6, 6, bytes)?;
-    a.and_reg64(5, 6, 5)?;
-    a.cmp_imm64(5, 0)?;
-    a.b_cond(Condition::Ne, fine)?;
-    a.mov_imm64(7, 256)?;
-    a.lsr_imm64(6, bytes, 8)?;
-    a.b(set)?;
-    a.bind(fine)?;
-    a.mov_imm64(7, 32)?;
-    a.lsr_imm64(6, bytes, 5)?;
-    a.bind(set)?;
+    widest_fragment(a, 7, 6, 5)?;
+    a.udiv_reg64(6, bytes, 7)?;
     a.mov_imm64(5, 1)?;
     for (limits, strides) in [(0x20_u32, 0x30_u32), (0x50, 0x60)] {
         a.store(Width::Half, 5, register, limits)?;
@@ -158,14 +213,41 @@ fn descriptor(a: &mut RngdAssembler, index: u8, destination: u8, source: u8, byt
     Ok(())
 }
 
+/// X{dst} = the widest of 256, 128, 64 and 32 bytes that divides X{value}.
+/// Uses X{scratch}.
+fn widest_fragment(a: &mut RngdAssembler, dst: u8, value: u8, scratch: u8)
+    -> Result<(), String> {
+    a.mov_imm64(dst, 32)?;
+    for width in [64_u64, 128, 256] {
+        a.mov_imm64(scratch, width - 1)?;
+        a.and_reg64(scratch, value, scratch)?;
+        a.cmp_imm64(scratch, 0)?;
+        a.mov_imm64(scratch, width)?;
+        a.csel64(dst, scratch, dst, Condition::Eq)?;
+    }
+    Ok(())
+}
+
 /// Wait for the posted batch, then post DMA_W for descriptors X26.. (count)
-/// and a tag wait.
+/// with a WAIT per transfer. Transfer i carries DMA tag i: a tag tracks one
+/// outstanding transfer, so each transfer of a batch waits on its own tag.
+/// Uses X5, X6.
 fn post(a: &mut RngdAssembler, count: usize, stalled: Label) -> Result<(), String> {
     let empty = TucOperand::Immediate(0xffff_ffff);
+    a.mov_imm64(6, (1 << 40) - 1)?;
+    for index in 0..count as u8 {
+        a.and_reg64(26 + index, 26 + index, 6)?;
+        if index > 0 {
+            a.mov_imm64(5, u64::from(index) << 40)?;
+            a.orr_reg64(26 + index, 26 + index, 5)?;
+        }
+    }
     let mut commands = (0..count).map(|index| Ok((TucCommand::dma_w([0, 1, 2, 3])?,
         [TucOperand::Register(26 + index as u8), empty, empty, empty])))
         .collect::<Result<Vec<_>, String>>()?;
-    commands.push((TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4]));
+    for index in 0..count {
+        commands.push((TucCommand::wait(false, 1, index as u16), [TucOperand::Immediate(0); 4]));
+    }
     a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(stalled))?;
     a.dsb_sy();
     a.submit_tuc_batch_with_timeout(&commands, 12, [13, 14, 15, 16], Some(stalled))
@@ -487,7 +569,8 @@ fn token(a: &mut RngdAssembler) -> Result<(), String> {
 const SLICE_WINDOW: u64 = 0x1000_0000;
 const SLICE_STRIDE: u64 = 0x40_0000;
 const VECTOR_TOKENS: u64 = 64;
-const VECTOR_HEADS: u64 = 16;
+/// Heads of one token the vector-unit probabilities hold.
+pub const VECTOR_HEADS: u64 = 16;
 
 /// Reduction, exponential and division Mains of `rows` rows of `positions`
 /// BF16 values at SRAM 0, as the supplied attention softmax sets them; the
@@ -581,19 +664,22 @@ fn vector_mains() -> Result<Vec<u8>, String> {
 /// Descriptor at X{at} between OUT-layout rows (`kv` blocks of `positions`
 /// per head row) and a slice run of the heads' own blocks back to back.
 /// `to_slice`: X{rows} at X11 → slice X3; else slices from 0 → probability
-/// rows over X3 tokens. Uses X5..X10.
+/// rows over X3 tokens. The slice side holds RUN positions per head row.
+/// Uses X4..X10.
 fn block_descriptor(a: &mut RngdAssembler, at: u8, to_slice: bool) -> Result<(), String> {
     for offset in (0..256).step_by(8) {
         a.store(Width::Dword, 31, at, offset)?;
     }
     a.load(Width::Dword, 5, 31, POSITIONS)?;
     a.lsl_imm64(5, 5, 1)?; // A2 = positions · 2
+    a.load(Width::Dword, 4, 31, RUN)?;
+    a.lsl_imm64(4, 4, 1)?; // R2 = slice head row bytes
     a.load(Width::Dword, 6, 31, KV)?;
     a.mul_reg64(6, 6, 5)?; // row = kv · A2
     a.load(Width::Dword, 7, 31, GROUP)?;
     a.mul_reg64(8, 7, 6)?;
     a.add_reg64(8, 8, 5)?; // OUT KV-block step = group · row + A2
-    a.mul_reg64(9, 7, 5)?; // slice KV-block step = group · A2
+    a.mul_reg64(9, 7, 4)?; // slice KV-block step = group · R2
     let slice_side = if to_slice { 0x18 } else { 0x10 };
     // Bases: X10 slice run, OUT buffer or probability rows.
     if to_slice {
@@ -608,12 +694,13 @@ fn block_descriptor(a: &mut RngdAssembler, at: u8, to_slice: bool) -> Result<(),
         a.store(Width::Dword, 7, at, 0x18)?;
     }
     a.store(Width::Dword, 10, at, slice_side)?;
-    // Limits: [1, positions/128, group, kv, tokens or 1, 1, 1, 1].
+    // Limits: [1, R2/fragment, group, kv, tokens or 1, 1, 1, 1].
     a.mov_imm64(7, 1)?;
     for base in [0x20_u32, 0x50] {
         for axis in 0..8 { a.store(Width::Half, 7, at, base + 2 * axis)?; }
     }
-    a.lsr_imm64(10, 5, 8)?;
+    widest_fragment(a, 7, 4, 10)?;
+    a.udiv_reg64(10, 4, 7)?;
     for base in [0x20_u32, 0x50] { a.store(Width::Half, 10, at, base + 2)?; }
     a.load(Width::Dword, 10, 31, GROUP)?;
     for base in [0x20_u32, 0x50] { a.store(Width::Half, 10, at, base + 4)?; }
@@ -622,17 +709,16 @@ fn block_descriptor(a: &mut RngdAssembler, at: u8, to_slice: bool) -> Result<(),
     if !to_slice {
         for base in [0x20_u32, 0x50] { a.store(Width::Half, 3, at, base + 8)?; }
     }
-    // Strides: fragment 256 on axes 0 and 1.
-    a.mov_imm64(10, 256)?;
+    // Strides: the fragment on axes 0 and 1.
     for base in [0x30_u32, 0x60] {
-        a.store(Width::Word, 10, at, base)?;
-        a.store(Width::Word, 10, at, base + 4)?;
+        a.store(Width::Word, 7, at, base)?;
+        a.store(Width::Word, 7, at, base + 4)?;
     }
-    // OUT side: head row step and KV-block step; slice side: A2 and group · A2.
+    // OUT side: head row step and KV-block step; slice side: R2 and group · R2.
     let (out_strides, slice_strides) = if to_slice { (0x30_u32, 0x60_u32) } else { (0x60, 0x30) };
     a.store(Width::Word, 6, at, out_strides + 8)?;
     a.store(Width::Word, 8, at, out_strides + 12)?;
-    a.store(Width::Word, 5, at, slice_strides + 8)?;
+    a.store(Width::Word, 4, at, slice_strides + 8)?;
     a.store(Width::Word, 9, at, slice_strides + 12)?;
     if !to_slice {
         a.mov_imm64(10, SLICE_STRIDE)?;
@@ -672,7 +758,7 @@ fn vector_batch(a: &mut RngdAssembler, stalled: Label, data: Label, page: Label)
     // X1 heads, X2 positions; X4 flits, X5 accesses per row, X6 flits per
     // row, X7 register-file rows per result.
     a.load(Width::Dword, 1, 31, HEADS)?;
-    a.load(Width::Dword, 2, 31, POSITIONS)?;
+    a.load(Width::Dword, 2, 31, RUN)?;
     a.mul_reg64(4, 1, 2)?;
     a.lsr_imm64(4, 4, 3)?;
     a.lsr_imm64(5, 2, 2)?;
@@ -769,6 +855,530 @@ fn vector_batch(a: &mut RngdAssembler, stalled: Label, data: Label, page: Label)
     a.submit_tuc_batch_with_completion(&commands, 12, [13, 14, 15, 16], Some(stalled))
 }
 
+/// X9 = the last enabled position + 1 of the mask row at X2 (0 when none
+/// is enabled): sixteen bytes a step from the end. Uses X4, X6.
+fn mask_bound(a: &mut RngdAssembler) -> Result<(), String> {
+    let (scan, found, scanned, byte) = (a.label(), a.label(), a.label(), a.label());
+    a.load(Width::Dword, 4, 31, POSITIONS)?;
+    a.mov_reg64(9, 4)?;
+    a.bind(scan)?;
+    a.cmp_imm64(9, 0)?;
+    a.b_cond(Condition::Eq, scanned)?;
+    a.sub_imm64(9, 9, 16)?;
+    a.add_reg64(6, 2, 9)?;
+    a.emit_word(0x3dc0_00c0); // ldr q0, [x6]
+    a.emit_word(0x6e30_a800); // umaxv b0, v0.16b
+    a.emit_word(0x0e01_3c06); // umov w6, v0.b[0]
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Eq, scan)?;
+    a.add_imm64(9, 9, 16)?;
+    a.bind(byte)?;
+    a.sub_imm64(9, 9, 1)?;
+    a.add_reg64(6, 2, 9)?;
+    a.load(Width::Byte, 6, 6, 0)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Eq, byte)?;
+    a.add_imm64(9, 9, 1)?;
+    a.bind(scanned)?;
+    a.bind(found)
+}
+
+/// Descriptor `index` (address in X{26 + index}) moving X{rows} rows of
+/// X{bytes} bytes from X{source} (rows X{source_stride} apart) to
+/// X{destination} (rows X{destination_stride} apart). Uses X5..X8.
+#[allow(clippy::too_many_arguments)]
+fn rows_descriptor(a: &mut RngdAssembler, index: u8, destination: u8, source: u8, bytes: u8,
+    rows: u8, source_stride: u8, destination_stride: u8) -> Result<(), String> {
+    let register = 26 + index;
+    buffer(a, register, DESCRIPTOR_OFFSET + 256 * u64::from(index), None)?;
+    for offset in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, register, offset)?;
+    }
+    a.store(Width::Dword, source, register, 0x10)?;
+    a.store(Width::Dword, destination, register, 0x18)?;
+    a.orr_reg64(6, source, destination)?;
+    a.orr_reg64(6, 6, bytes)?;
+    a.orr_reg64(6, 6, source_stride)?;
+    a.orr_reg64(6, 6, destination_stride)?;
+    widest_fragment(a, 7, 6, 5)?;
+    a.udiv_reg64(6, bytes, 7)?;
+    a.mov_imm64(5, 1)?;
+    for (limits, strides, stride) in [(0x20_u32, 0x30_u32, source_stride),
+        (0x50, 0x60, destination_stride)] {
+        a.store(Width::Half, 5, register, limits)?;
+        a.store(Width::Half, 6, register, limits + 2)?;
+        a.store(Width::Half, rows, register, limits + 4)?;
+        for axis in 3..8 { a.store(Width::Half, 5, register, limits + 2 * axis)?; }
+        a.store(Width::Word, 7, register, strides)?;
+        a.store(Width::Word, 7, register, strides + 4)?;
+        a.store(Width::Word, stride, register, strides + 8)?;
+    }
+    a.dsb_sy();
+    for line in (0..256).step_by(64) {
+        a.add_imm64(8, register, line)?;
+        a.dc_cvac(8)?;
+    }
+    a.dsb_sy();
+    Ok(())
+}
+
+/// Lane masks of one token on the bounded path: X9 = n8 positions of the
+/// mask row at X2 become n8 words at X3, all ones where the mask byte is
+/// zero. Uses X5..X7; v5.
+fn lane_masks(a: &mut RngdAssembler) -> Result<(), String> {
+    a.mov_reg64(5, 2)?;
+    a.mov_reg64(6, 3)?;
+    let (step, done) = (a.label(), a.label());
+    a.lsr_imm64(7, 9, 2)?;
+    a.bind(step)?;
+    a.cmp_imm64(7, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    a.emit_word(0xbc40_44a5); // ldr s5, [x5], #4
+    a.emit_word(0x2f08_a4a5); // uxtl v5.8h, v5.8b
+    a.emit_word(0x2f10_a4a5); // uxtl v5.4s, v5.4h
+    a.emit_word(0x4ea0_98a5); // cmeq v5.4s, v5.4s, #0
+    a.emit_word(0x3c81_04c5); // str q5, [x6], #16
+    a.sub_imm64(7, 7, 1)?;
+    a.b(step)?;
+    a.bind(done)
+}
+
+/// Masked BF16 scores of one token on the bounded path: X1 the token's score
+/// rows (X13 bytes apart per head), X2 its lane masks, X3 its slice-run
+/// staging (`heads` rows of RUN positions), X9 its eight-position bound n8.
+/// Positions 0..n8 take `mask ? bf16(score · scale) : floor`, positions
+/// n8..RUN the floor. Uses X4..X8, X11, X15, X17; v0..v7.
+fn bounded_token(a: &mut RngdAssembler) -> Result<(), String> {
+    a.mov_imm64(11, 0)?;
+    a.mov_imm64(17, 0)?;
+    a.mov_imm64(15, 0)?;
+    let (head, heads_done) = (a.label(), a.label());
+    a.bind(head)?;
+    a.load(Width::Dword, 4, 31, HEADS)?;
+    a.cmp_reg64(11, 4)?;
+    a.b_cond(Condition::Cs, heads_done)?;
+    // X7 = staging row of the head.
+    a.load(Width::Dword, 6, 31, RUN)?;
+    a.lsl_imm64(6, 6, 1)?;
+    a.mul_reg64(7, 6, 11)?;
+    a.add_reg64(7, 3, 7)?;
+    // X4 = score row (head · row stride + g · 4).
+    a.mul_reg64(4, 13, 11)?;
+    a.add_reg64(4, 1, 4)?;
+    a.lsl_imm64(6, 15, 2)?;
+    a.add_reg64(4, 4, 6)?;
+    a.mov_reg64(8, 2)?;
+    a.load(Width::Dword, 5, 31, KV)?;
+    let fill = a.label();
+    // Eight positions a step: two four-lane chains interleave.
+    let loads: [(u64, &[u32]); 2] = [
+        (2, &[0x4cdf_8880, 0x4cdf_8882]), // ld2 {v0.4s, v1.4s}, [x4], #32; ld2 {v2.4s, v3.4s}, [x4], #32
+        (1, &[0xacc1_0880]),              // ldp q0, q2, [x4], #32
+    ];
+    for (kv, words) in loads {
+        let (other, step) = (a.label(), a.label());
+        a.cmp_imm64(5, kv as u16)?;
+        a.b_cond(Condition::Ne, other)?;
+        a.lsr_imm64(6, 9, 3)?;
+        a.bind(step)?;
+        a.cmp_imm64(6, 0)?;
+        a.b_cond(Condition::Eq, fill)?;
+        for &word in words { a.emit_word(word); }
+        a.emit_word(0xacc1_1d05); // ldp q5, q7, [x8], #32 (lane masks)
+        a.emit_word(0x4f90_9000); // fmul v0.4s, v0.4s, v16.s[0]
+        a.emit_word(0x4f90_9042); // fmul v2.4s, v2.4s, v16.s[0]
+        a.emit_word(three(0x4e20_1c00, 6, 0, LSB)); // and v6, v0, v30
+        a.emit_word(three(0x4e20_1c00, 4, 2, LSB)); // and v4, v2, v30
+        a.emit_word(three(0x6f30_1400, 0, 6, 0)); // usra v0.4s, v6.4s, #16
+        a.emit_word(three(0x6f30_1400, 2, 4, 0)); // usra v2.4s, v4.4s, #16
+        a.emit_word(three(0x4ea0_8400, 0, 0, HALF)); // add v0.4s, v0.4s, v17.4s
+        a.emit_word(three(0x4ea0_8400, 2, 2, HALF)); // add v2.4s, v2.4s, v17.4s
+        a.emit_word(0x6ea5_1e40); // bit v0, v18, v5 (floor where masked)
+        a.emit_word(0x6ea7_1e42); // bit v2, v18, v7
+        a.emit_word(0x4e42_5800); // uzp2 v0.8h, v0.8h, v2.8h
+        a.emit_word(0x3c81_04e0); // str q0, [x7], #16
+        a.sub_imm64(6, 6, 1)?;
+        a.b(step)?;
+        a.bind(other)?;
+    }
+    a.bind(fill)?;
+    a.mov_imm64(5, u64::from(FLOOR >> 16))?;
+    a.emit_word(0x4e02_0ca5); // dup v5.8h, w5
+    a.load(Width::Dword, 6, 31, RUN)?;
+    a.sub_reg64(6, 6, 9)?;
+    let (floor, row_done) = (a.label(), a.label());
+    a.bind(floor)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Eq, row_done)?;
+    a.emit_word(0x3c81_04e5); // str q5, [x7], #16
+    a.sub_imm64(6, 6, 8)?;
+    a.b(floor)?;
+    a.bind(row_done)?;
+    a.add_imm64(11, 11, 1)?;
+    a.add_imm64(17, 17, 1)?;
+    a.load(Width::Dword, 5, 31, GROUP)?;
+    a.cmp_reg64(17, 5)?;
+    let same = a.label();
+    a.b_cond(Condition::Ne, same)?;
+    a.mov_imm64(17, 0)?;
+    a.add_imm64(15, 15, 1)?;
+    a.bind(same)?;
+    a.b(head)?;
+    a.bind(heads_done)
+}
+
+/// X{dst} = the eight-position bound of token X{token} (at least eight when
+/// `at_least`). Uses X10.
+fn token_bound(a: &mut RngdAssembler, dst: u8, token: u8, at_least: bool) -> Result<(), String> {
+    buffer(a, dst, BOUNDS_OFFSET, None)?;
+    a.lsl_imm64(10, token, 3)?;
+    a.add_reg64(dst, dst, 10)?;
+    a.load(Width::Dword, dst, dst, 0)?;
+    if at_least {
+        a.mov_imm64(10, 8)?;
+        a.cmp_reg64(dst, 10)?;
+        a.csel64(dst, dst, 10, Condition::Hi)?;
+    }
+    Ok(())
+}
+
+/// Plan the token batch of set X4 starting at token X3: up to BATCH_TOKENS
+/// tokens whose rows (heads · nb · kv · 4 bytes each, nb their largest
+/// bound) fit an IN set and whose staging rows fit an OUT set. Writes the
+/// set's start, count and nb. Uses X5..X12, X14.
+fn plan_batch(a: &mut RngdAssembler) -> Result<(), String> {
+    let (grow, planned) = (a.label(), a.label());
+    // X11 count, X12 nb.
+    a.mov_imm64(11, 1)?;
+    token_bound(a, 12, 3, true)?;
+    a.bind(grow)?;
+    a.cmp_imm64(11, BATCH_TOKENS as u16)?;
+    a.b_cond(Condition::Cs, planned)?;
+    a.add_reg64(9, 3, 11)?;
+    a.load(Width::Dword, 5, 31, ROWS)?;
+    a.cmp_reg64(9, 5)?;
+    a.b_cond(Condition::Cs, planned)?;
+    token_bound(a, 14, 9, true)?;
+    a.cmp_reg64(14, 12)?;
+    a.csel64(14, 14, 12, Condition::Hi)?;
+    // (count + 1) · heads · nb' · kv · 4 within the IN set.
+    a.add_imm64(9, 11, 1)?;
+    a.load(Width::Dword, 5, 31, HEADS)?;
+    a.mul_reg64(9, 9, 5)?;
+    a.mul_reg64(6, 9, 14)?;
+    a.load(Width::Dword, 5, 31, KV)?;
+    a.mul_reg64(6, 6, 5)?;
+    a.lsl_imm64(6, 6, 2)?;
+    a.mov_imm64(5, IN_BYTES)?;
+    a.cmp_reg64(6, 5)?;
+    a.b_cond(Condition::Hi, planned)?;
+    // (count + 1) · heads · RUN · 2 within the OUT set.
+    a.load(Width::Dword, 5, 31, RUN)?;
+    a.mul_reg64(6, 9, 5)?;
+    a.lsl_imm64(6, 6, 1)?;
+    a.mov_imm64(5, OUT_BYTES)?;
+    a.cmp_reg64(6, 5)?;
+    a.b_cond(Condition::Hi, planned)?;
+    a.add_imm64(11, 11, 1)?;
+    a.mov_reg64(12, 14)?;
+    a.b(grow)?;
+    a.bind(planned)?;
+    a.lsl_imm64(5, 4, 3)?;
+    a.mov_sp(6)?;
+    a.add_reg64(5, 5, 6)?;
+    a.store(Width::Dword, 3, 5, SET_T0)?;
+    a.store(Width::Dword, 11, 5, SET_COUNT)?;
+    a.store(Width::Dword, 12, 5, SET_NB)
+}
+
+/// X{dst} = frame word WORD of set X4. Uses X5, X6.
+fn set_word(a: &mut RngdAssembler, dst: u8, word: u32) -> Result<(), String> {
+    a.lsl_imm64(5, 4, 3)?;
+    a.mov_sp(6)?;
+    a.add_reg64(5, 5, 6)?;
+    a.load(Width::Dword, dst, 5, word)
+}
+
+/// Bounded vector-unit path. One transfer brings every token's mask row and
+/// a second writes +0 over all probability rows. Each token's bound n8 (the
+/// last enabled position rounded up to eight) limits its score load; RUN,
+/// the largest bound rounded up to sixteen (the whole key range when a token
+/// has no enabled position), is the slice row length of the vector-unit
+/// Mains, whose final transfer writes positions 0..RUN of each head's KV
+/// block. Positions past RUN keep +0: their masked exponential is +0. Token
+/// batches share one load and one store transfer: the DMA loads batch k+1
+/// and stores batch k-1 while the core computes batch k.
+fn emit_bounded(a: &mut RngdAssembler, stalled: Label, data: Label, page: Label)
+    -> Result<(), String> {
+    phase_reset(a)?;
+    // Zero fragment; caches of the transfer destinations hold no dirty line.
+    buffer(a, 11, ZERO_OFFSET, None)?;
+    for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 11, offset)?; }
+    a.mov_imm64(9, 256)?;
+    lines(a, DC_CVAC, 11, 9)?;
+    buffer(a, 11, MASKS_OFFSET, None)?;
+    a.load(Width::Dword, 9, 31, ROWS)?;
+    a.load(Width::Dword, 10, 31, POSITIONS)?;
+    a.mul_reg64(9, 9, 10)?;
+    lines(a, DC_CIVAC, 11, 9)?;
+    buffer(a, 11, IN_OFFSET, None)?;
+    a.mov_imm64(9, 2 * IN_STRIDE)?;
+    lines(a, DC_CIVAC, 11, 9)?;
+    // Descriptor 0: mask rows; descriptor 1: +0 over the probability rows.
+    buffer(a, 11, MASKS_OFFSET, None)?;
+    a.load(Width::Dword, 10, 31, M_PTR)?;
+    a.load(Width::Dword, 9, 31, ROWS)?;
+    a.load(Width::Dword, 12, 31, POSITIONS)?;
+    a.mul_reg64(9, 9, 12)?;
+    descriptor(a, 0, 11, 10, 9)?;
+    buffer(a, 27, DESCRIPTOR_OFFSET + 256, None)?;
+    for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 27, offset)?; }
+    buffer(a, 11, ZERO_OFFSET, None)?;
+    a.store(Width::Dword, 11, 27, 0x10)?;
+    a.load(Width::Dword, 10, 31, P_PTR)?;
+    a.store(Width::Dword, 10, 27, 0x18)?;
+    a.load(Width::Dword, 9, 31, ROWS)?;
+    a.load(Width::Dword, 10, 31, P_BYTES)?;
+    a.mul_reg64(9, 9, 10)?;
+    a.lsr_imm64(9, 9, 8)?;
+    a.mov_imm64(5, 1)?;
+    a.mov_imm64(6, 256)?;
+    for (limits, strides) in [(0x20_u32, 0x30_u32), (0x50, 0x60)] {
+        a.store(Width::Half, 5, 27, limits)?;
+        a.store(Width::Half, 9, 27, limits + 2)?;
+        for axis in 2..8 { a.store(Width::Half, 5, 27, limits + 2 * axis)?; }
+        a.store(Width::Word, 6, 27, strides)?;
+    }
+    a.store(Width::Word, 6, 27, 0x64)?;
+    a.dsb_sy();
+    for line in (0..256).step_by(64) {
+        a.add_imm64(8, 27, line)?;
+        a.dc_cvac(8)?;
+    }
+    a.dsb_sy();
+    post(a, 2, stalled)?;
+    a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(stalled))?;
+    buffer(a, 11, MASKS_OFFSET, None)?;
+    a.load(Width::Dword, 9, 31, ROWS)?;
+    a.load(Width::Dword, 10, 31, POSITIONS)?;
+    a.mul_reg64(9, 9, 10)?;
+    lines(a, DC_IVAC, 11, 9)?;
+    // Bounds: X21 token, X22 largest n8, X23 tokens without an enabled
+    // position. Uses X24.
+    a.mov_imm64(21, 0)?;
+    a.mov_imm64(22, 0)?;
+    a.mov_imm64(23, 0)?;
+    let (scan, scanned) = (a.label(), a.label());
+    a.bind(scan)?;
+    a.load(Width::Dword, 1, 31, ROWS)?;
+    a.cmp_reg64(21, 1)?;
+    a.b_cond(Condition::Cs, scanned)?;
+    buffer(a, 2, MASKS_OFFSET, None)?;
+    a.load(Width::Dword, 1, 31, POSITIONS)?;
+    a.mul_reg64(1, 1, 21)?;
+    a.add_reg64(2, 2, 1)?;
+    mask_bound(a)?;
+    a.add_imm64(24, 23, 1)?;
+    a.cmp_imm64(9, 0)?;
+    a.csel64(23, 24, 23, Condition::Eq)?;
+    a.add_imm64(9, 9, 7)?;
+    a.lsr_imm64(9, 9, 3)?;
+    a.lsl_imm64(9, 9, 3)?;
+    a.cmp_reg64(9, 22)?;
+    a.csel64(22, 9, 22, Condition::Hi)?;
+    buffer(a, 1, BOUNDS_OFFSET, None)?;
+    a.lsl_imm64(2, 21, 3)?;
+    a.add_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 9, 1, 0)?;
+    a.add_imm64(21, 21, 1)?;
+    a.b(scan)?;
+    a.bind(scanned)?;
+    // RUN = 16-position cover of the largest bound, or the key range.
+    a.add_imm64(22, 22, 15)?;
+    a.lsr_imm64(22, 22, 4)?;
+    a.lsl_imm64(22, 22, 4)?;
+    a.mov_imm64(1, 16)?;
+    a.cmp_reg64(22, 1)?;
+    a.csel64(22, 22, 1, Condition::Hi)?;
+    a.load(Width::Dword, 1, 31, POSITIONS)?;
+    a.cmp_imm64(23, 0)?;
+    a.csel64(22, 22, 1, Condition::Eq)?;
+    a.store(Width::Dword, 22, 31, RUN)?;
+    phase_mark(a, 0)?;
+    // Load set X4's batch: count · heads rows of nb · kv · 4 bytes, packed.
+    let load = |a: &mut RngdAssembler| -> Result<(), String> {
+        set_word(a, 3, SET_T0)?;
+        set_word(a, 12, SET_COUNT)?;
+        set_word(a, 9, SET_NB)?;
+        a.load(Width::Dword, 10, 31, HEADS)?;
+        a.mul_reg64(12, 12, 10)?;
+        a.load(Width::Dword, 10, 31, KV)?;
+        a.mul_reg64(9, 9, 10)?;
+        a.lsl_imm64(9, 9, 2)?;
+        a.load(Width::Dword, 10, 31, S_BYTES)?;
+        a.mul_reg64(10, 10, 3)?;
+        a.load(Width::Dword, 11, 31, S_PTR)?;
+        a.add_reg64(10, 10, 11)?;
+        buffer(a, 11, IN_OFFSET, Some((4, IN_STRIDE)))?;
+        a.load(Width::Dword, 13, 31, POSITIONS)?;
+        a.load(Width::Dword, 14, 31, KV)?;
+        a.mul_reg64(13, 13, 14)?;
+        a.lsl_imm64(13, 13, 2)?;
+        rows_descriptor(a, 0, 11, 10, 9, 12, 13, 9)
+    };
+    // Store set X4's batch staging into slices t0 .. t0 + count.
+    let store = |a: &mut RngdAssembler| -> Result<(), String> {
+        set_word(a, 3, SET_T0)?;
+        set_word(a, 12, SET_COUNT)?;
+        buffer(a, 11, OUT_OFFSET, Some((4, OUT_STRIDE)))?;
+        a.load(Width::Dword, 9, 31, HEADS)?;
+        a.load(Width::Dword, 10, 31, RUN)?;
+        a.mul_reg64(9, 9, 10)?;
+        a.lsl_imm64(9, 9, 1)?;
+        a.mul_reg64(13, 9, 12)?;
+        lines(a, DC_CVAC, 11, 13)?;
+        a.mov_imm64(10, SLICE_STRIDE)?;
+        a.mul_reg64(10, 3, 10)?;
+        a.mov_imm64(13, SLICE_WINDOW)?;
+        a.add_reg64(10, 10, 13)?;
+        a.mov_imm64(14, SLICE_STRIDE)?;
+        rows_descriptor(a, 1, 10, 11, 9, 12, 9, 14)
+    };
+    a.mov_imm64(3, 0)?;
+    a.mov_imm64(4, 0)?;
+    plan_batch(a)?;
+    a.mov_imm64(4, 0)?;
+    load(a)?;
+    post(a, 1, stalled)?;
+    a.store(Width::Dword, 31, 31, BATCH)?;
+    let (next, finished) = (a.label(), a.label());
+    a.bind(next)?;
+    a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(stalled))?;
+    phase_mark(a, 1)?;
+    // Batch k = BATCH in set k&1 arrived: drop stale lines of its rows.
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.mov_imm64(2, 1)?;
+    a.and_reg64(4, 1, 2)?;
+    set_word(a, 12, SET_COUNT)?;
+    set_word(a, 9, SET_NB)?;
+    a.load(Width::Dword, 10, 31, HEADS)?;
+    a.mul_reg64(12, 12, 10)?;
+    a.mul_reg64(9, 9, 12)?;
+    a.load(Width::Dword, 10, 31, KV)?;
+    a.mul_reg64(9, 9, 10)?;
+    a.lsl_imm64(9, 9, 2)?;
+    buffer(a, 11, IN_OFFSET, Some((4, IN_STRIDE)))?;
+    lines(a, DC_IVAC, 11, 9)?;
+    // Next batch start.
+    set_word(a, 3, SET_T0)?;
+    set_word(a, 1, SET_COUNT)?;
+    a.add_reg64(3, 3, 1)?;
+    a.store(Width::Dword, 3, 31, NEXT_T0)?;
+    // Batch: store batch k-1 with the load of batch k+1.
+    let (with_store, posted, store_only, load_only) = (a.label(), a.label(), a.label(), a.label());
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Ne, with_store)?;
+    a.load(Width::Dword, 3, 31, NEXT_T0)?;
+    a.load(Width::Dword, 1, 31, ROWS)?;
+    a.cmp_reg64(3, 1)?;
+    a.b_cond(Condition::Cs, posted)?;
+    a.b(load_only)?;
+    a.bind(with_store)?;
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.sub_imm64(1, 1, 1)?;
+    a.mov_imm64(2, 1)?;
+    a.and_reg64(4, 1, 2)?;
+    store(a)?;
+    a.load(Width::Dword, 3, 31, NEXT_T0)?;
+    a.load(Width::Dword, 1, 31, ROWS)?;
+    a.cmp_reg64(3, 1)?;
+    a.b_cond(Condition::Cs, store_only)?;
+    // X4 = set of batch k+1.
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.add_imm64(1, 1, 1)?;
+    a.mov_imm64(2, 1)?;
+    a.and_reg64(4, 1, 2)?;
+    plan_batch(a)?;
+    load(a)?;
+    post(a, 2, stalled)?;
+    a.b(posted)?;
+    a.bind(load_only)?;
+    a.mov_imm64(4, 1)?;
+    plan_batch(a)?;
+    load(a)?;
+    post(a, 1, stalled)?;
+    a.b(posted)?;
+    a.bind(store_only)?;
+    a.mov_reg64(26, 27)?;
+    post(a, 1, stalled)?;
+    a.bind(posted)?;
+    phase_mark(a, 4)?;
+    // Compute batch k from set k&1: X21 token, X22 tokens left, X23 rows.
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.mov_imm64(2, 1)?;
+    a.and_reg64(4, 1, 2)?;
+    set_word(a, 21, SET_T0)?;
+    set_word(a, 22, SET_COUNT)?;
+    set_word(a, 13, SET_NB)?;
+    a.load(Width::Dword, 10, 31, KV)?;
+    a.mul_reg64(13, 13, 10)?;
+    a.lsl_imm64(13, 13, 2)?;
+    buffer(a, 23, IN_OFFSET, Some((4, IN_STRIDE)))?;
+    buffer(a, 24, OUT_OFFSET, Some((4, OUT_STRIDE)))?;
+    let (token, tokens_done) = (a.label(), a.label());
+    a.bind(token)?;
+    a.cmp_imm64(22, 0)?;
+    a.b_cond(Condition::Eq, tokens_done)?;
+    token_bound(a, 9, 21, false)?;
+    buffer(a, 2, MASKS_OFFSET, None)?;
+    a.load(Width::Dword, 5, 31, POSITIONS)?;
+    a.mul_reg64(5, 5, 21)?;
+    a.add_reg64(2, 2, 5)?;
+    buffer(a, 3, LANES_OFFSET, None)?;
+    lane_masks(a)?;
+    buffer(a, 2, LANES_OFFSET, None)?;
+    a.mov_reg64(1, 23)?;
+    a.mov_reg64(3, 24)?;
+    bounded_token(a)?;
+    // Next token: rows heads · row stride on, staging heads · RUN · 2 on.
+    a.load(Width::Dword, 5, 31, HEADS)?;
+    a.mul_reg64(6, 5, 13)?;
+    a.add_reg64(23, 23, 6)?;
+    a.load(Width::Dword, 6, 31, RUN)?;
+    a.mul_reg64(6, 6, 5)?;
+    a.lsl_imm64(6, 6, 1)?;
+    a.add_reg64(24, 24, 6)?;
+    a.add_imm64(21, 21, 1)?;
+    a.sub_imm64(22, 22, 1)?;
+    a.b(token)?;
+    a.bind(tokens_done)?;
+    phase_mark(a, 2)?;
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.add_imm64(1, 1, 1)?;
+    a.store(Width::Dword, 1, 31, BATCH)?;
+    a.load(Width::Dword, 3, 31, NEXT_T0)?;
+    a.load(Width::Dword, 2, 31, ROWS)?;
+    a.cmp_reg64(3, 2)?;
+    a.b_cond(Condition::Cs, finished)?;
+    a.b(next)?;
+    a.bind(finished)?;
+    // The last batch's store, then the vector-unit batch.
+    a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(stalled))?;
+    a.load(Width::Dword, 1, 31, BATCH)?;
+    a.sub_imm64(1, 1, 1)?;
+    a.mov_imm64(2, 1)?;
+    a.and_reg64(4, 1, 2)?;
+    store(a)?;
+    a.mov_reg64(26, 27)?;
+    post(a, 1, stalled)?;
+    a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(stalled))?;
+    phase_mark(a, 1)?;
+    a.load(Width::Dword, 3, 31, ROWS)?;
+    vector_batch(a, stalled, data, page)?;
+    phase_mark(a, 3)
+}
+
 /// Emit the replacement body of `softmax_rows`.
 pub fn emit_softmax_rows(arguments: SoftmaxArguments) -> Result<NativeDeviceTask, String> {
     emit_softmax_rows_on(arguments, true)
@@ -781,6 +1391,7 @@ pub fn emit_softmax_rows_on(arguments: SoftmaxArguments, vector: bool)
 {
     let mut a = RngdAssembler::new();
     let (done, returned, unsupported, direct) = (a.label(), a.label(), a.label(), a.label());
+    let bounded = a.label();
     let stalled = a.label();
     let (vector_data, vector_page) = (a.label(), a.label());
     a.reserve_stack(FRAME)?;
@@ -803,6 +1414,7 @@ pub fn emit_softmax_rows_on(arguments: SoftmaxArguments, vector: bool)
     a.load(Width::Word, 1, 1, 0)?;
     a.store(Width::Word, 1, 31, SCALE)?;
     a.store(Width::Dword, 31, 31, VECTOR)?;
+    a.store(Width::Dword, 31, 31, BOUNDED)?;
     // Shapes: positions a positive multiple of 16 up to MAX_POSITIONS, KV
     // heads dividing the heads (kv · positions then a multiple of 16).
     a.load(Width::Dword, 1, 31, POSITIONS)?;
@@ -834,16 +1446,20 @@ pub fn emit_softmax_rows_on(arguments: SoftmaxArguments, vector: bool)
     a.store(Width::Dword, 5, 31, S_BYTES)?;
     a.lsl_imm64(6, 6, 1)?;
     a.store(Width::Dword, 6, 31, P_BYTES)?;
+    a.store(Width::Dword, 1, 31, RUN)?;
     // Constants: s16 scale, v17 0x7fff, s18 floor, v30 0x10000, exp lanes.
-    a.load(Width::Word, 1, 31, SCALE)?;
-    a.fmov_s_from_w(16, 1)?;
-    a.mov_imm64(1, 0x7fff)?;
-    a.emit_word(three(0x4e04_0c00, HALF, 1, 0)); // dup v17.4s, w1
-    a.mov_imm64(1, u64::from(FLOOR))?;
-    a.emit_word(three(0x4e04_0c00, 18, 1, 0)); // dup v18.4s, w1
-    a.mov_imm64(1, 0x1_0000)?;
-    a.emit_word(three(0x4e04_0c00, LSB, 1, 0)); // dup v30.4s, w1
-    exp_constants(&mut a, &ELEMENTWISE_EXP, 1)?;
+    let constants = |a: &mut RngdAssembler| -> Result<(), String> {
+        a.load(Width::Word, 1, 31, SCALE)?;
+        a.fmov_s_from_w(16, 1)?;
+        a.mov_imm64(1, 0x7fff)?;
+        a.emit_word(three(0x4e04_0c00, HALF, 1, 0)); // dup v17.4s, w1
+        a.mov_imm64(1, u64::from(FLOOR))?;
+        a.emit_word(three(0x4e04_0c00, 18, 1, 0)); // dup v18.4s, w1
+        a.mov_imm64(1, 0x1_0000)?;
+        a.emit_word(three(0x4e04_0c00, LSB, 1, 0)); // dup v30.4s, w1
+        exp_constants(a, &ELEMENTWISE_EXP, 1)
+    };
+    constants(&mut a)?;
     a.store(Width::Dword, 31, 31, TOKEN)?;
     // Pipelined path: HBM operands on 256-byte boundaries whose per-token
     // spans fit the buffers, mask rows whole 32-byte pieces.
@@ -868,21 +1484,55 @@ pub fn emit_softmax_rows_on(arguments: SoftmaxArguments, vector: bool)
         a.b_cond(Condition::Ne, direct)?;
     }
     // Vector-unit probabilities: tokens fit the lead PE's slices, heads fit
-    // its register-file rows and each head's KV block is whole 256-byte
-    // fragments.
+    // its register-file rows and each head's KV block is whole 64-byte
+    // fragments (the block transfers take the widest fragment that divides
+    // the head rows).
     if vector {
-        let not_vector = a.label();
-        a.load(Width::Dword, 1, 31, ROWS)?;
-        a.cmp_imm64(1, VECTOR_TOKENS as u16)?;
-        a.b_cond(Condition::Hi, not_vector)?;
+        let (not_vector, not_bounded) = (a.label(), a.label());
         a.load(Width::Dword, 1, 31, HEADS)?;
         a.cmp_imm64(1, VECTOR_HEADS as u16)?;
         a.b_cond(Condition::Hi, not_vector)?;
         a.load(Width::Dword, 1, 31, POSITIONS)?;
-        a.mov_imm64(2, 127)?;
+        a.mov_imm64(2, 31)?;
         a.and_reg64(1, 1, 2)?;
         a.cmp_imm64(1, 0)?;
         a.b_cond(Condition::Ne, not_vector)?;
+        // Bounded path: one or two KV heads, the rows in chunks whose mask
+        // rows fit the mask buffer; more rows than one chunk take chunks of
+        // VECTOR_TOKENS rows.
+        a.load(Width::Dword, 1, 31, KV)?;
+        a.cmp_imm64(1, 2)?;
+        a.b_cond(Condition::Hi, not_bounded)?;
+        a.load(Width::Dword, 1, 31, POSITIONS)?;
+        a.mov_imm64(2, LANES_BYTES / 4)?;
+        a.cmp_reg64(1, 2)?;
+        a.b_cond(Condition::Hi, not_bounded)?;
+        a.mov_imm64(2, MASKS_BYTES)?;
+        a.udiv_reg64(2, 2, 1)?;
+        a.mov_imm64(3, VECTOR_TOKENS)?;
+        a.cmp_reg64(2, 3)?;
+        a.csel64(2, 2, 3, Condition::Cc)?;
+        a.store(Width::Dword, 2, 31, CHUNK_ROWS)?;
+        a.load(Width::Dword, 1, 31, ROWS)?;
+        // Rows beyond one chunk take chunks of VECTOR_TOKENS rows alone.
+        let whole = a.label();
+        a.cmp_reg64(1, 2)?;
+        a.b_cond(Condition::Ls, whole)?;
+        a.cmp_reg64(2, 3)?;
+        a.b_cond(Condition::Cc, not_bounded)?;
+        a.bind(whole)?;
+        a.store(Width::Dword, 1, 31, ROWS_LEFT)?;
+        a.cmp_reg64(1, 2)?;
+        a.csel64(1, 1, 2, Condition::Cc)?;
+        a.store(Width::Dword, 1, 31, ROWS)?;
+        a.mov_imm64(1, 1)?;
+        a.store(Width::Dword, 1, 31, VECTOR)?;
+        a.store(Width::Dword, 1, 31, BOUNDED)?;
+        a.b(bounded)?;
+        a.bind(not_bounded)?;
+        a.load(Width::Dword, 1, 31, ROWS)?;
+        a.cmp_imm64(1, VECTOR_TOKENS as u16)?;
+        a.b_cond(Condition::Hi, not_vector)?;
         a.mov_imm64(1, 1)?;
         a.store(Width::Dword, 1, 31, VECTOR)?;
         a.bind(not_vector)?;
@@ -1030,6 +1680,31 @@ pub fn emit_softmax_rows_on(arguments: SoftmaxArguments, vector: bool)
     a.bind(direct_done)?;
     a.b(done)?;
 
+    if vector {
+        a.bind(bounded)?;
+        emit_bounded(&mut a, stalled, vector_data, vector_page)?;
+        // Next chunk: the operands move past this chunk's rows.
+        a.load(Width::Dword, 1, 31, ROWS)?;
+        a.load(Width::Dword, 2, 31, ROWS_LEFT)?;
+        a.sub_reg64(2, 2, 1)?;
+        a.store(Width::Dword, 2, 31, ROWS_LEFT)?;
+        a.cmp_imm64(2, 0)?;
+        a.b_cond(Condition::Eq, done)?;
+        for (local, bytes) in [(S_PTR, S_BYTES), (M_PTR, POSITIONS), (P_PTR, P_BYTES)] {
+            a.load(Width::Dword, 3, 31, bytes)?;
+            a.mul_reg64(3, 3, 1)?;
+            a.load(Width::Dword, 4, 31, local)?;
+            a.add_reg64(4, 4, 3)?;
+            a.store(Width::Dword, 4, 31, local)?;
+        }
+        a.load(Width::Dword, 3, 31, CHUNK_ROWS)?;
+        a.cmp_reg64(2, 3)?;
+        a.csel64(2, 2, 3, Condition::Cc)?;
+        a.store(Width::Dword, 2, 31, ROWS)?;
+        constants(&mut a)?;
+        a.b(bounded)?;
+    }
+
     a.bind(unsupported)?;
     a.mov_imm64(0, 1)?;
     a.b(returned)?;
@@ -1055,8 +1730,9 @@ pub fn emit_softmax_rows_on(arguments: SoftmaxArguments, vector: bool)
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }
 
-/// Leaf lowering of the source `softmax_rows(scores, mask, probabilities,
-/// rows, heads, kv_heads, positions, scale)` records of each marked closure.
+/// Leaf lowering of the masked row softmaxes `(scores, mask, probabilities,
+/// rows, heads, kv_heads, positions, scale)` of each marked closure, selected
+/// by structure.
 pub struct SoftmaxLeaves;
 
 impl crate::descriptor::LeafLowering for SoftmaxLeaves {
@@ -1065,16 +1741,10 @@ impl crate::descriptor::LeafLowering for SoftmaxLeaves {
     fn lower(&self, context: &crate::descriptor::LeafContext<'_>)
         -> Result<crate::descriptor::LeafLowered, String>
     {
-        use polyasm_format::executable::ScalarType;
+        use crate::native_codegen::{Composite, composite};
         let mut bodies = Vec::new();
         for &record in context.closure {
-            let Some(symbol) = context.image.record_name(record) else { continue };
-            let Some(function) = context.image.program().function_by_record(record) else { continue };
-            let types = function.params.iter().map(|parameter| parameter.ty).collect::<Vec<_>>();
-            let mut expected = vec![ScalarType::I64; 7];
-            expected.push(ScalarType::F32);
-            if !crate::native_codegen::names(symbol, "softmax_rows") || types != expected
-                || !function.returns.is_empty() { continue; }
+            if composite(context.image, record) != Some(Composite::Softmax) { continue; }
             let task = emit_softmax_rows(SoftmaxArguments { scores: 0, mask: 1,
                 probabilities: 2, rows: 3, heads: 4, kv_heads: 5, positions: 6,
                 scale: crate::native_codegen::float_offset(0) })?;
@@ -1211,7 +1881,8 @@ pub fn emit_transpose_bf16(arguments: TransposeArguments) -> Result<NativeDevice
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }
 
-/// Leaf lowering of the source `transpose_bf16` records of each closure.
+/// Leaf lowering of the strided BF16 transposes of each closure, selected by
+/// structure.
 pub struct TransposeLeaves;
 
 impl crate::descriptor::LeafLowering for TransposeLeaves {
@@ -1220,18 +1891,438 @@ impl crate::descriptor::LeafLowering for TransposeLeaves {
     fn lower(&self, context: &crate::descriptor::LeafContext<'_>)
         -> Result<crate::descriptor::LeafLowered, String>
     {
-        use polyasm_format::executable::ScalarType;
+        use crate::native_codegen::{Composite, composite};
         let mut bodies = Vec::new();
         for &record in context.closure {
-            let Some(symbol) = context.image.record_name(record) else { continue };
-            let Some(function) = context.image.program().function_by_record(record) else { continue };
-            if !crate::native_codegen::names(symbol, "transpose_bf16") || function.params.len() != 6
-                || function.params.iter().any(|parameter| parameter.ty != ScalarType::I64)
-                || !function.returns.is_empty() { continue; }
+            if composite(context.image, record) != Some(Composite::Transpose) { continue; }
             let task = emit_transpose_bf16(TransposeArguments { source: 0, target: 1, rows: 2,
                 columns: 3, source_stride: 4, target_stride: 5 })?;
             bodies.push(crate::descriptor::LeafBody { record, task, native_stack_bytes: 112 });
         }
         Ok(crate::descriptor::LeafLowered { bodies, workspace_bytes: 0 })
     }
+}
+
+// Probabilities of the dense attention path on the lead PE's slices. Slice t
+// of a chunk of at most VECTOR_TOKENS tokens holds token t's head rows: the
+// FP32 scores of the head's own KV block (`positions` each, read from rows
+// of `kv · positions` scores whose KV blocks lie back to back), and the
+// token's weight and offset rows repeated for every head. The FMA multiplies
+// each score by its weight (the scale at an enabled position, +0 at a masked
+// one) and Clip Add adds the offset (+0 or the BF16 mask floor) before the
+// BF16 rounding: `bf16(s · scale)` and the floor, the source's masked score,
+// for every finite score. The three Mains of [`vector_mains`] then write
+// `bf16(exp(x - max) / sum)` in place, and one transfer moves the rows into
+// the heads' KV blocks of the probability rows, whose other blocks one
+// transfer of +0 fills first.
+const DS: u32 = 0x1_0000;
+const DMW: u32 = 0x2_0000;
+const DMC: u32 = 0x3_0000;
+const DV: u32 = 0x4_0000;
+const DZERO: u32 = 0x5_0000;
+// Frame words.
+const E_S: u32 = 96;
+const E_MW: u32 = 104;
+const E_MC: u32 = 112;
+const E_P: u32 = 120;
+const E_LEFT: u32 = 128;
+const E_HEADS: u32 = 136;
+const E_KV: u32 = 144;
+const E_POS: u32 = 152;
+const E_GROUP: u32 = 160;
+const E_UNITS: u32 = 168;
+const E_W2: u32 = 176;
+const E_N: u32 = 184;
+const E_REGION: u32 = 192;
+const E_OPS: u32 = 200;
+/// Counter of the last phase mark (`POLYTIME_SOFTMAX_PHASES`).
+const E_TICKS: u32 = 480;
+const E_LOCALS: u32 = 512;
+// Region: six descriptors (two of the +0 fill, four of a chunk), two pair
+// Mains, the vector Mains and their pieces, a zero fragment.
+const ER_DESCRIPTORS: u64 = 0;
+const ER_PAIR: u64 = 1536;
+const ER_VECTOR: u64 = ER_PAIR + 2 * MAIN_STEP;
+const ER_ZERO: u64 = (ER_VECTOR + 3 * MAIN_STEP + 3 * 64 + 255) / 256 * 256;
+const E_FRAME: u32 = E_LOCALS + 256 + (ER_ZERO + 256) as u32;
+/// Native stack of the dense probabilities body.
+pub const DENSE_STACK_BYTES: usize = E_FRAME as usize + 16;
+
+/// The transfer descriptor at X{at}: X{src} → X{dst} in fragments of
+/// X{fragment} bytes over `axes`, each `(count, source stride, destination
+/// stride)` registers (X31 reads as zero), then cleaned. Uses X7, X8.
+pub fn transfer_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, fragment: u8,
+    axes: &[(u8, u8, u8)]) -> Result<(), String>
+{
+    if axes.len() > 7 { return Err(String::from("transfer descriptor axes")); }
+    for offset in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, at, offset)?;
+    }
+    a.store(Width::Dword, src, at, 0x10)?;
+    a.store(Width::Dword, dst, at, 0x18)?;
+    a.mov_imm64(7, 1)?;
+    for (limits, strides, side) in [(0x20_u32, 0x30_u32, 0_usize), (0x50, 0x60, 1)] {
+        for axis in 0..8_usize {
+            let register = if axis >= 1 && axis <= axes.len() { axes[axis - 1].0 } else { 7 };
+            a.store(Width::Half, register, at, limits + 2 * axis as u32)?;
+        }
+        a.store(Width::Word, fragment, at, strides)?;
+        for (index, axis) in axes.iter().enumerate() {
+            let stride = if side == 0 { axis.1 } else { axis.2 };
+            a.store(Width::Word, stride, at, strides + 4 * (index as u32 + 1))?;
+        }
+    }
+    a.dsb_sy();
+    for line in (0..256).step_by(64) {
+        a.add_imm64(8, at, line)?;
+        a.dc_cvac(8)?;
+    }
+    a.dsb_sy();
+    Ok(())
+}
+
+/// X{dst} = the widest of 256, 128, 64 and 32 bytes that divides X{value}.
+/// Uses X{scratch}.
+pub fn fragment_of(a: &mut RngdAssembler, dst: u8, value: u8, scratch: u8)
+    -> Result<(), String> {
+    widest_fragment(a, dst, value, scratch)
+}
+
+/// Start the dense body's phase clock. Uses X9.
+fn dense_phase_reset(a: &mut RngdAssembler) -> Result<(), String> {
+    if phase_base().is_none() { return Ok(()); }
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.store(Width::Dword, 9, 31, E_TICKS)
+}
+
+/// Add the ticks since the last mark to phase `index` (20 setup and +0
+/// fill, 21 a chunk's batch). Uses X9..X12.
+fn dense_phase_mark(a: &mut RngdAssembler, index: u64) -> Result<(), String> {
+    let Some(base) = phase_base() else { return Ok(()) };
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.load(Width::Dword, 10, 31, E_TICKS)?;
+    a.store(Width::Dword, 9, 31, E_TICKS)?;
+    a.sub_reg64(9, 9, 10)?;
+    a.mov_imm64(10, base + 16 * index)?;
+    a.emit_word(0xa940_314b); // ldp x11, x12, [x10]
+    a.emit_word(0x9100_056b); // add x11, x11, #1
+    a.emit_word(0x8b09_018c); // add x12, x12, x9
+    a.emit_word(0xa900_314b); // stp x11, x12, [x10]
+    a.dc_civac(10)
+}
+
+/// X{dst} = region base + `offset`. Uses X10.
+fn dense_region(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
+    a.load(Width::Dword, dst, 31, E_REGION)?;
+    if offset == 0 { return Ok(()); }
+    a.mov_imm64(10, offset)?;
+    a.add_reg64(dst, dst, 10)
+}
+
+/// Body of the dense path's probabilities over register-file slots 0..7:
+/// scores `S[rows·heads, kv·positions]` FP32 (KV blocks of `positions` back
+/// to back), weight rows `MW[rows, positions]` and offset rows
+/// `MC[rows, positions]` FP32, probabilities `P[rows·heads, kv·positions]`
+/// BF16, rows, heads, kv heads, positions. The caller holds heads within
+/// VECTOR_HEADS, positions a multiple of 32 within 256, and every operand on
+/// 256-byte boundaries in HBM.
+pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
+    use crate::native_stream::{Pair, pair_main, pair_main_f32, pair_patch, BRANCH_COUNT16};
+    use crate::isa::TucCommand as C;
+    let mut a = RngdAssembler::new();
+    let (returned, stalled, chunk, finished, filled, skip) =
+        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    a.b(skip)?;
+    let mut pair_bytes = Vec::new();
+    for main in [pair_main_f32(Pair::Mul, DS, DMW, DV)?, pair_main(Pair::Add, true, DMC, DV, 0)?] {
+        pair_bytes.extend_from_slice(main.bytes());
+        pair_bytes.resize(pair_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
+    }
+    let pair_data = a.append_data_aligned(&pair_bytes, 16)?;
+    let vector_data = a.append_data_aligned(&vector_mains()?, 16)?;
+    let page = a.append_data_aligned(&crate::device::sram_page_table(), 64)?;
+    a.bind(skip)?;
+    a.reserve_stack(E_FRAME)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    dense_phase_reset(&mut a)?;
+    for (slot, local) in [(0_u32, E_S), (1, E_MW), (2, E_MC), (3, E_P)] {
+        a.load(Width::Dword, 1, 19, slot * 8)?;
+        a.add_reg64(1, 20, 1)?;
+        a.store(Width::Dword, 1, 31, local)?;
+    }
+    for (slot, local) in [(4_u32, E_LEFT), (5, E_HEADS), (6, E_KV), (7, E_POS)] {
+        a.load(Width::Dword, 1, 19, slot * 8)?;
+        a.store(Width::Dword, 1, 31, local)?;
+    }
+    a.load(Width::Dword, 1, 31, E_HEADS)?;
+    a.load(Width::Dword, 2, 31, E_KV)?;
+    a.load(Width::Dword, 3, 31, E_POS)?;
+    a.udiv_reg64(4, 1, 2)?;
+    a.store(Width::Dword, 4, 31, E_GROUP)?;
+    a.mul_reg64(4, 1, 3)?;
+    a.add_imm64(4, 4, 127)?;
+    a.lsr_imm64(4, 4, 7)?;
+    a.store(Width::Dword, 4, 31, E_UNITS)?;
+    a.mul_reg64(4, 2, 3)?;
+    a.lsl_imm64(4, 4, 1)?;
+    a.store(Width::Dword, 4, 31, E_W2)?;
+    a.add_imm64(1, 31, E_LOCALS as u16)?;
+    a.add_imm64(1, 1, 255)?;
+    a.align_down_256(1, 1)?;
+    a.store(Width::Dword, 1, 31, E_REGION)?;
+    // Main copies: the pair Mains, then the vector Mains and their pieces.
+    for (data, offset, bytes) in [(pair_data, ER_PAIR, 2 * MAIN_STEP),
+        (vector_data, ER_VECTOR, 3 * MAIN_STEP + 3 * 64)] {
+        let copy = a.label();
+        a.adr(1, data)?;
+        dense_region(&mut a, 2, offset)?;
+        a.mov_imm64(4, bytes / 8)?;
+        a.bind(copy)?;
+        a.load(Width::Dword, 5, 1, 0)?;
+        a.store(Width::Dword, 5, 2, 0)?;
+        a.add_imm64(1, 1, 8)?;
+        a.add_imm64(2, 2, 8)?;
+        a.sub_imm64(4, 4, 1)?;
+        a.cmp_imm64(4, 0)?;
+        a.b_cond(Condition::Ne, copy)?;
+    }
+    for index in 0..2_u64 {
+        dense_region(&mut a, 23, ER_PAIR + MAIN_STEP * index)?;
+        a.load(Width::Dword, 3, 31, E_UNITS)?;
+        pair_patch(&mut a)?;
+    }
+    // Vector Mains over `heads` rows of `positions`: X4 flits, X5 accesses
+    // per row, X6 flits per row, X7 register-file rows per result.
+    dense_region(&mut a, 23, ER_VECTOR)?;
+    a.load(Width::Dword, 1, 31, E_HEADS)?;
+    a.load(Width::Dword, 2, 31, E_POS)?;
+    a.mul_reg64(4, 1, 2)?;
+    a.lsr_imm64(4, 4, 3)?;
+    a.lsr_imm64(5, 2, 2)?;
+    a.lsr_imm64(6, 2, 3)?;
+    a.add_imm64(7, 1, 7)?;
+    a.lsr_imm64(7, 7, 3)?;
+    for main in 0..3_u32 {
+        let at = main * MAIN_STEP as u32;
+        a.store(Width::Half, 4, 23, at + 0x20)?;
+        a.store(Width::Word, 4, 23, at + 0x50)?;
+        if main < 2 {
+            a.store(Width::Byte, 5, 23, at + 0x3b3)?;
+            a.lsr_imm64(8, 5, 8)?;
+            a.store(Width::Byte, 8, 23, at + 0x3b4)?;
+            a.store(Width::Half, 5, 23, at + 0x3c0)?;
+            a.store(Width::Half, 1, 23, at + 0x3c2)?;
+        }
+        if main > 0 {
+            for indexer in [0x468_u32, 0x488] {
+                if main == 1 && indexer == 0x488 { continue; }
+                a.store(Width::Half, 6, 23, at + indexer + 2)?;
+                a.store(Width::Half, 1, 23, at + indexer + 4)?;
+            }
+        }
+        if main == 2 {
+            a.store(Width::Half, 4, 23, at + 0x110)?;
+            a.lsl_imm64(8, 7, 5)?;
+            a.store(Width::Half, 8, 23, at + 0x45a)?;
+        }
+    }
+    let pieces = 3 * MAIN_STEP as u32;
+    a.mov_imm64(9, u64::from(pieces))?;
+    a.add_reg64(9, 23, 9)?;
+    a.store(Width::Byte, 7, 9, 64 + 0x12)?;
+    a.store(Width::Byte, 7, 9, 128 + 0x10)?;
+    a.store(Width::Byte, 7, 9, 128 + 0x12)?;
+    // Zero fragment, then clean the region's Mains and fragment.
+    dense_region(&mut a, 1, ER_ZERO)?;
+    for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 1, offset)?; }
+    a.dsb_sy();
+    dense_region(&mut a, 1, ER_PAIR)?;
+    a.mov_imm64(4, 0)?;
+    a.mov_imm64(6, ER_ZERO + 256 - ER_PAIR)?;
+    let clean = a.label();
+    a.bind(clean)?;
+    a.add_reg64(5, 1, 4)?;
+    a.dc_cvac(5)?;
+    a.add_imm64(4, 4, 64)?;
+    a.cmp_reg64(4, 6)?;
+    a.b_cond(Condition::Cc, clean)?;
+    a.dsb_sy();
+    // LOADSFR operand words: page table, pieces, the five Mains.
+    a.adr(1, page)?;
+    a.mov_imm64(2, 0xff_0200_1000_0000)?;
+    a.orr_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, E_OPS)?;
+    for (slot, sfr, piece) in [(1_u32, 0xff_0100_u64, 0_u32), (2, 0xff_0140, 0), (3, 0xff_0180, 1),
+        (4, 0xff_01c0, 0), (5, 0xff_0180, 2)] {
+        a.mov_imm64(1, u64::from(pieces + 64 * piece))?;
+        a.add_reg64(1, 23, 1)?;
+        a.mov_imm64(2, (sfr << 32) | (8 << 24))?;
+        a.orr_reg64(1, 1, 2)?;
+        a.store(Width::Dword, 1, 31, E_OPS + 8 * slot)?;
+    }
+    for (slot, offset) in [(6_u32, ER_PAIR), (7, ER_PAIR + MAIN_STEP), (8, ER_VECTOR),
+        (9, ER_VECTOR + MAIN_STEP), (10, ER_VECTOR + 2 * MAIN_STEP)] {
+        dense_region(&mut a, 1, offset)?;
+        a.mov_imm64(2, 0xff_1000_a500_0000)?;
+        a.orr_reg64(1, 1, 2)?;
+        a.store(Width::Dword, 1, 31, E_OPS + 8 * slot)?;
+    }
+    let imm = TucOperand::Immediate;
+    let empty = [imm(0); 4];
+    let blank = imm(0xffff_ffff);
+    let lead = |register: u8| [TucOperand::Register(register), blank, blank, blank];
+    let stack = |slot: u32| [TucOperand::Stack(E_OPS + 8 * slot), imm(0), imm(0), imm(0)];
+    let load = C::registers(4, [0; 4], false)?;
+    let dma = C::dma_w([0, 1, 2, 3])?;
+    let wait_dma = C::wait(false, 1, 0);
+    // Probability rows of several KV heads: +0 over every row first, from a
+    // zero fragment that the first transfer puts in slice 0.
+    a.load(Width::Dword, 1, 31, E_KV)?;
+    a.cmp_imm64(1, 1)?;
+    a.b_cond(Condition::Ls, filled)?;
+    dense_region(&mut a, 21, ER_DESCRIPTORS)?;
+    dense_region(&mut a, 22, ER_DESCRIPTORS + 256)?;
+    dense_region(&mut a, 1, ER_ZERO)?;
+    a.mov_imm64(2, SLICE_WINDOW + u64::from(DZERO))?;
+    a.mov_imm64(3, 256)?;
+    transfer_descriptor(&mut a, 21, 1, 2, 3, &[])?;
+    // X11 rows, X12 row bytes / fragment, X13 fragment, X14 row bytes.
+    a.load(Width::Dword, 11, 31, E_LEFT)?;
+    a.load(Width::Dword, 1, 31, E_HEADS)?;
+    a.load(Width::Dword, 14, 31, E_W2)?;
+    a.mul_reg64(14, 14, 1)?;
+    fragment_of(&mut a, 13, 14, 5)?;
+    a.udiv_reg64(12, 14, 13)?;
+    a.mov_imm64(1, SLICE_WINDOW + u64::from(DZERO))?;
+    a.load(Width::Dword, 2, 31, E_P)?;
+    transfer_descriptor(&mut a, 22, 1, 2, 13, &[(12, 31, 13), (11, 31, 14)])?;
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(&[(dma, lead(21)), (wait_dma, empty), (dma, lead(22)),
+        (wait_dma, empty)], 11, [12, 13, 14, 15], Some(stalled))?;
+    a.bind(filled)?;
+    dense_phase_mark(&mut a, 20)?;
+
+    a.bind(chunk)?;
+    a.load(Width::Dword, 1, 31, E_LEFT)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, finished)?;
+    a.mov_imm64(2, VECTOR_TOKENS)?;
+    a.cmp_reg64(1, 2)?;
+    a.csel64(1, 1, 2, Condition::Cc)?;
+    a.store(Width::Dword, 1, 31, E_N)?;
+    // Descriptors X21 scores, X22 weights, X24 offsets, X26 probabilities.
+    // X11 n, X12 positions·4, X13 fragment, X14 count, X15 group, X16 kv,
+    // X17 heads, X18 row bytes FP32 (kv·positions·4).
+    for (register, offset) in [(21_u8, 0_u64), (22, 256), (24, 512), (26, 768)] {
+        dense_region(&mut a, register, ER_DESCRIPTORS + 512 + offset)?;
+    }
+    a.load(Width::Dword, 11, 31, E_N)?;
+    a.load(Width::Dword, 12, 31, E_POS)?;
+    a.lsl_imm64(12, 12, 2)?;
+    fragment_of(&mut a, 13, 12, 5)?;
+    a.udiv_reg64(14, 12, 13)?;
+    a.load(Width::Dword, 15, 31, E_GROUP)?;
+    a.load(Width::Dword, 16, 31, E_KV)?;
+    a.load(Width::Dword, 17, 31, E_HEADS)?;
+    a.load(Width::Dword, 18, 31, E_W2)?;
+    a.lsl_imm64(18, 18, 1)?;
+    // Scores: [fragments, group head, kv block, token] → slices.
+    // X1 source, X2 destination; X3 group·row + positions·4, X4 group ·
+    // positions·4, X5 heads·row, X6 slice stride.
+    a.load(Width::Dword, 1, 31, E_S)?;
+    a.mov_imm64(2, SLICE_WINDOW + u64::from(DS))?;
+    a.mul_reg64(3, 15, 18)?;
+    a.add_reg64(3, 3, 12)?;
+    a.mul_reg64(4, 15, 12)?;
+    a.mul_reg64(5, 17, 18)?;
+    a.mov_imm64(6, SLICE_STRIDE)?;
+    transfer_descriptor(&mut a, 21, 1, 2, 13, &[(14, 13, 13), (15, 18, 12), (16, 3, 4),
+        (11, 5, 6)])?;
+    // Weight and offset rows: one per token, repeated for every head.
+    for (register, local, sram) in [(22_u8, E_MW, DMW), (24, E_MC, DMC)] {
+        a.load(Width::Dword, 1, 31, local)?;
+        a.mov_imm64(2, SLICE_WINDOW + u64::from(sram))?;
+        transfer_descriptor(&mut a, register, 1, 2, 13, &[(14, 13, 13), (17, 31, 12), (11, 12, 6)])?;
+    }
+    // Probabilities: slices → each head's KV block. X12 positions·2, X13
+    // fragment, X14 count, X18 row bytes BF16, X3 group·positions·2, X4
+    // group·row + positions·2, X5 heads·row.
+    a.load(Width::Dword, 12, 31, E_POS)?;
+    a.lsl_imm64(12, 12, 1)?;
+    fragment_of(&mut a, 13, 12, 5)?;
+    a.udiv_reg64(14, 12, 13)?;
+    a.load(Width::Dword, 18, 31, E_W2)?;
+    a.mul_reg64(3, 15, 12)?;
+    a.mul_reg64(4, 15, 18)?;
+    a.add_reg64(4, 4, 12)?;
+    a.mul_reg64(5, 17, 18)?;
+    a.mov_imm64(1, SLICE_WINDOW)?;
+    a.load(Width::Dword, 2, 31, E_P)?;
+    transfer_descriptor(&mut a, 26, 1, 2, 13, &[(14, 13, 13), (15, 12, 18), (16, 3, 4),
+        (11, 6, 5)])?;
+    let branch = (C::registers(2, [0, 1, 0, 0], false)?,
+        [imm(BRANCH_COUNT16), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]);
+    let mut commands = vec![
+        (C::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (load, stack(0)),
+        (C::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+    ];
+    for register in [21_u8, 22, 24] {
+        commands.extend([(dma, lead(register)), (wait_dma, empty)]);
+    }
+    for main in [6_u32, 7] {
+        commands.extend([(load, stack(main)), branch, (C::execute(false, 0, 0x2b), empty),
+            (C::wait(false, 0, 0), empty)]);
+    }
+    for (row, main) in [(3_u32, 8_u32), (5, 9)] {
+        for slot in [1, 2, row, 4] { commands.push((load, stack(slot))); }
+        commands.extend([(load, stack(main)), (C::execute(false, 0, 0x20b), empty),
+            (C::wait(false, 0, 0), empty)]);
+    }
+    commands.extend([(load, stack(10)), (C::execute(false, 0, 0x2b), empty),
+        (C::wait(false, 0, 0), empty), (dma, lead(26)), (wait_dma, empty)]);
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+    dense_phase_mark(&mut a, 21)?;
+    // Next chunk: scores and probabilities n·heads rows on, weight and offset
+    // rows n rows on.
+    a.load(Width::Dword, 11, 31, E_N)?;
+    a.load(Width::Dword, 17, 31, E_HEADS)?;
+    a.load(Width::Dword, 18, 31, E_W2)?;
+    a.mul_reg64(1, 11, 17)?;
+    a.mul_reg64(1, 1, 18)?;
+    a.load(Width::Dword, 2, 31, E_P)?;
+    a.add_reg64(2, 2, 1)?;
+    a.store(Width::Dword, 2, 31, E_P)?;
+    a.load(Width::Dword, 2, 31, E_S)?;
+    a.add_reg64(2, 2, 1)?;
+    a.add_reg64(2, 2, 1)?;
+    a.store(Width::Dword, 2, 31, E_S)?;
+    a.load(Width::Dword, 1, 31, E_POS)?;
+    a.mul_reg64(1, 1, 11)?;
+    a.lsl_imm64(1, 1, 2)?;
+    for local in [E_MW, E_MC] {
+        a.load(Width::Dword, 2, 31, local)?;
+        a.add_reg64(2, 2, 1)?;
+        a.store(Width::Dword, 2, 31, local)?;
+    }
+    a.load(Width::Dword, 1, 31, E_LEFT)?;
+    a.sub_reg64(1, 1, 11)?;
+    a.store(Width::Dword, 1, 31, E_LEFT)?;
+    a.b(chunk)?;
+    a.bind(finished)?;
+    a.mov_imm64(0, 0)?;
+    a.b(returned)?;
+    a.bind(stalled)?;
+    a.bind(returned)?;
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(E_FRAME)?;
+    a.ret(30)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }

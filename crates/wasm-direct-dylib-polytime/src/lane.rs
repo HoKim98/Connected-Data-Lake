@@ -280,7 +280,9 @@ impl PolytimeLane {
                 }, works)
             }
             PolytimeMode::Jit => {
-                let decoded = self.engine.load(poly)?;
+                let bytes = fs::read(poly)?;
+                self::refuse_unowned_bytes(&bytes)?;
+                let decoded = self.engine.load_bytes(&bytes)?;
                 let mut works = Vec::new();
                 for id in decoded.ids() {
                     let template = decoded.get(id)?;
@@ -323,8 +325,9 @@ impl PolytimeLane {
         let nth = self.emitted.fetch_add(1, Ordering::Relaxed);
         let dir = images.path().join(nth.to_string());
         fs::create_dir_all(&dir)?;
-        // NPU-hinted call sites compile to resident EDFs during this warm-up;
-        // a container without one emits its plain image. Outputs stay on the
+        // NPU-hinted call sites bind to the offload module here; their EDFs
+        // compile from the calls the guest makes during warm-up, and a
+        // container without one emits its plain image. Outputs stay on the
         // device until a guest access or a later call reads them.
         let offloads = match crate::offload::open(bytes, &dir.join("model.fxb"), true) {
             Ok(module) => module.map(Arc::new),
@@ -402,6 +405,7 @@ fn aot_works(bytes: &[u8]) -> Result<Vec<(Symbol<String>, u32, Vec<u8>)>> {
     .ok_or_else(|| {
         refused!(InvalidData, "PolyASM container publishes no work table")
     })?;
+    self::refuse_unowned(&image, Some(&lifecycle))?;
     let mut works = Vec::with_capacity(lifecycle.works.len());
     for work in &lifecycle.works {
         let Some(start) = usize::try_from(work.start)
@@ -430,6 +434,59 @@ fn aot_works(bytes: &[u8]) -> Result<Vec<(Symbol<String>, u32, Vec<u8>)>> {
         ));
     }
     Ok(works)
+}
+
+/// Refuses an image that publishes a record its work table and
+/// wasm-direct-core leave unowned, naming every such record.
+///
+/// [`::polytime_core::portable::link::unowned_records`] decides which records
+/// those are and the linker refuses the image on the first of them. This is
+/// the reader that holds the names, so the refusal a lane answers names each
+/// symbol a guest published by hand rather than a record number.
+fn refuse_unowned(
+    image: &::polyasm_format::executable::Image,
+    table: Option<&::polyasm_format::work::Table>,
+) -> Result<()> {
+    let unowned =
+        ::polytime_core::portable::link::unowned_records(image, table);
+    if unowned.is_empty() {
+        return Ok(());
+    }
+    let named = unowned
+        .iter()
+        .map(|(record, name)| ::alloc::format!("`{name}` (record {record})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    refuse!(
+        PermissionDenied,
+        "PolyASM image publishes {named} outside its work table and \
+         wasm-direct-core; a guest publishes a function only through \
+         #[export] or #[offload]"
+    )
+}
+
+/// Reads one container far enough to name what it publishes, and refuses it
+/// where [`refuse_unowned`] does.
+fn refuse_unowned_bytes(bytes: &[u8]) -> Result<()> {
+    use ::polyasm_format::{SectionKind, executable, work};
+
+    let container = crate::map_result(
+        ::polytime_core::portable::container::decode(bytes),
+    )?;
+    let Some(section) = container.sections.iter().find(|section| {
+        section.standardized_kind() == SectionKind::PolytimeExecutable
+    }) else {
+        return Ok(());
+    };
+    let image = executable::decode(section).map_err(|error| {
+        refused!(InvalidData, "PolyASM executable: {error}")
+    })?;
+    let function_count = u32::try_from(image.functions().len()).map_err(|_| {
+        refused!(InvalidData, "PolyASM executable has too many functions")
+    })?;
+    let lifecycle = work::decode_for_module(&container.sections, function_count)
+        .map_err(|error| refused!(InvalidData, "PolyASM work table: {error}"))?;
+    self::refuse_unowned(&image, lifecycle.as_ref())
 }
 
 impl PolytimeEngine {
@@ -957,6 +1014,14 @@ impl Drop for PolytimeWork {
     }
 }
 
+/// A work answer reaches the offload module: the first answer after traced
+/// hinted calls ends the warm-up.
+#[inline]
+fn answered(polled: GuestPoll, offloads: Option<&crate::offload::OffloadModule>) -> GuestPoll {
+    if let (GuestPoll::Ready, Some(offloads)) = (&polled, offloads) { offloads.answered(); }
+    polled
+}
+
 type HeapEntry = unsafe extern "C" fn(*mut [u64; 3]) -> u32;
 
 struct AotAllocation {
@@ -1040,7 +1105,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn start(&mut self) -> GuestPoll {
         match &mut self.held {
-            WorkHeld::Aot { work, .. } => work.start(),
+            WorkHeld::Aot { work, offloads, .. } => self::answered(work.start(), offloads.as_deref()),
             WorkHeld::Jit(work) => work.start(),
         }
     }
@@ -1048,7 +1113,7 @@ impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn poll(&mut self) -> GuestPoll {
         match &mut self.held {
-            WorkHeld::Aot { work, .. } => work.poll(),
+            WorkHeld::Aot { work, offloads, .. } => self::answered(work.poll(), offloads.as_deref()),
             WorkHeld::Jit(work) => work.poll(),
         }
     }

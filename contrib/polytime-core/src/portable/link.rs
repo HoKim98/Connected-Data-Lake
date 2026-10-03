@@ -13,7 +13,7 @@ use polyasm_format::{
     ir::{Architecture, Attributes, Request},
     options::{Boundary, boundary, heap_grain},
     syscall::{self, Id, PointerWidth},
-    work::{self, Table},
+    work::{self, Role, Table, Work},
 };
 
 pub use crate::consts::{
@@ -235,6 +235,21 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
     if let Some(table) = &lifecycle {
         verify_work_abi(WorkAbi { image, table })?;
     }
+    let unowned = self::unowned_records(image, lifecycle.as_ref());
+    if let Some(&(record, _)) = unowned.first() {
+        #[cfg(feature = "tracing")]
+        for (record, name) in &unowned {
+            ::tracing::error!(
+                "PolyASM image publishes `{name}` (record {record}) outside \
+                 its work table and wasm-direct-core"
+            );
+        }
+        return Err(Error::in_function(InFunction {
+            function: record,
+            kind: ErrorKind::UnownedPublication,
+        })
+        .from_origin(Location::caller()));
+    }
     let mut linked = link_image(Linking {
         entry: Entry::Optional,
         heap_end,
@@ -242,6 +257,79 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
     })?;
     linked.lifecycle = lifecycle;
     Ok(linked)
+}
+
+/// Answers every record an image publishes that neither its work table nor
+/// wasm-direct-core owns, each with the name it publishes.
+///
+/// A host reaches a guest by name only inside the guest namespace
+/// [`work::GUEST_SYMBOL_PREFIX`], and `#[export]` and `#[offload]` are what
+/// spell names there: the five lifecycle records of a work and, for a served
+/// route, the two readers of its manifest. Every other name of the
+/// `wasm-direct` namespace (the allocator, the runtime and the interfaces)
+/// belongs to wasm-direct-core, which defines those symbols itself, and a
+/// name outside the namespace is one no host looks up.
+///
+/// So a defined record named inside the guest namespace is owned when the
+/// work table enters it at the role its name ends in, under the work its
+/// start record names, or when it reads the manifest of a work the table
+/// holds. Every other record named there was published by hand, and an
+/// image that carries one is refused at [`link`].
+#[must_use]
+pub fn unowned_records<'a>(
+    image: &'a Image,
+    table: Option<&Table>,
+) -> Vec<(u32, &'a str)> {
+    let functions = image.functions();
+    let works = table.map_or(&[][..], |table| table.works.as_slice());
+    let named = |record: u32| {
+        usize::try_from(record)
+            .ok()
+            .and_then(|index| functions.get(index))
+            .map(executable::Function::name)
+    };
+    let owned = |record: u32, name: &str| {
+        works.iter().any(|held| {
+            let Some(label) = named(held.function(Role::Start))
+                .and_then(|start| work::work_label(start, Role::Start))
+            else {
+                return false;
+            };
+            let entered = Work::roles().into_iter().any(|role| {
+                held.function(role) == record
+                    && work::work_label(name, role) == Some(label)
+            });
+            let reads_manifest = [
+                work::MANIFEST_POINTER_KIND,
+                work::MANIFEST_LENGTH_KIND,
+            ]
+            .into_iter()
+            .any(|kind| manifest_label(name, kind) == Some(label));
+            entered || reads_manifest
+        })
+    };
+    functions
+        .iter()
+        .zip(0_u32..)
+        .filter(|(function, record)| {
+            function.is_defined()
+                && function.name().starts_with(work::GUEST_SYMBOL_PREFIX)
+                && !owned(*record, function.name())
+        })
+        .map(|(function, record)| (record, function.name()))
+        .collect()
+}
+
+/// Answers the namespace and the name a manifest reader of `kind` is named
+/// after, the way [`work::work_label`] answers them for a lifecycle role.
+fn manifest_label<'a>(record: &'a str, kind: &str) -> Option<(&'a str, &'a str)> {
+    let label = record.strip_prefix(work::GUEST_SYMBOL_PREFIX)?;
+    let (label, held) = label.rsplit_once(work::SYMBOL_SEPARATOR)?;
+    if held != kind {
+        return None;
+    }
+    let (namespace, name) = label.split_once(work::SYMBOL_SEPARATOR)?;
+    (!namespace.is_empty() && !name.is_empty()).then_some((namespace, name))
 }
 
 /// Decodes the one executable section a module carries.
@@ -580,9 +668,8 @@ struct WorkAbi<'a> {
 }
 
 fn verify_work_abi(abi: WorkAbi<'_>) -> Result<()> {
-    use polyasm_format::{
-        executable::{AbiParam, Extension, Purpose, ScalarType},
-        work::Role,
+    use polyasm_format::executable::{
+        AbiParam, Extension, Purpose, ScalarType,
     };
 
     let WorkAbi { image, table } = abi;

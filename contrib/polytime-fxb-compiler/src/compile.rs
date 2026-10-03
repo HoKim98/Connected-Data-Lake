@@ -137,18 +137,24 @@ pub fn compile_to_fxb(
 ) -> Result<CompilationResult, String> {
     let image = decode_image(polyasm_bytes)?;
     let source = SourcePlan::discover(&image)?;
-    compile_image(polyasm_bytes, model_directory, output, loader_identity,
+    compile_image(polyasm_bytes, Some(model_directory), output, loader_identity,
         lowerer, &image, &source).map(|(result, _)| result)
 }
 
-fn compile_image(polyasm_bytes: &[u8], model_directory: &Path, output: &Path,
+fn compile_image(polyasm_bytes: &[u8], model_directory: Option<&Path>, output: &Path,
     loader_identity: &ManifestIdentity, lowerer: &impl DeviceLowering,
     image: &RuntimeImage, source: &SourcePlan,
 ) -> Result<(CompilationResult, Vec<(String, JsonValue, String)>), String> {
     if output.extension().is_none_or(|extension| extension != "fxb") {
         return Err(String::from("FXB target requires a .fxb output path"));
     }
-    let checkpoint = CheckpointCatalog::discover(model_directory)?;
+    // Stages that name no checkpoint tensor lower without a model directory;
+    // the output directory then stands where the manifest looks for one.
+    let checkpoint = match model_directory {
+        Some(directory) => CheckpointCatalog::discover(directory)?,
+        None => CheckpointCatalog::empty(),
+    };
+    let model_directory = model_directory.unwrap_or_else(|| output.parent().unwrap_or(Path::new(".")));
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| format!("EDF output clock: {error}"))?.as_nanos();
     let scratch_directory = output.with_extension(format!("edfs.{}.{nonce}",
@@ -172,41 +178,44 @@ fn compile_image(polyasm_bytes: &[u8], model_directory: &Path, output: &Path,
     }, stages))
 }
 
-/// Prepare the dispatch table of every hinted call from the deployment the
-/// image derives: its hinted callees, the model directory its constants
-/// name, and that directory's configuration and checkpoint. The derived
-/// kernelwise layout is recorded beside `output` and lowered in process.
-pub fn prepare_hinted_offloads(polyasm_bytes: &[u8], output: &Path)
-    -> Result<(PreparedOffloads, crate::hinted::HintedDeployment), String>
+/// Prepare the dispatch table of the hinted calls whose stages a warm-up
+/// derived ([`crate::hinted::StagePlan`]): the stages are recorded as the
+/// layout beside `output` and lowered in process, with no model directory.
+/// The FXB holds every EDF member; the per-member files end here.
+pub fn prepare_stage_offloads(polyasm_bytes: &[u8], output: &Path,
+    stages: &[serde_json::Value], identity: &ManifestIdentity)
+    -> Result<PreparedOffloads, String>
 {
-    let image = decode_image(polyasm_bytes)?;
-    let source = SourcePlan::discover(&image)?;
-    let deployment = crate::hinted::HintedDeployment::derive(&image, &source)?;
-    drop(image);
     let layout = output.with_extension("layout.json");
-    let bytes = serde_json::to_vec_pretty(&deployment.layout).map_err(|error| error.to_string())?;
+    // `POLYTIME_STAGE_PROFILE` sets the layout `profile` key: "stages" times
+    // each stage, "true" also its bodies, bulk copies and matrix phases.
+    let mut deployment = serde_json::json!({"stages": stages});
+    match std::env::var("POLYTIME_STAGE_PROFILE").as_deref() {
+        Ok("stages") => deployment["profile"] = serde_json::json!("stages"),
+        Ok("true") => deployment["profile"] = serde_json::json!(true),
+        _ => {}
+    }
+    let bytes = serde_json::to_vec_pretty(&deployment).map_err(|error| error.to_string())?;
     std::fs::write(&layout, bytes).map_err(|error| format!("{}: {error}", layout.display()))?;
     let lowerer = crate::descriptor::DescriptorLowering::read(&layout)?;
-    let mut prepared = prepare_offloads(polyasm_bytes, &deployment.model_directory, output,
-        &deployment.identity, &lowerer)?;
-    // The FXB holds every EDF member; the per-member files end here.
+    let prepared = prepare_offloads_from(polyasm_bytes, None, output, identity, &lowerer)?;
     if let Some(compilation) = &prepared.compilation {
         std::fs::remove_dir_all(&compilation.scratch_directory).map_err(|error|
             format!("{}: {error}", compilation.scratch_directory.display()))?;
     }
-    for (call, reason) in &deployment.refused {
-        for site in prepared.calls.iter_mut().filter(|site| site.call == *call) {
-            site.placement = OffloadPlacement::Deferred {
-                reasons: vec![OffloadReason::CallContract(reason.clone())] };
-        }
-    }
-    Ok((prepared, deployment))
+    Ok(prepared)
 }
 
 /// Prepare the complete marked-call dispatch table once during module setup.
 /// Source admission precedes lowering; dispatch readiness also requires the
 /// resulting EDF's source entry, word arguments and tensor port bindings.
 pub fn prepare_offloads(polyasm_bytes: &[u8], model_directory: &Path,
+    output: &Path, loader_identity: &ManifestIdentity, lowerer: &impl DeviceLowering,
+) -> Result<PreparedOffloads, String> {
+    prepare_offloads_from(polyasm_bytes, Some(model_directory), output, loader_identity, lowerer)
+}
+
+fn prepare_offloads_from(polyasm_bytes: &[u8], model_directory: Option<&Path>,
     output: &Path, loader_identity: &ManifestIdentity, lowerer: &impl DeviceLowering,
 ) -> Result<PreparedOffloads, String> {
     let image = Arc::new(decode_image(polyasm_bytes)?);
@@ -285,25 +294,6 @@ pub fn restore_offloads(polyasm_bytes: &[u8], output: &Path, stages: Vec<Prepare
     let (roots, calls) = placements(&image, &source, admissions, &stages, None);
     Ok(PreparedOffloads { image, source, output: output.to_path_buf(),
         compilation: None, stages, roots, calls })
-}
-
-/// [`restore_offloads`] for the hinted deployment of [`prepare_hinted_offloads`],
-/// including its refused call contracts.
-pub fn restore_hinted_offloads(polyasm_bytes: &[u8], output: &Path, stages: Vec<PreparedStage>)
-    -> Result<(PreparedOffloads, crate::hinted::HintedDeployment), String>
-{
-    let image = decode_image(polyasm_bytes)?;
-    let source = SourcePlan::discover(&image)?;
-    let deployment = crate::hinted::HintedDeployment::derive(&image, &source)?;
-    drop(image);
-    let mut prepared = restore_offloads(polyasm_bytes, output, stages)?;
-    for (call, reason) in &deployment.refused {
-        for site in prepared.calls.iter_mut().filter(|site| site.call == *call) {
-            site.placement = OffloadPlacement::Deferred {
-                reasons: vec![OffloadReason::CallContract(reason.clone())] };
-        }
-    }
-    Ok((prepared, deployment))
 }
 
 fn object(value: &JsonValue) -> Result<&BTreeMap<String, JsonValue>, String> {

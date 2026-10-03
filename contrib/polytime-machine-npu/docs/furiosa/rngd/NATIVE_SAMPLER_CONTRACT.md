@@ -10,7 +10,7 @@ The rank-two sampler `0x2c37c90` constructs row `Single(-1)` and vocabulary `All
 
 ## SDK 2026.3 BF16 probability arithmetic
 
-For BF16 logits `L[0..V)`, the native FP32 vector is `e_i=expf(FP32(L_i)−max_j FP32(L_j))`. The 16 FP32 lanes accumulate `a_r=Σ e_i` over positions `i mod 16=r`; an ascending FP32 fold of `a_0..a_15` plus a scalar tail forms `S`. The probability stored for position `i` is `BF16_RNE(FP32(BF16_RNE(e_i))/S)`. These two BF16 stores and the unrounded exponential input to the lane sum match `services/ai-inference/protocol/src/sampling.rs::bf16_with_maximum` for finite logits. The Qwen artifact declares `V=151936`, while the portable tokenizer restricts token selection to its 151665 IDs.
+For BF16 logits `L[0..V)`, the native FP32 vector is `e_i=expf(FP32(L_i)−max_j FP32(L_j))`. The 16 FP32 lanes accumulate `a_r=Σ e_i` over positions `i mod 16=r`; an ascending FP32 fold of `a_0..a_15` plus a scalar tail forms `S`. The probability stored for position `i` is `BF16_RNE(FP32(BF16_RNE(e_i))/S)`. These two BF16 stores and the unrounded exponential input to the lane sum match `services/ai-inference/protocol/src/sampling.rs::bf16_with_maximum` for finite logits. The Qwen artifact declares `V=151936`, and the portable tokenizer restricts token selection to its 151665 IDs.
 
 In the SDK 2026.3 native ELF, `0x290243b..0x2902463` performs the BF16 exponential conversion, and `0x2902475` adds the FP32 exponential to its lane. The constants at RO `0x5821e4` and `0x582e3c` are `1` and `0x7fff`, the round-to-nearest-even increment. `0x29025d2..0x2902665` folds the 16 lanes; `0x290268f..0x2902733` expands BF16 exponentials, divides by `S` and stores BF16 probabilities. The selected-token report is the FP32 natural logarithm of the stored BF16 probability. [BF16_ORDERED_SELECTION.md](BF16_ORDERED_SELECTION.md) gives the portable top-k ordering and probability expression.
 
@@ -29,7 +29,7 @@ The b7 rank-three sampler reads temperature at params `+0x1f4` in `0x2c5ba5a`. I
 
 ## Kernel-role and bucket metadata
 
-The b7 role parser assigns `argmax` tag zero at `0x28a0279..28e`; the corresponding name is RO `0x5e8678` through RELATIVE pointer table `0xa556868`. SDK 2026.3 assigns the same role tag through `0x2612683..694`; its name table starts at `0x9f31630→0x5be39c`. The b7 bucket parser `0x2b48370..2b484e0` accepts `tokenwise`, `attention` and `vision_encoder` variants. A native greedy stage therefore uses `role="argmax"` with `bucket={"tokenwise":{"input_size":T}}`.
+The b7 role parser assigns `argmax` tag zero at `0x28a0279..28e`; its name is RO `0x5e8678` through RELATIVE pointer table `0xa556868`. SDK 2026.3 assigns the same role tag through `0x2612683..694`; its name table starts at `0x9f31630→0x5be39c`. The b7 bucket parser `0x2b48370..2b484e0` accepts `tokenwise`, `attention` and `vision_encoder` variants. A native greedy stage therefore uses `role="argmax"` with `bucket={"tokenwise":{"input_size":T}}`.
 
 SDK 2026.3's role/bucket resolver `0x29d0400` compares a registry entry's role at `0x29d048c`, selects a bucket at `0x29d054d→0x26d86a0`, and returns the entry at `0x29d055c..561`. The decoder's dynamic attention role producer `0x263e6c7..6d7` chooses full-attention tag two or sliding-attention tag thirteen and stores its choice in the future at `+0x269`. The future poll `0x26066f9..6735` passes that role to the resolver. Greedy callers above consume the BF16 tensor view directly; the kernel-role parser supplies a lookup vocabulary for compiled stages.
 

@@ -195,7 +195,21 @@ pub unsafe fn host_call<const NAMED: u8>(
         unsafe { ::core::slice::from_raw_parts_mut(file, HOST_CALL_WIDTH) };
     let mut abi = crate::abi::LinkedCoreAbi::new();
     let served = match file.get(..wanted) {
-        Some(args) => CoreAbi::call(&mut abi, id, args, &mut window, None),
+        Some(args) => {
+            #[cfg(feature = "std")]
+            crate::offload::observe_host_call(id, args);
+            // Device bytes come back exactly where this operation reads or
+            // writes guest memory.
+            #[cfg(feature = "std")]
+            let gated = crate::offload::gate_host_call(id, args, memory).map_err(|error| {
+                ::std::eprintln!("resident host call {id:?}: {error}");
+                ::polytime_core::portable::error::Error::in_module(
+                    ::polytime_core::portable::error::ErrorKind::InvalidArgument)
+            });
+            #[cfg(not(feature = "std"))]
+            let gated = Ok(());
+            gated.and_then(|()| CoreAbi::call(&mut abi, id, args, &mut window, None))
+        }
         None => Err(::polytime_core::portable::error::Error::in_module(
             ::polytime_core::portable::error::ErrorKind::InvalidArgument,
         )),

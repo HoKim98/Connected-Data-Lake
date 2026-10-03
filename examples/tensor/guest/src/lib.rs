@@ -1,16 +1,13 @@
 //! The same kernels, compiled by the PolyASM Rust toolchain.
-#![feature(specialization)]
-#![expect(
-    incomplete_features,
-    reason = "tensor storage uses nightly specialization"
-)]
+#![feature(generic_const_exprs, type_alias_impl_trait)]
+#![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 #![no_std]
 
 mod kernels;
-#[path = "../../../../crates/wasm-direct-core/src/math/mod.rs"]
-pub mod math;
+pub use wasm_direct_core::math;
 
 use math::consts::*;
+use wasm_direct_core::{export, result::Result};
 
 /// Materialize and consume every output element on all guest backends.
 /// Volatile reads prevent dead-store elimination of unobserved matrix cells.
@@ -21,21 +18,8 @@ fn checksum(output: &[u32]) -> u32 {
     })
 }
 
-#[cfg(any(
-    target_abi = "polyasm",
-    target_arch = "wasm32",
-    target_arch = "nvptx64"
-))]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
 /// Runtime seed prevents constant folding the benchmark workload away.
-#[unsafe(no_mangle)]
-pub fn tensor_matmul(seed: u32) -> u32 {
+pub fn matmul(seed: u32) -> u32 {
     let left = [seed; BENCH_LEN];
     let right = [BENCH_RIGHT; BENCH_LEN];
     let mut output = [seed.wrapping_add(BENCH_RIGHT); BENCH_LEN];
@@ -43,17 +27,7 @@ pub fn tensor_matmul(seed: u32) -> u32 {
     checksum(&output)
 }
 
-/// A no-argument entry also runs through CPU executables and device launchers.
-#[unsafe(no_mangle)]
-pub fn polyasm_entry() -> u32 {
-    let seed = BENCH_LEFT;
-    // SAFETY: the local seed is initialized, aligned and still alive.
-    let seed = unsafe { core::ptr::read_volatile(&seed) };
-    tensor_matmul(seed)
-}
-
-#[unsafe(no_mangle)]
-pub fn tensor_fused(seed: u32) -> u32 {
+pub fn fused(seed: u32) -> u32 {
     let left = [seed; BENCH_LEN];
     let right = [BENCH_RIGHT; BENCH_LEN];
     let mut output = [seed.wrapping_add(BENCH_RIGHT); BENCH_LEN];
@@ -61,40 +35,71 @@ pub fn tensor_fused(seed: u32) -> u32 {
     checksum(&output)
 }
 
-#[unsafe(no_mangle)]
-pub fn tensor_dot(seed: u32) -> u32 {
+pub fn dot(seed: u32) -> u32 {
     kernels::product(&[seed; BENCH_LEN], &[BENCH_RIGHT; BENCH_LEN])
         .unwrap_or(U32_ZERO)
 }
 
-#[unsafe(no_mangle)]
-pub fn tensor_cube(seed: u32) -> u32 {
+pub fn cube(seed: u32) -> u32 {
     kernels::cube(&[seed; BENCH_CUBE_LEN]).unwrap_or(U32_ZERO)
 }
 
-#[unsafe(no_mangle)]
-pub fn tensor_hypercube(seed: u32) -> u32 {
+pub fn hypercube(seed: u32) -> u32 {
     kernels::hypercube(&[seed; BENCH_HYPERCUBE_LEN]).unwrap_or(U32_ZERO)
 }
 
-/// Validates full results before reducing success to a process exit status.
-#[unsafe(no_mangle)]
-pub fn tensor_verify() -> u32 {
+/// Checks full results and reduces success to `BENCH_VERIFIED`.
+pub fn verify() -> u32 {
     for seed in BENCH_SEEDS {
         // SAFETY: the initialized local remains live for this read.
         let seed = unsafe { core::ptr::read_volatile(&seed) };
-        if tensor_matmul(seed)
+        if matmul(seed)
             != seed * BENCH_RIGHT * BENCH_EDGE as u32 * BENCH_LEN as u32
-            || tensor_fused(seed)
-                != (seed * seed + BENCH_RIGHT) * BENCH_LEN as u32
-            || tensor_dot(seed) != seed * BENCH_RIGHT * BENCH_LEN as u32
-            || tensor_cube(seed) != seed * BENCH_CUBE_LEN as u32
-            || tensor_hypercube(seed) != seed * BENCH_HYPERCUBE_LEN as u32
+            || fused(seed) != (seed * seed + BENCH_RIGHT) * BENCH_LEN as u32
+            || dot(seed) != seed * BENCH_RIGHT * BENCH_LEN as u32
+            || cube(seed) != seed * BENCH_CUBE_LEN as u32
+            || hypercube(seed) != seed * BENCH_HYPERCUBE_LEN as u32
         {
             return U32_ZERO;
         }
     }
     BENCH_VERIFIED
+}
+
+/// The compiler-selected entry runs every kernel check, so CPU executables,
+/// RTL simulation and device launchers reach it through its record alone.
+pub fn polyasm_entry() -> u32 {
+    verify()
+}
+
+/// Work `tensor-matmul`: tiled matrix multiplication checksum.
+#[export]
+pub async fn tensor_matmul(seed: u32) -> Result<u32> {
+    Ok(matmul(seed))
+}
+
+/// Work `tensor-fused`: fused zip arithmetic checksum.
+#[export]
+pub async fn tensor_fused(seed: u32) -> Result<u32> {
+    Ok(fused(seed))
+}
+
+/// Work `tensor-dot`: dot product.
+#[export]
+pub async fn tensor_dot(seed: u32) -> Result<u32> {
+    Ok(dot(seed))
+}
+
+/// Work `tensor-cube`: cube reduction.
+#[export]
+pub async fn tensor_cube(seed: u32) -> Result<u32> {
+    Ok(cube(seed))
+}
+
+/// Work `tensor-hypercube`: permuted hypercube reduction.
+#[export]
+pub async fn tensor_hypercube(seed: u32) -> Result<u32> {
+    Ok(hypercube(seed))
 }
 
 #[cfg(test)]
@@ -103,14 +108,14 @@ mod tests {
 
     #[test]
     fn full_outputs_contribute_to_results() {
-        assert_eq!(tensor_verify(), BENCH_VERIFIED);
+        assert_eq!(polyasm_entry(), BENCH_VERIFIED);
         for seed in BENCH_SEEDS {
             assert_eq!(
-                tensor_matmul(seed),
+                matmul(seed),
                 seed * BENCH_RIGHT * BENCH_EDGE as u32 * BENCH_LEN as u32
             );
             assert_eq!(
-                tensor_fused(seed),
+                fused(seed),
                 (seed * seed + BENCH_RIGHT) * BENCH_LEN as u32
             );
         }

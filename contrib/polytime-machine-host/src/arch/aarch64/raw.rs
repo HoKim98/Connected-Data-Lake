@@ -22,7 +22,8 @@ impl super::Machine<'_> {
         let mut storage = Storage::create(plan)?;
         let appended = replacements.iter().map(|replacement|
             replacement.text.len() + replacement.alignment).sum::<usize>()
-            + services.bulk_copy.map_or(0, |copy| copy.text.len() + copy.alignment);
+            + services.bulk_copy.map_or(0, |copy| copy.text.len() + copy.alignment)
+            + services.shared.iter().map(|body| body.text.len() + body.alignment).sum::<usize>();
         storage.code.resize(storage.code.len() + appended, 0);
         let functions: Vec<_> = plan.function_entries.iter().map(|function| (function.record, function.address)).collect();
         let mut machine = super::Machine::create(storage.input(Capabilities {
@@ -76,6 +77,34 @@ impl super::Machine<'_> {
                 }
             }
             native_frames.push((record, frame, callees));
+        }
+        // Shared bodies follow the replacements that enter them; the `B`
+        // word ending each entering text lands on the body.
+        for body in services.shared {
+            let entering = records.iter().filter(|(record, _)| body.records.contains(record))
+                .map(|&(record, start)| (record, start)).collect::<Vec<_>>();
+            if entering.is_empty() { continue; }
+            while machine.assembler.written % body.alignment.max(4) != 0 {
+                machine.assembler.nop()?;
+            }
+            let start = machine.assembler.written;
+            let end = start + body.text.len();
+            machine.assembler.into[start..end].copy_from_slice(body.text);
+            machine.assembler.written = end;
+            for (record, entry) in entering {
+                let length = replacements.iter().find(|replacement| replacement.record == record)
+                    .map(|replacement| replacement.text.len())
+                    .ok_or_else(|| error!(InvalidData, "shared body entry {record} requires a replacement"))?;
+                let branch = entry + length - 4;
+                let word = u32::from_le_bytes(machine.assembler.into[branch..branch + 4]
+                    .try_into().map_err(|_| error!(InvalidData, "shared body entry word"))?);
+                if word != 0x1400_0000 || length < 4 {
+                    bail!(InvalidData, "shared body entry {record} must end with B 0");
+                }
+                let offset = ((start as i64 - branch as i64) / 4) as u32 & 0x03ff_ffff;
+                machine.assembler.into[branch..branch + 4]
+                    .copy_from_slice(&(0x1400_0000 | offset).to_le_bytes());
+            }
         }
         // Leaves establish their extents first. Each caller adds its own
         // invocation storage and the live LR save around its deepest call.

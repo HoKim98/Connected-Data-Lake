@@ -22,14 +22,12 @@ workspace = true
 [features]
 compile-fail = []
 default = []
-std = []
-wasm-direct = ["dep:wasm-direct-core"]
+std = ["wasm-direct-core/std"]
+wasm-direct = []
 
 [dependencies]
 polyasm = { workspace = true }
-wasm-direct-core = { workspace = true, optional = true, features = [
-    "foreign-lang-items",
-] }
+wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

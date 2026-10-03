@@ -4,6 +4,8 @@
 
 PE별 ATU base가 설정된 경우 source 변환식은 `source−(PE_BASE+512MiB)+atu_base`다. ATU base가 0이면 source word가 PLDA source로 전달된다. `transfer_checked`는 두 경우 모두 `PE_BASE..PE_BASE+48GiB`의 범위와 byte 길이를 확인한다. `peer.rs::program_atu`는 base와 extent를 PE별로 기록한다. PF의 HBM 예약 offset `0x10000000`은 host channel의 사용자 주소 변환에 쓰인다.
 
-`admin::with_bridge`는 channel bridge를 소유하고 `Bridge::copy_device(0,inward,remote,size)`로 복사를 게시한다. `peer::lease_transfer`는 IOVA와 inflight 참조를, `peer_pdma.rs::PendingPeerDma`는 mapping·channel lease를 보유한다. `pe.rs::advance_peer_dma`가 결과를 같은 ID의 PE SQ reply에 연결한다. PE CQ record 형식과 Linux 요청 소유권은 [PE CQ 소유권](PE_CQE_OWNERSHIP.md)에 있다.
+Opcode `0x80`은 `peer_pdma.rs::PendingPeerDma`를 생성하고 `{id,source,destination,length,mapping,channel,submitted,result}`를 보유한다. `peer::lease_transfer`는 IOVA·inflight 참조를, `admin::try_bridge`는 bridge·PLDA channel lease를 공급한다. `admin::with_bridge`는 channel bridge를 소유하고 `Bridge::copy_device(0,inward,remote,size)`로 복사를 게시한다. `transfer::start_peer_linear`는 CONTROL `0x000023a1`을 쓰고, `poll_peer_linear`는 HOST END/ERROR와 STATUS를 읽으며, `finish_peer_linear`는 STOP·START0·HOST W1C를 쓴다. `pe.rs::advance_peer_dma`는 signed 결과를 같은 ID의 opcode `0x80` SQ reply 한 word에 넣는다. 이 reply는 host user buffer를 통과하는 opcode 0/1과 별도의 PE 발행 요청이다. PE CQ record 형식과 Linux 요청 소유권은 [PE CQ 소유권](PE_CQE_OWNERSHIP.md)에 있다.
 
-소스 좌표: `examples/furiosa-npu-driver-rngd/guest/src/kmod/{peer,peer_pdma,transfer,admin,pe}.rs`; 핵심 구현 `peer.rs::transfer_checked`.
+```sh
+rg -n 'fn transfer_checked|fn program_atu|fn lease_transfer|PendingPeerDma|fn advance_peer_dma|fn start_peer_linear' examples/furiosa-npu-driver-rngd/guest/src/kmod/{peer,peer_pdma,transfer,admin,pe}.rs
+```

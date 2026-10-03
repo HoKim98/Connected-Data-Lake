@@ -51,25 +51,21 @@ static mut FAST_CLOSURE_VALUE: u64 = 84;
 static mut SLOW_CLOSURE_VALUE: u64 = 14;
 
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub fn polyasm_static_fast_function() -> u64 {
     unsafe { ::core::ptr::read_volatile(&raw const FAST_FUNCTION_VALUE) }
 }
 
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub fn polyasm_static_slow_function() -> u64 {
     unsafe { ::core::ptr::read_volatile(&raw const SLOW_FUNCTION_VALUE) }
 }
 
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub fn polyasm_static_fast_closure_body() -> u64 {
     unsafe { ::core::ptr::read_volatile(&raw const FAST_CLOSURE_VALUE) }
 }
 
 #[inline(never)]
-#[unsafe(no_mangle)]
 pub fn polyasm_static_slow_closure_body() -> u64 {
     unsafe { ::core::ptr::read_volatile(&raw const SLOW_CLOSURE_VALUE) }
 }
@@ -84,7 +80,6 @@ const fn proof<Arch: Architecture>(schedule: ClockSchedule) -> StaticClockProof<
     unsafe { StaticClockProof::new_unchecked(property, schedule) }
 }
 
-#[unsafe(no_mangle)]
 pub fn choose() -> u64 {
     let fast = const {
         unsafe {
@@ -105,7 +100,6 @@ pub fn choose() -> u64 {
     invoke_static_faster_proven(fast, slow)
 }
 
-#[unsafe(no_mangle)]
 pub fn choose_closure() -> u64 {
     let fast = const {
         unsafe {
@@ -360,9 +354,8 @@ fn relocation_targets<'data>(
         .filter_map(|(_, relocation)| match relocation.target() {
             RelocationTarget::Symbol(index) => {
                 let target = file.symbol_by_index(index).unwrap();
-                (target.kind() == SymbolKind::Text).then(|| {
-                    canonical_symbol(target.name().unwrap()).to_owned()
-                })
+                (target.kind() == SymbolKind::Text)
+                    .then(|| canonical_symbol(target.name().unwrap()))
             }
             RelocationTarget::Section(_) | RelocationTarget::Absolute => None,
             _ => None,
@@ -370,6 +363,15 @@ fn relocation_targets<'data>(
         .collect()
 }
 
-fn canonical_symbol(symbol: &str) -> &str {
-    symbol.strip_prefix('_').unwrap_or(symbol)
+/// Names a symbol by its Rust path inside the snippet crate.
+///
+/// The snippet's functions keep ordinary Rust linkage, so the object spells
+/// them mangled. The demangled path, read past the `rust_out` crate name
+/// rustc gives standard input, is the name the edge checks compare.
+fn canonical_symbol(symbol: &str) -> String {
+    let path = format!("{:#}", ::rustc_demangle::demangle(symbol));
+    match path.strip_prefix("rust_out::") {
+        Some(item) => item.to_owned(),
+        None => path,
+    }
 }

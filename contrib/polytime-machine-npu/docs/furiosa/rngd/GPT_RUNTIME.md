@@ -1,15 +1,15 @@
 # GPT-OSS stage, 공개 포트와 resident 메모리
 
-공급 FXB의 role·bucket·파일 크기는 [GPT FXB](GPT_OSS_120B_FXB.md), 공개 port의 checkpoint byte 경계는 [GPT checkpoint](GPT_CHECKPOINT.md)에 있다. `guest/src/stage_model.rs`의 Rust stage 함수는 u64 pointer 배열로 입력과 출력을 받는다. `target_contract.rs`는 EDF Copy 조각과 `task_data.io_block_map`을 읽고, `runtime/resident.rs`는 장치 주소를 task X0 표에 결선한다.
+공급 FXB의 role·bucket·파일 크기는 [GPT FXB](GPT_OSS_120B_FXB.md), 공개 port의 checkpoint byte 경계는 [GPT checkpoint](GPT_CHECKPOINT.md)에 있다. `guest/src/serving.rs`의 Rust stage 함수는 u64 word 배열로 입력과 출력을 받고 word 순서는 [GPT --fxb 포트](GPT_FXB_SERVE_PORTS.md)에 있다. `target_contract.rs`는 EDF Copy 조각과 `task_data.io_block_map`을 읽고, `runtime/resident.rs`는 장치 주소를 task X0 표에 결선한다.
 
 ## Role별 인자와 계산 경계
 
 | Role | 공개 입력/출력 | source word | 계산 결과 |
 |---|---:|---:|---|
-| first tokenwise | 14/2 | 24 u64 | Query BF16[T,4096], hidden BF16[T,2880] |
-| middle MoE tokenwise | 28/2 | 45 u64 | Query BF16[T,4096], hidden BF16[T,2880] |
+| first tokenwise | 14/2 | 23 u64 | Query BF16[T,4096], hidden BF16[T,2880] |
+| middle MoE tokenwise | 28/2 | 43 u64 | Query BF16[T,4096], hidden BF16[T,2880] |
 | last MoE tokenwise | 18/1 | 33 u64 | logits BF16[T,201088] |
-| full/sliding attention | 6/1 | 16 u64 | attended BF16[B*q,4096] |
+| full/sliding attention | 6/1 | 17 u64 | attended BF16[B*q,4096] |
 | RC0 sampler | 10/2 | role별 | IDs I32[N], log probabilities F32[N,201088] |
 
 First stage는 embedding BF16[201088,2880], IDs I32[T], Q/K/V weight·bias, RoPE BF16[131072,32,2,2], positions I32[T], scatter I32[1,T], mutable K/V BF16[8192,1,8,64], gamma BF16[2880]을 읽는다. Q/K/V weight는 [4096,2880], [512,2880], [512,2880]이다. Middle stage는 attended BF16[T,4096]과 hidden, O weight·bias, postnorm gamma, router weight BF16[128,2880]·bias, MoE up/gate/down triplet 및 이웃 layer의 Q/K/V·RoPE·cache를 읽는다. Last stage는 O/MoE 입력과 final gamma BF16[2880], LM head BF16[201088,2880]을 읽는다. Q/K/V projection은 cache row를 scatter index로 갱신한다.
@@ -51,7 +51,7 @@ PE X0의 u64 slot 0은 EDF weight block, slot 1은 예약, slot 2/3은 두 DRAM 
 
 ## YaRN RoPE 계수
 
-공급 `config.json`의 theta는 `150000`, head dimension은 `64`, YaRN factor는 `32`, 원 context는 `4096`, beta fast/slow는 `32/1`, truncate는 false다. `stage_model.rs::Model::load`는 position 131072개 × pair 32개 × 2×2 coefficient를 BF16으로 보관한다. `bits`는 FP32 coefficient를 nearest-even BF16으로 바꾼다.
+공급 `config.json`의 theta는 `150000`, head dimension은 `64`, YaRN factor는 `32`, 원 context는 `4096`, beta fast/slow는 `32/1`, truncate는 false다. `stage_model.rs::rotary_table`은 position(최대 131072)마다 pair 32개 × 2×2 coefficient를 BF16으로 보관한다. `bits`는 FP32 coefficient를 nearest-even BF16으로 바꾼다.
 
 ```text
 c(r)=64*ln(4096/(r*2*pi))/(2*ln(150000))
@@ -64,7 +64,7 @@ angle=position*freq(j)
 matrix=BF16_RNE([cos(angle),−sin(angle),sin(angle),cos(angle)]*magnitude)
 ```
 
-Position 0의 대각 coefficient는 BF16 `0x3fac`다. First/middle tokenwise stage는 이 table을 일반 source pointer 인수로 읽는다. `stage_model.rs:110..140`이 계수 생성식의 소스 위치다.
+Position 0의 대각 coefficient는 BF16 `0x3fac`다. First/middle tokenwise stage는 이 table을 일반 source pointer 인수로 읽는다. `stage_model.rs::rotary_table`이 계수 생성식의 소스 위치다.
 
 ## Host logits와 D2H buffer 소유
 
@@ -80,4 +80,4 @@ Position 0의 대각 coefficient는 BF16 `0x3fac`다. First/middle tokenwise sta
 
 Collected batch의 element는 최대 4개 × `0x498`B이고 count는 `+0x1260`에 있다. Element의 group은 최대 2개 × `0x248`B, group의 descriptor는 최대 4개 × `0x90`B다. Guard vector는 capacity `+0`, pointer `+8`, length `+0x10`을 갖는다. Descriptor는 offset·length·scatter 배열도 소유한다. b7 frontend `0x278e880→GOT 0xa8dbdf8→0x84cbcd0→0x84cbb80`은 BF16 logits host view를 가져오고, `0x2aaea7b→0x2c37c90`은 선택된 유효 마지막 row를 읽는다. Temperature-zero branch `0x2c37da3→0x2cefa70→0x26f1840→0x2f99070`은 CPU greedy token을 산출한다. 이 row·rank 계약은 [NATIVE_SAMPLER_CONTRACT.md](NATIVE_SAMPLER_CONTRACT.md)에 있다.
 
-SDK3 ELF `0x7e0c250`과 b7 ELF `0x851acd0`은 `io_uring_params.flags=2`(`IORING_SETUP_SQPOLL`)를 사용해 syscall 425를 호출한다. Flag write는 각각 `0x7e0c288/0x851ad0a`이며 queue entry 수는 builder `+0x80`에 놓인다. IO lease는 DMA descriptor·future가 host target을 소유하는 동안 유지된다. `contrib/polytime-machine-npu/src/runtime/resident.rs::download_result_spans`는 공개 출력의 host byte span을 선택한다.
+SDK3 ELF `0x7e0c250`과 b7 ELF `0x851acd0`은 `io_uring_params.flags=2`(`IORING_SETUP_SQPOLL`)를 사용해 syscall 425를 호출한다. Flag write는 각각 `0x7e0c288/0x851ad0a`이며 queue entry 수는 builder `+0x80`에 놓인다. IO lease의 수명은 DMA descriptor·future의 host target 소유 구간과 같다. `contrib/polytime-machine-npu/src/runtime/resident.rs::download_result_spans`는 공개 출력의 host byte span을 선택한다.

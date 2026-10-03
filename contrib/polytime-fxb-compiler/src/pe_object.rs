@@ -3,7 +3,6 @@
 use std::{collections::BTreeSet, fs::File, io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf}};
 
-use polyasm_format::ir::Program as _;
 use polytime_machine_npu::model_binary::{CborValue, EdfArchiveSource, EdfFileSource,
     write_cbor_file};
 use serde_json::Value;
@@ -144,18 +143,24 @@ pub fn lower_stage(input: &SourceCompilation<'_>, deployment: &Value, directory:
     if !license.contains("Apache License") || !license.contains("Version 2.0") {
         return Err(String::from("PE object link requires the Apache 2.0 license text"));
     }
-    let entry = text(stage, "entry")?;
-    let source = input.source.roots().iter().find(|root|
-        input.image.record_name(root.root_record) == Some(entry))
-        .ok_or_else(|| format!("PE object source entry {entry} requires a marked callable"))?;
+    let selector = crate::source::EntrySelector::from_json(stage.get("entry")
+        .ok_or("PE object stage requires entry")?)?;
+    let root = input.source.select_entry(input.image, &selector)?;
+    let source = input.source.roots().iter().find(|value| value.root_record == root)
+        .ok_or_else(|| format!("PE object source {selector:?} requires a marked callable"))?;
+    let entry = input.image.record_name(root).filter(|name| !name.is_empty())
+        .map(str::to_owned).unwrap_or_else(|| format!("record {root}"));
     let function = input.image.program().function_by_record(source.root_record)
         .ok_or("PE object source function")?;
-    let library_entry = stage.get("source_entry").and_then(Value::as_str).unwrap_or(entry);
-    let library_record = library.program().records().find(|&record|
-        library.record_name(record) == Some(library_entry))
-        .ok_or_else(|| format!("ordinary source library entry {library_entry}"))?;
-    let source_contract = crate::source::bind_source_contract(input.image, source.root_record,
-        library, library_record)?;
+    // The library record is the one whose whole closure binds to the source
+    // closure instruction for instruction.
+    let (library_record, source_contract) = library.program().records()
+        .filter(|&record| library.program().function_by_record(record).is_some_and(|candidate|
+            candidate.params == function.params && candidate.returns == function.returns
+                && candidate.count == function.count))
+        .find_map(|record| crate::source::bind_source_contract(input.image, source.root_record,
+            library, record).ok().map(|contract| (record, contract)))
+        .ok_or_else(|| format!("ordinary source library binds no record to {entry}"))?;
     let inputs = json_array(stage, "inputs")?;
     let outputs = json_array(stage, "outputs")?;
     let arguments = json_array(stage, "arguments")?;

@@ -14,7 +14,6 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd,
-    future::block_on,
     pipe::{self, Pipe2},
     result::Result,
 };
@@ -48,6 +47,17 @@ pub(crate) enum WatchEvent {
 
 struct EventHandler(Arc<pipe::TypedTx<WatchEvent, fd::RawFd>>);
 
+impl EventHandler {
+    /// Each message from the notify thread goes out through one eDMA
+    /// runtime built on that thread for it.
+    fn send(&self, event: WatchEvent) {
+        let tx = &self.0;
+        if let Err(error) = ::wasm_direct_core::try_block_on(async move { tx.send(event).await }) {
+            failed!("Failed to write a watcher message: {error}");
+        }
+    }
+}
+
 impl NotifyEventHandler for EventHandler {
     fn handle_event(&mut self, result: NotifyResult<event::Event>) {
         if let Ok(event) = result {
@@ -55,18 +65,14 @@ impl NotifyEventHandler for EventHandler {
                 EventKind::Create(event::CreateKind::File) => {
                     for path in event.paths {
                         if let Some(ty) = validate_filename(&path) {
-                            let event = WatchEvent::Create(path, ty);
-                            block_on(self.0.send(event))
-                                .expect("Failed to write a CREATE message")
+                            self.send(WatchEvent::Create(path, ty));
                         }
                     }
                 }
                 EventKind::Remove(event::RemoveKind::File) => {
                     for path in event.paths {
                         if validate_filename(&path).is_some() {
-                            let event = WatchEvent::Delete(path);
-                            block_on(self.0.send(event))
-                                .expect("Failed to write a REMOVE message")
+                            self.send(WatchEvent::Delete(path));
                         }
                     }
                 }
@@ -116,8 +122,10 @@ impl Watcher {
 
         // Create a pipe pair
         let size = 64;
+        // The watcher thread owns the write end until it terminates; the
+        // event handler writes through a copy of its descriptor.
         let Pipe2 { rx, tx } = builtins::pipe::pipe2(size).await?;
-        let tx = Arc::new(tx.detach());
+        let sender = Arc::new(tx.detach());
 
         // List all files
         {
@@ -127,12 +135,12 @@ impl Watcher {
                     let path = entry.path();
                     if let Some(ty) = validate_filename(&path) {
                         let event = WatchEvent::Create(entry.path(), ty);
-                        tx.send(event).await?
+                        sender.send(event).await?
                     }
                 }
             }
         }
-        let event_handler = EventHandler(tx.clone());
+        let event_handler = EventHandler(sender);
 
         #[cfg(feature = "tracing")]
         ::tracing::debug!(

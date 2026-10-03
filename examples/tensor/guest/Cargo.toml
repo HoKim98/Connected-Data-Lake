@@ -12,14 +12,14 @@ workspace = true
 crate-type = ["rlib"]
 
 [features]
-model = ["dep:dynmodel", "dep:wasm-direct-core"]
+model = ["dep:dynmodel"]
 standalone = []
-inference = ["model", "dep:wasm-direct-service-ai-inference-protocol", "wasm-direct-core/alloc", "wasm-direct-core/builtins-fs"]
+inference = ["model", "dep:wasm-direct-service-ai-inference-protocol", "wasm-direct-core/builtins-fs"]
 
 [dependencies]
 wasm-direct-service-ai-inference-protocol = { path = "../../../services/ai-inference/protocol", optional = true }
 dynmodel = { workspace = true, optional = true }
-wasm-direct-core = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
 
 [[example]]
 name = "tensor-model-guest"

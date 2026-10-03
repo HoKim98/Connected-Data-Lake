@@ -1,16 +1,16 @@
-//! Compiled FXB cache keyed by the sha256 of the `.poly` bytes.
+//! Compiled FXB cache keyed by the sha256 of the `.poly` bytes and of the
+//! derived stages.
 //!
-//! `<root>/<sha256>/` holds `model.fxb`, the stage bindings `stages.json` and
-//! `record.json`, which names every other input of the compile: this
-//! executable, the derived layout and each file of the model directory. A
-//! start whose record matches reuses the FXB and skips lowering; any other
-//! start compiles into the same directory and writes the record last.
+//! `<root>/<poly sha256>/<stages sha256>/` holds `model.fxb`, the stage
+//! bindings `stages.json` and `record.json`, which names this executable. A
+//! deployment whose record matches reuses the FXB and skips lowering; any
+//! other compiles into the same directory and writes the record last.
 
 use alloc::{borrow::ToOwned, format, string::{String, ToString}, vec::Vec};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, time::{Instant, UNIX_EPOCH}};
 
-use polytime_fxb_compiler::{compile::{PreparedOffloads, PreparedStage, prepare_hinted_offloads,
-    restore_hinted_offloads}, hinted::HintedDeployment, source::SourcePlan};
+use polytime_fxb_compiler::{compile::{PreparedOffloads, PreparedStage, prepare_stage_offloads,
+    restore_offloads}, manifest::ManifestIdentity};
 use polytime_machine_npu::model_binary::JsonValue;
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ fn root() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/polytime-fxb")))
 }
 
-fn poly_sha256(bytes: &[u8]) -> String {
+fn sha256(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter()
         .map(|byte| format!("{byte:02x}")).collect()
 }
@@ -34,18 +34,6 @@ fn file_record(path: &Path) -> Value {
                 .map(|time| time.as_nanos().to_string())}),
         Err(error) => json!({"path": path.display().to_string(), "error": error.kind().to_string()}),
     }
-}
-
-fn record(sha256: &str, deployment: &HintedDeployment) -> Value {
-    let mut model = std::fs::read_dir(&deployment.model_directory).into_iter().flatten().flatten()
-        .map(|entry| entry.path()).filter(|path| path.is_file()).collect::<Vec<_>>();
-    model.sort();
-    json!({
-        "poly_sha256": sha256,
-        "executable": std::env::current_exe().map(|path| file_record(&path)).unwrap_or(Value::Null),
-        "layout": deployment.layout,
-        "model": model.iter().map(|path| file_record(path)).collect::<Vec<_>>(),
-    })
 }
 
 fn to_json(value: &JsonValue) -> Value {
@@ -110,52 +98,48 @@ fn stage_from(value: &Value) -> Result<PreparedStage, String> {
     })
 }
 
-/// Prepare the hinted offloads of one `.poly`, reusing its cached FXB when
-/// every recorded input matches. `PreparedOffloads::output` names the FXB the
-/// runtime loads. Without a cache directory the FXB goes to `output`.
-pub(crate) fn prepare_hinted(bytes: &[u8], output: &Path)
-    -> Result<(PreparedOffloads, HintedDeployment), String>
+/// Compile the derived stages of one `.poly`, reusing a cached FXB when the
+/// record matches. `PreparedOffloads::output` names the FXB the runtime
+/// loads. Without a cache directory the FXB goes to `output`.
+pub(crate) fn prepare_stages(bytes: &[u8], output: &Path, stages: &[Value], identity: &ManifestIdentity)
+    -> Result<PreparedOffloads, String>
 {
-    let Some(root) = root() else { return prepare_hinted_offloads(bytes, output) };
-    let sha256 = poly_sha256(bytes);
-    let directory = root.join(&sha256);
+    let Some(root) = root() else { return prepare_stage_offloads(bytes, output, stages, identity) };
+    let layout = serde_json::to_vec(stages).map_err(|error| error.to_string())?;
+    let directory = root.join(sha256(bytes)).join(sha256(&layout));
     if let Err(error) = std::fs::create_dir_all(&directory) {
         std::eprintln!("Polytime offload compiles into {} because the cache directory {} is unavailable: {error}",
             output.display(), directory.display());
-        return prepare_hinted_offloads(bytes, output);
+        return prepare_stage_offloads(bytes, output, stages, identity);
     }
     let fxb = directory.join("model.fxb");
     let stages_path = directory.join("stages.json");
     let record_path = directory.join("record.json");
-    let image = polytime_fxb_compiler::decode_image(bytes)?;
-    let source = SourcePlan::discover(&image)?;
-    let expected = record(&sha256, &HintedDeployment::derive(&image, &source)?);
-    drop(image);
-    let held = std::fs::read(&record_path).ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let expected = json!({"executable": std::env::current_exe().map(|path| file_record(&path))
+        .unwrap_or(Value::Null)});
+    let held = std::fs::read(&record_path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     if held.as_ref() == Some(&expected) && fxb.is_file() {
         let started = Instant::now();
-        let stages = std::fs::read(&stages_path).map_err(|error| format!("{}: {error}", stages_path.display()))
+        let cached = std::fs::read(&stages_path).map_err(|error| format!("{}: {error}", stages_path.display()))
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string()))?
             .as_array().ok_or("cached stages require an array")?.iter().map(stage_from)
             .collect::<Result<Vec<_>, _>>()?;
-        let restored = restore_hinted_offloads(bytes, &fxb, stages)?;
-        std::eprintln!("Polytime offload reuses {} for .poly sha256 {sha256}: {} stages in {:.1} s",
-            fxb.display(), restored.0.stages.len(), started.elapsed().as_secs_f64());
+        let restored = restore_offloads(bytes, &fxb, cached)?;
+        std::eprintln!("Polytime offload reuses {}: {} stages in {:.1} s", fxb.display(),
+            restored.stages.len(), started.elapsed().as_secs_f64());
         return Ok(restored);
     }
     let _ = std::fs::remove_file(&record_path);
-    let _ = std::fs::remove_file(directory.join("admission.json"));
-    let (prepared, deployment) = prepare_hinted_offloads(bytes, &fxb)?;
-    if prepared.stages.is_empty() { return Ok((prepared, deployment)); }
-    let stages = Value::Array(prepared.stages.iter().map(stage_json).collect());
-    let stored = serde_json::to_vec(&stages).map_err(|error| error.to_string())
+    let prepared = prepare_stage_offloads(bytes, &fxb, stages, identity)?;
+    if prepared.stages.is_empty() { return Ok(prepared); }
+    let compiled = Value::Array(prepared.stages.iter().map(stage_json).collect());
+    let stored = serde_json::to_vec(&compiled).map_err(|error| error.to_string())
         .and_then(|bytes| std::fs::write(&stages_path, bytes).map_err(|error| error.to_string()))
         .and_then(|()| serde_json::to_vec_pretty(&expected).map_err(|error| error.to_string()))
         .and_then(|bytes| std::fs::write(&record_path, bytes).map_err(|error| error.to_string()));
     match stored {
-        Ok(()) => std::eprintln!("Polytime offload stores {} for .poly sha256 {sha256}", fxb.display()),
+        Ok(()) => std::eprintln!("Polytime offload stores {}", fxb.display()),
         Err(error) => std::eprintln!("Polytime offload keeps {} for this process: {error}", fxb.display()),
     }
-    Ok((prepared, deployment))
+    Ok(prepared)
 }
