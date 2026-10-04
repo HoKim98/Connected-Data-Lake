@@ -42,6 +42,22 @@ pub trait Socket {
     -> Result<fd::RawFd>;
 
     #[inline]
+    async fn bind_udp(
+        &self,
+        addr: ::core::net::SocketAddr,
+    ) -> Result<fd::OwnedFd> {
+        // Call
+        let addr = crate::net::SocketAddr::from(addr).into();
+        let fd = self.bind_udp_raw(addr).await?;
+
+        // SAFETY: The fd is open.
+        unsafe { fd::FromRawFd::from_raw_fd(fd) }
+    }
+
+    async fn bind_udp_raw(&self, addr: net::RawSocketAddr)
+    -> Result<fd::RawFd>;
+
+    #[inline]
     async fn bind_unix(&self, path: &Path) -> Result<fd::OwnedFd> {
         // CString
         let path_ptr = path.as_ptr();
@@ -79,6 +95,24 @@ pub trait Socket {
     }
 
     async fn connect_tcp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd>;
+
+    #[inline]
+    async fn connect_udp(
+        &self,
+        addr: ::core::net::SocketAddr,
+    ) -> Result<fd::OwnedFd> {
+        // Call
+        let addr = crate::net::SocketAddr::from(addr).into();
+        let fd = self.connect_udp_raw(addr).await?;
+
+        // SAFETY: The fd is open.
+        unsafe { fd::FromRawFd::from_raw_fd(fd) }
+    }
+
+    async fn connect_udp_raw(
         &self,
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd>;

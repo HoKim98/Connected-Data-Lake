@@ -49,6 +49,8 @@ crate::stable_enum! {
         SocketConnectTcpRaw = 52,
         SocketListen = 53,
         SocketConnectUnixRaw = 54,
+        SocketBindUdpRaw = 55,
+        SocketConnectUdpRaw = 56,
         FilesystemOpenFileRaw = 64,
         FilesystemOpenFileWithStatxRaw = 65,
         FilesystemStatxRaw = 66,
@@ -252,6 +254,8 @@ descriptors! {
     SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT;
     SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT;
     SocketConnectUnixRaw, "wasm-direct::interface::socket::connect-unix-raw", RET_PATH, I32_RESULT;
+    SocketBindUdpRaw, "wasm-direct::interface::socket::bind-udp-raw", RET_ADDR, I32_RESULT;
+    SocketConnectUdpRaw, "wasm-direct::interface::socket::connect-udp-raw", RET_ADDR, I32_RESULT;
     FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT;
     FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT;
     FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT;

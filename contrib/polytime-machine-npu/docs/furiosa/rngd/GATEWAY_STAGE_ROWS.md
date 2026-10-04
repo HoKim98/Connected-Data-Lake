@@ -10,17 +10,17 @@ Gateway guest(`examples/ai-inference/qwen2.5-0.5b/guest`)의 `*_separate` stage�
 
 ## 마지막 stage
 
-logits는 step의 마지막 token 행 하나만 읽힌다. `stage_model.rs`가 여러 행 step의 마지막 stage에 attended·hidden의 마지막 행 주소, token 수 1, word 20 = 0을 준다. `last_tokenwise_separate`는 word 20 = 0에서 `last_tokenwise_rows`의 여러 행 산술(RMSNorm 구간 (4, 0), down projection 한 범위)로 그 행을 계산하고, word 20 = 1(한 행 step)에서 `last_tokenwise_row`를 쓴다. host 하네스에서 공식 layer-23 입력의 48·85행 마지막 stage와 마지막 행 logits가 151936/151936 같다. 마지막 stage 콜리는 정확 bucket 둘로 남는다(EDF 40 → 35개).
+logits는 step의 마지막 token 행 하나만 읽힌다. `stage_model.rs`가 여러 행 step의 마지막 stage에 attended·hidden의 마지막 행 주소, token 수 1, word 20 = 0을 준다. `last_tokenwise_separate`는 word 20 = 0에서 `last_tokenwise_rows`의 여러 행 산술(RMSNorm 구간 (4, 0), down projection 한 범위)로 그 행을 계산하고, word 20 = 1(한 행 step)에서 `last_tokenwise_row`를 쓴다. 공식 layer-23 입력의 48·85행 step에서 마지막 stage logits 151936개가 공식 마지막 행 logits와 같다. 마지막 stage 콜리는 정확 bucket 둘이고 FXB의 EDF는 35개다.
 
 ## Frontend 피연산자 register
 
-`polytime-frontend-llvm/src/lower.rs::evict`는 선택 중인 instruction(call 제외)이 피연산자로 받은 register(`acquired`)를 축출 후보에서 뺀다. 축출 후보에 피연산자 register가 남는 emitter에서는 mid stage의 `if tokens == 1 { 0 } else { DOWN_RANGE }` 조건 register가 축출되어 상수 1024를 받고(`XSelect64 R20 R24 R31 R24`) down projection이 한 범위가 된다(trace 폭 {896, 4864}). `acquired` 규칙의 emitter에서 폭은 {768, 896, 1024}이고 CPU 본문 16 token log probability는 native build와 bit 단위로 같다.
+`polytime-frontend-llvm/src/lower.rs::evict`는 선택 중인 instruction(call 제외)이 피연산자로 받은 register(`acquired`)를 축출 후보에서 뺀다. 이 규칙이 mid stage의 `if tokens == 1 { 0 } else { DOWN_RANGE }` 조건 register를 `XSelect64`까지 보존한다. 피연산자 register를 축출하면 조건이 상수 1024로 덮여 down projection이 한 범위(trace 폭 {896, 4864})로 합쳐진다. `acquired` 규칙에서 down projection trace 폭은 {768, 896, 1024}이고 CPU 본문 16 token log probability는 native build와 bit 단위로 같다.
 
 ## Stage profile
 
 `POLYTIME_STAGE_PROFILE=stages|true`가 gateway의 stage layout에 `profile` key를 둔다(`compile.rs::prepare_stage_offloads`); 모듈 인자 `pe_profile`이 slot별 count·CNTVCT tick(25 MHz)을 출력하고 비운다. profile 측정은 FXB cache 경로를 따로 둔다.
 
-| stage µs (`benchmarks/rngd-qwen-gateway-profile-20261003T043121`) | 48 token | 85 token |
+| stage µs (`benchmarks/rngd-qwen-gateway-profile-*`) | 48 token | 85 token |
 |---|---|---|
 | prefill mid ×23 | 918 | 1361 (RMSNorm 332) |
 | prefill attention ×24 / last | 123 / 1712 | 213 / 2580 |

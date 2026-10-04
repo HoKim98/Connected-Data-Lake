@@ -28,4 +28,4 @@ path = "src/main.rs"
 default = []
 
 [dependencies]
-unicorn-engine = { workspace = true, features = ["arch_aarch64"] }
+polytime-pe-emulate = { workspace = true }

@@ -368,6 +368,27 @@ impl SourcePlan {
         }).collect()
     }
 
+    /// The linear class of one root whose portability scan names issues: the
+    /// device runs the closure over the whole 32-bit guest linear block at
+    /// the addresses the CPU uses, so identity-mapped memory reproduces
+    /// writable statics, function addresses (the linked PCs agree), indirect
+    /// calls (the lowering's address-taken superset), atomics (the guest
+    /// thread waits in the call) and nested requests (plain device calls).
+    /// Host and runtime services lower to trap stubs whose call the runtime
+    /// undoes and hands to the CPU body. Packet contexts need a host packet
+    /// and images with 64-bit addresses exceed the device block: both stay
+    /// with the port class. `Ok` admits the root.
+    pub fn linear_admission(image: &RuntimeImage, admission: &RootAdmission) -> Result<(), String> {
+        if image.pointer_width() != polyasm_format::syscall::PointerWidth::Bits32 {
+            return Err(String::from("64-bit guest addresses exceed the 4 GiB device linear block"));
+        }
+        match admission.issues.iter().find(|issue| format!("{:?}", issue.opcode).starts_with("Packet")) {
+            Some(issue) => Err(format!("{} at {}:{} ({:?})", issue.reason, issue.record, issue.pc,
+                issue.opcode)),
+            None => Ok(()),
+        }
+    }
+
     /// Resolve one deployment entry to the callee record of a marker call
     /// site. The callee record is the device entry.
     pub fn select_entry(&self, image: &RuntimeImage, selector: &EntrySelector)

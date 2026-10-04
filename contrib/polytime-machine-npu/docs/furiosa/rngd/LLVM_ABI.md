@@ -12,7 +12,7 @@ LLVM frontend는 Rust의 LLVM 자료형·명령을 PolyASM 값과 메모리 연�
 
 ## Scalar slot과 선언 mask
 
-`flatten`은 구조체를 필드 순서의 scalar 목록으로 만들고 128-bit 값은 하위·상위 I64 둘로 만든다. `lower.rs::slots`는 계약의 bank별 번호를 매긴다: integer 값은 x 슬롯을, floating 값은 f 슬롯을 각자 0부터 센다(`polytime-core` `abi::initialize_arguments`, pulley `compute_arg_locs`와 같은 규칙). 매개변수 좌석, 호출 인자, `place_registers`, 답 읽기와 `ret`이 모두 이 번호를 쓴다. Integer bit i, floating bit 32+i가 AOT mask의 표현이고, `image.rs::declared_mask`는 같은 bank별 번호로 mask를 만든다.
+`flatten`은 구조체를 필드 순서의 scalar 목록으로 만들고 128-bit 값은 하위·상위 I64 둘로 만든다. `lower.rs::slots`는 호출 규약의 bank별 번호를 매긴다: integer 값은 x 슬롯을, floating 값은 f 슬롯을 각자 0부터 센다(`polytime-core` `abi::initialize_arguments`, pulley `compute_arg_locs`와 같은 규칙). 매개변수 좌석, 호출 인자, `place_registers`, 답 읽기와 `ret`이 모두 이 번호를 쓴다. Integer bit i, floating bit 32+i가 AOT mask의 표현이고, `image.rs::declared_mask`는 같은 bank별 번호로 mask를 만든다.
 
 | 선언 인자 | slot | mask bit |
 |---|---|---|
@@ -47,9 +47,9 @@ GEP는 `base+index×stride+displacement`다. LLVM 자료 배치가 구조체 fie
 
 NPU offload binding의 정확한 키는 `(caller_record,call_pc,callee_record)`다. AOT entry는 `entry(file,memory,context)`이며 file word0은 guest word 배열 주소, memory는 guest base, context는 module 소유 호출 문맥이다. Entry 상태 `polytime_machine_host::library::OFFLOAD_DECLINED`는 장치 작업 0회의 CPU 경로 표지이고, 호출 위치는 그 표지에서 같은 callee record를 일반 호출로 실행한다. AOT flow 분석은 binding 호출 위치를 일반 호출로 기록한다. load·store는 게이트 0회이고 장치 보유 page의 보호가 그 접근을 받는다([GATEWAY_HOST_VISIBILITY.md](GATEWAY_HOST_VISIBILITY.md)). Host 접근 게이트 `observe_guest_range`는 2048 B 이상의 `MemorySet`·`MemoryCopy/MemoryMove`와 heap 해제 호출에 남는다: 원본 범위(bit 60), 목적지 범위(bit 63·60, 덮인 tensor 기록을 D2H 0회로 무효화하는 `offload.rs::overwrite`), 연산 직후의 닫기(bit 61) 순서다. 이 ABI는 [GATEWAY_RESIDENT.md](GATEWAY_RESIDENT.md)의 stage·bucket 배치에 연결된다.
 
-## Frame-save 약속
+## Frame-save 보존 집합
 
-`lower.rs::Registers`는 함수가 쓰는 R16..R31을 `PushFrameSave` 약속 mask로 모은다. `hand()`가 넘긴 register는 `unfiled` bit로 남고, 같은 번호를 float 값이 filing해도 integer 약속에 들어간다(`handed_bank`). frame 주소처럼 integer 값을 직접 받은 register(filing 0회)도 callee가 저장·복원한다. 원시 AArch64 lowering에서 호출자의 row stride 같은 값이 이 약속으로 보존된다.
+`lower.rs::Registers`는 함수가 쓰는 R16..R31을 `PushFrameSave` 보존 mask로 모은다. `hand()`가 넘긴 register는 `unfiled` bit로 남고, 같은 번호를 float 값이 filing해도 integer 보존 집합에 들어간다(`handed_bank`). frame 주소처럼 integer 값을 직접 받은 register(filing 0회)도 callee가 저장·복원한다. 원시 AArch64 lowering에서 호출자의 row stride 같은 값이 이 보존 집합으로 남는다.
 
 Frame-save word는 integer file만 지정하므로 호출을 건너 읽히는 floating·vector 값은 정의 지점의 frame slot에 놓인다(`seat_across`, plan의 `unsaved_across`, calling body의 floating 매개변수). 호출을 건너는 aggregate field는 bank 좌석을 받고, floating field가 있거나 bank가 소진되면 전체가 frame slot에 놓인다(`define_spread`, `strew_at_definition`). AOT는 R0..R15와 모든 floating register를 호출의 답 집합으로 다룬다(`flow.rs::ANSWER_MASK`).
 

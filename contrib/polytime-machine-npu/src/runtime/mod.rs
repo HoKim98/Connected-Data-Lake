@@ -3,6 +3,7 @@
 pub mod claim;
 pub mod driver;
 pub mod edf;
+pub mod linear;
 pub mod resident;
 pub mod wire;
 pub mod pe_bootstrap;

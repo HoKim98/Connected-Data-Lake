@@ -211,11 +211,154 @@ pub(crate) struct Immediate {
 pub(crate) struct Assembler<'bytes> {
     pub(crate) into: &'bytes mut [u8],
     pub(crate) written: usize,
+    /// Each store word that names guest memory first marks the 64 KiB
+    /// granule it writes in the page log ([`crate::raw::PAGE_LOG_REGISTER`]).
+    pub(crate) page_log: bool,
+}
+
+/// Address of the bytes one store word writes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Stored {
+    /// Base register plus a byte offset.
+    Offset(u32, i64),
+    /// Base register plus an extended index register shifted left.
+    Indexed { base: u32, index: u32, option: u32, shift: u32 },
+}
+
+const fn sign_extend(value: u32, bits: u32) -> i64 {
+    ((value as i64) << (64 - bits)) >> (64 - bits)
+}
+
+/// A store keeps memory: an integer store, or the 128-bit vector store.
+const fn stores(size: u32, opc: u32, vector: bool) -> bool {
+    opc == 0 || (vector && opc == 2 && size == 0)
+}
+
+/// The address a memory-writing word names, for every write the A64
+/// load/store group and `DC ZVA` encode. Bases X19 (register file), X28
+/// (private frames) and SP name native storage and stay unmarked.
+fn stored_address(word: u32) -> Option<Stored> {
+    let base = (word >> 5) & 31;
+    let stored = if word & 0xffff_ffe0 == 0xd50b_7420 {
+        Stored::Offset(word & 31, 0)
+    } else if word & 0x0a00_0000 != 0x0800_0000 {
+        return None;
+    } else if word & 0x3f00_0000 == 0x0800_0000 {
+        // Exclusive and ordered stores (bit 22 clear) and compare-and-swap
+        // (bits 23 and 21 set); the loads of the group stay unmarked.
+        let load = word & (1 << 22) != 0;
+        let swap = word & (1 << 23) != 0 && word & (1 << 21) != 0;
+        if load && !swap { return None; }
+        Stored::Offset(base, 0)
+    } else if word & 0xbe00_0000 == 0x0c00_0000 {
+        // Vector structures: bit 22 selects a load.
+        if word & (1 << 22) != 0 { return None; }
+        Stored::Offset(base, 0)
+    } else if word & 0x3a00_0000 == 0x2800_0000 {
+        // Pairs: bit 22 selects a load, bits 24..23 = 01 post-index.
+        if word & (1 << 22) != 0 { return None; }
+        let opc = word >> 30;
+        let scale = if word & (1 << 26) != 0 { 2 + opc } else { 2 + (opc >> 1) };
+        let offset = sign_extend((word >> 15) & 0x7f, 7) << scale;
+        Stored::Offset(base, if (word >> 23) & 3 == 1 { 0 } else { offset })
+    } else if word & 0x3b00_0000 == 0x3900_0000 {
+        let (size, opc, vector) = (word >> 30, (word >> 22) & 3, word & (1 << 26) != 0);
+        if !stores(size, opc, vector) { return None; }
+        let scale = if vector && opc == 2 { 4 } else { size };
+        Stored::Offset(base, i64::from((word >> 10) & 0xfff) << scale)
+    } else if word & 0x3b00_0000 == 0x3800_0000 {
+        let (size, opc, vector) = (word >> 30, (word >> 22) & 3, word & (1 << 26) != 0);
+        if word & (1 << 21) != 0 {
+            match (word >> 10) & 3 {
+                0b10 => {
+                    if !stores(size, opc, vector) { return None; }
+                    let scale = if vector && opc == 2 { 4 } else { size };
+                    Stored::Indexed { base, index: (word >> 16) & 31, option: (word >> 13) & 7,
+                        shift: if word & (1 << 12) != 0 { scale } else { 0 } }
+                }
+                // Atomic memory operations.
+                0b00 if !vector => Stored::Offset(base, 0),
+                _ => return None,
+            }
+        } else {
+            if !stores(size, opc, vector) { return None; }
+            let offset = sign_extend((word >> 12) & 0x1ff, 9);
+            Stored::Offset(base, if (word >> 10) & 3 == 1 { 0 } else { offset })
+        }
+    } else if word & 0x3f20_0c00 == 0x1900_0000 {
+        // Release-consistent unscaled accesses: opc 00 stores.
+        if (word >> 22) & 3 != 0 { return None; }
+        Stored::Offset(base, sign_extend((word >> 12) & 0x1ff, 9))
+    } else {
+        return None;
+    };
+    let named = match stored { Stored::Offset(base, _) | Stored::Indexed { base, .. } => base };
+    (!matches!(named, 19 | 28 | 31)).then_some(stored)
 }
 
 impl Assembler<'_> {
+    /// Emits `word`. With the page log on, a guest store first sets its
+    /// granule's log byte to zero: `log[((address - X20) mod 2^32) >> 16]`.
     #[inline]
     pub(crate) fn word(&mut self, word: u32) -> Result<()> {
+        if self.page_log {
+            if let Some(stored) = stored_address(word) {
+                // An exclusive pair keeps its monitor: the mark follows the
+                // store-exclusive, whose base stays as it was.
+                if word & 0x3f00_0000 == 0x0800_0000 {
+                    self.put(word)?;
+                    return self.mark(stored);
+                }
+                self.mark(stored)?;
+            }
+        }
+        self.put(word)
+    }
+
+    fn mark(&mut self, stored: Stored) -> Result<()> {
+        const MARK: u32 = crate::raw::PAGE_LOG_SCRATCH as u32;
+        match stored {
+            Stored::Offset(base, 0) => {
+                // sub w24, w<base>, w20
+                return self.finish_mark(0x4b14_0000 | (base << 5) | MARK);
+            }
+            Stored::Offset(base, offset) => {
+                let (add, magnitude) = if offset < 0 { (0xd100_0000_u32, offset.unsigned_abs()) }
+                    else { (0x9100_0000_u32, offset as u64) };
+                if magnitude >= 1 << 24 {
+                    bail!(Unsupported, "a store offset of {offset} exceeds the page log reach")
+                }
+                let (high, low) = ((magnitude >> 12) as u32, (magnitude & 0xfff) as u32);
+                let mut from = base;
+                if high != 0 {
+                    self.put(add | (1 << 22) | (high << 10) | (from << 5) | MARK)?;
+                    from = MARK;
+                }
+                if low != 0 || from == base {
+                    self.put(add | (low << 10) | (from << 5) | MARK)?;
+                }
+            }
+            Stored::Indexed { base, index, option, shift } => {
+                // add x24, x<base>, x<index>, <option> #shift
+                self.put(0x8b20_0000 | (index << 16) | (option << 13) | (shift << 10) | (base << 5) | MARK)?;
+            }
+        }
+        // sub w24, w24, w20
+        self.finish_mark(0x4b14_0000 | (MARK << 5) | MARK)
+    }
+
+    fn finish_mark(&mut self, offset: u32) -> Result<()> {
+        const MARK: u32 = crate::raw::PAGE_LOG_SCRATCH as u32;
+        const LOG: u32 = crate::raw::PAGE_LOG_REGISTER as u32;
+        self.put(offset)?;
+        // lsr w24, w24, #16
+        self.put(0x5300_7c00 | ((crate::raw::PAGE_LOG_GRANULE_SHIFT as u32) << 16) | (MARK << 5) | MARK)?;
+        // strb wzr, [x23, x24]
+        self.put(0x3820_6800 | (MARK << 16) | (LOG << 5) | 31)
+    }
+
+    #[inline]
+    fn put(&mut self, word: u32) -> Result<()> {
         let end = self.written.checked_add(mem::size_of::<u32>()).ok_or_else(
             || error!(WriteZero, "AArch64 code length overflowed"),
         )?;

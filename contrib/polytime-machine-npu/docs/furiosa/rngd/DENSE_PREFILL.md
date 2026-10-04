@@ -25,7 +25,7 @@ Prefill attention의 word 17은 dense workspace byte 수다(layout `{"u64": dens
 | bounded | KV ≤ 2, A ≤ 1024, token·A ≤ 8192(A ≤ 128이면 64 token 묶음을 차례로): 묶음마다 transfer 하나가 mask row 전체를, 하나가 확률 row에 +0을 쓰고, slice row 길이는 n8 최댓값의 16 배수(enabled 위치 0개 token을 포함하면 A)다 |
 | token batch | 최대 8 token이 score 적재(batch n8로 압축) 하나와 slice 저장 하나를 공유한다. mask는 token마다 lane mask로 한 번 펼치고 core pass는 8 위치씩 두 chain을 엇갈린다 |
 
-prefill attention stage: A 128은 48 token 409 µs·68 token 474 µs, A 64(48 token) 261 µs, A 96(68 token) 506 µs. 단일 본문(49 token·14 head·A 128, causal mask): core 경로 565 µs, vector 경로 377.5 µs, bounded 275 µs, token batch 143 µs, CPU 값과 전부 같다.
+prefill attention stage: A 128은 48 token 409 µs·68 token 474 µs, A 64(48 token) 261 µs, A 96(68 token) 506 µs. 경로별 단일 본문(49 token·14 head·A 128, causal mask): core 565, vector unit 377.5, bounded 275, token batch 143 µs; 출력은 CPU 값과 같다.
 
 ```sh
 rg -n 'fn dense_prefill|fn softmax_rows|fn transpose_bf16' examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs

@@ -2,9 +2,9 @@
 
 `furiosa-llm serve <dir> --fxb model.fxb`는 로더 내장 아키텍처 정의로 역할별 operand
 layout을 만들고 EDF 입출력을 순서대로 결선한다. `npu_module.rs:60`은 layout 길이와
-EDF I/O 수를, `:129`는 입력 ordinal을 쓴다. 근거는 `llm_native.so`(2026.3.0, a13b5a4ca)다.
+EDF I/O 수를, `:129`는 입력 ordinal을 쓴다. 주소는 SDK3 `llm_native.so`의 주소다.
 
-| 확인 | 값 |
+| 항목 | 값 |
 |---|---|
 | 아키텍처 선택 | `0x2637cc2`: `LlamaForCausalLM`·`Qwen2ForCausalLM` 모두 llama 경로(`0x2638ed4`) |
 | operand enum | Debug `0x279c180`: 0 Weight, 1 ModelBuffer{name}, 2 Activation{direction,name}, 3 KvCache{kv}, 4 LoadBlockMapping, 6 TokenwiseBlockMapping, 7 AttentionMask, 8 InputIds, 9 PositionIds, 11 Logits |
@@ -27,7 +27,7 @@ Qwen2 bias는 EDF 상수다. first(0층)·mid(1..L-1층)는 `constant_layers.ten
 `"bytes": 16`을 더한 q_proj.weight 표가 층별 key다(`descriptor.rs::layer_table`, key 중복은 컴파일 오류).
 `serving.rs::mid_tokenwise`는 Q weight operand 앞 16 B와 같은 key의 행을 고르고 연속 bias를 한 copy로 옮긴다.
 
-고정 VM·자체 모듈에서 이 FXB가 적재·서빙되고 48 → 16 token id가 공식과 같다.
+고정 VM·자체 모듈은 이 FXB를 적재·서빙하며 48 token prompt의 생성 16 token id가 공식 FXB와 같다.
 manifest 역할: first 6, mid 6, last 6, full_attention 15(B=1 prefill, B=128·1 decode).
 layout은 `prefill_attention`을 `sequence_attention`, `decode_attention`을 `cached_attention`
 entry에, T=1 tokenwise bucket을 `*_tokenwise_row`에 묶는다. 각 쌍은 같은 operand word를 읽는다([EDF_PROGRAM_BYTES.md](EDF_PROGRAM_BYTES.md)).

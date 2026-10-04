@@ -4,7 +4,8 @@
 //! G consecutive slices (8 or 16) form a K group. Slice `G·g + j` holds the
 //! `8E` weight channels of group g (E accumulator entries of eight MAC rows)
 //! over K chunk j: the first `hi` slices of a group carry `u` 128-column
-//! units, the others `u − 1` units and one zero unit. Every slice reads chunk
+//! units, the others a shorter chunk of whole flits and zero columns up to
+//! `u` units (`u − 1` units and one zero unit for K of whole units). Every slice reads chunk
 //! j of each input row. The DPE output meets in the vector route (Main route
 //! 11, VRU route mask G−1): the group accumulator adds the G partial packets
 //! of one row and entry and delivers the sum to slice `G·g + t mod G`, whose
@@ -136,15 +137,22 @@ pub(super) fn narrow(forms: u8) -> bool { forms >> 5 == NARROW }
 /// 64 rows of K = 1024, N = 896 take 26.5 µs against 39.0 µs stationary).
 pub(super) fn whole_groups(columns: u64) -> bool { columns % (8 * UNIT) == 0 }
 
+/// Columns of one 32-byte DPE flit.
+const FLIT_COLUMNS: u64 = 16;
+
 /// K chunks of one width: `group` slices per K group (`log` its log2); the
-/// first `hi` slices carry `units` 128-column units, the others `units − 1`
-/// and one zero unit; up to `entries` accumulator entries per slice.
+/// first `hi` slices carry `units` 128-column units, the others `short`
+/// columns and zero columns up to the chunk; up to `entries` accumulator
+/// entries per slice. A K of whole units gives the others `units − 1` units
+/// and one zero unit; any other K of whole flits fills `hi` whole chunks
+/// and spreads the rest evenly over the others.
 #[derive(Clone, Copy)]
 struct Chunks {
     group: u64,
     log: u8,
     units: u64,
     hi: u64,
+    short: u64,
     entries: u64,
 }
 
@@ -154,14 +162,21 @@ impl Chunks {
     /// widest chunks move in the fewest runs.
     fn of(columns: u64, narrow: bool) -> Option<Self> {
         let least = if narrow || whole_groups(columns) { 2 * UNIT } else { stationary::MAX_K + 1 };
-        if columns < least || columns % UNIT != 0 { return None; }
-        let total = columns / UNIT;
+        if columns < least || columns % FLIT_COLUMNS != 0 { return None; }
+        let total = columns.div_ceil(UNIT);
         [(8_u64, 3_u8), (16, 4)].into_iter().filter_map(|(group, log)| {
             let units = total.div_ceil(group);
             let fit = (16 / units).min(MAX_ENTRIES);
             let entries = if fit >= 2 { 1 << fit.ilog2() } else { 0 };
-            (units * UNIT <= stationary::MAX_K && entries >= 2)
-                .then_some(Self { group, log, units, hi: total - group * (units - 1), entries })
+            if units * UNIT > stationary::MAX_K || entries < 2 { return None; }
+            if columns % UNIT == 0 {
+                return Some(Self { group, log, units, hi: total - group * (units - 1),
+                    short: (units - 1) * UNIT, entries });
+            }
+            let hi = columns / (units * UNIT);
+            let (lo, rest) = (group - hi, columns - hi * units * UNIT);
+            (rest % lo == 0 && (rest / lo) % FLIT_COLUMNS == 0)
+                .then_some(Self { group, log, units, hi, short: rest / lo, entries })
         }).next()
     }
     fn lo(self) -> u64 { self.group - self.hi }
@@ -256,6 +271,16 @@ pub(super) fn block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, f
     Ok(Some(label))
 }
 
+/// The whole-run fragment of a K off the 128-column units: the greatest
+/// common divisor of the whole and short chunk bytes, a multiple of 32 bytes
+/// up to 8 KiB. K of whole units keeps the aligned 256-byte fragments.
+fn runs(chunks: Chunks) -> Option<u64> {
+    if chunks.short % UNIT == 0 { return None; }
+    let (mut x, mut y) = (2 * chunks.columns(), 2 * chunks.short);
+    while y != 0 { (x, y) = (y, x % y); }
+    (x % 32 == 0 && x <= 8192).then_some(x)
+}
+
 /// One descriptor axis value: a frame word or a constant.
 #[derive(Clone, Copy)]
 enum Value { Word(u32), Const(u64) }
@@ -291,8 +316,9 @@ fn fragments(a: &mut RngdAssembler, frag: u32, bytes: u64) -> Result<(), String>
 /// Axes 0 and 1 of the descriptor at X22: BYTES of zero fragments from a
 /// stride-0 source. Uses X4..X6.
 fn zero_fragments(a: &mut RngdAssembler, bytes: u64) -> Result<(), String> {
-    axis(a, 0, Value::Const(1), Value::Const(256), Value::Const(256))?;
-    axis(a, 1, Value::Const(bytes / 256), Value::Const(0), Value::Const(256))
+    let width = [256_u64, 128, 64, 32].into_iter().find(|width| bytes % width == 0).unwrap_or(32);
+    axis(a, 0, Value::Const(1), Value::Const(width), Value::Const(width))?;
+    axis(a, 1, Value::Const(bytes / width), Value::Const(0), Value::Const(width))
 }
 
 /// Descriptor at region offset TABLE + 256·PE with SOURCE (X7) and
@@ -352,7 +378,7 @@ fn slice_address(a: &mut RngdAssembler, slice: u64, offset: u64) -> Result<(), S
 fn input_descriptors(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Result<(), String> {
     let row = chunks.row_bytes();
     let groups = chunks.groups();
-    let (hi, lo, units) = (chunks.hi, chunks.lo(), chunks.units);
+    let (hi, lo, units, short) = (chunks.hi, chunks.lo(), chunks.units, 2 * chunks.short);
     for pe in 0..pes {
         input_row(a, 0)?;
         slice_address(a, 0, INPUT)?;
@@ -361,22 +387,22 @@ fn input_descriptors(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Resul
         axis(a, 2, Value::Word(BLOCK_ROWS), Value::Word(X_STRIDE), Value::Const(row))?;
         axis(a, 3, Value::Const(hi), Value::Const(row), Value::Const(SLICE_STRIDE))?;
         axis(a, 4, Value::Const(groups), Value::Const(0), Value::Const(chunks.group_stride()))?;
-        if lo > 0 && units > 1 {
+        if lo > 0 && short > 0 {
             input_row(a, hi * row)?;
             slice_address(a, hi, INPUT)?;
             open(a, R_IN_B, pe)?;
-            fragments(a, FRAG_X, (units - 1) * 256)?;
+            fragments(a, FRAG_X, short)?;
             axis(a, 2, Value::Word(BLOCK_ROWS), Value::Word(X_STRIDE), Value::Const(row))?;
-            axis(a, 3, Value::Const(lo), Value::Const(row - 256), Value::Const(SLICE_STRIDE))?;
+            axis(a, 3, Value::Const(lo), Value::Const(short), Value::Const(SLICE_STRIDE))?;
             axis(a, 4, Value::Const(groups), Value::Const(0), Value::Const(chunks.group_stride()))?;
         }
         if lo > 0 {
             // Zero input columns past K: the MAC evaluates 0 × NaN as NaN, so
             // both factors of the padding carry zero.
             a.load(Width::Dword, 7, 31, ZERO_ADDRESS)?;
-            slice_address(a, hi, INPUT + (units - 1) * 256)?;
+            slice_address(a, hi, INPUT + short)?;
             open(a, R_IN_Z, pe)?;
-            zero_fragments(a, 256)?;
+            zero_fragments(a, row - short)?;
             axis(a, 2, Value::Word(BLOCK_ROWS), Value::Const(0), Value::Const(row))?;
             axis(a, 3, Value::Const(lo), Value::Const(0), Value::Const(SLICE_STRIDE))?;
             axis(a, 4, Value::Const(groups), Value::Const(0), Value::Const(chunks.group_stride()))?;
@@ -387,7 +413,7 @@ fn input_descriptors(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Resul
     region_address(a, 22, R_IN_Z)?;
     publish_span(a, 22, 256 * pes as u64)?;
     slots(a, R_IN_A, SL_IN_A, pes, None)?;
-    if lo > 0 && units > 1 { tagged_slots(a, R_IN_B, SL_IN_B, pes, None, 1)?; }
+    if lo > 0 && short > 0 { tagged_slots(a, R_IN_B, SL_IN_B, pes, None, 1)?; }
     if lo > 0 { tagged_slots(a, R_IN_Z, SL_IN_Z, pes, None, 2)?; }
     Ok(())
 }
@@ -414,7 +440,7 @@ const SET_SLOTS: u64 = (SL_W2_A - SL_W_A) as u64;
 /// Tags 3..5 for buffer A, 6..8 for buffer B. Uses X1..X10, X22.
 fn weight_routine(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Result<(), String> {
     let row = chunks.row_bytes();
-    let (hi, lo, units) = (chunks.hi, chunks.lo(), chunks.units);
+    let (hi, lo, units, short) = (chunks.hi, chunks.lo(), chunks.units, 2 * chunks.short);
     let gs = chunks.group_stride();
     let tables = [R_W_A, R_W_B, R_W_Z];
     let table_slots = [SL_W_A, SL_W_B, SL_W_Z];
@@ -447,20 +473,20 @@ fn weight_routine(a: &mut RngdAssembler, chunks: Chunks, pes: usize) -> Result<(
         axis(a, 2, Value::Word(SLICE_CHANNELS), Value::Word(W_STRIDE), Value::Const(row))?;
         axis(a, 3, Value::Const(hi), Value::Const(row), Value::Const(SLICE_STRIDE))?;
         axis(a, 4, Value::Word(WD_GROUPS), Value::Word(W_GROUP_STEP), Value::Const(gs))?;
-        if lo > 0 && units > 1 {
+        if lo > 0 && short > 0 {
             weight_row(a, [WD_BASE, WD_CHANNELS], pe, hi * row)?;
             set_slice(a, hi, 0)?;
             set_open(a, tables[1], pe)?;
-            fragments(a, FRAG_W, (units - 1) * 256)?;
+            fragments(a, FRAG_W, short)?;
             axis(a, 2, Value::Word(SLICE_CHANNELS), Value::Word(W_STRIDE), Value::Const(row))?;
-            axis(a, 3, Value::Const(lo), Value::Const(row - 256), Value::Const(SLICE_STRIDE))?;
+            axis(a, 3, Value::Const(lo), Value::Const(short), Value::Const(SLICE_STRIDE))?;
             axis(a, 4, Value::Word(WD_GROUPS), Value::Word(W_GROUP_STEP), Value::Const(gs))?;
         }
         if lo > 0 {
             a.load(Width::Dword, 7, 31, ZERO_ADDRESS)?;
-            set_slice(a, hi, (units - 1) * 256)?;
+            set_slice(a, hi, short)?;
             set_open(a, tables[2], pe)?;
-            zero_fragments(a, 256)?;
+            zero_fragments(a, row - short)?;
             axis(a, 2, Value::Word(SLICE_CHANNELS), Value::Const(0), Value::Const(row))?;
             axis(a, 3, Value::Const(lo), Value::Const(0), Value::Const(SLICE_STRIDE))?;
             axis(a, 4, Value::Word(WD_GROUPS), Value::Const(0), Value::Const(gs))?;
@@ -693,13 +719,22 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, element: super::ElementS
     a.store(Width::Dword, 24, 31, ZERO_ADDRESS)?;
     for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 24, offset)?; }
     publish_span(a, 24, 256)?;
-    // Fragments: 256 bytes for 256-byte bases and row strides.
+    // Fragments: 256 bytes for 256-byte bases and row strides. A K off the
+    // 128-column units moves whole 32-byte-aligned runs: the largest piece
+    // that divides both the whole and the short chunk (admission keeps the
+    // bases and strides on 32-byte boundaries).
+    let run = runs(chunks);
     for (base, stride, word) in [(X_BASE, X_STRIDE, FRAG_X), (W_BASE, W_STRIDE, FRAG_W)] {
-        a.load(Width::Dword, 2, 31, base)?;
-        a.load(Width::Dword, 3, 31, stride)?;
-        a.orr_reg64(2, 2, 3)?;
-        a.mov_imm64(3, 256)?;
-        fragment(a)?;
+        match run {
+            Some(bytes) => a.mov_imm64(1, bytes)?,
+            None => {
+                a.load(Width::Dword, 2, 31, base)?;
+                a.load(Width::Dword, 3, 31, stride)?;
+                a.orr_reg64(2, 2, 3)?;
+                a.mov_imm64(3, 256)?;
+                fragment(a)?;
+            }
+        }
         a.store(Width::Dword, 1, 31, word)?;
     }
     a.load(Width::Dword, 1, 31, OUTPUTS)?;
@@ -738,7 +773,7 @@ pub(super) fn emit(a: &mut RngdAssembler, columns: u64, element: super::ElementS
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let wait_tag = |tag: u64| (TucCommand::wait(false, 1, tag as u16), empty);
-    let (short, zero) = (chunks.lo() > 0 && chunks.units > 1, chunks.lo() > 0);
+    let (short, zero) = (chunks.lo() > 0 && chunks.short > 0, chunks.lo() > 0);
     // Weight transfers of buffer SET (tags 3..5) and their WAITs.
     let weight_slots = |set: usize| if set == 0 { [SL_W_A, SL_W_B, SL_W_Z] }
         else { [SL_W2_A, SL_W2_B, SL_W2_Z] };

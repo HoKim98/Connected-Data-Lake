@@ -134,4 +134,8 @@ pub struct OffloadBinding {
     pub host_access_base: u64,
     /// The address of the word holding the page table's page count.
     pub host_access_page_count: u64,
+    /// The linear calling protocol: the call site stores every argument
+    /// register into the host file and passes the guest stack pointer as a
+    /// fourth word.
+    pub linear: bool,
 }

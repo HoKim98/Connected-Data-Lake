@@ -25,7 +25,7 @@ LOADSFR target `0x10/0x18`은 Main0/1을 선택한다. Main0 fetch·commit base�
 | `+0x50/+0x54/+0x58` | u32/u16/u64 | flit 수, packet당 word 수, network geometry |
 | `+0x80/+0x84` | u8/u8 | Main route, channel route |
 | `+0x88..0xf7` | 112 B | DPE 구조 |
-| `+0x100/+0x108` | u8/u32 | commit conversion, SRAM commit base |
+| `+0x100/+0x108` | u8/u32 | commit 변환, SRAM commit base |
 | `+0x10c/+0x10d` | u8/u8 | commit 입력·출력 폭 |
 | `+0x110/+0x120` | u16[8]/i32[8] | commit limits, byte strides |
 | `+0x140` | 32 B | commit mask |

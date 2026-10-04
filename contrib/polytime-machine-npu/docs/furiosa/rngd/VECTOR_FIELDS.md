@@ -31,7 +31,7 @@ VRD `+0x1c8`의 Add/Max/Min/Mul/cluster IO selector는 bits0..2,4..6,8..10,12..1
 | `+0x338` | FP route | `+0x340/+0x360/+0x378` | FMA/FPU/Exp |
 | `+0x380/+0x398` | FP Mul0/Mul1 | `+0x3b0/+0x3b8` | Reduce mode/seed |
 | `+0x3c0/+0x3d0` | accumulator index limits/strides | `+0x3d8` | FP Div |
-| `+0x3f0/+0x3f1` | FXP↔FP conversion | `+0x3f2/+0x3f3` | Split/Concat layer |
+| `+0x3f0/+0x3f1` | FXP↔FP 변환 | `+0x3f2/+0x3f3` | Split/Concat layer |
 | `+0x3f8` | Clip route | `+0x400/+0x418/+0x430` | Clip Add/Max/Min |
 | `+0x448/+0x450` | RF modules/operation bytes | `+0x458` | 여섯 u16 index base |
 | `+0x468..0x527` | 여섯 32-byte indexer | | |

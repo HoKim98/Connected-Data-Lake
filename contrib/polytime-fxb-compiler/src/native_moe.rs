@@ -59,13 +59,92 @@ pub struct MoePlan {
     /// Token rows of one dispatch block.
     pub tokens: u64,
     pub pes: usize,
+    /// Experts spread over several chips.
+    pub shard: Option<Shard>,
+    /// Under a [`Shard`], the output projection's input columns (weighted_v
+    /// and O weight columns) split over the chips: `query_width` is one
+    /// chip's columns, and the chips add their FP32 partial products in chip
+    /// order before the O bias.
+    pub query_split: bool,
 }
 
 impl Default for MoePlan {
     /// GPT-OSS-120B: H 2880, I 2880, 64 × 64 query width, 128 experts, 4 active.
     fn default() -> Self {
         Self { hidden: 2880, intermediate: 2880, query_width: 4096, experts: 128, active: 4,
-            tokens: 128, pes: 4 }
+            tokens: 128, pes: 4, shard: None, query_split: false }
+    }
+}
+
+/// Expert placement of a mixture body that every chip of a stage runs.
+///
+/// Chip `c` holds experts `c·slice .. min((c+1)·slice, E)`: its expert
+/// planes and biases are those rows of the loader's chip-split ports. Each
+/// chip computes the shared passes (output projection, residual, RMSNorm,
+/// router, selection) for every token and the stash rows of its own
+/// experts; the chips then exchange their stash rows through PE peer DMA
+/// and every chip adds a token's rows in rank order, so each chip ends with
+/// the source's output rows.
+///
+/// Exchange area in the shared block, per parity `p` of the exchange
+/// sequence and source chip `s`: the stash region at
+/// `(p·chips + s)·region`, then the 64-byte flag at
+/// `2·chips·region + (p·chips + s)·64`. A chip sends its stash rows and
+/// then its token into its own region and flag of every peer, waits for
+/// every peer's token in its own flags, clears them, and reads the peers'
+/// rows from its regions. Alternating parities keep a region's rows until
+/// every reader has added them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shard {
+    pub chips: u64,
+    /// Experts per chip.
+    pub slice: u64,
+    /// Guest offset of the placement words ([`crate::descriptor::ChipPlacement`]).
+    pub words: u64,
+    /// Offset of this body's exchange area in the shared block.
+    pub area: u64,
+    /// Nonzero tag of the exchange tokens.
+    pub tag: u32,
+}
+
+/// PE runtime slot of `peer_dma(source, destination, bytes)`, which answers
+/// a request identity, and of `yield_task(code, 0, 0)`, which with code
+/// `0x300 | identity` returns once that request completes. The supplied GPT
+/// mid image (`mid_tokenwise_moe_tw4` PE text `0x1aa40..0x1aa64`) issues the
+/// same yield and continues without reading its return value.
+const PEER_DMA_SLOT: u32 = 0x4f90;
+const YIELD_SLOT: u32 = 0x4fc0;
+const CALLBACK_PAGE: u64 = 0xfb000;
+/// PE address of local HBM and of the peer windows: chip `v` of `n` chips
+/// appears at `(REMOTE_WINDOWS + n + v·((16 − n)/n)) << 32`, plus the
+/// 32-bit task offset of a shared block.
+const LOCAL_HBM: u64 = 0xc0_0000_0000;
+const REMOTE_WINDOWS: u64 = 0x80;
+const WINDOW_SLOTS: u64 = 16;
+/// Flag polls before a missing peer token reports a stall.
+const FLAG_POLLS: u64 = 1 << 32;
+
+impl Shard {
+    fn region_bytes(&self, plan: &MoePlan) -> u64 {
+        round256(plan.tokens * plan.active * plan.hidden * 2)
+    }
+
+    fn flags_offset(&self, plan: &MoePlan) -> u64 { 2 * self.chips * self.region_bytes(plan) }
+
+    /// Shared-block bytes of the exchange area.
+    pub fn exchange_bytes(&self, plan: &MoePlan) -> u64 {
+        round256(self.flags_offset(plan) + 2 * self.chips * 64)
+    }
+
+    /// Peer-window address of the shared block of chip `peer`, less the
+    /// local HBM base: add a local shared-block address.
+    fn window(&self, peer: u64) -> Result<u64, String> {
+        let chips = self.chips;
+        if chips < 2 || chips > WINDOW_SLOTS / 2 || peer >= chips {
+            return Err(format!("peer window of chip {peer} among {chips} chips"));
+        }
+        Ok(((REMOTE_WINDOWS + chips + peer * ((WINDOW_SLOTS - chips) / chips)) << 32)
+            .wrapping_sub(LOCAL_HBM))
     }
 }
 
@@ -111,9 +190,14 @@ const L_E: u32 = 304;
 const L_COUNT: u32 = 312;
 const L_FIRST: u32 = 320;
 const L_J: u32 = 328;
+/// First and end expert of this chip.
+const L_LO: u32 = 336;
 const L_ARENA: u32 = 344;
 const L_TOKEN: u32 = 352;
 const L_STATUS: u32 = 360;
+const L_HI: u32 = 368;
+/// Token of the current exchange.
+const L_EXCHANGE: u32 = 376;
 /// Guest offsets of the sixteen mixture operands (words 0..15).
 const PORTS: u32 = 384;
 /// Register file of the embedded matrix body: X, W, Y, M, N, K.
@@ -129,6 +213,8 @@ struct Arena {
     buf1: u64,
     buf2: u64,
     buf3: u64,
+    /// FP32 partial rows of the other chips under `query_split`.
+    buf4: u64,
     row0: u64,
     row1: u64,
     router_bias: u64,
@@ -174,7 +260,13 @@ impl MoePlan {
             && (1..=MAX_ACTIVE).contains(&self.active) && self.active <= self.experts
             && self.tokens > 0 && self.tokens <= 1024 && (1..=4).contains(&self.pes)
             && self.hidden <= 0xffff && self.intermediate <= 0xffff;
-        if ok { Ok(()) } else { Err(format!("mixture geometry {self:?} outside the device form")) }
+        let shard_ok = self.shard.is_none_or(|shard| shard.chips >= 2 && shard.slice > 0
+            && shard.slice * shard.chips >= self.experts && shard.tag != 0
+            && shard.words % 256 == 0 && shard.area % 256 == 0)
+            // An FP32 partial row fits the region of a stash row block.
+            && (!self.query_split || (self.shard.is_some() && self.active >= 2));
+        if ok && shard_ok { Ok(()) }
+        else { Err(format!("mixture geometry {self:?} outside the device form")) }
     }
 
     fn widths(&self) -> Vec<u64> {
@@ -197,6 +289,7 @@ impl MoePlan {
         let buf1 = take(GROUP * wide * 2);
         let buf2 = take(GROUP * wide * 2);
         let buf3 = take(GROUP * self.intermediate * 4);
+        let buf4 = take(GROUP * self.hidden * 4);
         let row0 = take(2 * 2 * wide);
         let row1 = take(2 * 2 * wide);
         let router_bias = take(2 * self.experts);
@@ -210,7 +303,7 @@ impl MoePlan {
         let entries = take(8 * self.tokens * self.active);
         let zero = take(256);
         let descriptor = take(256);
-        Arena { buf0, buf1, buf2, buf3, row0, row1, router_bias, scores, keys, routes,
+        Arena { buf0, buf1, buf2, buf3, buf4, row0, row1, router_bias, scores, keys, routes,
             route_count, counts, offsets, cursor, entries, zero, descriptor, bytes: at }
     }
 
@@ -430,6 +523,29 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     a.b_cond(Condition::Eq, outside)?;
     a.cmp_imm64(1, 2)?;
     a.b_cond(Condition::Hi, outside)?;
+    // This chip's experts: lo = chip · slice, hi = min(lo + slice, E).
+    match plan.shard {
+        Some(shard) => {
+            guest(&mut a, 1, shard.words + crate::descriptor::PLACEMENT_CHIP)?;
+            a.load(Width::Dword, 1, 1, 0)?;
+            a.mov_imm64(2, shard.chips)?;
+            a.cmp_reg64(1, 2)?;
+            a.b_cond(Condition::Cs, outside)?;
+            scale(&mut a, 1, 1, shard.slice)?;
+            a.store(Width::Dword, 1, 31, L_LO)?;
+            a.mov_imm64(2, shard.slice)?;
+            a.add_reg64(1, 1, 2)?;
+            a.mov_imm64(2, e)?;
+            a.cmp_reg64(1, 2)?;
+            a.csel64(1, 1, 2, Condition::Cc)?;
+            a.store(Width::Dword, 1, 31, L_HI)?;
+        }
+        None => {
+            a.store(Width::Dword, 31, 31, L_LO)?;
+            a.mov_imm64(1, e)?;
+            a.store(Width::Dword, 1, 31, L_HI)?;
+        }
+    }
 
     // Zero columns of the gathered and activated matrices past H and I.
     zero_columns(&mut a, &arena_map, ws.gathered, 2 * h, 2 * kph, plan.tokens, stalled)?;
@@ -462,7 +578,10 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     // O bias and post-attention gamma: the expert passes reuse these rows.
     stage_row(&mut a, copy_entry, arena_map.row0, 3, 2 * h)?;
     stage_row(&mut a, copy_entry, arena_map.row1, 4, 2 * h)?;
-    residual_norm(&mut a, copy_entry, &arena_map, &ws, h)?;
+    if let Some(shard) = plan.shard.filter(|_| plan.query_split) {
+        exchange(&mut a, plan, &shard, stalled, ws.projected, 4 * h)?;
+    }
+    residual_norm(&mut a, copy_entry, &arena_map, &ws, plan)?;
     // Router scores S = N · R^T.
     a.load(Width::Dword, 3, 31, L_TB)?;
     matrix_call(&mut a, matrix_entry, returned, [Arg::Const(ws.normalized), Arg::Port(5),
@@ -471,7 +590,10 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     dispatch_lists(&mut a, &arena_map, e, act)?;
     experts(&mut a, Entries { copy: copy_entry, matrix: matrix_entry, dequantize: dequantize_entry },
         &arena_map, &ws, plan, returned, outside)?;
-    combine(&mut a, copy_entry, &arena_map, &ws, h, act)?;
+    if let Some(shard) = plan.shard {
+        exchange(&mut a, plan, &shard, stalled, ws.stash, 2 * act * h)?;
+    }
+    combine(&mut a, copy_entry, &arena_map, &ws, plan)?;
     a.load(Width::Dword, 1, 31, L_T0)?;
     a.load(Width::Dword, 2, 31, L_TB)?;
     a.add_reg64(1, 1, 2)?;
@@ -634,9 +756,10 @@ fn zero_columns(a: &mut RngdAssembler, arena_map: &Arena, base: u64, from: u64, 
 /// Residual and RMSNorm over the block, GROUP rows at a time:
 /// `out = bf16(h + bf16(p + b_o))` to the output rows, then the normalized
 /// rows to the workspace. Row0 holds b_o, row1 γ.
-fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, h: u64)
+fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan)
     -> Result<(), String>
 {
+    let h = plan.hidden;
     let (next, done) = (a.label(), a.label());
     a.store(Width::Dword, 31, 31, L_J)?;
     a.bind(next)?;
@@ -649,13 +772,18 @@ fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspac
     a.cmp_reg64(22, 3)?;
     a.csel64(22, 22, 3, Condition::Cc)?; // X22 = rows of the group
     // Stage P rows and hidden rows.
-    arena(a, 1, map.buf0)?;
-    scale(a, 2, 21, 4 * h)?;
-    a.mov_imm64(3, ws.projected)?;
-    a.add_reg64(2, 2, 3)?;
-    a.add_reg64(2, 2, 20)?;
-    scale(a, 3, 22, 4 * h)?;
-    copy(a, entry, 1, 2, 3)?;
+    match plan.shard.filter(|_| plan.query_split) {
+        None => {
+            arena(a, 1, map.buf0)?;
+            scale(a, 2, 21, 4 * h)?;
+            a.mov_imm64(3, ws.projected)?;
+            a.add_reg64(2, 2, 3)?;
+            a.add_reg64(2, 2, 20)?;
+            scale(a, 3, 22, 4 * h)?;
+            copy(a, entry, 1, 2, 3)?;
+        }
+        Some(shard) => partial_sum(a, entry, map, ws, plan, &shard)?,
+    }
     arena(a, 1, map.buf1)?;
     a.load(Width::Dword, 2, 31, L_T0)?;
     a.add_reg64(2, 2, 21)?;
@@ -769,6 +897,59 @@ fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspac
     a.store(Width::Dword, 21, 31, L_J)?;
     a.b(next)?;
     a.bind(done)
+}
+
+/// The O product rows of the group (X21 first row, X22 rows) into buf0 as
+/// the chips' FP32 partial rows added in chip order: chip 0's partial,
+/// then each further chip's added lane by lane. This chip's partial sits in
+/// the workspace; a peer's arrived in its region of the current exchange.
+/// Uses X1..X7, X10..X12, X24..X26.
+fn partial_sum(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan,
+    shard: &Shard) -> Result<(), String>
+{
+    use crate::descriptor::{PLACEMENT_CHIP, PLACEMENT_SHARED};
+    let h = plan.hidden;
+    guest(a, 26, shard.words + PLACEMENT_CHIP)?;
+    a.load(Width::Dword, 26, 26, 0)?;
+    for chip in 0..shard.chips {
+        let (peer, staged) = (a.label(), a.label());
+        // X2 = the chip's partial row X21 of the block.
+        scale(a, 2, 21, 4 * h)?;
+        a.cmp_imm64(26, chip as u16)?;
+        a.b_cond(Condition::Ne, peer)?;
+        a.mov_imm64(3, ws.projected)?;
+        a.add_reg64(2, 2, 3)?;
+        a.add_reg64(2, 2, 20)?;
+        a.b(staged)?;
+        a.bind(peer)?;
+        a.mov_imm64(25, chip)?;
+        exchange_slot(a, 3, 25, shard.chips, shard.region_bytes(plan))?;
+        a.add_reg64(2, 2, 3)?;
+        guest(a, 1, shard.words + PLACEMENT_SHARED)?;
+        a.load(Width::Dword, 1, 1, 0)?;
+        a.add_reg64(2, 2, 1)?;
+        a.mov_imm64(3, shard.area)?;
+        a.add_reg64(2, 2, 3)?;
+        a.bind(staged)?;
+        arena(a, 1, if chip == 0 { map.buf0 } else { map.buf4 })?;
+        scale(a, 3, 22, 4 * h)?;
+        copy(a, entry, 1, 2, 3)?;
+        if chip == 0 { continue; }
+        // buf0 += buf4 over the group's rows.
+        arena(a, 1, map.buf0)?;
+        arena(a, 2, map.buf4)?;
+        scale(a, 6, 22, h / 4)?;
+        let lanes = a.label();
+        a.bind(lanes)?;
+        ldr_q(a, 0, 1);
+        ldr_q_post(a, 1, 2, 16);
+        a.emit_word(three(0x4e20_d400, 0, 0, 1)); // fadd v0.4s, v0.4s, v1.4s
+        str_q_post(a, 0, 1, 16);
+        a.sub_imm64(6, 6, 1)?;
+        a.cmp_imm64(6, 0)?;
+        a.b_cond(Condition::Ne, lanes)?;
+    }
+    Ok(())
 }
 
 /// X{dst} = bf16_round(s{src}) as FP32 bits in s{src}. Uses X5..X7.
@@ -1066,10 +1247,12 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     let (h, i, act) = (plan.hidden, plan.intermediate, plan.active);
     let (kph, kpi) = (plan.padded_hidden(), plan.padded_intermediate());
     let (next, done, skip) = (a.label(), a.label(), a.label());
-    a.store(Width::Dword, 31, 31, L_E)?;
+    a.load(Width::Dword, 21, 31, L_LO)?;
+    a.store(Width::Dword, 21, 31, L_E)?;
     a.bind(next)?;
     a.load(Width::Dword, 21, 31, L_E)?;
-    a.cmp_imm64(21, plan.experts as u16)?;
+    a.load(Width::Dword, 2, 31, L_HI)?;
+    a.cmp_reg64(21, 2)?;
     a.b_cond(Condition::Cs, done)?;
     arena(a, 1, map.counts)?;
     a.lsl_imm64(2, 21, 3)?;
@@ -1105,9 +1288,9 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     a.add_imm64(22, 22, 1)?;
     a.b(gather)?;
     a.bind(gathered)?;
-    // Up and gate: planes from physical row e·I·pitch.
+    // Up and gate: planes from physical row e·I·pitch of this chip's planes.
     for (codes, scales, target) in [(7_u32, 8_u32, ws.up), (10, 11, ws.gate)] {
-        a.load(Width::Dword, 1, 31, L_E)?;
+        local_expert(a, 1)?;
         scale(a, 1, 1, i)?;
         a.load(Width::Dword, 2, 31, L_PITCH)?;
         a.mul_reg64(1, 1, 2)?; // physical row
@@ -1126,15 +1309,15 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
             Arg::Const(kph)])?;
     }
     // SwiGLU rows into the activated matrix (rows of KpI columns).
-    a.load(Width::Dword, 21, 31, L_E)?;
+    local_expert(a, 21)?;
     scale(a, 21, 21, i)?;
     stage_bias(a, entries.copy, map.row0, 9, 21, i)?;
-    a.load(Width::Dword, 21, 31, L_E)?;
+    local_expert(a, 21)?;
     scale(a, 21, 21, i)?;
     stage_bias(a, entries.copy, map.row1, 12, 21, i)?;
     swiglu_rows(a, entries.copy, map, ws, i, kpi)?;
     // Down: planes from row e·H.
-    a.load(Width::Dword, 1, 31, L_E)?;
+    local_expert(a, 1)?;
     scale(a, 1, 1, h)?;
     scale(a, 3, 1, i / 2)?;
     a.load(Width::Dword, 4, 31, PORTS + 8 * 13)?;
@@ -1150,7 +1333,7 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     // Weighted stash rows.
     arena(a, 1, map.row0)?;
     port(a, 2, 15)?;
-    a.load(Width::Dword, 3, 31, L_E)?;
+    local_expert(a, 3)?;
     scale(a, 3, 3, 2 * h)?;
     a.add_reg64(2, 2, 3)?;
     a.mov_imm64(3, 2 * h)?;
@@ -1162,6 +1345,135 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     a.store(Width::Dword, 21, 31, L_E)?;
     a.b(next)?;
     a.bind(done)
+}
+
+/// X{dst} = the current expert's index among this chip's experts. Uses X9.
+fn local_expert(a: &mut RngdAssembler, dst: u8) -> Result<(), String> {
+    a.load(Width::Dword, dst, 31, L_E)?;
+    a.load(Width::Dword, 9, 31, L_LO)?;
+    a.sub_reg64(dst, dst, 9)
+}
+
+/// `blr` through the PE runtime callback pointer at `CALLBACK_PAGE + slot`.
+/// Uses X9, X10 and the AAPCS64 caller-saved state.
+fn runtime_call(a: &mut RngdAssembler, slot: u32) -> Result<(), String> {
+    a.mov_imm64(9, CALLBACK_PAGE)?;
+    a.load(Width::Dword, 10, 9, slot)?;
+    a.emit_word(0xd63f_0000 | (10 << 5)); // blr x10
+    Ok(())
+}
+
+/// Copy X2 bytes from local X0 to peer-window X1 and yield until the
+/// transfer completes.
+fn peer_copy(a: &mut RngdAssembler) -> Result<(), String> {
+    a.dsb_sy();
+    runtime_call(a, PEER_DMA_SLOT)?;
+    a.mov_imm64(9, 0xff)?;
+    a.and_reg64(0, 0, 9)?;
+    a.mov_imm64(9, 0x300)?;
+    a.orr_reg64(0, 0, 9)?;
+    a.mov_imm64(1, 0)?;
+    a.mov_imm64(2, 0)?;
+    runtime_call(a, YIELD_SLOT)
+}
+
+/// X{dst} = `(parity · chips + chip) · unit` of the current exchange for
+/// chip X{chip}. Uses X9.
+fn exchange_slot(a: &mut RngdAssembler, dst: u8, chip: u8, chips: u64, unit: u64)
+    -> Result<(), String>
+{
+    a.load(Width::Dword, dst, 31, L_EXCHANGE)?;
+    a.mov_imm64(9, 1)?;
+    a.and_reg64(dst, dst, 9)?;
+    a.mov_imm64(9, chips)?;
+    a.mul_reg64(dst, dst, 9)?;
+    a.add_reg64(dst, dst, chip)?;
+    a.mov_imm64(9, unit)?;
+    a.mul_reg64(dst, dst, 9)
+}
+
+/// Send this chip's rows of the block (`row_bytes` a token from guest
+/// `source`) and its token to every peer, then wait for every peer's token
+/// ([`Shard`]).
+fn exchange(a: &mut RngdAssembler, plan: &MoePlan, shard: &Shard, stalled: Label, source: u64,
+    row_bytes: u64) -> Result<(), String>
+{
+    use crate::descriptor::{PLACEMENT_CHIP, PLACEMENT_OUTBOX, PLACEMENT_SEQUENCE, PLACEMENT_SHARED};
+    let region = shard.region_bytes(plan);
+    let flags = shard.flags_offset(plan);
+    // X21 placement words, X26 this chip.
+    guest(a, 21, shard.words)?;
+    a.load(Width::Dword, 26, 21, PLACEMENT_CHIP as u32)?;
+    a.load(Width::Dword, 1, 21, PLACEMENT_SEQUENCE as u32)?;
+    a.add_imm64(1, 1, 1)?;
+    a.store(Width::Dword, 1, 21, PLACEMENT_SEQUENCE as u32)?;
+    a.mov_imm64(2, 0xffff_ffff)?;
+    a.and_reg64(1, 1, 2)?;
+    a.mov_imm64(2, u64::from(shard.tag) << 32)?;
+    a.orr_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, L_EXCHANGE)?;
+    a.store(Width::Dword, 1, 21, PLACEMENT_OUTBOX as u32)?;
+    for word in 1..8_u32 {
+        a.store(Width::Dword, 31, 21, PLACEMENT_OUTBOX as u32 + 8 * word)?;
+    }
+    a.add_imm64(1, 21, PLACEMENT_OUTBOX as u16)?;
+    a.dc_civac(1)?;
+    a.dsb_sy();
+    for peer in 0..shard.chips {
+        let skip = a.label();
+        a.cmp_imm64(26, peer as u16)?;
+        a.b_cond(Condition::Eq, skip)?;
+        // X22 = the peer's exchange area through its window.
+        a.load(Width::Dword, 22, 21, PLACEMENT_SHARED as u32)?;
+        a.mov_imm64(9, shard.window(peer)?.wrapping_add(shard.area))?;
+        a.add_reg64(22, 22, 9)?;
+        // Stash rows of the block into this chip's region.
+        exchange_slot(a, 1, 26, shard.chips, region)?;
+        a.add_reg64(1, 22, 1)?;
+        guest(a, 0, source)?;
+        a.load(Width::Dword, 2, 31, L_TB)?;
+        scale(a, 2, 2, row_bytes)?;
+        peer_copy(a)?;
+        // The token into this chip's flag.
+        exchange_slot(a, 1, 26, shard.chips, 64)?;
+        a.add_reg64(1, 22, 1)?;
+        a.mov_imm64(9, flags)?;
+        a.add_reg64(1, 1, 9)?;
+        a.add_imm64(0, 21, PLACEMENT_OUTBOX as u16)?;
+        a.mov_imm64(2, 64)?;
+        peer_copy(a)?;
+        a.bind(skip)?;
+    }
+    a.load(Width::Dword, 25, 31, L_EXCHANGE)?;
+    for peer in 0..shard.chips {
+        let (skip, poll, arrived) = (a.label(), a.label(), a.label());
+        a.cmp_imm64(26, peer as u16)?;
+        a.b_cond(Condition::Eq, skip)?;
+        // X24 = this chip's flag of the peer.
+        a.mov_imm64(1, peer)?;
+        exchange_slot(a, 24, 1, shard.chips, 64)?;
+        a.load(Width::Dword, 1, 21, PLACEMENT_SHARED as u32)?;
+        a.add_reg64(24, 24, 1)?;
+        a.mov_imm64(9, shard.area + flags)?;
+        a.add_reg64(24, 24, 9)?;
+        a.mov_imm64(23, FLAG_POLLS)?;
+        a.bind(poll)?;
+        a.dc_civac(24)?;
+        a.dsb_sy();
+        a.load(Width::Dword, 1, 24, 0)?;
+        a.cmp_reg64(1, 25)?;
+        a.b_cond(Condition::Eq, arrived)?;
+        a.sub_imm64(23, 23, 1)?;
+        a.cmp_imm64(23, 0)?;
+        a.b_cond(Condition::Ne, poll)?;
+        a.b(stalled)?;
+        a.bind(arrived)?;
+        a.store(Width::Dword, 31, 24, 0)?;
+        a.dc_civac(24)?;
+        a.dsb_sy();
+        a.bind(skip)?;
+    }
+    Ok(())
 }
 
 /// Rows j of the current expert, GROUP at a time: U and G rows in, the
@@ -1340,10 +1652,12 @@ fn stash_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, 
 }
 
 /// Every token of the block: `out = bf16(out + bf16(Σ_k stash_k))`, ranks
-/// added in order from 0.0.
-fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, h: u64, act: u64)
+/// added in order from 0.0. Under a [`Shard`] each rank row comes from the
+/// chip that holds its expert: this chip's stash or that chip's region.
+fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan)
     -> Result<(), String>
 {
+    let (h, act) = (plan.hidden, plan.active);
     let (next, done) = (a.label(), a.label());
     a.mov_imm64(21, 0)?;
     a.bind(next)?;
@@ -1357,13 +1671,60 @@ fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, h: 
     let staged = a.label();
     a.cmp_imm64(22, 0)?;
     a.b_cond(Condition::Eq, staged)?;
-    arena(a, 1, map.buf0)?;
-    scale(a, 2, 21, 2 * h * act)?;
-    a.mov_imm64(3, ws.stash)?;
-    a.add_reg64(2, 2, 3)?;
-    a.add_reg64(2, 2, 20)?;
-    scale(a, 3, 22, 2 * h)?;
-    copy(a, entry, 1, 2, 3)?;
+    match plan.shard {
+        None => {
+            arena(a, 1, map.buf0)?;
+            scale(a, 2, 21, 2 * h * act)?;
+            a.mov_imm64(3, ws.stash)?;
+            a.add_reg64(2, 2, 3)?;
+            a.add_reg64(2, 2, 20)?;
+            scale(a, 3, 22, 2 * h)?;
+            copy(a, entry, 1, 2, 3)?;
+        }
+        Some(shard) => {
+            use crate::descriptor::{PLACEMENT_CHIP, PLACEMENT_SHARED};
+            // X24 rank, X25 entry t·A + k, X26 owner chip of its expert.
+            let (rank, own, staged_rank) = (a.label(), a.label(), a.label());
+            a.mov_imm64(24, 0)?;
+            a.bind(rank)?;
+            a.cmp_reg64(24, 22)?;
+            a.b_cond(Condition::Cs, staged)?;
+            scale(a, 25, 21, act)?;
+            a.add_reg64(25, 25, 24)?;
+            arena(a, 1, map.routes)?;
+            a.lsl_imm64(2, 25, 3)?;
+            a.add_reg64(1, 1, 2)?;
+            a.load(Width::Word, 26, 1, 0)?;
+            a.mov_imm64(9, shard.slice)?;
+            a.udiv_reg64(26, 26, 9)?;
+            // Source row: this chip's stash, or the owner's region here.
+            scale(a, 2, 25, 2 * h)?;
+            guest(a, 1, shard.words + PLACEMENT_CHIP)?;
+            a.load(Width::Dword, 1, 1, 0)?;
+            a.cmp_reg64(1, 26)?;
+            a.b_cond(Condition::Eq, own)?;
+            exchange_slot(a, 3, 26, shard.chips, shard.region_bytes(plan))?;
+            a.add_reg64(2, 2, 3)?;
+            guest(a, 1, shard.words + PLACEMENT_SHARED)?;
+            a.load(Width::Dword, 1, 1, 0)?;
+            a.add_reg64(2, 2, 1)?;
+            a.mov_imm64(3, shard.area)?;
+            a.add_reg64(2, 2, 3)?;
+            a.b(staged_rank)?;
+            a.bind(own)?;
+            a.mov_imm64(3, ws.stash)?;
+            a.add_reg64(2, 2, 3)?;
+            a.add_reg64(2, 2, 20)?;
+            a.bind(staged_rank)?;
+            arena(a, 1, map.buf0)?;
+            scale(a, 3, 24, 2 * h)?;
+            a.add_reg64(1, 1, 3)?;
+            a.mov_imm64(3, 2 * h)?;
+            copy(a, entry, 1, 2, 3)?;
+            a.add_imm64(24, 24, 1)?;
+            a.b(rank)?;
+        }
+    }
     a.bind(staged)?;
     // Output row t0 + t.
     a.load(Width::Dword, 23, 31, L_T0)?;
@@ -1671,9 +2032,10 @@ fn stage_plan(stage: &serde_json::Value) -> MoePlan {
 /// writes. A candidate takes four integers, reaches the exponential, the
 /// square root and FP32 products, and calls an `mxfp4_project` record
 /// ([`native_mxfp4::find_projects`]); the generated case rejects a record
-/// whose output differs from [`reference`]. A case the interpreter refuses
-/// (a data address without a linked placement, as `Mxfp4::decode_block`
-/// carries in the current frontend output) leaves the structural evidence.
+/// whose output differs from [`reference`]. The interpreter reads every
+/// linked address row through `polytime_core::portable::decode::decode_linked`,
+/// so the case runs the record whole, `Mxfp4::decode_block` included; a case
+/// the interpreter stops keeps the record selected by its call structure.
 pub fn find_mixtures(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[u32])
     -> Vec<(u32, ShapeLayout)>
 {
@@ -1723,8 +2085,27 @@ pub fn find_mixtures(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[
 impl LeafLowering for MixtureLeaves {
     fn name(&self) -> &str { "MoE dispatch" }
 
+    fn stage_key(&self) -> Option<&str> { Some("moe") }
+
+    fn exchange_bytes(&self, stage: &serde_json::Value, chips: u32) -> Result<u64, String> {
+        let plan = stage_plan(stage);
+        let shard = Shard { chips: u64::from(chips), slice: plan.experts.div_ceil(u64::from(chips)),
+            words: 0, area: 0, tag: 1 };
+        Ok(if chips > 1 { shard.exchange_bytes(&plan) } else { 0 })
+    }
+
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
-        let plan = stage_plan(context.stage);
+        let mut plan = stage_plan(context.stage);
+        plan.shard = context.placement.map(|placement| {
+            let chips = u64::from(placement.chips);
+            Shard { chips, slice: plan.experts.div_ceil(chips), words: placement.words,
+                area: placement.area, tag: placement.tag }
+        });
+        // weighted_v (operand 0) split along its columns splits the output
+        // projection's contraction over the chips.
+        plan.query_split = plan.shard.is_some() && context.stage.get("chip_split")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|pairs| pairs.iter().any(|pair| pair == &serde_json::json!([0, 1])));
         let mut bodies = Vec::new();
         let mut workspace_bytes = 0;
         for (record, layout) in find_mixtures(context.image, context.polyasm_bytes, context.closure) {

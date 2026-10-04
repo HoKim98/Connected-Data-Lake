@@ -2952,12 +2952,32 @@ impl Lowering<'_> {
                 (binding.caller_record, binding.call_pc) == fx.site
                     && binding.callee_record == self.image.bodies.bodies()[index].record)
         {
-            let argument = fx.rx(0);
-            fx.host_file = true;
-            fx.line(format_args!("  store i64 {argument}, ptr %hf, align 8"));
-            let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.entry));
-            let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
-            let status = fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context})"));
+            let linear = binding.linear.then(|| fx.rx(STACK_REGISTER));
+            let status = match &linear {
+                // Linear protocol: every argument register the callee reads,
+                // and the guest stack pointer its frames grow below.
+                Some(stack) => {
+                    fx.host_file = true;
+                    let live_in = fx.plan.live_in.get(index).copied().unwrap_or(0) | 1;
+                    for slot in bits(live_in).filter(|&bit| usize::from(bit) < self.host_call_width.min(32)) {
+                        let value = fx.rx(slot);
+                        let at = fx.op(format_args!("getelementptr inbounds [{} x i64], ptr %hf, i64 0, i64 {slot}",
+                            self.host_call_width));
+                        fx.line(format_args!("  store i64 {value}, ptr {at}, align 8"));
+                    }
+                    let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.entry));
+                    let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
+                    fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context}, i64 {stack})"))
+                }
+                None => {
+                    let argument = fx.rx(0);
+                    fx.host_file = true;
+                    fx.line(format_args!("  store i64 {argument}, ptr %hf, align 8"));
+                    let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.entry));
+                    let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
+                    fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context})"))
+                }
+            };
             let declined = fx.op(format_args!("icmp eq i64 {status}, {}",
                 ::polytime_machine_host::library::OFFLOAD_DECLINED));
             let (source, resident, join) = (fx.split(), fx.split(), fx.split());

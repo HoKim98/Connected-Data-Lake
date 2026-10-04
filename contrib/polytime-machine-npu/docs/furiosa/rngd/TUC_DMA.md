@@ -26,7 +26,7 @@ Opcode 7은 operand 1개, 5/10/11은 2개, 8은 3개, 12/13은 4개를 소비한
 
 `submit_tuc_batch_with_timeout`은 command 최대 63개와 operand cell 최대 64개를 사용한다. 독립 operand cell과 command를 게시하고 `DSB SY`·tail store로 묶음을 공개한다. `submit_tuc_batch_with_completion`은 묶음 게시에 이어 command head가 tail과 같아지는 지점까지 `0x0c000020`을 poll한다. 묶음 끝의 WAIT가 DMA·EXEC 완료를 head 전진에 묶는다. 순회 한도는 `0x100000`(약 3 s), 소진 상태값은 37이다.
 
-DMA tag 하나는 in-flight transfer 하나를 추적한다. 묶음의 transfer마다 고유 tag(operand bits 40..44)와 그 tag의 WAIT를 둔다. 공급 mid image의 DMA·WAIT 순서(`D0 W0 D0 D1 W0 D0 W1 … D2 D1 D0 D3 D4 W1 W0 W3 W4`)도 tag마다 in-flight transfer를 하나로 유지한다. 한 tag에 transfer 여럿을 싣고 WAIT 하나를 두면 WAIT는 그중 하나를 묶고 나머지 transfer는 head 전진과 독립으로 진행한다. 그 구성에서 묶음 k+1은 덮어쓴 descriptor와 in-flight data를 읽는다(K-group 행렬: Y가 채움값을 유지하거나 panel 사이 row가 섞임, split-K fold: 앞 row block의 partial을 읽음, [CROSS_SLICE_MATMUL.md](CROSS_SLICE_MATMUL.md)).
+DMA tag 하나는 in-flight transfer 하나를 추적한다. 묶음은 transfer마다 고유 tag(operand bits 40..44)와 그 tag의 WAIT를 둔다. 공급 mid image의 DMA·WAIT 순서(`D0 W0 D0 D1 W0 D0 W1 … D2 D1 D0 D3 D4 W1 W0 W3 W4`)도 tag마다 in-flight transfer 하나를 유지한다. 한 tag에 transfer 여럿과 WAIT 하나를 둔 묶음에서 WAIT는 그중 transfer 하나를 head 전진에 묶고, 나머지 transfer는 head 전진과 독립으로 진행한다. 이 구성의 묶음 k+1은 덮어쓴 descriptor와 in-flight data를 읽는다(K-group 행렬의 Y 채움값 잔류와 panel 간 row 혼합, split-K fold의 앞 row block partial 읽기; [CROSS_SLICE_MATMUL.md](CROSS_SLICE_MATMUL.md)).
 
 ## DMA_W descriptor
 
@@ -38,39 +38,36 @@ DMA_W operand bits 0..39는 256B 정렬 descriptor 주소, 40..44는 tag, 47은 
 | `+0x08` | u16 선택 축 bits0..2, 목록 주소 형식 bit8 |
 | `+0x0c` | u32 `indirect_descriptor_access_count` |
 | `+0x10/+0x18` | source/destination base u64 |
-| `+0x20/+0x30` | source limits u16[8] / byte strides i32[8] |
-| `+0x50/+0x60` | destination limits u16[8] / byte strides i32[8] |
+| `+0x20/+0x30` | source limits u16[8] / byte strides u32[8] |
+| `+0x50/+0x60` | destination limits u16[8] / byte strides u32[8] |
 | `+0x80` | i32[32] 목록 주소 또는 byte delta |
 
-Axis 0의 stride는 fragment byte 폭이다. 공급 descriptor의 limit 0은 1이고 stride 0인 축은 같은 주소를 복제한다. 224B fragment와 limits `[1,2,8,2,1,1,1,1]`은 `224*2*8*2=7168`B를 전송한다. Indirect selector bit8=1은 tail의 각 항목을 index 목록 주소로, bit8=0은 tail 항목 자체를 byte delta로 읽는다. Metadata 1/2는 source/destination limits를 선택한다. 선택 축 `d`와 limits `L`의 접근 횟수는 `q=ceil(L[d]/64)*product(L[d+1..8])`; 목록 형식은 `L[d]≤2048`, `q<0x1000000`을 요구한다. 직접 주소 형식의 q는 1, tail의 목록 주소 용량은 32개, 항목 i의 byte 주소는 `P+256*i`다. 공급 b7 ELF `0x830ab60..0x830ac45`가 selector·축 곱·q를 구성한다.
+Axis 0의 stride는 fragment byte 폭이다. 공급 descriptor의 limit 0은 1이고 stride 0인 축은 같은 주소를 복제한다. Stride 필드는 부호 없는 값이다: row stride −256으로 256 B row 8개를 옮기는 HBM→HBM descriptor는 첫 row 하나만 목적 위치에 둔다. Fragment 폭의 상한은 8 KiB다: 28 KiB fragment는 앞 4 KiB(28672 mod 8192)를 옮기고, 그 소요 시간 3.4 µs는 옮긴 4 KiB의 값이다. Weight·입력 전송은 8 KiB 이하 fragment를 쓴다. 224B fragment와 limits `[1,2,8,2,1,1,1,1]`은 `224*2*8*2=7168`B를 전송한다. Indirect selector bit8=1은 tail의 각 항목을 index 목록 주소로, bit8=0은 tail 항목 자체를 byte delta로 읽는다. Metadata 1/2는 source/destination limits를 선택한다. 선택 축 `d`와 limits `L`의 접근 횟수는 `q=ceil(L[d]/64)*product(L[d+1..8])`; 목록 형식은 `L[d]≤2048`, `q<0x1000000`을 요구한다. 직접 주소 형식의 q는 1, tail의 목록 주소 용량은 32개, 항목 i의 byte 주소는 `P+256*i`다. 공급 b7 ELF `0x830ab60..0x830ac45`가 selector·축 곱·q를 구성한다.
+
+Byte delta 형식(bit8=0)에서 indirect 쪽 선택 축 원소 i의 주소는 `base + i·stride[d] + delta[i]`다. 그 축 stride를 0으로 두면 tail i32 delta 32개가 row 주소를 정한다: 256 B row 8·32개의 역순 이동과 128 B fragment 2개 row(축 2)가 정확하고, transfer 하나가 1.16–1.32 µs다. 한 transfer 안에서 같은 주소에 쓰는 row들은 임의 순서로 끝난다(32 row를 한 주소에 쓰면 row 30이 남는다). `native_rows.rs`의 gather·scatter와 attention leaf의 cache row gather(`native_copy::emit_indexed_rows`)는 오름차순 run 밖의 row를 이 형식의 transfer 하나에 32개까지 싣는다(`benchmarks/rngd-dma-indirect-rows-*`).
 
 ## 전송 대역
 
-고정 VM의 fused PE 4개가 DMA_W 하나로 PE마다 64 slice에 같은 크기의 run을 옮긴 단일 본문 계측이다(`benchmarks/rngd-qwen-dma-bodies-20261002T051354`).
+아래 값은 fused PE 4개가 각자 DMA_W 하나로 PE마다 64 slice에 같은 크기의 run을 옮기는 단일 본문의 PE당 값이다. 대역 스크립트는 `benchmarks/rngd-qwen-dma-bodies-*`, `rngd-matmul-dma-*`, `rngd-matmul-diag-*`, `rngd-dma-reversed-rows-*`에 있다.
 
 | 구성 | PE당 대역 |
 |---|---|
-| HBM → slice SRAM, fragment 256 B·512 B·1 KiB·1792 B·2 KiB·4 KiB·7 KiB·8 KiB | 102.8 GB/s (fragment 크기와 무관) |
+| HBM → slice SRAM, fragment 256 B·512 B·1 KiB·1792 B·2 KiB·4 KiB·7 KiB·8 KiB | 모든 fragment 크기에서 102.8 GB/s |
 | HBM → slice SRAM, 모든 slice가 같은 source(slice 축 stride 0) | 102.8 GB/s |
+| HBM → slice SRAM, PE당 1.75 MiB, 받는 slice 8·16·28·32·48·64개 | 모든 slice 수에서 102 GB/s |
+| HBM → slice SRAM, 1792 B row마다 256 B 조각(K chunk 배치) | 102 GB/s |
+| HBM → slice SRAM, row를 slice에 번갈아 배치(slice 축 안쪽) | 109.5 GB/s |
+| 한 묶음의 DMA_W 3·4개(tag 1..4, 4..7), transfer 둘 뒤에 WAIT를 두는 순서 | 93–94 GB/s, 모든 transfer 완료 |
 | lead slice SRAM → 64 slice | 61 GB/s |
 | HBM → HBM, lead 엔진 하나(`native_copy.rs`, 3·24 MiB) | 105·108 GB/s |
 
-8 KiB를 넘는 fragment는 run의 앞부분만 옮긴다: slice마다 28 KiB fragment 하나로 실은 weight는 앞 4 KiB(28672 mod 8192)만 도착해 행렬 출력의 channel 3 이후가 0이 된다. 이 구성의 계측 시간(28 KiB 3.4 µs)은 옮긴 byte만 반영한다. weight·입력 전송은 8 KiB 이하 fragment를 쓴다.
-
-`benchmarks/rngd-matmul-dma-20261003T003648`·`rngd-matmul-diag-20261003T012453`(PE당 1.75 MiB, 4 PE 동시):
-
-| 구성 | 결과 |
+| 작은 fragment 구성 | 소요 |
 |---|---|
-| HBM → slice SRAM, 받는 slice 8·16·28·32·48·64개 | 102 GB/s, slice 수와 무관 |
-| HBM → slice SRAM, 1792 B row마다 256 B 조각(K chunk 배치) | 102 GB/s |
-| row를 slice에 번갈아 배치(slice 축 안쪽) | 109.5 GB/s |
-| 한 묶음의 DMA_W 3·4개(tag 1..4, 4..7), WAIT가 두 transfer 뒤에 오는 순서 | 93-94 GB/s, 모두 완료 |
 | slice SRAM → lead SCM, PE마다 8 B fragment 1280개 | 4 PE 108 µs(fragment당 21 ns, lead SCM에서 직렬), lead 하나 35 µs |
 | slice SRAM → lead SCM, PE마다 160 B fragment 64개 | 4 PE 3.9 µs |
 | slice SRAM → HBM Y, 64 B fragment(row당 PE 448 B) | fragment당 약 37 ns |
-| HBM → HBM 256 B row 8개, source 또는 destination row stride −256 (`benchmarks/rngd-dma-reversed-rows-20261003T045248`) | 첫 row만 제자리에 온다: stride 필드는 부호 없는 값이다 |
 
-작은 fragment는 SCM·HBM 쓰기에서 fragment 수에 비례한다. 행렬 본문은 연속 run 전체를 fragment 하나(8 KiB 이하, 32 B 단위)로 옮긴다(`native_matmul/stationary.rs::run_fragment`).
+SCM·HBM 쓰기의 작은 fragment 비용은 fragment 수에 비례한다. 행렬 본문은 연속 run 전체를 fragment 하나(8 KiB 이하, 32 B 단위)로 옮긴다(`native_matmul/stationary.rs::run_fragment`).
 
 ## TUC 완료·양보·FIQ
 

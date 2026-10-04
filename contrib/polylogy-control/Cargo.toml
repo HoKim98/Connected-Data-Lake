@@ -1,0 +1,53 @@
+[package]
+name = "polylogy-control"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+# The sole hardware writer of polylogy. A guest library that reaches the
+# system through the wasm-direct-core host operations alone: sysfs, procfs
+# and cgroupfs through `fs`, tools through `process`, waits through `time`.
+# The control work reads one JSON request from standard input and answers on
+# standard output; a cdylib build of the library carries it
+# (`cargo rustc --crate-type cdylib --features works`).
+[lib]
+bench = false
+test = false
+
+[features]
+default = []
+std = [
+    "polylogy-graph/std",
+    "serde/std",
+    "serde-json/std",
+    "wasm-direct-core/std",
+]
+works = ["wasm-direct-core/builtins-stdio", "wasm-direct-core/macros"]
+
+[dependencies]
+polylogy-graph = { workspace = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-process",
+    "builtins-time",
+    "serde-json",
+] }

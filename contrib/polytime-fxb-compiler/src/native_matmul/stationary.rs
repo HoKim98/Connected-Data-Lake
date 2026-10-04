@@ -190,6 +190,14 @@ impl Shape {
         (columns % 64 == 0 && shape.trf_bytes() <= 0x1_0000
             && shape.weight_bytes() <= u64::from(GATHER)).then_some(shape)
     }
+    /// Four MAC rows of two accumulator entries over COLUMNS in one part:
+    /// eight channel rows, the narrow slices of one-row calls whose channels
+    /// fill a single panel. Two MAC rows under the same Main give wrong sums
+    /// (`benchmarks/rngd-matmul-narrow-*`), so MAC_ROWS 4 alone forms it.
+    pub(super) fn narrow(columns: u64, mac_rows: u64) -> Option<Self> {
+        let shape = Self { columns, mac_rows, entries: 2, parts: 1 };
+        (admits(columns) && mac_rows == 4 && shape.trf_bytes() <= 0x8000).then_some(shape)
+    }
     /// Eight MAC rows of ENTRIES accumulator entries over COLUMNS in one
     /// part: `8 · entries` channel rows in a TRF of at most 32 KiB.
     pub(super) fn with_entries(columns: u64, entries: u64) -> Option<Self> {
@@ -206,6 +214,8 @@ impl Shape {
     pub(super) fn packet(self, output: MatrixOutput) -> u64 {
         match output { MatrixOutput::F32 => 4 * self.mac_rows, MatrixOutput::Bf16 => 2 * self.mac_rows }
     }
+    /// Flits the fetch unit reads per input row.
+    pub(super) fn feed_flits(self) -> u64 { self.slots() * self.part_flits() }
 }
 
 pub(super) fn main_template(shape: Shape, output: MatrixOutput)
@@ -314,6 +324,25 @@ pub(super) fn block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, f
     let Some(shape) = Shape::of(columns, output) else { return Ok(None) };
     let kind = if shape.parts > 1 { 4 } else if output == MatrixOutput::Bf16 { 2 } else { 1 };
     if forms & kind == 0 { return Ok(None); }
+    shaped_block(a, shape, output).map(Some)
+}
+
+/// [`block`] of the narrow shape ([`Shape::narrow`]) of MAC_ROWS MAC rows:
+/// `2 · mac_rows` channels per slice, so one panel spreads a one-row call's
+/// channels over more slices and each slice's TRF load shrinks in step.
+pub(super) fn narrow_block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, forms: u8,
+    mac_rows: u64) -> Result<Option<Label>, String> {
+    let Some(shape) = Shape::narrow(columns, mac_rows) else { return Ok(None) };
+    let kind = if output == MatrixOutput::Bf16 { 2 } else { 1 };
+    if forms & kind == 0 { return Ok(None); }
+    shaped_block(a, shape, output).map(Some)
+}
+
+/// The block of one shape: Main template, TRF images over both weight
+/// buffers and the scalars.
+fn shaped_block(a: &mut RngdAssembler, shape: Shape, output: MatrixOutput)
+    -> Result<Label, String> {
+    let columns = shape.columns;
     let row_bytes = columns * 2;
     let rows = ((SRAM_END - u64::from(INPUT)) / row_bytes).min(MAX_BLOCK_ROWS);
     let channels = shape.channels();
@@ -323,7 +352,7 @@ pub(super) fn block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, f
     data[B_TRF as usize..][..256].copy_from_slice(&trf_image(shape)?);
     data[B_TRF_ALT as usize..][..256].copy_from_slice(&trf_image_at(shape, WEIGHTS_B)?);
     let paired = u64::from(shape.weight_bytes() <= u64::from(WEIGHTS_B - WEIGHTS));
-    for (index, value) in [row_bytes, shape.slots() * shape.part_flits(), rows, channels,
+    for (index, value) in [row_bytes, shape.feed_flits(), rows, channels,
         u64::from(channels.trailing_zeros()), paired].into_iter().enumerate() {
         data[B_SCALARS as usize + 8 * index..][..8].copy_from_slice(&value.to_le_bytes());
     }
@@ -331,7 +360,7 @@ pub(super) fn block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, f
     a.b(entry)?;
     let label = a.append_data_aligned(&data, 256)?;
     a.bind(entry)?;
-    Ok(Some(label))
+    Ok(label)
 }
 
 /// Region offset of the block that [`runtime_block`] builds: clear of the
@@ -1293,15 +1322,8 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.add_imm64(1, 22, B_MAIN as u16)?;
     a.mov_reg64(2, 23)?;
     a.mov_imm64(3, MAIN_BYTES.div_ceil(8))?;
-    let copy = a.label();
-    a.bind(copy)?;
-    a.load(Width::Dword, 4, 1, 0)?;
-    a.store(Width::Dword, 4, 2, 0)?;
-    a.add_imm64(1, 1, 8)?;
-    a.add_imm64(2, 2, 8)?;
-    a.sub_imm64(3, 3, 1)?;
-    a.cmp_imm64(3, 0)?;
-    a.b_cond(Condition::Ne, copy)?;
+    // X4..X9 take their LOADSFR operands at each submission.
+    crate::native_core::copy_words(a, 1, 2, 3, 8, [4, 5, 6, 7])?;
     let wait_dma = TucCommand::wait(false, 1, 0);
     let wait_weights = TucCommand::wait(false, 1, 1);
     // The block's input rows: the first panel's DPE step waits for them, so

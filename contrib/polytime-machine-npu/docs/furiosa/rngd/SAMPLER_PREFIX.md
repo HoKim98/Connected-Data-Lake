@@ -4,7 +4,7 @@ The sampler uses a physical vocabulary extent of 204800 cells, arranged as 256 g
 
 ## Q30 cutoff-tie prefix
 
-Let `q_i` be Q30 probability mass and `tie_i=I[key_i=cutoff]`. Main `0x14aa0` forms `W_i=q_i×tie_i` and commits 800 I32 words at SRAM5b00. The paired fetch limits `[1,25,2,4]` and signed strides `[32,32,−36352,800]` read mass and tie planes; FXP mode `0x0088000000020022` selects integer Mul. The original constant record for group s begins at `chip*0x920000+cluster*0x490000+s*0x4900` in the PE weight arena.
+Let `q_i` be Q30 probability mass and `tie_i=I[key_i=cutoff]`. Main `0x14aa0` forms `W_i=q_i×tie_i` and commits 800 I32 words at SRAM5b00. The paired fetch limits `[1,25,2,4]` and signed strides `[32,32,−36352,800]` read mass and tie planes; FXP mode `0x0088000000020022` selects integer Mul. The supplied constant record for group s begins at `chip*0x920000+cluster*0x490000+s*0x4900` in the PE weight arena.
 
 A forward TPE partial image `0x14418` reads 100×32 B packed mass and emits 800 rows at 32 B pitch. Its TPE bytes are `10 01 10 03 00`, giving 16 input columns, one input row and 16 output rows. Each valid scalar occupies output column zero. The inverse partial `0x1fa80` reads 800 rows and gathers valid column zero into packed output words; its TPE bytes are `08 02 01 03 00`. The scalar coordinate is `packed[4t]→row[32t]→packed[4t]`.
 
@@ -14,11 +14,11 @@ Main `0x14578` reduces each 800-cell group with IntAdd mode `0x0000000320000105`
 
 ## FP32 probability CDF
 
-The selected score mask enters Main `0x23678/0x23ba0/0x240c8`: FP32 FloatMax, score-minus-maximum, ExpSum and normalized softmax. Main `0x24b18` reduces each 800-cell group with FloatAdd, temporal limit800 and seed zero. Main `0x251a0` combines those group totals with a Float32 triangular matrix at record `+0xc80`; it has eight identical lanes and value `0.0` when `j≤s`, `1.0` when `j>s`. The conditional Logic stage selects group total g_s for `s<j` and plus zero for `s≥j`.
+The selected score mask enters Main `0x23678/0x23ba0/0x240c8`: FP32 FloatMax, score-minus-maximum, ExpSum and normalized softmax. Main `0x24b18` reduces each 800-cell group with FloatAdd, temporal limit800 and seed zero. Main `0x251a0` combines those group totals with a Float32 triangular matrix at record `+0xc80`; it has eight identical lanes and value `0.0` for `j≤s` and `1.0` for `j>s`. The conditional Logic stage selects group total g_s for `s<j` and plus zero for `s≥j`.
 
 The group offset follows ascending group order. Native scalar Add at `0x6c0cf25` stores each partial result at `0x6c0ce67`; operand/result handling at `0x6c0cea5..cf47` flushes FP32 subnormals to signed zero and canonicalizes NaNs. The portable `sampler_add` in `serving/src/model.rs` expresses that arithmetic. Main `0x25788` performs the local 800-cell FP32 prefix with common RF reader4/writer5, 32 cyclic RF addresses and 25 repetitions. Its ClipAdd mode is `0x00d1000000020003`; indexers have limits `[32,25]` and strides `[32,0]`. The seed word zero initializes the local carry. Main `0x25cb0` reads group offset RFc80 and adds it across the 800 cells with ClipAdd `0x00f0000000010003`.
 
-For finite nonnegative probability masses p, the logical CDF is:
+For finite probability masses p ≥ 0, the logical CDF is:
 
 ```text
 g_s       = ordered_FP32_sum(p[800s], ..., p[800s+799])
@@ -28,11 +28,11 @@ local_s,t = ordered_FP32_sum(p[800s], ..., p[800s+t])
 CDF_s,t   = ordered_FP32_add(offset_s, local_s,t)
 ```
 
-The original group matrix also visits zero operands in its 256-record reduction. Its packet lanes carry the selected offset through group8 routing. `sampler_add` and the original FP32 scalar folding field specify the rounding order for source implementations.
+The supplied group matrix also visits zero operands in its 256-record reduction. Its packet lanes carry the selected offset through group8 routing. `sampler_add` and the supplied FP32 scalar folding field specify the rounding order for source implementations.
 
 ## Final FP32 log-probability placement
 
-Profile372 Main `0x240c8` commits FP32 probabilities for the filtered score stream. Profile374 Main `0x245f0` carries FP route `0x00200060`, FPU `+0x360=0xf0000108` for NaturalLog and 32/32B fetch/commit. PE `0xc178..c1c8` supplies the full image; helper `0x354` sets fetch SRAM12000 and commit SRAMc900. The public expression is `log_probs[i]=ln(softmax_FP32(filtered_scores)[i])`; zero probability yields negative infinity.
+Profile372 Main `0x240c8` commits FP32 probabilities for the filtered score stream. Profile374 Main `0x245f0` carries FP route `0x00200060`, FPU `+0x360=0xf0000108` for NaturalLog and 32/32B fetch/commit. PE `0xc178..c1c8` supplies the full image; helper `0x354` sets fetch SRAM12000 and commit SRAMc900. The public expression is `log_probs[i]=ln(softmax_FP32(filtered_scores)[i])`; zero probability yields `−inf`.
 
 PE `0xc318` constructs the 352-byte prefix image at SPM `0x25040`. It patches fetch c900, commit E400 and runs Main1 EXEC `0x20010023` at `0xc3d8`, producing the aligned log stream. Profile390 uses DMA template SPM `0x256c8`: source limits `[1,2,16,25]` and strides `[256,134217728,8388608,256]` B; destination limits `[1,2,16,25]` and strides `[256,102400,6400,256]` B. It moves four 102400B segments from SRAM E400 to DRAM offsets `0,0x32000,0x64000,0x96000` in private stack0. Task tensor IDs 1384 and1439 share this private offset.
 

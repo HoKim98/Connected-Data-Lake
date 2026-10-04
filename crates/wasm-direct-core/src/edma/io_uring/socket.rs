@@ -80,6 +80,41 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         level = tracing::Level::INFO,
         skip(),
     ))]
+    async fn bind_udp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_INET;
+        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_DGRAM;
+        let protocol = ::libc::IPPROTO_IP;
+
+        // Create a new socket
+        let family = address_family(domain)?;
+        let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
+        let entry = opcode::Socket::new(domain, socket_type, protocol).build();
+        let fd = types::Fd(super::try_block_on(entry).await?);
+
+        // Bind the socket
+        let entry = {
+            let address = ptr::from_ref(&address).cast();
+            opcode::Bind::new(fd, address, addrlen).build()
+        };
+        if let Err(error) = super::try_block_on(entry).await {
+            // Close
+            let _ = self.close(fd.0).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(fd.0)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
     async unsafe fn bind_unix_raw(
         &self,
         path_ptr: *const c_char,
@@ -121,6 +156,41 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         // Define a protocol
         let domain = ::libc::AF_INET;
         let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
+        let protocol = ::libc::PROT_NONE;
+
+        // Create a new socket
+        let family = address_family(domain)?;
+        let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
+        let entry = opcode::Socket::new(domain, socket_type, protocol).build();
+        let fd = types::Fd(super::try_block_on(entry).await?);
+
+        // Connect
+        let entry = {
+            let address = ptr::from_ref(&address).cast();
+            opcode::Connect::new(fd, address, addrlen).build()
+        };
+        if let Err(error) = super::try_block_on(entry).await {
+            // Close
+            let _ = self.close(fd.0).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(fd.0)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    async fn connect_udp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_INET;
+        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_DGRAM;
         let protocol = ::libc::PROT_NONE;
 
         // Create a new socket

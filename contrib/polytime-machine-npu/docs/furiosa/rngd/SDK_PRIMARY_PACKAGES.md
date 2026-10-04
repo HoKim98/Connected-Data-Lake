@@ -3,10 +3,10 @@
 원형 파일은 NPU host `furiosa-npu-sandbox`의 설치 디렉터리에서 읽는다.
 SDK native ELF의 상대 경로는 `lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so`다.
 
-| 설치 root | `PyInit_llm_native` ELF VA |
-|---|---:|
-| `/mnt/build/venvs/furiosa-llm-2026.3.0` | `0x275fc40` |
-| `/mnt/build/venvs/furiosa-llm-2026.4.0b7` | `0x2966a60` |
+| 설치 root | 문서 표기 | `PyInit_llm_native` ELF VA |
+|---|---|---:|
+| `/mnt/build/venvs/furiosa-llm-2026.3.0` | SDK3 | `0x275fc40` |
+| `/mnt/build/venvs/furiosa-llm-2026.4.0b7` | b7 | `0x2966a60` |
 
 각 설치의 `*.dist-info/METADATA`는 package 식별자와 Python 의존성을 제공한다.
 `furiosa_llm` Python 본문은 모델·요청·서빙 설정의 원형 입력이다.

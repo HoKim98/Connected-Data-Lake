@@ -6,7 +6,7 @@ Qwen 공급 파일은 `artifact.json`과 `binary_bundle.zip`으로 같은 EDF를
 모델별 파일명과 포트는 [Qwen 구조](QWEN2_5_0_5B_FXB.md),
 [GPT 구조](GPT_OSS_120B_FXB.md)에 둔다. 작성 코드는
 `contrib/polytime-machine-npu/src/model_binary/mod.rs`와
-`contrib/polytime-fxb-compiler/src/{edf,artifact_export,target_contract}.rs`다.
+`contrib/polytime-fxb-compiler/src/{edf,artifact_export}.rs`, EDF 판독 함수 `read_edf`다.
 
 ## 1. ZIP 컨테이너
 
@@ -20,7 +20,7 @@ Qwen 공급 파일은 `artifact.json`과 `binary_bundle.zip`으로 같은 EDF를
 | ZIP64 | 4GiB 크기·주소 또는 65535개 이상 항목: `0x06064b50` 56B, locator `0x07064b50` 20B; 32비트 한계 필드는 최대값으로 채움 |
 | 항목 이름 | FXB `edfs/<name>.edf` 및 `manifest.json`; Qwen bundle `<data_blob>.edf` |
 
-GPT 공급 FXB의 역할별 EDF 수는 RC0 372개, legacy 297개다. Qwen 공급 bundle의 EDF 수는 23개다.
+GPT 공급 FXB의 역할별 EDF 수는 RC0 묶음 372개, RC5 묶음 297개다([GPT 구조](GPT_OSS_120B_FXB.md) §1). Qwen 공급 bundle의 EDF 수는 23개다.
 
 ## 2. manifest.json (format_version 2)
 
@@ -63,7 +63,7 @@ Qwen first T128의 0–7B는 `c6 f3 02 00 00 00 00 00`(L=193478), 8B는
 `a1`(원소 한 개의 CBOR map)이다. GPT first T1의 0–7B는
 `61 f6 10 00 00 00 00 00`(L=1111649), 8B도 `a1`이다.
 
-CBOR 규칙(관측)
+CBOR 규칙
 - 길이 확정형 항목만 쓴다. 구조체 필드 키는 텍스트, 텐서 id 맵 키는 unsigned 정수.
 - enum: unit 변형은 텍스트(`"Host"`), 값을 품은 변형은 키 하나짜리 맵(`{"Npu": {...}}`).
 - 빈 선택 값은 CBOR null (`signature`, `weight_block`, `executed_context`).
@@ -81,7 +81,7 @@ CBOR 규칙(관측)
 | `signature` | null(Qwen 공식) 또는 `{"inputs": [[desc, mutable], …], "outputs": [desc, …]}` |
 
 `desc = {"npu_tensor": DramShape, "intra_chip_size": null, "original_tensor": TaggedShape,
-"element_type": …}`. `mutable` 은 true 일 때 장치가 입력을 갱신한다(gpt-oss k_cache/v_cache).
+"element_type": …}`. `mutable` 이 true 이면 장치가 입력을 갱신한다(gpt-oss k_cache/v_cache).
 
 ## 5. Copy 노드
 
@@ -137,9 +137,9 @@ PE의 X0 주소 표는 `[0]` weight block, `[1]` 예약, `[2,2+stack_count)` DRA
 - `source`: `{"Some": {"tensor_uids": [{"PyTorch": {"node", "index"}}]}}` 또는 `"Unknown"`.
 - `metadata`: `[]` 또는 `[{"ScopeId": n}, {칩 분할 문맥}, {"OriginalShape": …}]`.
 
-## 8. 레거시 배포 형식과의 대응
+## 8. artifact.json 배포 형식과의 대응
 
-| 레거시 (artifact.json v3.0 + binary_bundle.zip) | FXB |
+| artifact.json v3.0 + binary_bundle.zip | FXB |
 |---|---|
 | `binary_bundle.zip` 루트 `<data_blob>.edf` | `edfs/<이름>.edf` (EDF 바이트 동일) |
 | `model.pipelines[0].stages.stage_N.tasks[key].data_blob` | `kernels[역할][i].file` |
@@ -150,7 +150,7 @@ PE의 X0 주소 표는 `[0]` weight block, `[1]` 예약, `[2,2+stack_count)` DRA
 | `model.model_metadata.hf_configs` | `model` |
 | `metadata.furiosa_compiler_version` | `versions.furiosa_compiler` |
 | `pipelines[0].devices {"0": "npu:0:0-3"}` | `binary_shape` 앞 두 값 + serve 인자 |
-| `tasks[].inputs` → `tensors[].value.name` (`param_files`) | `artifact_export.rs::export_kernelwise_artifact`가 그 이름·shape를 checkpoint catalog 항목에 연결하고 `model.safetensors` 경로를 `param_files`에 기록 |
+| `tasks[].inputs` → `tensors[].value.name` (`param_files`) | `artifact_export.rs::export_kernelwise_artifact`가 그 이름·형상을 checkpoint catalog 항목에 연결하고 `model.safetensors` 경로를 `param_files`에 기록 |
 
 ## 9. 바이트 접근 절차
 
@@ -164,5 +164,5 @@ EDF 0–7B를 LE u64 `L`로 해석하고 8..`8+L`을 CBOR로 읽는다. 최상�
 map에서 `nodes[*].Npu.task_binaries_map`을 고른다. `binaries`를
 `binary_shape[3]` 바이트씩 칩·클러스터 순으로 나누고 각 조각의
 `binary_info.chip<c>_cluster<k>[0].actual_binary_size` 바이트를 AArch64 입력으로 읽는다.
-`contrib/polytime-fxb-compiler/src/target_contract.rs::read_edf`는 동일한 CBOR 필드를
-typed block·port 계약으로 읽는다.
+`contrib/polytime-fxb-compiler/src`의 `read_edf`는 동일한 CBOR 필드를
+typed block·port 구조로 읽는다.

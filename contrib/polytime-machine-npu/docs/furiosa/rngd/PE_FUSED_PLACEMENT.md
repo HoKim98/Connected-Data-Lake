@@ -2,7 +2,7 @@
 
 Qwen kernelwise artifact는 `pipelines[0].devices = {"0": "npu:0:0-3"}`, `parallel_config.tensor_parallel_size=4`를 쓰고, 각 EDF는 `binary_shape=[1,1,1,N]`과 `binary_info.chip0_cluster0` 하나를 싣는다. 네 PE가 하나의 fused group을 이루고 image 하나를 공유한다. 자체 native stage는 같은 배치를 사용한다: layout은 `clusters_per_chip=1`, serve 인자는 `--devices npu:0:0-3`이다. 자체 행렬 body의 PE 분할은 [MATMUL_PE_SPLIT.md](MATMUL_PE_SPLIT.md)에 있다.
 
-## Group 실행 계약
+## Group 실행 규칙
 
 | 계층 | 값 | 좌표 |
 |---|---|---|

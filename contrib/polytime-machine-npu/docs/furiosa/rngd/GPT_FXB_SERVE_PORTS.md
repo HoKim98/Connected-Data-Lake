@@ -2,8 +2,8 @@
 
 `furiosa-llm serve <dir> --fxb model.fxb`는 gpt_oss 아키텍처 정의로 역할별 operand
 layout을 만들고 EDF 입출력을 ordinal 순서로 결선한다([Qwen2 경로](FXB_SERVE_PORTS.md)와 같은
-`npu_module.rs:60/:129` 검사). 공급 legacy FXB의 EDF 공개 포트 순서([GPT FXB §5](GPT_OSS_120B_FXB.md))가
-이 layout이고, `llm_native.so`(2026.3.0, a13b5a4ca)의 gpt_oss weight 목록이 Weight 항목 순서를 정한다.
+결선 규칙). 공급 FXB `6317c7f93b`의 EDF 공개 포트 순서([GPT FXB §5](GPT_OSS_120B_FXB.md))가
+이 layout이고, SDK3 `llm_native.so`(build a13b5a4ca)의 gpt_oss weight 목록이 Weight 항목 순서를 정한다.
 
 | 생성 위치 | weight 순서 |
 |---|---|
@@ -14,9 +14,9 @@ layout을 만들고 EDF 입출력을 ordinal 순서로 결선한다([Qwen2 경�
 
 checkpoint의 gate_up 텐서 하나가 up(입력 7..9)과 gate(10..12) 포트를 공급한다. 행 배치는 짝수 gate,
 홀수 up이다. `examples/ai-inference/gpt-oss-120b/guest/src/serving.rs`의 stage는 같은 ordinal을
-word 0부터 읽고, 그 뒤 word에 workspace·extent·f32 bit를 둔다.
+word 0부터 읽고, 이어지는 word에 workspace·extent(Qh·KVh 칩당)·f32 bit를 둔다.
 
-| stage | 포트 word | 이후 word |
+| stage | 포트 word | 추가 word |
 |---|---|---|
 | first_tokenwise | 입력 0..13, 출력 14 query_flat, 15 hidden | 16 workspace, 17 T, 18 H, 19 Qh, 20 KVh, 21 D, 22 eps |
 | mid_tokenwise_moe | 입력 0..27, 출력 28, 29 | 30 workspace, 31..42 T·H·I·Qh·KVh·D·E·active·eps·alpha·limit·pitch |
@@ -28,10 +28,10 @@ word 0부터 읽고, 그 뒤 word에 workspace·extent·f32 bit를 둔다.
 - pitch: up·gate 출력 행 r은 물리 행 r·pitch를 읽는다. --fxb 포트는 pitch 1, guest는 checkpoint의
   interleave 텐서를 pitch 2와 한 행 offset으로 넘긴다(gateway에서 두 주소 word가 한 파일 port를 공유).
 - sliding mask: M = G 또는 W = 0이면 열 j = gather j. M < G이면 열 j = gather origin(i)+j,
-  origin(i) = clamp(G − q + ⌊i/W⌋·W − W, 0, G − M). 공급 EDF 모양 gather [B, q+128]·mask [B, q, 256]에서 정한
-  규칙이고 하드웨어 대조 대상이다.
-- 반올림: 저장 activation BF16, 축약은 열 오름차순 FP32 합 뒤 bias와 함께 한 번, RMS는 `(x·inv)·γ`,
+  origin(i) = clamp(G − q + ⌊i/W⌋·W − W, 0, G − M). 공급 EDF 모양 gather [B, q+128]·mask [B, q, 256]이
+  이 규칙을 정한다.
+- 반올림: 저장 activation BF16, 축약은 열 오름차순 FP32 합에 bias를 더해 한 번, RMS는 `(x·inv)·γ`,
   attention은 `bf16(q·k·scale)`, sink logit을 분모에 포함, 확률 BF16. expert 결합은 route 가중치(BF16)를 곱한 행마다
-  BF16으로 반올림한 뒤 FP32로 더한다. MXFP4 값 표는 `wasm_direct_core::math::quantized::Mxfp4`로 만든다.
+  BF16으로 반올림하고 그 값을 FP32로 더한다. MXFP4 값 표는 `wasm_direct_core::math::quantized::Mxfp4`로 만든다.
 - 호출 순서(`stage_model.rs::Decode::run`): first → 층마다 attention(짝수 층 sliding, 홀수 층 full) → mid,
-  마지막 층 뒤 last, 선택은 Harmony mask를 structured_mask로 받는 greedy_sample. 모든 호출에 marker.
+  마지막 층에 이어 last, 선택은 Harmony mask를 structured_mask로 받는 greedy_sample. 모든 호출에 marker.

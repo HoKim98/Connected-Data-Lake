@@ -143,3 +143,43 @@ pub(crate) fn prepare_stages(bytes: &[u8], output: &Path, stages: &[Value], iden
     }
     Ok(prepared)
 }
+
+/// The linear program of `records`, reusing a cached one when its record
+/// matches. The key is the `.poly` sha256, the records, the heap end the
+/// image links against and the lowering options (incoming frames, page log).
+pub(crate) fn prepare_linear(bytes: &[u8], records: &[u32], heap_end: u64)
+    -> Result<polytime_fxb_compiler::linear::LinearProgram, String>
+{
+    use polytime_fxb_compiler::linear::{LinearProgram, compile};
+    let Some(root) = root() else { return compile(bytes, records, heap_end) };
+    let named = records.iter().map(u32::to_string).collect::<Vec<_>>().join("-");
+    let directory = root.join(sha256(bytes)).join(format!("linear-{named}-heap{heap_end:x}-incoming-pagelog"));
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        std::eprintln!("Polytime linear program compiles uncached: {}: {error}", directory.display());
+        return compile(bytes, records, heap_end);
+    }
+    let program_path = directory.join("linear.bin");
+    let record_path = directory.join("record.json");
+    let expected = json!({"executable": std::env::current_exe().map(|path| file_record(&path))
+        .unwrap_or(Value::Null)});
+    let held = std::fs::read(&record_path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if held.as_ref() == Some(&expected) {
+        if let Ok(program) = std::fs::read(&program_path).map_err(|error| error.to_string())
+            .and_then(|bytes| LinearProgram::from_bytes(&bytes)) {
+            std::eprintln!("Polytime linear program reuses {}", program_path.display());
+            return Ok(program);
+        }
+    }
+    let _ = std::fs::remove_file(&record_path);
+    let started = Instant::now();
+    let program = compile(bytes, records, heap_end)?;
+    std::eprintln!("Polytime linear program compiled in {:.1} s", started.elapsed().as_secs_f64());
+    let stored = std::fs::write(&program_path, program.to_bytes()).map_err(|error| error.to_string())
+        .and_then(|()| serde_json::to_vec_pretty(&expected).map_err(|error| error.to_string()))
+        .and_then(|bytes| std::fs::write(&record_path, bytes).map_err(|error| error.to_string()));
+    match stored {
+        Ok(()) => std::eprintln!("Polytime linear program stores {}", program_path.display()),
+        Err(error) => std::eprintln!("Polytime linear program stays uncached: {error}"),
+    }
+    Ok(program)
+}

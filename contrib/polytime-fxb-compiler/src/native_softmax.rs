@@ -746,15 +746,8 @@ fn vector_batch(a: &mut RngdAssembler, stalled: Label, data: Label, page: Label)
     a.adr(1, data)?;
     a.mov_reg64(2, 23)?;
     a.mov_imm64(4, (3 * MAIN_STEP + 3 * 64) / 8)?;
-    let copy = a.label();
-    a.bind(copy)?;
-    a.load(Width::Dword, 5, 1, 0)?;
-    a.store(Width::Dword, 5, 2, 0)?;
-    a.add_imm64(1, 1, 8)?;
-    a.add_imm64(2, 2, 8)?;
-    a.sub_imm64(4, 4, 1)?;
-    a.cmp_imm64(4, 0)?;
-    a.b_cond(Condition::Ne, copy)?;
+    // X3 keeps the rows; X5..X9 take new values below.
+    crate::native_core::copy_words(a, 1, 2, 4, 9, [5, 6, 7, 8])?;
     // X1 heads, X2 positions; X4 flits, X5 accesses per row, X6 flits per
     // row, X7 register-file rows per result.
     a.load(Width::Dword, 1, 31, HEADS)?;
@@ -2075,18 +2068,11 @@ pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
     // Main copies: the pair Mains, then the vector Mains and their pieces.
     for (data, offset, bytes) in [(pair_data, ER_PAIR, 2 * MAIN_STEP),
         (vector_data, ER_VECTOR, 3 * MAIN_STEP + 3 * 64)] {
-        let copy = a.label();
         a.adr(1, data)?;
         dense_region(&mut a, 2, offset)?;
         a.mov_imm64(4, bytes / 8)?;
-        a.bind(copy)?;
-        a.load(Width::Dword, 5, 1, 0)?;
-        a.store(Width::Dword, 5, 2, 0)?;
-        a.add_imm64(1, 1, 8)?;
-        a.add_imm64(2, 2, 8)?;
-        a.sub_imm64(4, 4, 1)?;
-        a.cmp_imm64(4, 0)?;
-        a.b_cond(Condition::Ne, copy)?;
+        // X3 and X5..X8 take new values below.
+        crate::native_core::copy_words(&mut a, 1, 2, 4, 3, [5, 6, 7, 8])?;
     }
     for index in 0..2_u64 {
         dense_region(&mut a, 23, ER_PAIR + MAIN_STEP * index)?;

@@ -1,0 +1,62 @@
+[package]
+name = "polylogy-kube"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+# The Kubernetes API of polylogy: a guest library that keeps every object in
+# `<state>/kube` through the wasm-direct-core `fs` operations and answers the
+# Kubernetes REST surface through wasm-direct-http. It touches zero hardware.
+# The `works` feature carries the API route (`#[offload]`) and the
+# control-plane works (`#[export]`); a cdylib build of the library holds them
+# (`cargo rustc --crate-type cdylib --features works`).
+[lib]
+bench = false
+test = false
+
+[features]
+default = []
+std = [
+    "base64/std",
+    "jiff/std",
+    "polylogy-graph/std",
+    "serde/std",
+    "serde-json/std",
+    "wasm-direct-core/std",
+    "wasm-direct-http/std",
+]
+works = [
+    "wasm-direct-core/builtins-stdio",
+    "wasm-direct-core/macros",
+    "wasm-direct-http/macros",
+]
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+jiff = { workspace = true, features = ["alloc"] }
+polylogy-graph = { workspace = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-time",
+    "serde-json",
+] }
+wasm-direct-http = { workspace = true }

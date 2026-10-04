@@ -1,4 +1,4 @@
-# BF16 MAC root의 FP32 수치 계약
+# BF16 MAC root의 FP32 수치 규칙
 
 공식 b7 ELF `/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so`의 BF16 calculator는 `0x7e0f060→GOT 0xa8f3700→0x7e10090→0x7e0f070→GOT 0xa8f3708→0x82e2170→GOT 0xa8f4838→0x8361d60`으로 연결된다. ELF `.text` file byte offset은 VA−`0x1000`이다. 공급 Qwen EDF의 DPE main tree depth와 register read log가 한 root의 제품 수를 정한다.
 

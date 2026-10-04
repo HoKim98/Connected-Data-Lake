@@ -1,5 +1,7 @@
 #[cfg(feature = "builtins-socket")]
 mod tcp;
+#[cfg(feature = "builtins-socket")]
+mod udp;
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone, PartialEq, Eq)]
@@ -111,3 +113,5 @@ use core::mem;
 
 #[cfg(feature = "builtins-socket")]
 pub use self::tcp::{TcpListener, TcpStream};
+#[cfg(feature = "builtins-socket")]
+pub use self::udp::UdpStream;

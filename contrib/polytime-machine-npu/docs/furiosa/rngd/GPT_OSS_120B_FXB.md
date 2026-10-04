@@ -6,7 +6,7 @@ PE 이미지·메모리 블록·공개 포트를 지정한다. 프레임과 공�
 
 ## 1. 파일과 라이선스
 
-| 항목 | RC0 묶음 | legacy 묶음 |
+| 항목 | RC0 묶음 | RC5 묶음 |
 |---|---|---|
 | 디렉터리 | `/mnt/build/models/furiosa-ai/gpt-oss-120b` | 같은 디렉터리 |
 | FXB | `gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb` | `gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb` |
@@ -33,7 +33,7 @@ config.json `layer_types` 는 sliding_attention, full_attention 을 번갈아 36
 
 ## 2. 역할과 EDF 수
 
-| 역할 | RC0 | legacy | ZIP 항목 이름 |
+| 역할 | RC0 | RC5 | ZIP 항목 이름 |
 |---|---|---|---|
 | first_tokenwise | 13 | 7 | `edfs/first_tokenwise_tw<T>.edf` |
 | mid_tokenwise_moe | 13 | 7 | `edfs/mid_tokenwise_moe_tw<T>.edf` |
@@ -49,7 +49,7 @@ config.json `layer_types` 는 sliding_attention, full_attention 을 번갈아 36
 ## 3. bucket
 
 tokenwise T: RC0 {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096};
-legacy {4, 8, 16, 32, 64, 256, 512}.
+RC5 {4, 8, 16, 32, 64, 256, 512}.
 sampler N (RC0): {4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096}.
 attention 두 역할은 같은 bucket 집합을 쓴다. q = A − K.
 
@@ -62,7 +62,7 @@ RC0 (B=1 bucket 95개)
   b32 {256, 1024…65536}, b64 {256, 1024…32768}, b128 {256, 1024…16384}, b256 {256, 1024…8192},
   b512 {1024, 2048, 4096} (… 는 2 배씩)
 
-legacy (B=1 bucket 79개)
+RC5 (B=1 bucket 79개)
 - prefill K = 0: A ∈ {128, 256, 384, 512, 640, 768, 1024}
 - decode K = A − 1: A ∈ {128, 256, 1024, …, 131072} (10 개)
 - chunked (A: q): 256: 128 / 384: 256 / 512: 128–384 / 640: 512 / 768: 640 / 896: 768 / 1024: 128–768 /
@@ -79,14 +79,14 @@ legacy (B=1 bucket 79개)
 - 텐서 분할 표기(signature 의 `npu_tensor.inter_chip_axes`): `Lk×4` = k 번 축 4 등분, `B×4` = 4 칩 복제.
 - KV 캐시: tokenwise 가 `kv_scatter_index` 로 쓰고(mutable 입력, `copies` 2 쌍), attention 이
   `kv_gather_index` 로 읽는다. 캐시 텐서 bf16[8192, 1, 8, 64] 는 kv head 축 L2×4 (칩당 2 head).
-- hidden_states 분할: RC0 T≤16은 B×4, T≥32는 L0×4. legacy 전 bucket은 L0×4.
-- lm_head/logits: RC0 `lm_head_weight` L0×4, `logits` L1×4(vocab 축). legacy `lm_head_weight` B×4,
+- hidden_states 분할: RC0 T≤16은 B×4, T≥32는 L0×4. RC5 모든 bucket은 L0×4.
+- lm_head/logits: RC0 `lm_head_weight` L0×4, `logits` L1×4(vocab 축). RC5 `lm_head_weight` B×4,
   `logits` L0×4(토큰 축).
 - RC0 first_tokenwise_tw1의 io_blocks 16개 중 출력 2개가 `NpuDramShared`, 나머지가 `NpuDram`이다.
 
 ## 5. 역할별 입출력 (RC0 이름, 원본 텐서 모양, 칩 분할)
 
-이름은 Copy 노드로 이은 장치 placeholder에서 읽는다. `*` = mutable. legacy는 같은 순서이고
+이름은 Copy 노드로 이은 장치 placeholder에서 읽는다. `*` = mutable. RC5는 같은 순서이고
 몇 이름이 대문자 형태(`attn_Q_proj_weight`, `norm_weight`)다.
 
 first_tokenwise (입력 14, 출력 2, Copy 16, `copies` 2 쌍)
@@ -139,7 +139,7 @@ RC0의 random_sample은 logits와 sampling 인자를 받아 `result`와 `log_pro
 | RC0 `mid_tokenwise_moe_tw1.edf` | 2786522 | 2786498 | `a1` | 28 / 2 |
 | RC0 `last_tokenwise_moe_with_lm_head_tw1.edf` | 2692332 | 2692308 | `a1` | 18 / 1 |
 | RC0 `random_sample_sampler4.edf` | 39968087 | 39968063 | `a1` | 10 / 2 |
-| legacy `first_tokenwise_tw4.edf` | 1467561 | 1467537 | `a1` | 14 / 2 |
+| RC5 `first_tokenwise_tw4.edf` | 1467561 | 1467537 | `a1` | 14 / 2 |
 
 EDF 8B의 `a1`은 `{"Edf":…}` 한 항목이다. RC0 first T1의 `nodes`는
 Npu 1개 + Copy 16개이며 `task_binaries_map.binaries` 첫 PE 명령은 EDF byte60의
@@ -154,17 +154,17 @@ chip0_cluster0, chip0_cluster1, …, chip3_cluster1이다.
 `[block_index,offset,size]`와 맞물려 public Copy의 장치 ID를 private block에 결선한다.
 `io_blocks`의 `kind`는 `NpuDram` 또는 `NpuDramShared`다. `dram_stack_blocks`는
 `[block,tensor_offsets]` 쌍이고 `weight_block`은 내장 상수 byte열과
-host/DRAM 분포 shape를 담는다. `sram_stack_size`는 PE SRAM stack 바이트 수다.
+host/DRAM 분포 형상을 담는다. `sram_stack_size`는 PE SRAM stack 바이트 수다.
 PE X0 주소 표는 weight block, 예약 word, 두 DRAM stack, 각 IO block 순서다.
 
 `Edf.copies`의 K/V cache 입력 ID와 갱신 ID는 같은 block 구간을 가리킨다.
 `signature.inputs[i]=[tensor_description,mutable]`의 `mutable=true`도 동일한
-장치 쓰기 계약을 표현한다. 공개 port의 원본 shape는 `signature.original_tensor`,
+장치 쓰기 규칙을 표현한다. 공개 port의 원본 형상은 `signature.original_tensor`,
 칩별 배치는 `signature.npu_tensor`와 `Copy.srcs_and_dsts`를 함께 읽는다.
 
 ## 7. 공급 CLI의 FXB 입력
 
-SDK 2026.3.0의 `furiosa_llm.cli.serve`는 `--fxb` 경로와
+SDK3([설치 위치](SDK_PRIMARY_PACKAGES.md))의 `furiosa_llm.cli.serve`는 `--fxb` 경로와
 `--no-enable-jit-compilation`을 받는다. `server/models.py`가 모델 디렉터리,
 FXB 경로, 장치와 서빙 옵션을 `LLM`에 전달한다. `furiosa_llm/api.py:337..364`는
 명시한 FXB를 v3 엔진에 연결하고, `:430..447`은 `served_model_name`과
@@ -178,7 +178,7 @@ furiosa-llm serve /mnt/build/models/furiosa-ai/gpt-oss-120b \
   --host 0.0.0.0 --port 8000 --no-enable-jit-compilation
 ```
 
-`FXB_FILE`은 이 문서의 role·bucket·public shape와 대응하는 manifest와 EDF를
+`FXB_FILE`은 이 문서의 role·bucket·공개 형상과 대응하는 manifest와 EDF를
 담는다. `server/serving_chat.py`는 `gpt_oss` 모델형의 Harmony 응답 형식을
 선택한다. 함수와 PE 결선은 [GPT runtime](GPT_RUNTIME.md)에 있다.
 

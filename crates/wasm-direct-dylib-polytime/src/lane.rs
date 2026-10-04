@@ -329,7 +329,9 @@ impl PolytimeLane {
         // compile from the calls the guest makes during warm-up, and a
         // container without one emits its plain image. Outputs stay on the
         // device until a guest access or a later call reads them.
-        let offloads = match crate::offload::open(bytes, &dir.join("model.fxb"), true) {
+        // The linear class needs the LLVM lane's linear call protocol.
+        let linear = matches!(self.engine.emitter(), crate::Emitter::Llvm);
+        let offloads = match crate::offload::open(bytes, &dir.join("model.fxb"), true, linear) {
             Ok(module) => module.map(Arc::new),
             Err(error) => {
                 ::std::eprintln!("Polytime offload of {}: {error}; hinted calls use their source bodies",

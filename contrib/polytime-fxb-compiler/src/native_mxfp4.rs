@@ -117,8 +117,32 @@ const R_SUB: u64 = R_MAIN + 2 * MAIN_STEP;
 const R_ZERO: u64 = R_SUB + 512;
 const REGION_BYTES: u32 = (R_ZERO + 256) as u32;
 const FRAME: u32 = LOCALS + 256 + REGION_BYTES;
-/// Native stack of the dequantization callable.
-pub const DEQUANTIZE_STACK_BYTES: usize = FRAME as usize;
+/// Native stack of the dequantization callable (either form).
+pub const DEQUANTIZE_STACK_BYTES: usize =
+    if (FRAME as usize) > CORE_FRAME as usize { FRAME as usize } else { CORE_FRAME as usize };
+
+// Core dequantization frame: X19..X30 at 0, the locals, then the staged
+// code and exponent rows and the BF16 rows of one batch.
+const C_BLOCKS: u32 = 96;
+const C_SCALES: u32 = 104;
+const C_N: u32 = 112;
+const C_K: u32 = 120;
+const C_PITCH: u32 = 128;
+const C_W: u32 = 136;
+const C_KP2: u32 = 144;
+const C_RB: u32 = 152;
+const C_B: u32 = 160;
+const C_ROW: u32 = 168;
+const C_ROWS: u32 = 176;
+/// Rows of one staged batch and the widest K the frame stages.
+const CORE_ROWS: u64 = 8;
+const CORE_MAX_K: u64 = 3072;
+/// v16..v29 of the caller, saved for the call.
+const C_VECTORS: u32 = 192;
+const C_CODES: u32 = 512;
+const C_EXPONENTS: u32 = C_CODES + (CORE_ROWS * CORE_MAX_K / 2) as u32;
+const C_OUT: u32 = C_EXPONENTS + (CORE_ROWS * CORE_MAX_K / 32) as u32;
+const CORE_FRAME: u32 = C_OUT + (CORE_ROWS * (CORE_MAX_K + 128) * 2) as u32;
 
 // Projection frame.
 const P_INPUT: u32 = 96;
@@ -565,13 +589,276 @@ fn patch_pass(a: &mut RngdAssembler) -> Result<(), String> {
 }
 
 
+/// BF16 bits of the 16 E2M1 codes (sign bit 3).
+const E2M1_BF16: [u16; 16] = [0x0000, 0x3f00, 0x3f80, 0x3fc0, 0x4000, 0x4040, 0x4080, 0x40c0,
+    0x8000, 0xbf00, 0xbf80, 0xbfc0, 0xc000, 0xc040, 0xc080, 0xc0c0];
+
+/// X{dst} = SP + `offset`. Uses X{scratch}.
+fn frame_address(a: &mut RngdAssembler, dst: u8, offset: u32, scratch: u8) -> Result<(), String> {
+    a.add_imm64(dst, 31, 0)?;
+    a.mov_imm64(scratch, u64::from(offset))?;
+    a.add_reg64(dst, dst, scratch)
+}
+
+/// `base | m << 16 | n << 5 | d` of a three-register Advanced SIMD form.
+fn simd(base: u32, d: u8, n: u8, m: u8) -> u32 {
+    base | (u32::from(m) << 16) | (u32::from(n) << 5) | u32::from(d)
+}
+
+/// The dequantization callable: the slot contract of [`emit_dequantize_vector`]
+/// on the lead PE's Advanced SIMD unit. The embedded copy routine stages
+/// [`CORE_ROWS`] rows of codes and exponents into the frame; each 16-byte code
+/// run splits into its 32 nibbles in source order (low nibble first). Each
+/// block adds its exponent `e − 127` to the BF16 exponent field of the
+/// nonzero entries of the 16-code table, and two TBL lookups into that
+/// table's low and high bytes give the exact values `E2M1 · 2^(e−127)` for
+/// normal results. The copy routine moves
+/// the BF16 rows of Kp columns (zero past K) to W'. Status X0: 0 done, 1 a
+/// geometry outside the form (K off the multiples of 32 or above
+/// [`CORE_MAX_K`], Kp − K outside 0..=128 or off the multiples of 8).
+pub fn emit_dequantize(pes: usize) -> Result<NativeDeviceTask, String> {
+    if pes == 0 || pes > MAX_PES { return Err(String::from("MXFP4 dequantization PE count")); }
+    let mut a = RngdAssembler::new();
+    let (skip, outside, finished, returned, copy_entry) =
+        (a.label(), a.label(), a.label(), a.label(), a.label());
+    a.b(skip)?;
+    let mut constants = E2M1_BF16.iter().flat_map(|bits| bits.to_le_bytes()).collect::<Vec<u8>>();
+    constants.extend_from_slice(&[0x0f; 16]);
+    // Lanes of nonzero magnitude among codes 0..7 (and 8..15).
+    constants.extend_from_slice(&[0x00, 0x00]);
+    constants.extend_from_slice(&[0xff, 0xff].repeat(7));
+    let constant_data = a.append_data_aligned(&constants, 16)?;
+    a.bind(skip)?;
+    a.reserve_stack(CORE_FRAME)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    for (index, register) in (16..=29_u8).enumerate() {
+        // str qR, [sp, #C_VECTORS + 16·index]
+        a.emit_word(0x3d80_0000 | (((C_VECTORS + 16 * index as u32) / 16) << 10) | (31 << 5)
+            | u32::from(register));
+    }
+    for (slot, local, guest) in [(0_u32, C_BLOCKS, true), (1, C_SCALES, true), (2, C_N, false),
+        (3, C_K, false), (4, C_PITCH, false), (5, C_W, true)] {
+        a.load(Width::Dword, 1, 19, slot * 8)?;
+        if guest { a.add_reg64(1, 20, 1)?; }
+        a.store(Width::Dword, 1, 31, local)?;
+    }
+    // Geometry: K a multiple of 32 up to CORE_MAX_K, 0 ≤ Kp − K ≤ 128 in
+    // steps of 8, a nonzero pitch.
+    a.load(Width::Dword, 1, 31, C_N)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, finished)?;
+    a.load(Width::Dword, 1, 31, C_PITCH)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, outside)?;
+    a.load(Width::Dword, 1, 31, C_K)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, outside)?;
+    a.mov_imm64(2, CORE_MAX_K)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Hi, outside)?;
+    a.mov_imm64(2, 31)?;
+    a.and_reg64(2, 1, 2)?;
+    a.cmp_imm64(2, 0)?;
+    a.b_cond(Condition::Ne, outside)?;
+    a.load(Width::Dword, 3, 19, 6 * 8)?;
+    a.cmp_reg64(3, 1)?;
+    a.b_cond(Condition::Cc, outside)?;
+    a.sub_reg64(2, 3, 1)?;
+    a.cmp_imm64(2, 128)?;
+    a.b_cond(Condition::Hi, outside)?;
+    a.mov_imm64(4, 7)?;
+    a.and_reg64(4, 2, 4)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Ne, outside)?;
+    a.lsl_imm64(3, 3, 1)?;
+    a.store(Width::Dword, 3, 31, C_KP2)?;
+    a.lsr_imm64(2, 1, 1)?;
+    a.store(Width::Dword, 2, 31, C_RB)?;
+    a.lsr_imm64(2, 1, 5)?;
+    a.store(Width::Dword, 2, 31, C_B)?;
+    // Zero the pad columns K..Kp of every staged BF16 row once.
+    a.mov_imm64(21, 0)?;
+    let (pad_row, pad_done) = (a.label(), a.label());
+    a.bind(pad_row)?;
+    a.cmp_imm64(21, CORE_ROWS as u16)?;
+    a.b_cond(Condition::Cs, pad_done)?;
+    a.load(Width::Dword, 2, 31, C_KP2)?;
+    a.mul_reg64(2, 2, 21)?;
+    a.load(Width::Dword, 3, 31, C_K)?;
+    a.lsl_imm64(3, 3, 1)?;
+    a.add_reg64(2, 2, 3)?;
+    frame_address(&mut a, 5, C_OUT, 6)?;
+    a.add_reg64(2, 2, 5)?;
+    a.load(Width::Dword, 4, 31, C_KP2)?;
+    a.sub_reg64(4, 4, 3)?; // pad bytes
+    let (pad_word, pad_row_done) = (a.label(), a.label());
+    a.bind(pad_word)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Eq, pad_row_done)?;
+    a.store(Width::Dword, 31, 2, 0)?;
+    a.add_imm64(2, 2, 8)?;
+    a.sub_imm64(4, 4, 8)?;
+    a.b(pad_word)?;
+    a.bind(pad_row_done)?;
+    a.add_imm64(21, 21, 1)?;
+    a.b(pad_row)?;
+    a.bind(pad_done)?;
+    // Constants: v17/v18 the BF16 bits of codes 0..7/8..15, v16 the nibble
+    // mask, v26 the nonzero-magnitude lanes of either half.
+    a.adr(1, constant_data)?;
+    for (register, offset) in [(17_u8, 0_u32), (18, 16), (16, 32), (26, 48)] {
+        a.add_imm64(2, 1, offset as u16)?;
+        a.emit_word(0x3dc0_0000 | (2 << 5) | u32::from(register)); // ldr q, [x2]
+    }
+    // Row batches.
+    a.store(Width::Dword, 31, 31, C_ROW)?;
+    let (batch, done) = (a.label(), a.label());
+    a.bind(batch)?;
+    a.load(Width::Dword, 1, 31, C_ROW)?;
+    a.load(Width::Dword, 2, 31, C_N)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Cs, done)?;
+    a.sub_reg64(3, 2, 1)?;
+    a.mov_imm64(4, CORE_ROWS)?;
+    a.cmp_reg64(3, 4)?;
+    a.csel64(3, 3, 4, Condition::Cc)?;
+    a.store(Width::Dword, 3, 31, C_ROWS)?;
+    // Stage the batch's codes and exponents: with pitch 1 the rows are one
+    // run of each plane; otherwise each row is physical row (row + i) · pitch.
+    let (rowwise, staged) = (a.label(), a.label());
+    a.load(Width::Dword, 1, 31, C_PITCH)?;
+    a.cmp_imm64(1, 1)?;
+    a.b_cond(Condition::Ne, rowwise)?;
+    for (plane, row_bytes, buffer) in [(C_BLOCKS, C_RB, C_CODES), (C_SCALES, C_B, C_EXPONENTS)] {
+        a.load(Width::Dword, 2, 31, row_bytes)?;
+        a.load(Width::Dword, 1, 31, C_ROW)?;
+        a.mul_reg64(10, 1, 2)?;
+        a.load(Width::Dword, 1, 31, plane)?;
+        a.add_reg64(10, 10, 1)?;
+        a.load(Width::Dword, 1, 31, C_ROWS)?;
+        a.mul_reg64(11, 1, 2)?;
+        frame_address(&mut a, 9, buffer, 12)?;
+        crate::native_core::call_copy(&mut a, copy_entry)?;
+    }
+    a.b(staged)?;
+    a.bind(rowwise)?;
+    a.mov_imm64(21, 0)?;
+    let stage = a.label();
+    a.bind(stage)?;
+    a.load(Width::Dword, 2, 31, C_ROWS)?;
+    a.cmp_reg64(21, 2)?;
+    a.b_cond(Condition::Cs, staged)?;
+    a.load(Width::Dword, 22, 31, C_ROW)?;
+    a.add_reg64(22, 22, 21)?;
+    a.load(Width::Dword, 2, 31, C_PITCH)?;
+    a.mul_reg64(22, 22, 2)?; // physical row
+    for (plane, row_bytes, buffer) in [(C_BLOCKS, C_RB, C_CODES), (C_SCALES, C_B, C_EXPONENTS)] {
+        a.load(Width::Dword, 11, 31, row_bytes)?;
+        a.mul_reg64(10, 22, 11)?;
+        a.load(Width::Dword, 2, 31, plane)?;
+        a.add_reg64(10, 10, 2)?;
+        a.mul_reg64(9, 21, 11)?;
+        frame_address(&mut a, 12, buffer, 13)?;
+        a.add_reg64(9, 9, 12)?;
+        crate::native_core::call_copy(&mut a, copy_entry)?;
+    }
+    a.add_imm64(21, 21, 1)?;
+    a.b(stage)?;
+    a.bind(staged)?;
+    // Decode: X5 codes, X7 exponents, X8 BF16 out, X13 blocks left, X14 rows left.
+    frame_address(&mut a, 5, C_CODES, 6)?;
+    frame_address(&mut a, 7, C_EXPONENTS, 6)?;
+    a.load(Width::Dword, 14, 31, C_ROWS)?;
+    a.mov_imm64(21, 0)?;
+    let (row, rows_done) = (a.label(), a.label());
+    a.bind(row)?;
+    a.cmp_reg64(21, 14)?;
+    a.b_cond(Condition::Cs, rows_done)?;
+    a.load(Width::Dword, 8, 31, C_KP2)?;
+    a.mul_reg64(8, 8, 21)?;
+    frame_address(&mut a, 6, C_OUT, 13)?;
+    a.add_reg64(8, 8, 6)?;
+    a.load(Width::Dword, 13, 31, C_B)?;
+    let block = a.label();
+    a.bind(block)?;
+    a.emit_word(0x3cc1_0400 | (5 << 5)); // ldr q0, [x5], #16
+    a.load(Width::Byte, 6, 7, 0)?;
+    a.add_imm64(7, 7, 1)?;
+    a.sub_imm64(6, 6, 127)?;
+    a.lsl_imm64(6, 6, 7)?;
+    a.emit_word(0x4e02_0c00 | (6 << 5) | 20); // dup v20.8h, w6
+    // The block's table: the exponent added to every nonzero value, split
+    // into low and high byte tables (v23, v24).
+    a.emit_word(simd(0x4e20_1c00, 21, 20, 26)); // and v21.16b, v20.16b, v26.16b
+    a.emit_word(simd(0x4e60_8400, 22, 18, 21)); // add v22.8h, v18.8h, v21.8h
+    a.emit_word(simd(0x4e60_8400, 21, 17, 21)); // add v21.8h, v17.8h, v21.8h
+    a.emit_word(simd(0x4e00_1800, 23, 21, 22)); // uzp1 v23.16b, v21.16b, v22.16b
+    a.emit_word(simd(0x4e00_5800, 24, 21, 22)); // uzp2 v24.16b, v21.16b, v22.16b
+    a.emit_word(simd(0x4e20_1c00, 1, 0, 16)); // and v1.16b, v0.16b, v16.16b
+    a.emit_word(0x6f0c_0400 | 2); // ushr v2.16b, v0.16b, #4
+    a.emit_word(simd(0x4e00_3800, 3, 1, 2)); // zip1 v3.16b, v1.16b, v2.16b
+    a.emit_word(simd(0x4e00_7800, 4, 1, 2)); // zip2 v4.16b, v1.16b, v2.16b
+    for (index, outputs) in [(3_u8, [21_u8, 22]), (4, [28, 29])] {
+        a.emit_word(simd(0x4e00_0000, 5, 23, index)); // tbl v5.16b, {v23.16b}, vI
+        a.emit_word(simd(0x4e00_0000, 6, 24, index)); // tbl v6.16b, {v24.16b}, vI
+        a.emit_word(simd(0x4e00_3800, outputs[0], 5, 6)); // zip1
+        a.emit_word(simd(0x4e00_7800, outputs[1], 5, 6)); // zip2
+    }
+    for value in [21_u8, 22, 28, 29] {
+        a.emit_word(0x3c81_0400 | (8 << 5) | u32::from(value)); // str qV, [x8], #16
+    }
+    a.sub_imm64(13, 13, 1)?;
+    a.cmp_imm64(13, 0)?;
+    a.b_cond(Condition::Ne, block)?;
+    a.add_imm64(21, 21, 1)?;
+    a.b(row)?;
+    a.bind(rows_done)?;
+    // BF16 rows to W' rows row.. of Kp columns.
+    a.load(Width::Dword, 1, 31, C_ROW)?;
+    a.load(Width::Dword, 2, 31, C_KP2)?;
+    a.mul_reg64(9, 1, 2)?;
+    a.load(Width::Dword, 3, 31, C_W)?;
+    a.add_reg64(9, 9, 3)?;
+    frame_address(&mut a, 10, C_OUT, 12)?;
+    a.load(Width::Dword, 11, 31, C_ROWS)?;
+    a.mul_reg64(11, 11, 2)?;
+    crate::native_core::call_copy(&mut a, copy_entry)?;
+    a.load(Width::Dword, 1, 31, C_ROW)?;
+    a.load(Width::Dword, 2, 31, C_ROWS)?;
+    a.add_reg64(1, 1, 2)?;
+    a.store(Width::Dword, 1, 31, C_ROW)?;
+    a.b(batch)?;
+    a.bind(done)?;
+    a.dsb_sy();
+    a.bind(finished)?;
+    a.mov_imm64(0, 0)?;
+    a.b(returned)?;
+    a.bind(outside)?;
+    a.mov_imm64(0, 1)?;
+    a.bind(returned)?;
+    for (index, register) in (16..=29_u8).enumerate() {
+        // ldr qR, [sp, #C_VECTORS + 16·index]
+        a.emit_word(0x3dc0_0000 | (((C_VECTORS + 16 * index as u32) / 16) << 10) | (31 << 5)
+            | u32::from(register));
+    }
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(CORE_FRAME)?;
+    a.ret(30)?;
+    crate::native_core::append_copy(&mut a, copy_entry)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
 /// The dequantization callable over `pes` fused PEs. X19 holds the
 /// [`DEQUANTIZE_SLOTS`] register file, X20 the guest memory base. It writes
 /// N BF16 rows of Kp columns to W': row `r` holds the values of physical row
 /// `r · pitch` and zero columns K..Kp. Status X0: 0 done, 1 a geometry
 /// outside the device form (K % 64, N % 4, Kp − K ∉ {0, 16, …, 128}, planes
 /// outside HBM or off their 32- and 8-byte boundaries), 37 a device stall.
-pub fn emit_dequantize(pes: usize) -> Result<NativeDeviceTask, String> {
+pub fn emit_dequantize_vector(pes: usize) -> Result<NativeDeviceTask, String> {
     if pes == 0 || pes > MAX_PES { return Err(String::from("MXFP4 dequantization PE count")); }
     let mut a = RngdAssembler::new();
     let (skip, outside, finished, stalled, returned) =
@@ -1270,6 +1557,8 @@ fn stage_plan(stage: &serde_json::Value) -> ProjectPlan {
 
 impl LeafLowering for Mxfp4Leaves {
     fn name(&self) -> &str { "MXFP4 projection" }
+
+    fn stage_key(&self) -> Option<&str> { Some("mxfp4") }
 
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         let plan = stage_plan(context.stage);

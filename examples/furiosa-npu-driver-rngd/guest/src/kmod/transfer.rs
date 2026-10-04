@@ -511,6 +511,15 @@ impl Bridge {
     }
 
     pub(crate) unsafe fn start_sg_chain(&self, channel: usize, direction: u32, chain: &SgChain) -> Result<(), i32> {
+        unsafe { self.start_sg_chain_as(channel, direction, chain, false, direction) }
+    }
+
+    /// Starts one request-wide chain. `ats` selects translated PCIe requests
+    /// for a peer IOVA; `class` 2 keeps peer bytes in their own column, apart
+    /// from the host H2D/D2H counters that `io_metrics` publishes.
+    pub(crate) unsafe fn start_sg_chain_as(
+        &self, channel: usize, direction: u32, chain: &SgChain, ats: bool, class: u32,
+    ) -> Result<(), i32> {
         self.sg_started_ns[channel].store(0, Ordering::Relaxed);
         let observed = unsafe { self.read(rngd_transfer_host_status_offset())? };
         let owned = observed & ((1u32 << channel) | (1u32 << (channel + 8)));
@@ -519,9 +528,9 @@ impl Bridge {
             unsafe { self.read(rngd_transfer_host_status_offset())? };
         }
         let started = unsafe { ktime_get_mono_fast_ns() };
-        unsafe { self.start(channel, direction, chain.descriptors.bus(0)?, chain.total)? };
+        unsafe { self.start_with_ats(channel, direction, chain.descriptors.bus(0)?, chain.total, ats)? };
         self.sg_bytes[channel].store(u64::from(chain.total), Ordering::Relaxed);
-        self.sg_direction[channel].store(direction, Ordering::Relaxed);
+        self.sg_direction[channel].store(class, Ordering::Relaxed);
         self.sg_started_ns[channel].store(started, Ordering::Relaxed);
         Ok(())
     }
@@ -690,20 +699,6 @@ impl Bridge {
             done += count;
         }
         Ok(done)
-    }
-
-    /// Moves HBM bytes to a peer BAR4 IOVA registered by the mapping node.
-    /// The PLDA descriptor's `host` field is the remote IOVA and the
-    /// `FromDevice` direction reads local HBM. No userspace bounce buffer is
-    /// involved; only the 32-byte descriptor is coherent host memory.
-    pub(crate) unsafe fn copy_device(
-        &self,
-        channel: usize,
-        source: u64,
-        destination: u64,
-        length: usize,
-    ) -> Result<usize, i32> {
-        unsafe { self.copy_remote_device(channel, 1, source, destination, length, false) }
     }
 
     /// Starts the linear HBM-to-peer command used by PE-triggered PDMA.
@@ -1211,6 +1206,39 @@ impl Bridge {
         }
         Err(-110)
     }
+
+    /// Clears the end and error latches a function reset leaves in the HOST
+    /// status word, once every channel stands idle; a channel that runs at
+    /// attach refuses the function with `-EBUSY`.
+    ///
+    /// # Safety
+    ///
+    /// This bridge holds the BAR0 mapping and no transfer of it runs.
+    unsafe fn quiesce_latches(&self) -> Result<(), i32> {
+        // SAFETY: the freestanding half reads a plain integer.
+        let channels = unsafe { rngd_transfer_channels() };
+        let channels = usize::try_from(channels).map_err(|_| channels)?;
+        let mut owned = 0_u32;
+        for channel in 0..channels {
+            let register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
+            // SAFETY: this bridge owns the BAR0 mapping.
+            if unsafe { self.read(register)? } & 1 != 0 {
+                pr_err!("transfer: ch{channel} runs at attach\n");
+                return Err(-16);
+            }
+            owned |= (1_u32 << channel) | (1_u32 << (channel + 8));
+        }
+        // SAFETY: as above; the HOST status latches clear on a one written back.
+        let latched = unsafe { self.read(rngd_transfer_host_status_offset())? } & owned;
+        if latched != 0 {
+            // SAFETY: as above.
+            unsafe { self.write(rngd_transfer_host_status_offset(), latched)? };
+            // SAFETY: as above.
+            unsafe { self.read(rngd_transfer_host_status_offset())? };
+        }
+        Ok(())
+    }
+
     /// Maps BAR0, recognizes the bridge and allocates its MSI-X vectors.
     ///
     /// The bridge is recognized from the product identity its version word
@@ -1265,6 +1293,12 @@ impl Bridge {
             // SAFETY: `bar0` is the mapping `pci_iomap` answered.
             unsafe { bindings::pci_iounmap(device, bar0) };
             return Err(-19);
+        }
+        // SAFETY: the mapping covers BAR0 and the offsets are the contract's.
+        if let Err(code) = unsafe { bridge.quiesce_latches() } {
+            // SAFETY: `bar0` is the mapping `pci_iomap` answered.
+            unsafe { bindings::pci_iounmap(device, bar0) };
+            return Err(code);
         }
         // SAFETY: the caller states that `device` addresses an enabled PCI
         // function; the call allocates exactly the vectors the contract names

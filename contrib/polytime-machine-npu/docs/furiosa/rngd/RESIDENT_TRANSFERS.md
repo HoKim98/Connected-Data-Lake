@@ -12,14 +12,14 @@
 
 ## Mutable 행과 guest byte
 
-Deployment `mutable_indexed_rows`는 갱신 input ordinal을 I32 index input ordinal에 연결한다. Adapter는 guest의 논리 index로 변경 byte 구간을 만든다.
+Deployment `mutable_indexed_rows`는 갱신 input ordinal을 I32 index input ordinal에 연결한다. Adapter는 guest의 논리 index로 갱신 byte 구간을 만든다.
 
 ```text
 row_bytes = element_bytes × product(actual_dimensions[1..])
 start = leading_bytes + row × row_bytes
 ```
 
-Index −1은 빈 쓰기 집합이다. 다른 index는 활성 cache 행 범위에 속한다. 정렬·병합한 행 구간과 chip별 `downloads`의 교집합을 `clip_host_spans`이 계산한다. Copy `(host0,device256,len64)`와 변경 `(host16,len8)`은 `(host16,device272,len8)`이 된다. Mutable scratch의 나머지 guest byte는 보존하며 선택 행 DMA만 덮는다. 할당과 generation은 [RESIDENT_MEMORY.md](RESIDENT_MEMORY.md), PLDA descriptor는 [PDMA_DESCRIPTOR.md](PDMA_DESCRIPTOR.md)를 따른다.
+Index −1은 빈 쓰기 집합이다. 다른 index는 활성 cache 행 범위에 속한다. 정렬·병합한 행 구간과 chip별 `downloads`의 교집합을 `clip_host_spans`이 계산한다. Copy `(host0,device256,len64)`와 갱신 `(host16,len8)`은 `(host16,device272,len8)`이 된다. Mutable scratch의 나머지 guest byte는 보존하며 선택 행 DMA만 덮는다. 할당과 generation은 [RESIDENT_MEMORY.md](RESIDENT_MEMORY.md), PLDA descriptor는 [PDMA_DESCRIPTOR.md](PDMA_DESCRIPTOR.md)를 따른다.
 
 ```sh
 rg -n 'fn regions|fn pairs|fn host_transfers|fn download_owners|fn disjoint_host_spans|fn clip_host_spans' contrib/polytime-machine-npu/src/runtime/resident.rs

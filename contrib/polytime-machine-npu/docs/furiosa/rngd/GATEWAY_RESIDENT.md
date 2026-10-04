@@ -21,11 +21,11 @@ marker::<Accelerator, arch::Npu, _>(serving::decode_attention)(words.as_ptr());
 
 ## 호출
 
-AOT entry `entry(file,memory,context)`의 `file[0]`은 guest word 배열 주소다([LLVM_ABI.md](LLVM_ABI.md)). `execute`는 즉시값 word의 key와 runtime word의 class로 plan과 stage를 고른다([RUNTIME_WORDS.md](RUNTIME_WORDS.md)). 표 밖의 호출은 `Outcome::Declined`로 CPU 본문을 실행한다. 단일 chip에서 task 하나인 장치 호출은 padding clear와 함께 `RngdSession::queue_task`의 줄에 들어가고, PE가 쉬는 동안 줄 전체가 RUN_BATCH 요청 하나로 나간다. 응답 work마다 `place_programs`가 많이 실행된 program을 PE cache에 둔다([PE_FRAME_CACHE.md](PE_FRAME_CACHE.md)). 16 KiB 이상 D2H는 staging page를 거친다([PDMA_HOST_STAGING.md](PDMA_HOST_STAGING.md)).
+AOT entry `entry(file,memory,context)`의 `file[0]`은 guest word 배열 주소다([LLVM_ABI.md](LLVM_ABI.md)). `execute`는 즉시값 word의 key와 runtime word의 class로 plan과 stage를 고른다([RUNTIME_WORDS.md](RUNTIME_WORDS.md)). 표 밖의 호출은 `Outcome::Declined`로 CPU 본문을 실행한다. 단일 chip에서 task 하나인 장치 호출은 padding clear와 함께 `RngdSession::queue_task`의 줄에 들어가고, PE가 idle 상태이면 줄 전체가 RUN_BATCH 요청 하나로 나간다. 응답 work마다 `place_programs`가 많이 실행된 program을 PE cache에 둔다([PE_FRAME_CACHE.md](PE_FRAME_CACHE.md)). 16 KiB 이상 D2H는 staging page를 거친다([PDMA_HOST_STAGING.md](PDMA_HOST_STAGING.md)).
 
 ## Host 가시성
 
-`lane.rs`는 `open(..., true)`로 출력을 장치에 둔다. 같은 주소를 입력으로 받는 장치 호출은 `TensorLayout::covers_prefix`와 generation이 맞을 때 `DeviceResident`로 연결되고, guest 접근·heap 해제·host 연산이 닿는 범위만 돌아온다([GATEWAY_HOST_VISIBILITY.md](GATEWAY_HOST_VISIBILITY.md)).
+`lane.rs`는 `open(..., true)`로 출력을 장치에 둔다. 같은 주소를 입력으로 받는 장치 호출은 `TensorLayout::covers_prefix`와 generation이 맞으면 `DeviceResident`로 연결되고, guest 접근·heap 해제·host 연산이 닿는 범위만 돌아온다([GATEWAY_HOST_VISIBILITY.md](GATEWAY_HOST_VISIBILITY.md)).
 
 ## 실행
 

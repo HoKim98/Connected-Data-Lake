@@ -299,7 +299,9 @@ impl LocalSubmissionQueue {
     fn submit_abort(&mut self, key: u64) {
         // create a task
         let builder = types::CancelBuilder::user_data(key);
-        let entry = opcode::AsyncCancel2::new(builder).build();
+        let entry = opcode::AsyncCancel2::new(builder)
+            .build()
+            .user_data(u64::MAX); // outside the task slab: `complete` skips it
 
         // enqueue
         self.queue.push_back(entry)

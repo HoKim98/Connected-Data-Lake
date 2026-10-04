@@ -32,7 +32,7 @@ Native stage는 `role:"argmax"`, `bucket:{"tokenwise":{"input_size":T}}`를 사�
 
 Main `+0x110`은 Commit packet extent다. Reduce `+0x3b0`의 bits24..39는 16-bit accumulation limit이다. TRF row count는 Sub `+0x80`의 별도 12-bit 값이다. 설치 b7 ELF의 Commit formatter `0x82f2890..82f29ee`와 Reduce formatter `0x82e9f27`가 이 필드를 읽는다. `publish_descriptor`는 descriptor cache line과 DSB를 다룬다.
 
-장치 명령·상수·Copy·stack을 공급하는 PE 객체와 compiler가 생성한 greedy stage는 별도 stage다. 공식 engine의 role 선택 경계는 [NATIVE_SAMPLER_CONTRACT.md](NATIVE_SAMPLER_CONTRACT.md)를 따른다.
+장치 명령·상수·Copy·stack을 공급하는 PE 객체와 compiler가 생성한 greedy stage는 별도 stage다. 공식 engine의 role 선택 경계는 [NATIVE_SAMPLER.md](NATIVE_SAMPLER.md)를 따른다.
 
 ```sh
 rg -n 'find_argmax_functions|emit_callable|append_batch|configuration|edf_hbm_slot' contrib/polytime-fxb-compiler/src

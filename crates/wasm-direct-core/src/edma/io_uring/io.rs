@@ -143,6 +143,7 @@ where
                 #[cfg(feature = "tracing-debug")]
                 ::tracing::debug!("again = {}", self.state.done());
                 self.submit();
+                cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
             // unknown errors

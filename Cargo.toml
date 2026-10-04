@@ -35,6 +35,11 @@ members = [
     "contrib/polyasm",
     "contrib/polyasm-format",
     "contrib/polydoom/*",
+    "contrib/polylogy",
+    "contrib/polylogy-control",
+    "contrib/polylogy-graph",
+    "contrib/polylogy-kube",
+    "contrib/polylogy-probe",
     "contrib/polytime",
     "contrib/polytime-backend-aot",
     "contrib/polytime-backend-interpret",
@@ -58,6 +63,7 @@ members = [
     "contrib/polytime-machine-ubpf",
     "contrib/polytime-machine-verilog",
     "contrib/polytime-machine-wasm",
+    "contrib/polytime-pe-emulate",
     "contrib/polytime-plugin-bounds",
     "contrib/polytime-plugin-cost",
     "contrib/polytime-plugin-fuel",
@@ -160,6 +166,11 @@ polydoom-pure = { path = "contrib/polydoom/pure" }
 polydoom-rngd-compile = { path = "contrib/polydoom/rngd-compile" }
 polydoom-rngd-device = { path = "contrib/polydoom/rngd-device" }
 polydoom-rngd-emulate = { path = "contrib/polydoom/rngd-emulate" }
+polylogy = { path = "contrib/polylogy" }
+polylogy-control = { path = "contrib/polylogy-control" }
+polylogy-graph = { path = "contrib/polylogy-graph" }
+polylogy-kube = { path = "contrib/polylogy-kube" }
+polylogy-probe = { path = "contrib/polylogy-probe" }
 polytime = { path = "contrib/polytime" }
 polytime-backend-aot = { path = "contrib/polytime-backend-aot" }
 polytime-backend-interpret = { path = "contrib/polytime-backend-interpret" }
@@ -179,6 +190,7 @@ polytime-machine-shader = { path = "contrib/polytime-machine-shader" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
 polytime-machine-verilog = { path = "contrib/polytime-machine-verilog" }
 polytime-machine-wasm = { path = "contrib/polytime-machine-wasm" }
+polytime-pe-emulate = { path = "contrib/polytime-pe-emulate" }
 polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
 polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }

@@ -4,7 +4,8 @@
 //! The 2026.3.1 `npu_dmar_ncdev.c` UAPI describes at most seven remotes.
 //! These tables keep mapped IOVAs alive until the dmar group is released and
 //! all PE opens have ended. The global gate serializes PCI registration,
-//! group changes, peer transfer and PCI removal.
+//! group changes, peer address admission and PCI removal; an inflight count
+//! per function keeps admitted IOVAs mapped through each DMA.
 
 use core::cell::UnsafeCell;
 use core::ptr;
@@ -156,12 +157,16 @@ pub(crate) fn lease_transfer(chip: u32, pe: usize, words: &[u64; 3]) -> Result<P
     let inward = if base == 0 { Some(source) } else {
         source.checked_sub(PE_BASE + (512u64 << 20)).and_then(|offset| base.checked_add(offset))
     }.ok_or(EINVAL)?;
-    if inward < PE_BASE || inward.checked_add(size).is_none_or(|end| end > PE_BASE + (48u64 << 30)) {
+    if inward < PE_BASE || inward.checked_add(size).is_none_or(|end| end > PE_BASE + HBM_SPAN) {
         return Err(EINVAL);
     }
+    // Vendor pe_pdma.c:77 hands this PE-view address to npu_pdma_submit,
+    // which programs `NPU_DRAM_BASE + src` (npu_pdma_remote.c:145): the PF
+    // PLDA engine reaches PE-view HBM 256 MiB into BAR4, as H2D and D2H do.
+    let local = inward.checked_add(HBM_OFFSET).ok_or(EINVAL)?;
     let remote = address.checked_add(destination & 0xffff_ffff).ok_or(EINVAL)?;
     STATE.inflight[slot].fetch_add(1, Ordering::AcqRel);
-    Ok(PeerMapLease { slot, source: inward, destination: remote, size: size as u32 })
+    Ok(PeerMapLease { slot, source: local, destination: remote, size: size as u32 })
 }
 
 pub(crate) fn register(chip: u32, device: *mut bindings::pci_dev) -> Result<(), i32> {
@@ -523,31 +528,42 @@ pub(crate) fn program_atu(chip: u32, mask: u8, base: u64, size: u64, payload: &[
     })
 }
 
-pub(crate) fn transfer(chip: u32, pe: usize, words: &[u64; 3]) -> i64 {
-    let result = transfer_checked(chip, pe, words);
-    pr_info!(
-        "peer: PDMA npu{chip} pe={pe} src={:#x} dst={:#x} size={} result={result}\n",
-        words[0], words[1], words[2]
-    );
-    result
+/// Pins the active group's peer IOVAs for one remote request. The global
+/// gate covers the map lookup alone; the inflight count keeps every IOVA
+/// mapped through the DMA, as `lease_transfer` does for PE PDMA, so remote
+/// requests of all cards, PE PDMA, DMAR replay and PE ATU proceed together.
+/// Vendor `npu_pdma_remote_uring_cmd` holds its node channel lock alone
+/// (npu_pdma_remote.c:497-532).
+pub(crate) fn admit_remote(chip: u32, spans: &[(u64, u64)]) -> Result<PeerMapLease, i32> {
+    let slot = index(chip)?;
+    let _guard = take();
+    let group = &unsafe { &*STATE.groups.get() }[slot];
+    if !group.active || group.uncertain { return Err(ENODEV); }
+    for &(peer, span) in spans {
+        let end = peer.checked_add(span).ok_or(EINVAL)?;
+        if !group.members[..group.count].iter().any(|member| {
+            let base = member.bar4.address;
+            let Some(limit) = base.checked_add(member.bar4.size) else { return false; };
+            peer >= base && end <= limit
+        }) {
+            pr_err!("peer: npu{chip} remote DMA address outside active BAR4 maps peer={peer:#x} size={span}\n");
+            return Err(EINVAL);
+        }
+    }
+    STATE.inflight[slot].fetch_add(1, Ordering::AcqRel);
+    Ok(PeerMapLease { slot, source: 0, destination: 0, size: 0 })
 }
 
-/// Copies local HBM to one BAR4 IOVA published by this active peer group.
-/// The remote PDMA UAPI carries the already mapped DMA address; it does not
-/// use PE firmware's 0x80..0x90 encoded remote-address window.
-pub(crate) fn copy_to_remote(
-    chip: u32,
-    channel: usize,
-    source: u64,
-    destination: u64,
-    length: usize,
-) -> Result<usize, i32> {
-    copy_peer(chip, channel, 1, source, destination, length, false)
+/// Retains a group's IOVAs after a remote STOP left DMA ownership open.
+pub(crate) fn mark_uncertain(chip: u32) {
+    let Ok(slot) = index(chip) else { return; };
+    let _guard = take();
+    let groups = unsafe { &mut *STATE.groups.get() };
+    groups[slot].uncertain = true;
 }
 
 pub(crate) fn copy_peer(
     chip: u32,
-    channel: usize,
     direction: u32,
     source: u64,
     destination: u64,
@@ -555,74 +571,14 @@ pub(crate) fn copy_peer(
     ats: bool,
 ) -> Result<usize, i32> {
     if direction > 1 { return Err(EINVAL); }
-    let slot = index(chip)?;
     let span = u64::try_from(length).map_err(|_| EINVAL)?;
     let peer = if direction == 1 { destination } else { source };
-    let end = peer.checked_add(span).ok_or(EINVAL)?;
-    let _guard = take();
-    let group = &mut unsafe { &mut *STATE.groups.get() }[slot];
-    if !group.active || group.uncertain { return Err(ENODEV); }
-    if !group.members[..group.count].iter().any(|member| {
-        let base = member.bar4.address;
-        let Some(limit) = base.checked_add(member.bar4.size) else { return false; };
-        peer >= base && end <= limit
-    }) {
-        pr_err!("peer: npu{chip} remote DMA address outside active BAR4 maps peer={peer:#x} size={length}\n");
-        return Err(EINVAL);
-    }
-    let result = crate::admin::with_bridge(chip, channel, |bridge| unsafe {
-        bridge.copy_remote_device(channel, direction, source, destination, length, ats)
-    });
-    if matches!(result, Err(-117)) { group.uncertain = true; }
-    result
-}
-
-fn transfer_checked(chip: u32, pe: usize, words: &[u64; 3]) -> i64 {
-    let Ok(slot) = index(chip) else { return i64::from(ENODEV); };
-    if pe >= 8 { return i64::from(EINVAL); }
-    let [source, destination, size] = *words;
-    if destination < REMOTE_BASE || destination >= REMOTE_END || size == 0 || size >= (1u64 << 32) {
-        return i64::from(EINVAL);
-    }
-    let _guard = take();
-    let groups = unsafe { &*STATE.groups.get() };
-    let group = &groups[slot];
-    if !group.active || group.uncertain { return i64::from(ENODEV); }
-    let entry = ((destination - REMOTE_BASE) >> 32) as usize;
-    let address = group.entries[entry];
-    if address == 0 || (destination & 0xffff_ffff).checked_add(size).is_none_or(|end| end > (1u64 << 32)) {
-        return i64::from(EINVAL);
-    }
-    let base = group.atu_base[pe];
-    let window_size = group.atu_size[pe];
-    if base != 0 && source.checked_sub(PE_BASE + (512u64 << 20))
-        .and_then(|offset| offset.checked_add(size))
-        .is_none_or(|end| end > window_size)
-    {
-        return i64::from(EINVAL);
-    }
-    // Vendor pe_pdma.c:155-159 passes desc->src unchanged without an ATU,
-    // or applies the ATU base after subtracting the PE HBM base and the
-    // 512 MiB firmware reservation. BAR4's 256 MiB offset applies only to
-    // peer resource mapping and must not be added to this PLDA source.
-    let inward = if base == 0 {
-        Some(source)
-    } else {
-        source.checked_sub(PE_BASE + (512u64 << 20))
-            .and_then(|offset| base.checked_add(offset))
+    let _mapping = admit_remote(chip, &[(peer, span)])?;
+    let lease = crate::admin::lease_channel(chip)?;
+    let result = unsafe {
+        lease.bridge().copy_remote_device(lease.channel(), direction, source, destination, length, ats)
     };
-    let Some(inward) = inward else { return i64::from(EINVAL); };
-    if inward < PE_BASE || inward.checked_add(size).is_none_or(|end| end > PE_BASE + (48u64 << 30)) {
-        return i64::from(EINVAL);
-    }
-    let Some(remote) = address.checked_add(destination & 0xffff_ffff) else { return i64::from(EINVAL); };
-    pr_info!("peer: PDMA mapped npu{chip} pe={pe} src={inward:#x} dst={remote:#x} size={size}\n");
-    match crate::admin::with_bridge(chip, 0, |bridge| {
-        // SAFETY: peer gate holds the IOVA mapping, while with_bridge holds
-        // the bound PCI bridge and serializes its DMA channels.
-        unsafe { bridge.copy_device(0, inward, remote, size as usize) }
-    }) {
-        Ok(_) => 0,
-        Err(code) => i64::from(code),
-    }
+    drop(lease);
+    if matches!(result, Err(-117)) { mark_uncertain(chip); }
+    result
 }

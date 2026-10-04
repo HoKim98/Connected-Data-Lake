@@ -44,6 +44,9 @@ pub struct NativeTaskLayout {
     /// Stage-profiled tasks record the device address of each of their first
     /// fourteen tensor arguments in the `{count}` word of the pairs here.
     pub port_records: Option<u64>,
+    /// EDF allocations whose device address the task stores at entry into
+    /// the linear-memory byte offset paired with each.
+    pub entry_addresses: Vec<(EdfTensorSlice, u64)>,
 }
 
 const SAVED_CONTEXT_BYTES: u16 = 112;
@@ -90,18 +93,24 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     a.sub_reg64(0, 20, 9)?;
     a.add_imm64(31, 0, 0)?;
     tensor_address(&mut a, 1, layout.linear_memory)?;
+    for &(tensor, offset) in &layout.entry_addresses {
+        tensor_address(&mut a, 3, tensor)?;
+        a.mov_imm64(2, offset)?;
+        a.add_reg64(2, 1, 2)?;
+        a.store(Width::Dword, 3, 2, 0)?;
+    }
 
-    // The task's SCM register file supplies the portable call's entry state.
+    // The task's SCM register file supplies the portable call's entry state:
+    // +0 in 16-byte pairs over its 16-byte rounded reservation.
     a.mov_reg64(2, 0)?;
-    a.mov_imm64(3, image.register_file_bytes as u64)?;
+    a.mov_imm64(3, image.register_file_bytes.next_multiple_of(16) as u64)?;
     a.add_reg64(3, 0, 3)?;
     let clear = a.label();
     let cleared = a.label();
     a.bind(clear)?;
     a.cmp_reg64(2, 3)?;
     a.b_cond(Condition::Cs, cleared)?;
-    a.store(Width::Dword, 31, 2, 0)?;
-    a.add_imm64(2, 2, 8)?;
+    a.emit_word(0xa881_7c1f | (2 << 5)); // stp xzr, xzr, [x2], #16
     a.b(clear)?;
     a.bind(cleared)?;
 

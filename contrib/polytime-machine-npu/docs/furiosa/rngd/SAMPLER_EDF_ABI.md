@@ -4,7 +4,7 @@ The licensed GPT sampler is `edfs/random_sample_samplerN.edf` in `/mnt/build/mod
 
 ## Public tensor and argument table
 
-| Ordinal | Input or output | Dtype and logical shape |
+| Ordinal | Input or output | Dtype and logical dimensions |
 |---:|---|---|
 |0|logits|Bfloat16 `[4096,201088]`|
 |1|logit_indices|RawInt32 `[N]`|
@@ -47,7 +47,7 @@ Main `+0x338/+0x340/+0x360/+0x378/+0x3b0` hold FP route, FMA, FPU, Exp and Reduc
 
 The natural-log image `0x245f0` has route `0x200060`, FPU mode `0xf0000108`, cast0 and FP32 32/32 B fetch/commit. Its source unary operation is Log: native parser `0x7e07cdd..cf2` maps RO `0x9d6e93="Log"` to unary9, lowerer `0x3aebb0b` maps unary9 to typed FPU7, family table `0x83081e2` maps typed7 to hardware8, and calculator `0x7e04e18` calls `logf`. The filtered-score probability supplies the final FP32 `ln(probability)`.
 
-The CDF reduction `0x261d8` uses FloatMax, two `−inf` seeds, temporal limit800 and VRU group8. `0x26700` pairs public noise with that maximum; `0x22c28` forms `prefix_i−noise×max(prefix)`. Branch Greater311 retains natural index i when this difference is positive. Logic image `0x26c28` substitutes sentinel 204800 for the other cells; `0x27150` performs IntMin with `Reduce=0xc8220125` and two `0x7fffffff` seeds. The result is the smallest index whose prefix exceeds the scaled noise. [SAMPLER_PREFIX.md](SAMPLER_PREFIX.md) gives the grouped prefix and public log-probability Copy; [SAMPLER_THRESHOLDS.md](SAMPLER_THRESHOLDS.md) gives cutoff and equality arithmetic.
+The CDF reduction `0x261d8` uses FloatMax, two `−inf` seeds, temporal limit800 and VRU group8. `0x26700` pairs public noise with that maximum; `0x22c28` forms `prefix_i−noise×max(prefix)`. Branch Greater311 retains natural index i for a positive difference. Logic image `0x26c28` substitutes sentinel 204800 for the other cells; `0x27150` performs IntMin with `Reduce=0xc8220125` and two `0x7fffffff` seeds. The result is the smallest index whose prefix exceeds the scaled noise. [SAMPLER_PREFIX.md](SAMPLER_PREFIX.md) gives the grouped prefix and public log-probability Copy; [SAMPLER_THRESHOLDS.md](SAMPLER_THRESHOLDS.md) gives cutoff and equality arithmetic.
 
 The PE profile tensor sequence gives the public data path explicitly:
 
@@ -71,4 +71,4 @@ Main `0x26c28` uses Logic `0x0011000010020231`, scalar `204800` and Branch Great
 python3 examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py /mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb --entry edfs/random_sample_sampler4.edf --depth 8
 ```
 
-The original EDF stores PE bytes in `Edf.nodes[0].Npu.task_binaries_map.binaries`; `binary_info.chip0_cluster0[0].backtraces.inner` relates phase IDs to tensor IDs and source operations. The PE byte address of an SPM field is `60+SPM+field`. `contrib/polytime-fxb-compiler/src/target_contract.rs::read_edf` reads the public signatures, private task bindings and Copy fragments directly from the same EDF.
+The supplied EDF stores PE bytes in `Edf.nodes[0].Npu.task_binaries_map.binaries`; `binary_info.chip0_cluster0[0].backtraces.inner` relates phase IDs to tensor IDs and source operations. The PE byte address of an SPM field is `60+SPM+field`. `read_edf` in `contrib/polytime-fxb-compiler/src` reads the public signatures, private task bindings and Copy fragments directly from the same EDF.

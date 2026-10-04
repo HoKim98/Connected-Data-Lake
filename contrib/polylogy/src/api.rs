@@ -1,0 +1,235 @@
+//! The routes of the gateway: the node API under `/polylogy/v1` and the
+//! Kubernetes API under `/api`, `/apis`, `/version`, `/healthz`, `/livez`,
+//! `/readyz` and `/openapi`, which polylogy-kube answers.
+//!
+//! | Method | Path | Answer |
+//! |---|---|---|
+//! | GET | `/polylogy/v1` | this node: machine, host name, state, peers, classes |
+//! | GET | `/polylogy/v1/graph?scope=&network=` | the graph |
+//! | GET | `/polylogy/v1/cluster?network=` | the cluster graph with the peer of each machine |
+//! | GET | `/polylogy/v1/devices?scope=` | availability per machine |
+//! | POST | `/polylogy/v1/place` | the placement of a demand |
+//! | GET, POST | `/polylogy/v1/leases` | the leases; a new lease |
+//! | GET, DELETE | `/polylogy/v1/leases/<id>` | one lease; its release |
+//! | POST | `/polylogy/v1/leases/<id>/renew`, `/release` | renewal; release |
+//! | POST, DELETE | `/polylogy/v1/leases/<id>/vm` | the VM of a lease |
+//! | POST | `/polylogy/v1/actions` | actions applied in order |
+//! | GET, POST | `/polylogy/v1/works` | the launches; a new launch |
+//! | DELETE | `/polylogy/v1/works/<name>` | the stop of a launch |
+//! | GET, POST | `/polylogy/v1/calibration` | the calibration; new samples |
+//! | GET | `/polylogy/v1/agent/view?node=` | the objects a node agent acts on |
+//! | POST | `/polylogy/v1/agent/sync` | what a node agent reports |
+
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
+
+use polylogy_control::Action;
+use polylogy_kube::api::Query;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use wasm_direct_core::{error::ErrorKind, result::Result as CoreResult};
+use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
+
+use crate::{
+    Fault, Result, agent,
+    node::{
+        CalibrateRequest, GraphQuery, LeaseRequest, Node, PlaceRequest, Scope,
+        VmRequest, WorkRequest,
+    },
+};
+
+/// The prefix of the node API.
+pub const PREFIX: &str = "/polylogy/v1";
+
+fn status_of(fault: &Fault) -> u16 {
+    match fault.kind() {
+        ErrorKind::NotFound => 404,
+        ErrorKind::InvalidInput | ErrorKind::InvalidData => 400,
+        ErrorKind::ResourceBusy | ErrorKind::AlreadyExists => 409,
+        ErrorKind::PermissionDenied => 403,
+        ErrorKind::Unsupported => 405,
+        _ => 500,
+    }
+}
+
+fn scope(query: &Query) -> Scope {
+    match query.get("scope") {
+        Some("local") => Scope::Local,
+        _ => Scope::Cluster,
+    }
+}
+
+/// Whether a read opens VFIO group devices (`openProbe=1`).
+fn open_probe(query: &Query) -> bool {
+    query.flag("openProbe")
+}
+
+fn parse<T: DeserializeOwned + Default>(body: &[u8]) -> Result<T> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(T::default());
+    }
+    Ok(::serde_json::from_slice(body)?)
+}
+
+fn to<T: serde::Serialize>(value: T) -> Result<Value> {
+    Ok(::serde_json::to_value(value)?)
+}
+
+fn unsupported(method: HttpMethod, path: &str) -> Fault {
+    Fault::new(ErrorKind::Unsupported, alloc::format!("{method} {path}"))
+}
+
+/// Answers one node API request with its status code and JSON body.
+pub async fn node_api(
+    method: HttpMethod,
+    path: &str,
+    query: &Query,
+    body: &[u8],
+) -> (u16, Value) {
+    let answer = async {
+        let node = Node::load().await?;
+        let rest = path.strip_prefix(PREFIX).unwrap_or(path).trim_matches('/');
+        let segments: Vec<&str> = rest
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        match (method, segments.as_slice()) {
+            (HttpMethod::GET, []) => node.identity().await,
+            (HttpMethod::GET, ["graph"]) => {
+                let graph_query = GraphQuery {
+                    scope: scope(query),
+                    network: query.flag("network"),
+                    open_probe: open_probe(query),
+                };
+                to(node.cluster(&graph_query).await?.graph)
+            }
+            (HttpMethod::GET, ["cluster"]) => {
+                let graph_query = GraphQuery {
+                    scope: Scope::Cluster,
+                    network: query.flag("network"),
+                    open_probe: open_probe(query),
+                };
+                to(node.cluster(&graph_query).await?)
+            }
+            (HttpMethod::GET, ["devices"]) => {
+                to(node.devices(scope(query), open_probe(query)).await?)
+            }
+            (HttpMethod::POST, ["place"]) => {
+                to(node.place(&parse::<PlaceRequest>(body)?).await?)
+            }
+            (HttpMethod::GET, ["leases"]) => to(node.leases().await?),
+            (HttpMethod::POST, ["leases"]) => {
+                node.lease(&parse::<LeaseRequest>(body)?).await
+            }
+            (HttpMethod::GET, ["leases", id]) => {
+                to(node.ledger().lease(id).await?)
+            }
+            (HttpMethod::DELETE, ["leases", id])
+            | (HttpMethod::POST, ["leases", id, "release"]) => {
+                to(node.release(id).await?)
+            }
+            (HttpMethod::POST, ["leases", id, "renew"]) => {
+                let ttl =
+                    parse::<Value>(body)?.get("ttlMs").and_then(Value::as_u64);
+                to(node.renew(id, ttl).await?)
+            }
+            (HttpMethod::POST, ["leases", id, "vm"]) => {
+                let spec = if body.iter().all(u8::is_ascii_whitespace) {
+                    None
+                } else {
+                    Some(::serde_json::from_slice(body)?)
+                };
+                node.vm(&VmRequest {
+                    lease: (*id).to_owned(),
+                    spec,
+                    stop: false,
+                })
+                .await
+            }
+            (HttpMethod::DELETE, ["leases", id, "vm"])
+            | (HttpMethod::POST, ["leases", id, "vm", "stop"]) => {
+                node.vm(&VmRequest {
+                    lease: (*id).to_owned(),
+                    spec: None,
+                    stop: true,
+                })
+                .await
+            }
+            (HttpMethod::POST, ["actions"]) => {
+                let actions: Vec<Action> =
+                    match ::serde_json::from_slice::<Value>(body)? {
+                        Value::Object(mut object) => ::serde_json::from_value(
+                            object
+                                .remove("actions")
+                                .unwrap_or(Value::Array(Vec::new())),
+                        )?,
+                        other => ::serde_json::from_value(other)?,
+                    };
+                to(node.act(&actions).await?)
+            }
+            (HttpMethod::GET, ["works"]) => to(node.works().await?),
+            (HttpMethod::POST, ["works"]) => {
+                node.launch(&::serde_json::from_slice::<WorkRequest>(body)?)
+                    .await
+            }
+            (HttpMethod::DELETE, ["works", name])
+            | (HttpMethod::POST, ["works", name, "stop"]) => {
+                node.stop(name).await
+            }
+            (HttpMethod::GET, ["calibration"]) => {
+                to(node.calibration().await?)
+            }
+            (HttpMethod::POST, ["calibration"]) => {
+                node.calibrate(&parse::<CalibrateRequest>(body)?).await
+            }
+            (HttpMethod::GET, ["agent", "view"]) => {
+                let name = query.get("node").unwrap_or_default();
+                to(agent::view(&node.settings, name).await?)
+            }
+            (HttpMethod::POST, ["agent", "sync"]) => to(agent::apply(
+                &node.settings,
+                &::serde_json::from_slice(body)?,
+            )
+            .await?),
+            _ => Err(unsupported(method, path)),
+        }
+    }
+    .await;
+    match answer {
+        Ok(value) => (200, value),
+        Err(fault) => (
+            status_of(&fault),
+            json!({ "error": crate::io::error(&fault) }),
+        ),
+    }
+}
+
+/// Serves one request of either API.
+pub async fn serve(mut handle: HttpHandle) -> CoreResult<HttpResponse> {
+    let path: String = handle.path().to_owned();
+    if polylogy_kube::owns(&path) {
+        let settings = crate::settings::Settings::load().await?;
+        return polylogy_kube::serve(handle, &settings.kube).await;
+    }
+    let method = *handle.method();
+    let query = Query::parse(handle.query_str().unwrap_or_default());
+    let body: Vec<u8> = match method {
+        HttpMethod::POST
+        | HttpMethod::PUT
+        | HttpMethod::PATCH
+        | HttpMethod::DELETE => handle.body().await?,
+        _ => Vec::new(),
+    };
+    let (code, value) = if path == PREFIX || path.starts_with("/polylogy/v1/") {
+        node_api(method, &path, &query, &body).await
+    } else {
+        (
+            404,
+            json!({ "error": { "kind": "NotFound", "message": path } }),
+        )
+    };
+    let bytes = ::serde_json::to_vec(&value).map_err(Fault::from)?;
+    let mut response = handle.response(code).await?;
+    response.append_header("Content-Type", "application/json");
+    response.append_header("Cache-Control", "no-cache, private");
+    response.body(bytes).await
+}

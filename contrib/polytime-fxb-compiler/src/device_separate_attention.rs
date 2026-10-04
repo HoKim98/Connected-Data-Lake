@@ -31,11 +31,12 @@ use crate::{
 const TRAPPED: u64 = 1;
 const SAVED: u32 = 96;
 const LOCALS: u32 = 160;
-const VECTORS: u32 = 608;
+/// Sixty-four 8-byte locals ([`Local`]) sit between LOCALS and VECTORS.
+const VECTORS: u32 = LOCALS + 64 * 8;
 const EM: u32 = VECTORS;
 const PM: u32 = VECTORS + 32;
 const LANES: u32 = VECTORS + 64;
-const QT: u32 = 704;
+const QT: u32 = VECTORS + 96;
 /// Head width limit of the transposed query block and the uniform row.
 const WIDTH_LIMIT: u16 = 64;
 /// Query heads per KV head held in two FP32 lane vectors.
@@ -75,9 +76,34 @@ const TENSOR_FRAME: u32 = TENSOR_REGION + 256 + 1024 + TENSOR_OUT + TENSOR_KEYS;
 fn row_frame(tensor: bool) -> u32 { if tensor { TENSOR_FRAME } else { FRAME } }
 /// First of the pass's four DMA tags.
 const TENSOR_TAG: u16 = 24;
+/// Frame word of the score pass: 1 when its output rows run from the last
+/// position (the query-transpose area, free in the pass).
+const REVERSED: u32 = QT + 1024;
 /// Image offsets in the pass's data block: DPE Main, TRF image, page table.
 const TENSOR_TRF: u32 = 1536;
 const TENSOR_PAGES: u32 = 1792;
+/// The tensor-unit value products ([`tensor_values`]): each KV head's BF16
+/// probability rows stream as `VALUE_ROWS` input rows (the group's heads
+/// first) against the transposed value rows, the channel rows of
+/// `VALUE_SLICES` slices of 16 output columns per KV head.
+const VALUE_ROWS: u16 = 8;
+const VALUE_SLICES: u64 = 4;
+/// Position widths K' of the pass's images: the enabled positions fill the
+/// first width that holds them and +0 fills the rest.
+const VALUE_WIDTHS: [u64; 2] = [64, 128];
+/// Fewest enabled positions of the pass: below them the core's value
+/// products take less time than the transposition and the batch (17
+/// positions: 26.4 µs core, 28.7 µs pass; 49 positions: 44.8 µs core, 41.3
+/// µs pass, `benchmarks/rngd-attention-values-*`).
+const VALUE_MIN: u16 = 32;
+/// The pass's image blocks in the data block, one per width: the BF16-Commit
+/// Main, then its TRF image at `TENSOR_TRF`; the page table is the score
+/// pass's.
+const VALUE_IMAGES: u32 = 2048;
+const VALUE_BLOCK: u32 = 2048;
+/// Areas past `PassBase`, the staging area's first 256-byte boundary: the
+/// probability rows `[KV][VALUE_ROWS][K']` at 0 and one +0 value row.
+const VALUE_ZERO: u32 = 4096;
 const SCATTER_FRAME: u32 = SAVED;
 const BF16_FLOOR: u64 = 0xff7f_0000;
 /// Exponential registers: constants and temporaries outside the score
@@ -97,7 +123,7 @@ enum Local {
     PairCount, KeyGatherRow, ValueGatherRow, CurrentKeyRow, CurrentValueRow,
     QueryRow, OutputRow, KvOffset, PhaseStart, KeyWindow, WindowEnd, MaskRow, QueryBase,
     MaskFirst, MaskEnd, QueryFirst, QueryEnd, Staging, StagingEnd, CacheStage,
-    TensorOut, TensorPitch,
+    TensorOut, TensorPitch, PassMode, ValueWidth, PassBase, TucTail, KeptOut, KeptEnd,
 }
 
 /// Counters of the body's phases when `POLYTIME_ATTENTION_PHASES` names
@@ -556,19 +582,38 @@ fn scan(a: &mut RngdAssembler) -> Result<(), String> {
     put(a, 9, Masked)
 }
 
-/// One query row and KV head with at least one enabled key.
-fn keyed(a: &mut RngdAssembler) -> Result<(), String> {
+/// One query row and KV head with at least one enabled key. With `pass`
+/// (the value pass's restart label), a nonzero `PassMode` ends the head at
+/// its probabilities: they become the head's input rows of
+/// [`tensor_values`] when the masked positions' probability is +0, and
+/// otherwise `PassMode` clears and the heads restart from `pass` on the core.
+fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     use Local::*;
+    let finished = a.label();
     // Dot products from the tensor-unit pass ([`tensor_scores`]): each
     // position's row of group heads (channels 0..8 of its output row) takes
     // the scale and the BF16 rounding.
     let (core_scores, scored) = (a.label(), a.label());
     get(a, 9, TensorOut)?;
     branch_zero(a, 9, core_scores)?;
+    // Bit 0 of TensorOut marks output rows that run from the last position:
+    // X14 = the row step, +64 or -64 from the last position's row.
+    a.mov_imm64(12, 1)?;
+    a.and_reg64(12, 9, 12)?;
+    a.sub_reg64(9, 9, 12)?;
     get(a, 10, TensorPitch)?;
     get(a, 11, KvIndex)?;
     a.mul_reg64(10, 10, 11)?;
     a.add_reg64(10, 9, 10)?;
+    a.mov_imm64(14, 64)?;
+    let forward = a.label();
+    branch_zero(a, 12, forward)?;
+    get(a, 13, Enabled)?;
+    a.sub_imm64(13, 13, 1)?;
+    a.lsl_imm64(13, 13, 6)?;
+    a.add_reg64(10, 10, 13)?;
+    a.mov_imm64(14, (-64_i64) as u64)?;
+    a.bind(forward)?;
     get(a, 9, Scale)?;
     splat(a, 28, 9);
     splat_bits(a, 29, 0xffff_0000)?;
@@ -589,7 +634,8 @@ fn keyed(a: &mut RngdAssembler) -> Result<(), String> {
     get(a, 21, Enabled)?;
     let tensor_row = a.label();
     a.bind(tensor_row)?;
-    load_qq_post(a, 16, 17, 10, 64)?;
+    load_qq(a, 16, 17, 10, 0)?;
+    a.add_reg64(10, 10, 14)?;
     fmul4(a, 16, 16, 28);
     fmul4(a, 17, 17, 28);
     round_lanes(a, 16, 26, 30, 31, 29);
@@ -965,6 +1011,23 @@ fn keyed(a: &mut RngdAssembler) -> Result<(), String> {
     store_qq(a, 0, 1, 31, PM as i32)?;
 
     phase_stop(a, 3)?;
+    if let Some(restart) = pass {
+        let (core, rows) = (a.label(), a.label());
+        get(a, 9, PassMode)?;
+        branch_zero(a, 9, core)?;
+        orr16(a, 2, 0, 1);
+        fmov_x_from_d(a, 9, 2);
+        umov_x_high(a, 10, 2);
+        a.orr_reg64(9, 9, 10)?;
+        branch_zero(a, 9, rows)?;
+        put_zero(a, PassMode)?;
+        a.b(restart)?;
+        a.bind(rows)?;
+        probability_rows(a)?;
+        phase_stop(a, 18)?;
+        a.b(finished)?;
+        a.bind(core)?;
+    }
     // PV pairs: value row address and probability address, position order.
     orr16(a, 2, 0, 1);
     fmov_x_from_d(a, 9, 2);
@@ -1153,7 +1216,8 @@ fn keyed(a: &mut RngdAssembler) -> Result<(), String> {
     }
     a.bind(stored)?;
     a.add_imm64(20, 20, 16)?;
-    count_down(a, 21, channels)
+    count_down(a, 21, channels)?;
+    a.bind(finished)
 }
 
 /// One query row and KV head with zero enabled keys: every group head takes
@@ -1355,16 +1419,30 @@ fn uniform(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 /// scale)`. With `dense`, a call with prefix 0 or a full gathered prefix
 /// whose shapes the tensor-unit path holds takes it ([`dense_dispatch`]);
 /// every other call takes the row path on the core lanes.
-fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, String> {
+fn emit_attention(dense: Option<u64>, tensor: bool, values: bool)
+    -> Result<NativeDeviceTask, String> {
     use Local::*;
     let mut assembler = RngdAssembler::new();
     let a = &mut assembler;
     let (trap, restore, finished) = (a.label(), a.label(), a.label());
-    let copy = a.label();
+    let (copy, indexed) = (a.label(), a.label());
     let tensor_data = if tensor {
         crate::native_matmul::stationary_pass_images(u64::from(TENSOR_WIDTH), TENSOR_ROWS as u16)?
     } else { None };
     let tensor_images = tensor_data.as_ref().map(|_| a.label());
+    // With `values`, the score pass's rows also take their value products
+    // on the tensor unit ([`tensor_values`]): BF16-Commit images per width.
+    let value_data = match (&tensor_data, values) {
+        (Some(_), true) => VALUE_WIDTHS.iter().map(|&width| {
+            crate::native_matmul::stationary_pass_images_as(width, VALUE_ROWS,
+                crate::native_matmul::MatrixOutput::Bf16)
+                .map(|images| images.map(|(main, trf, _)| (main, trf)))
+        }).collect::<Result<Option<Vec<_>>, String>>()?,
+        _ => None,
+    };
+    let transpose = value_data.as_ref().map(|_| a.label());
+    let restart = a.label();
+    let pass = value_data.as_ref().map(|_| restart);
     let dense_labels = match dense {
         Some(_) => {
             let (row, entry, matmul, softmax) = (a.label(), a.label(), a.label(), a.label());
@@ -1421,7 +1499,10 @@ fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, 
         put(a, 15, row)?;
     }
     phase_start(a)?;
+    let gathered = a.label();
+    if tensor { stage_decode(a, gathered)?; }
     stage_gathers(a, copy)?;
+    a.bind(gathered)?;
     stage_windows(a, copy)?;
     phase_stop(a, 10)?;
     put_zero(a, Token)?;
@@ -1438,19 +1519,39 @@ fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, 
     stage_rows(a, copy)?;
     phase_stop(a, 8)?;
     scan(a)?;
-    stage_cache(a, copy)?;
+    stage_cache(a, copy, indexed, tensor)?;
     phase_stop(a, 9)?;
     match tensor_images {
-        Some(images) => tensor_scores(a, images)?,
+        Some(images) => tensor_scores(a, images, transpose)?,
         None => put_zero(a, Local::TensorOut)?,
     }
     phase_stop(a, 11)?;
+    let heads_done = a.label();
+    if pass.is_some() {
+        // PassMode = K' when the score pass ran, the value rows stand
+        // transposed and the token's output row sits on a 32-byte boundary.
+        get(a, 9, TensorOut)?;
+        get(a, 10, ValueWidth)?;
+        a.cmp_imm64(9, 0)?;
+        a.csel64(10, 10, 31, Condition::Ne)?;
+        get(a, 11, TokenRow)?;
+        get(a, 12, QueryRowBytes)?;
+        a.mul_reg64(11, 11, 12)?;
+        get(a, 12, Output)?;
+        a.add_reg64(11, 11, 12)?;
+        a.mov_imm64(12, 31)?;
+        a.and_reg64(11, 11, 12)?;
+        a.cmp_imm64(11, 0)?;
+        a.csel64(10, 10, 31, Condition::Eq)?;
+        put(a, 10, PassMode)?;
+    }
+    a.bind(restart)?;
     put_zero(a, KvIndex)?;
     a.bind(heads)?;
     get(a, 9, KvIndex)?;
     get(a, 10, KvHeads)?;
     a.cmp_reg64(9, 10)?;
-    a.b_cond(Condition::Cs, token_next)?;
+    a.b_cond(Condition::Cs, heads_done)?;
     get(a, 11, HeadBytes)?;
     a.mul_reg64(12, 9, 11)?;
     put(a, 12, KvOffset)?;
@@ -1469,7 +1570,7 @@ fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, 
     get(a, 9, Enabled)?;
     branch_zero(a, 9, keyless)?;
     phase_start(a)?;
-    keyed(a)?;
+    keyed(a, pass)?;
     phase_stop(a, 5)?;
     a.b(head_next)?;
     a.bind(keyless)?;
@@ -1479,6 +1580,14 @@ fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, 
     a.bind(head_next)?;
     increment(a, KvIndex)?;
     a.b(heads)?;
+    a.bind(heads_done)?;
+    if let (Some(images), Some(restart)) = (tensor_images, pass) {
+        get(a, 9, PassMode)?;
+        branch_zero(a, 9, token_next)?;
+        phase_start(a)?;
+        tensor_values(a, images, restart)?;
+        phase_stop(a, 20)?;
+    }
     a.bind(token_next)?;
     increment(a, Token)?;
     a.b(tokens)?;
@@ -1496,19 +1605,33 @@ fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, 
     leave(a, row_frame(tensor), true)?;
     if let (Some(workspace), Some((entry, matmul, softmax))) = (dense, dense_labels) {
         a.bind(entry)?;
-        dense_body(a, workspace, copy, matmul, softmax)?;
+        dense_body(a, workspace, copy, indexed, matmul, softmax)?;
         crate::native_core::append_copy(a, copy)?;
+        crate::native_core::append_indexed_rows(a, indexed)?;
         append_body(a, matmul, &crate::native_matmul::emit_callable_shared(&DENSE_WIDTHS,
             crate::native_matmul::MatmulPlan::default())?)?;
         append_body(a, softmax, &crate::native_softmax::emit_dense_probabilities()?)?;
     } else {
         crate::native_core::append_copy(a, copy)?;
+        crate::native_core::append_indexed_rows(a, indexed)?;
+    }
+    if let Some(label) = transpose {
+        a.bind(label)?;
+        values_transpose(a)?;
     }
     if let (Some((main, trf, pages)), Some(label)) = (&tensor_data, tensor_images) {
         let mut data = vec![0_u8; TENSOR_PAGES as usize + pages.len()];
         data[..main.len()].copy_from_slice(main);
         data[TENSOR_TRF as usize..][..trf.len()].copy_from_slice(trf);
         data[TENSOR_PAGES as usize..].copy_from_slice(pages);
+        if let Some(blocks) = &value_data {
+            data.resize((VALUE_IMAGES + VALUE_BLOCK * blocks.len() as u32) as usize, 0);
+            for (index, (main, trf)) in blocks.iter().enumerate() {
+                let at = (VALUE_IMAGES + VALUE_BLOCK * index as u32) as usize;
+                data[at..][..main.len()].copy_from_slice(main);
+                data[at + TENSOR_TRF as usize..][..trf.len()].copy_from_slice(trf);
+            }
+        }
         while a.word_count() % 64 != 0 { a.emit_word(0); }
         a.bind(label)?;
         for word in data.chunks(4) {
@@ -1516,6 +1639,136 @@ fn emit_attention(dense: Option<u64>, tensor: bool) -> Result<NativeDeviceTask, 
         }
     }
     Ok(NativeDeviceTask { bytes: assembler.finish()?, required_load_alignment: 256 })
+}
+
+/// A decode row (batch 1, one query, one gather list for keys and values,
+/// a 32-byte aligned mask row and query row) stages its gather list, mask
+/// row and query row in one TUC batch of three transfers of 32-byte
+/// fragments: the gather list's 32-byte cover into the staging area (the
+/// row locals name the copy and `CacheStage` follows it, as
+/// [`stage_gathers`] leaves them) and the mask and query rows into their
+/// windows as the staged run of token 0 ([`stage_rows`] then names them).
+/// It then branches to `staged`; every other call, and a device wait that
+/// expires, falls through. Tensor frames only: the descriptors sit in the
+/// score pass's region. Uses X1..X27.
+fn stage_decode(a: &mut RngdAssembler, staged: Label) -> Result<(), String> {
+    use Local::*;
+    let (fallback, expired) = (a.label(), a.label());
+    get(a, 9, Batch)?;
+    a.cmp_imm64(9, 1)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    get(a, 9, Queries)?;
+    a.cmp_imm64(9, 1)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    get(a, 13, Prefix)?;
+    branch_zero(a, 13, fallback)?;
+    get(a, 19, Staging)?;
+    branch_zero(a, 19, fallback)?;
+    get(a, 10, KeyGatherRow)?;
+    get(a, 11, ValueGatherRow)?;
+    a.cmp_reg64(10, 11)?;
+    a.b_cond(Condition::Ne, fallback)?;
+    get(a, 12, Mask)?;
+    get(a, 14, Query)?;
+    a.orr_reg64(9, 12, 14)?;
+    a.mov_imm64(15, 31)?;
+    a.and_reg64(9, 9, 15)?;
+    branch_nonzero(a, 9, fallback)?;
+    // X5/X6: the mask and query rows' 32-byte covers within their windows.
+    get(a, 5, Attention)?;
+    align(a, 5, 5)?;
+    get(a, 6, QueryRowBytes)?;
+    align(a, 6, 5)?;
+    a.mov_imm64(9, u64::from(ROW_WINDOW))?;
+    a.cmp_reg64(5, 9)?;
+    a.b_cond(Condition::Hi, fallback)?;
+    a.cmp_reg64(6, 9)?;
+    a.b_cond(Condition::Hi, fallback)?;
+    // X7: the list's offset below 32 bytes, X10 its cover's start, X8 the
+    // cover's bytes, X20 the cover's end in the staging area.
+    a.lsl_imm64(13, 13, 2)?;
+    a.and_reg64(7, 10, 15)?;
+    a.sub_reg64(10, 10, 7)?;
+    a.add_reg64(8, 7, 13)?;
+    align(a, 8, 5)?;
+    a.add_reg64(20, 19, 8)?;
+    get(a, 9, StagingEnd)?;
+    a.cmp_reg64(20, 9)?;
+    a.b_cond(Condition::Hi, fallback)?;
+    // X23/X24: the mask and query windows.
+    get(a, 23, KeyWindow)?;
+    a.mov_imm64(9, u64::from(QUERY_WINDOW))?;
+    a.add_reg64(24, 23, 9)?;
+    a.mov_imm64(9, u64::from(MASK_WINDOW))?;
+    a.add_reg64(23, 23, 9)?;
+    // Three one-axis descriptors of 32-byte fragments at X22.
+    a.mov_sp(22)?;
+    a.mov_imm64(9, u64::from(TENSOR_REGION) + 255)?;
+    a.add_reg64(22, 22, 9)?;
+    a.align_down_256(22, 22)?;
+    a.mov_reg64(9, 22)?;
+    for _ in 0..48 {
+        a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
+    }
+    a.mov_imm64(16, 1)?;
+    a.mov_imm64(17, 0)?;
+    a.mov_imm64(21, 32)?;
+    for (descriptor, source, destination, bytes) in [(0_u32, 10_u8, 19_u8, 8_u8),
+        (256, 12, 23, 5), (512, 14, 24, 6)] {
+        a.store(Width::Dword, source, 22, descriptor + 0x10)?;
+        a.store(Width::Dword, destination, 22, descriptor + 0x18)?;
+        a.lsr_imm64(25, bytes, 5)?;
+        endpoint(a, descriptor, 0x20, [25, 16, 16], [21, 21, 17, 17])?;
+        endpoint(a, descriptor, 0x50, [25, 16, 16], [21, 21, 17, 17])?;
+    }
+    // Descriptors leave the cache; the destinations' lines go before the
+    // transfers and drop after them.
+    a.dsb_sy();
+    a.add_imm64(25, 22, 768)?;
+    lines(a, 22, 25, RngdAssembler::dc_cvac)?;
+    for (start, bytes) in [(19_u8, 8_u8), (23, 5), (24, 6)] {
+        a.add_reg64(25, start, bytes)?;
+        lines(a, start, 25, RngdAssembler::dc_civac)?;
+    }
+    a.dsb_sy();
+    for (register, offset, tag) in [(1_u8, 0_u16, TENSOR_TAG), (2, 256, TENSOR_TAG + 1),
+        (3, 512, TENSOR_TAG + 2)] {
+        a.add_imm64(register, 22, offset)?;
+        a.mov_imm64(26, u64::from(tag) << 40)?;
+        a.orr_reg64(register, register, 26)?;
+    }
+    let imm = TucOperand::Immediate;
+    let empty = [imm(0); 4];
+    let none = imm(0xffff_ffff);
+    let dma = TucCommand::dma_w([0, 1, 2, 3])?;
+    let batch = vec![
+        (dma, [TucOperand::Register(1), none, none, none]),
+        (dma, [TucOperand::Register(2), none, none, none]),
+        (dma, [TucOperand::Register(3), none, none, none]),
+        (TucCommand::wait(false, 1, TENSOR_TAG), empty),
+        (TucCommand::wait(false, 1, TENSOR_TAG + 1), empty),
+        (TucCommand::wait(false, 1, TENSOR_TAG + 2), empty),
+    ];
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(&batch, 11, [12, 13, 14, 15], Some(expired))?;
+    for (start, bytes) in [(19_u8, 8_u8), (23, 5), (24, 6)] {
+        a.add_reg64(25, start, bytes)?;
+        lines(a, start, 25, RngdAssembler::dc_ivac)?;
+    }
+    a.dsb_sy();
+    a.add_reg64(9, 19, 7)?;
+    put(a, 9, KeyGatherRow)?;
+    put(a, 9, ValueGatherRow)?;
+    put(a, 20, CacheStage)?;
+    put_zero(a, MaskFirst)?;
+    put_zero(a, QueryFirst)?;
+    a.mov_imm64(9, 1)?;
+    put(a, 9, MaskEnd)?;
+    put(a, 9, QueryEnd)?;
+    a.b(staged)?;
+    a.bind(expired)?;
+    a.bind(fallback)
 }
 
 /// Copy the batch's key and value gather rows into the SCM staging area
@@ -1575,28 +1828,51 @@ fn stage_gathers(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     put(a, 16, CacheStage)
 }
 
-/// Copy the cache rows of the listed positions below `Prefix` into SCM when
-/// the span of their key rows and the span of their value rows fit after
-/// the staged gathers: one copy moves each span's 32-byte aligned superset,
-/// and the list entries name the copies. Uses X0..X17.
-fn stage_cache(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
+/// Copy the token's cache key rows and value rows into the SCM staging area
+/// after the gather rows when they fit, and point the list entries at the
+/// copies. Rows of one run (each entry's key and value rows one row past,
+/// or one row before, the previous entry's) move as the spans between
+/// their lowest and highest rows, one copy each; with `tensor`, a run of
+/// cache rows in the score pass's shape moves its value span alone and the
+/// pass reads the key rows in place. Cache rows outside one run (repeated
+/// or scattered slots) gather into position order through source-indirect
+/// transfers of up to 32 rows (`indexed`,
+/// [`crate::native_copy::emit_indexed_rows`]) when every entry is a cache
+/// row and the row width is a power of two, so the score pass and the value
+/// products read them as one ascending run; a transfer the routine returns
+/// takes the span copies. `CacheStage` 0 or a span past the area leaves the
+/// rows in place. Uses X0..X28.
+fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
+    -> Result<(), String> {
     use Local::*;
     let done = a.label();
+    let spans = a.label();
     get(a, 16, CacheStage)?;
     branch_zero(a, 16, done)?;
     get(a, 1, Enabled)?;
     branch_zero(a, 1, done)?;
     get(a, 0, List)?;
     get(a, 2, Prefix)?;
+    get(a, 13, RowBytes)?;
     a.mov_imm64(3, u64::MAX)?;
     a.mov_imm64(4, 0)?;
     a.mov_imm64(5, u64::MAX)?;
     a.mov_imm64(6, 0)?;
-    let (bounds, bounded) = (a.label(), a.label());
+    // X18/X27: 1 while the entries form one ascending/descending run of
+    // cache rows; X21: 1 while every entry is a cache row; X19/X20: the
+    // previous entry's rows plus one row, 0 before the first entry; X12:
+    // two rows.
+    a.mov_imm64(18, 1)?;
+    a.mov_imm64(27, 1)?;
+    a.mov_imm64(21, 1)?;
+    a.mov_imm64(19, 0)?;
+    a.mov_imm64(20, 0)?;
+    a.add_reg64(12, 13, 13)?;
+    let (bounds, bounded, current, first) = (a.label(), a.label(), a.label(), a.label());
     a.bind(bounds)?;
     a.load(Width::Dword, 7, 0, 0)?;
     a.cmp_reg64(7, 2)?;
-    a.b_cond(Condition::Cs, bounded)?;
+    a.b_cond(Condition::Cs, current)?;
     a.load(Width::Dword, 7, 0, 8)?;
     a.cmp_reg64(7, 3)?;
     a.csel64(3, 7, 3, Condition::Cc)?;
@@ -1607,12 +1883,141 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     a.csel64(5, 8, 5, Condition::Cc)?;
     a.cmp_reg64(8, 6)?;
     a.csel64(6, 8, 6, Condition::Hi)?;
+    branch_zero(a, 19, first)?;
+    a.cmp_reg64(7, 19)?;
+    a.csel64(18, 18, 31, Condition::Eq)?;
+    a.cmp_reg64(8, 20)?;
+    a.csel64(18, 18, 31, Condition::Eq)?;
+    a.sub_reg64(9, 19, 12)?;
+    a.cmp_reg64(7, 9)?;
+    a.csel64(27, 27, 31, Condition::Eq)?;
+    a.sub_reg64(9, 20, 12)?;
+    a.cmp_reg64(8, 9)?;
+    a.csel64(27, 27, 31, Condition::Eq)?;
+    a.bind(first)?;
+    a.add_reg64(19, 7, 13)?;
+    a.add_reg64(20, 8, 13)?;
+    a.b(bounded)?;
+    a.bind(current)?;
+    a.mov_imm64(21, 0)?;
     a.bind(bounded)?;
     a.add_imm64(0, 0, 32)?;
     count_down(a, 1, bounds)?;
     branch_zero(a, 4, done)?;
+    // X18: one run of cache rows, either direction.
+    a.orr_reg64(18, 18, 27)?;
+    a.and_reg64(18, 18, 21)?;
+    // The position-ordered gather: entries outside one run, every entry a
+    // cache row, a power-of-two row width (X15 = its log2).
+    branch_nonzero(a, 18, spans)?;
+    branch_zero(a, 21, spans)?;
+    a.sub_imm64(9, 13, 1)?;
+    a.and_reg64(9, 9, 13)?;
+    branch_nonzero(a, 9, spans)?;
+    a.emit_word(0xdac0_1000 | (13 << 5) | 15); // clz x15, x13
+    a.mov_imm64(9, 63)?;
+    a.sub_reg64(15, 9, 15)?;
+    // X16: key rows from the area's next 256-byte boundary; X7: value rows
+    // past them on a 256-byte boundary; their end within the area.
+    get(a, 17, StagingEnd)?;
+    align(a, 16, 8)?;
+    get(a, 1, Enabled)?;
+    a.mul_reg64(7, 1, 13)?;
+    align(a, 7, 8)?;
+    a.add_reg64(7, 16, 7)?;
+    a.mul_reg64(12, 1, 13)?;
+    a.add_reg64(12, 7, 12)?;
+    a.cmp_reg64(12, 17)?;
+    a.b_cond(Condition::Hi, spans)?;
+    // Slot lists in the score area: keys at X22, values at X23.
+    get(a, 22, Scores)?;
+    a.lsl_imm64(23, 1, 2)?;
+    align(a, 23, 5)?;
+    a.add_reg64(23, 22, 23)?;
+    get(a, 0, List)?;
+    get(a, 10, KeyCache)?;
+    get(a, 11, ValueCache)?;
+    a.mov_reg64(24, 22)?;
+    a.mov_reg64(25, 23)?;
+    let (slots, listed) = (a.label(), a.label());
+    a.mov_reg64(14, 1)?;
+    a.bind(slots)?;
+    branch_zero(a, 14, listed)?;
+    a.load(Width::Dword, 8, 0, 8)?;
+    a.sub_reg64(8, 8, 10)?;
+    a.emit_word(0x9ac0_2400 | (15 << 16) | (8 << 5) | 8); // lsr x8, x8, x15
+    a.store(Width::Word, 8, 24, 0)?;
+    a.add_imm64(24, 24, 4)?;
+    a.load(Width::Dword, 8, 0, 16)?;
+    a.sub_reg64(8, 8, 11)?;
+    a.emit_word(0x9ac0_2400 | (15 << 16) | (8 << 5) | 8); // lsr x8, x8, x15
+    a.store(Width::Word, 8, 25, 0)?;
+    a.add_imm64(25, 25, 4)?;
+    a.add_imm64(0, 0, 32)?;
+    a.sub_imm64(14, 14, 1)?;
+    a.b(slots)?;
+    a.bind(listed)?;
+    // Up to 32 rows per transfer. The routine keeps X0..X8 and X12..X30 and
+    // returns X11 = 0 once its rows land.
+    for (destination, cache, list) in [(16_u8, KeyCache, 22_u8), (7, ValueCache, 23)] {
+        let (chunk, chunked) = (a.label(), a.label());
+        a.mov_reg64(24, destination)?;
+        a.mov_reg64(25, list)?;
+        get(a, 26, Enabled)?;
+        a.bind(chunk)?;
+        branch_zero(a, 26, chunked)?;
+        a.mov_imm64(9, 32)?;
+        a.cmp_reg64(26, 9)?;
+        a.csel64(27, 26, 9, Condition::Ls)?;
+        a.mov_reg64(9, 24)?;
+        get(a, 10, cache)?;
+        a.mov_reg64(11, 27)?;
+        a.mov_reg64(12, 13)?;
+        a.mov_reg64(28, 13)?;
+        a.mov_reg64(13, 25)?;
+        a.bl(indexed)?;
+        a.mov_reg64(13, 28)?;
+        branch_nonzero(a, 11, spans)?;
+        a.mul_reg64(9, 27, 13)?;
+        a.add_reg64(24, 24, 9)?;
+        a.lsl_imm64(9, 27, 2)?;
+        a.add_reg64(25, 25, 9)?;
+        a.sub_reg64(26, 26, 27)?;
+        a.b(chunk)?;
+        a.bind(chunked)?;
+    }
+    get(a, 0, List)?;
+    get(a, 1, Enabled)?;
+    a.mov_reg64(9, 16)?;
+    a.mov_reg64(10, 7)?;
+    let ordered = a.label();
+    a.bind(ordered)?;
+    a.store(Width::Dword, 9, 0, 8)?;
+    a.store(Width::Dword, 10, 0, 16)?;
+    a.add_reg64(9, 9, 13)?;
+    a.add_reg64(10, 10, 13)?;
+    a.add_imm64(0, 0, 32)?;
+    count_down(a, 1, ordered)?;
+    a.b(done)?;
+    a.bind(spans)?;
     get(a, 13, RowBytes)?;
     get(a, 17, StagingEnd)?;
+    // X18: 1 when the cache rows form one run (either direction) in the
+    // score pass's shape ([`tensor_scores`]): its DMA reads the key rows
+    // where they lie, and only the value span moves.
+    if tensor {
+        get(a, 9, Enabled)?;
+        a.cmp_imm64(9, TENSOR_POSITIONS)?;
+        a.csel64(18, 18, 31, Condition::Ls)?;
+        get(a, 9, HeadWidth)?;
+        a.cmp_imm64(9, TENSOR_WIDTH)?;
+        a.csel64(18, 18, 31, Condition::Eq)?;
+        get(a, 9, KvHeads)?;
+        a.cmp_imm64(9, TENSOR_KV)?;
+        a.csel64(18, 18, 31, Condition::Ls)?;
+    } else {
+        a.mov_imm64(18, 0)?;
+    }
     // X14/X15: key and value offsets below 256-byte alignment; X11/X6: the
     // spans' whole 256-byte lengths; X10/X8: the aligned span starts; X16:
     // the staging area from its next 256-byte boundary. The copies then move
@@ -1627,6 +2032,8 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     a.add_reg64(11, 11, 13)?;
     a.add_reg64(11, 11, 14)?;
     align(a, 11, 8)?;
+    a.cmp_imm64(18, 0)?;
+    a.csel64(11, 11, 31, Condition::Eq)?;
     a.and_reg64(15, 5, 12)?;
     a.sub_reg64(8, 5, 15)?;
     a.sub_reg64(6, 6, 5)?;
@@ -1637,13 +2044,19 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     a.add_reg64(12, 7, 6)?;
     a.cmp_reg64(12, 17)?;
     a.b_cond(Condition::Hi, done)?;
-    // X3/X5: the distance from each cache row to its copy.
+    // X3/X5: the distance from each cache row to its copy (0 for key rows
+    // that stay).
     a.add_reg64(9, 16, 14)?;
     a.sub_reg64(3, 9, 3)?;
+    a.cmp_imm64(18, 0)?;
+    a.csel64(3, 3, 31, Condition::Eq)?;
     a.add_reg64(9, 7, 15)?;
     a.sub_reg64(5, 9, 5)?;
+    let kept = a.label();
+    branch_nonzero(a, 18, kept)?;
     a.mov_reg64(9, 16)?;
     crate::native_core::call_copy(a, copy)?;
+    a.bind(kept)?;
     a.mov_reg64(9, 7)?;
     a.mov_reg64(10, 8)?;
     a.mov_reg64(11, 6)?;
@@ -1678,10 +2091,12 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 /// [`TENSOR_KV`] KV heads and key rows at one row stride (consecutive cache
 /// slots) on 32-byte boundaries; `TensorOut` holds 0 for every other call
 /// and for a device wait that expires. Uses X1..X30.
-fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
+fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
+    -> Result<(), String> {
     use Local::*;
     let done = a.label();
     put_zero(a, TensorOut)?;
+    put_zero(a, ValueWidth)?;
     get(a, 1, Enabled)?;
     branch_zero(a, 1, done)?;
     a.cmp_imm64(1, TENSOR_POSITIONS)?;
@@ -1715,9 +2130,13 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
     a.add_imm64(23, 22, 1024)?;
     a.mov_imm64(9, u64::from(TENSOR_OUT))?;
     a.add_reg64(26, 23, 9)?;
+    a.store(Width::Dword, 31, 31, REVERSED)?;
     // Key rows at one ascending row stride move straight from the list's
-    // rows; others in SCM first gather into position order at X26.
-    let (uniform, checked, gather, gathered) = (a.label(), a.label(), a.label(), a.label());
+    // rows; rows at one descending stride move straight from the last
+    // entry's row, so the output rows run from the last position (REVERSED
+    // 1); others in SCM first gather into position order at X26.
+    let (uniform, checked, gather, gathered, descending) =
+        (a.label(), a.label(), a.label(), a.label(), a.label());
     a.mov_reg64(9, 6)?;
     a.sub_imm64(10, 1, 1)?;
     a.mov_reg64(11, 3)?;
@@ -1727,9 +2146,23 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
     a.add_reg64(9, 9, 7)?;
     a.load(Width::Dword, 12, 11, 8)?;
     a.cmp_reg64(12, 9)?;
-    a.b_cond(Condition::Ne, gather)?;
+    a.b_cond(Condition::Ne, descending)?;
     a.sub_imm64(10, 10, 1)?;
     a.b(uniform)?;
+    a.bind(descending)?;
+    a.mov_reg64(9, 6)?;
+    a.sub_imm64(10, 1, 1)?;
+    a.mov_reg64(11, 3)?;
+    let downward = a.label();
+    a.bind(downward)?;
+    branch_zero(a, 10, gathered)?;
+    a.add_imm64(11, 11, 32)?;
+    a.sub_reg64(9, 9, 7)?;
+    a.load(Width::Dword, 12, 11, 8)?;
+    a.cmp_reg64(12, 9)?;
+    a.b_cond(Condition::Ne, gather)?;
+    a.sub_imm64(10, 10, 1)?;
+    a.b(downward)?;
     a.bind(gather)?;
     // X11: list entry, X12: destination row, X13: positions left, X15:
     // 32-byte pieces per row.
@@ -1762,9 +2195,13 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
     a.bind(cleaned)?;
     a.dsb_sy();
     a.mov_reg64(6, 26)?;
-    a.b(gathered)?;
-    a.bind(checked)?;
+    a.b(checked)?;
+    // One descending run: X9 holds the last entry's row, the batch base.
     a.bind(gathered)?;
+    a.mov_reg64(6, 9)?;
+    a.mov_imm64(9, 1)?;
+    a.store(Width::Dword, 9, 31, REVERSED)?;
+    a.bind(checked)?;
     // X10 = c, X12 = whole slices, X13 = rows of a partial last slice,
     // X18 = slice stride, X14 = c · slice stride, X15 = KV heads, X16 = 1,
     // X17 = 0, X19 = rows per slice, X20 = 32 · row stride.
@@ -1913,7 +2350,7 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
         ]);
         Ok(batch)
     };
-    let (expired, submitted) = (a.label(), a.label());
+    let (expired, posted, submitted) = (a.label(), a.label(), a.label());
     for (whole, partial) in [(true, true), (true, false), (false, true)] {
         let skip = a.label();
         a.cmp_imm64(21, u16::from(whole))?;
@@ -1922,12 +2359,25 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
         a.b_cond(Condition::Ne, skip)?;
         a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
         a.dsb_sy();
-        a.submit_tuc_batch_with_completion(&batch(whole, partial)?, 11, [12, 13, 14, 15],
+        a.submit_tuc_batch_with_timeout(&batch(whole, partial)?, 11, [12, 13, 14, 15],
             Some(expired))?;
-        a.b(submitted)?;
+        a.b(posted)?;
         a.bind(skip)?;
     }
     a.b(done)?;
+    a.bind(posted)?;
+    // While the batch runs, `overlap` (entered by `bl`) prepares the value
+    // pass; the queue tail and the output span wait in the frame.
+    if let Some(routine) = overlap {
+        put(a, 11, TucTail)?;
+        put(a, 23, KeptOut)?;
+        put(a, 27, KeptEnd)?;
+        a.bl(routine)?;
+        get(a, 11, TucTail)?;
+        get(a, 23, KeptOut)?;
+        get(a, 27, KeptEnd)?;
+    }
+    a.drain_tuc_queue_with_timeout(11, 12, 13, 14, Some(expired))?;
     a.bind(submitted)?;
     // The core reads the output rows after the gather wrote them.
     let (drops, dropped) = (a.label(), a.label());
@@ -1940,10 +2390,409 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
     a.b(drops)?;
     a.bind(dropped)?;
     a.dsb_sy();
+    a.load(Width::Dword, 9, 31, REVERSED)?;
+    a.orr_reg64(23, 23, 9)?;
     put(a, 23, TensorOut)?;
     a.b(done)?;
     a.bind(expired)?;
     put_zero(a, TensorOut)?;
+    a.bind(done)
+}
+
+/// `st1 {vT.16b}, [xN], xM`: one 16-byte store, then xN advances by xM.
+fn st1_post(a: &mut RngdAssembler, t: u8, n: u8, m: u8) { a.emit_word(three(0x4c80_7000, t, n, m)) }
+
+/// Transpose the 8×8 block of 16-bit elements in v0..v7 (row r in vr):
+/// column c lands in vc. Uses v16..v31.
+fn transpose8(a: &mut RngdAssembler) {
+    for pair in 0..4_u8 {
+        let (x, y) = (2 * pair, 2 * pair + 1);
+        a.emit_word(three(0x4e40_2800, 16 + x, x, y)); // trn1 .8h
+        a.emit_word(three(0x4e40_6800, 16 + y, x, y)); // trn2 .8h
+    }
+    for (t0, t2, u0, u2) in [(16_u8, 18, 24, 26), (17, 19, 25, 27), (20, 22, 28, 30), (21, 23, 29, 31)] {
+        a.emit_word(three(0x4e80_2800, u0, t0, t2)); // trn1 .4s
+        a.emit_word(three(0x4e80_6800, u2, t0, t2)); // trn2 .4s
+    }
+    for (u, v, low, high) in [(24_u8, 28, 0_u8, 4), (25, 29, 1, 5), (26, 30, 2, 6), (27, 31, 3, 7)] {
+        a.emit_word(three(0x4ec0_2800, low, u, v)); // trn1 .2d
+        a.emit_word(three(0x4ec0_6800, high, u, v)); // trn2 .2d
+    }
+}
+
+/// +0 over the BF16 columns X`first`..K' of X`rows` rows from X`base`,
+/// X`pitch` = 2K' bytes apart, in 16-byte stores (X`first` and K' whole
+/// multiples of 8). Counts X`rows` down; uses X15, X16, X24, X25 and v31.
+fn pad_columns(a: &mut RngdAssembler, base: u8, pitch: u8, first: u8, rows: u8)
+    -> Result<(), String> {
+    let (row, store, done) = (a.label(), a.label(), a.label());
+    a.lsl_imm64(25, first, 1)?;
+    a.sub_reg64(25, pitch, 25)?;
+    a.lsr_imm64(25, 25, 4)?;
+    branch_zero(a, 25, done)?;
+    zero(a, 31);
+    a.add_reg64(24, base, first)?;
+    a.add_reg64(24, 24, first)?;
+    a.bind(row)?;
+    branch_zero(a, rows, done)?;
+    a.mov_reg64(16, 24)?;
+    a.mov_reg64(15, 25)?;
+    a.bind(store)?;
+    store_q_post(a, 31, 16, 16);
+    count_down(a, 15, store)?;
+    a.add_reg64(24, 24, pitch)?;
+    a.sub_imm64(rows, rows, 1)?;
+    a.b(row)?;
+    a.bind(done)
+}
+
+/// One cache-line operation (`DC CVAC`, `DC CIVAC` or `DC IVAC` by `op`)
+/// over [X`start`, X`end`) in 64-byte steps. Uses X9.
+fn lines(a: &mut RngdAssembler, start: u8, end: u8, op: fn(&mut RngdAssembler, u8)
+    -> Result<(), String>) -> Result<(), String> {
+    let (line, done) = (a.label(), a.label());
+    a.mov_reg64(9, start)?;
+    a.bind(line)?;
+    a.cmp_reg64(9, end)?;
+    a.b_cond(Condition::Cs, done)?;
+    op(a, 9)?;
+    a.add_imm64(9, 9, 64)?;
+    a.b(line)?;
+    a.bind(done)
+}
+
+/// The head group's probabilities as its [`tensor_values`] input rows: lane
+/// h of enabled position i (BF16-rounded FP32 lanes in the score area)
+/// goes to column i of row `PassBase + (g·VALUE_ROWS + h)·2K'`, and +0
+/// fills columns n..K'. Uses X9..X16, X24, X25 and V0..V31.
+fn probability_rows(a: &mut RngdAssembler) -> Result<(), String> {
+    use Local::*;
+    get(a, 9, PassBase)?;
+    get(a, 10, PassMode)?;
+    a.lsl_imm64(10, 10, 1)?;
+    get(a, 11, KvIndex)?;
+    a.mov_imm64(12, u64::from(VALUE_ROWS))?;
+    a.mul_reg64(11, 11, 12)?;
+    a.mul_reg64(11, 11, 10)?;
+    a.add_reg64(9, 9, 11)?;
+    get(a, 12, Scores)?;
+    get(a, 13, Enabled)?;
+    a.mov_imm64(14, 0)?;
+    let (block, blocks_done) = (a.label(), a.label());
+    a.bind(block)?;
+    a.cmp_reg64(14, 13)?;
+    a.b_cond(Condition::Cs, blocks_done)?;
+    // Position j of the block: the BF16 halves of its eight lanes in vj;
+    // positions past the enabled count take +0.
+    for j in 0..8_u8 {
+        load_qq(a, 16, 17, 12, 32 * i32::from(j))?;
+        a.emit_word(three(0x4e40_5800, j, 16, 17)); // uzp2 vj.8h
+    }
+    a.sub_reg64(15, 13, 14)?;
+    for j in 1..8_u8 {
+        let kept = a.label();
+        a.cmp_imm64(15, u16::from(j))?;
+        a.b_cond(Condition::Hi, kept)?;
+        zero(a, j);
+        a.bind(kept)?;
+    }
+    transpose8(a);
+    a.add_reg64(16, 9, 14)?;
+    a.add_reg64(16, 16, 14)?;
+    for head in 0..8_u8 { st1_post(a, head, 16, 10); }
+    a.add_imm64(12, 12, 256)?;
+    a.add_imm64(14, 14, 8)?;
+    a.b(block)?;
+    a.bind(blocks_done)?;
+    a.mov_imm64(13, u64::from(VALUE_ROWS))?;
+    pad_columns(a, 9, 10, 14, 13)
+}
+
+/// The transposed value rows of [`tensor_values`], built while the score
+/// pass's batch runs. A call whose positions are all cache rows (Prefix =
+/// Attention, so the current-row windows stay empty), with at least 16
+/// positions and every enabled value row a 16-byte aligned SCM row, writes
+/// `Vᵀ[g][c][i]` (BF16, value column c of enabled position i, +0 from the
+/// enabled count n to K') into the KV windows, sets `PassBase` and
+/// `ValueWidth` = K', the first of [`VALUE_WIDTHS`] that holds n; every
+/// other call leaves `ValueWidth` at 0. Entered by `bl`; uses X1..X29 and
+/// V0..V31.
+fn values_transpose(a: &mut RngdAssembler) -> Result<(), String> {
+    use Local::*;
+    let done = a.label();
+    get(a, 1, Prefix)?;
+    get(a, 2, Attention)?;
+    a.cmp_reg64(1, 2)?;
+    a.b_cond(Condition::Ne, done)?;
+    a.cmp_imm64(2, 16)?;
+    a.b_cond(Condition::Cc, done)?;
+    get(a, 3, Enabled)?;
+    a.cmp_imm64(3, VALUE_MIN)?;
+    a.b_cond(Condition::Cc, done)?;
+    a.cmp_imm64(3, VALUE_WIDTHS[1] as u16)?;
+    a.b_cond(Condition::Hi, done)?;
+    // Every enabled value row: 16-byte aligned, below the slice windows.
+    let check = a.label();
+    get(a, 4, List)?;
+    a.mov_reg64(5, 3)?;
+    a.mov_imm64(6, 0)?;
+    a.mov_imm64(7, 0)?;
+    a.bind(check)?;
+    a.load(Width::Dword, 8, 4, 16)?;
+    a.orr_reg64(6, 6, 8)?;
+    a.cmp_reg64(8, 7)?;
+    a.csel64(7, 8, 7, Condition::Hi)?;
+    a.add_imm64(4, 4, 32)?;
+    count_down(a, 5, check)?;
+    a.mov_imm64(8, 15)?;
+    a.and_reg64(6, 6, 8)?;
+    branch_nonzero(a, 6, done)?;
+    a.mov_imm64(8, 0x1000_0000)?;
+    a.cmp_reg64(7, 8)?;
+    a.b_cond(Condition::Cs, done)?;
+    // X19 = K', X10 = 2K' bytes per transposed row, X18 = the KV windows,
+    // X17 = the +0 value row past PassBase.
+    a.mov_imm64(19, VALUE_WIDTHS[0])?;
+    a.mov_imm64(8, VALUE_WIDTHS[1])?;
+    a.cmp_imm64(3, VALUE_WIDTHS[0] as u16)?;
+    a.csel64(19, 19, 8, Condition::Ls)?;
+    a.lsl_imm64(10, 19, 1)?;
+    get(a, 18, KeyWindow)?;
+    a.mov_sp(17)?;
+    a.mov_imm64(8, u64::from(STAGE) + 255)?;
+    a.add_reg64(17, 17, 8)?;
+    a.align_down_256(17, 17)?;
+    put(a, 17, PassBase)?;
+    a.mov_imm64(8, u64::from(VALUE_ZERO))?;
+    a.add_reg64(17, 17, 8)?;
+    a.mov_reg64(9, 17)?;
+    for _ in 0..16 {
+        a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
+    }
+    // Blocks of eight positions: X1..X8 the block's value rows (the +0 row
+    // past n); per column block g·8 + cb (source offset 16 each), eight
+    // rows transpose into eight columns of eight transposed rows.
+    get(a, 15, List)?;
+    a.mov_imm64(14, 0)?;
+    get(a, 16, Enabled)?;
+    get(a, 21, KvHeads)?;
+    a.lsl_imm64(21, 21, 3)?;
+    for j in 0..8_u32 {
+        a.load(Width::Dword, 0, 15, 32 * j + 16)?;
+        for line in 0..4_u32 {
+            a.emit_word(0xf980_0000 | ((line * 8) << 10)); // prfm pldl1keep, [x0, #64·line]
+        }
+    }
+    let (block, blocks_done, columns) = (a.label(), a.label(), a.label());
+    a.bind(block)?;
+    a.cmp_reg64(14, 16)?;
+    a.b_cond(Condition::Cs, blocks_done)?;
+    a.sub_reg64(20, 16, 14)?;
+    for j in 0..8_u8 {
+        a.load(Width::Dword, 22, 15, 32 * u32::from(j) + 16)?;
+        a.cmp_imm64(20, u16::from(j))?;
+        a.csel64(1 + j, 22, 17, Condition::Hi)?;
+    }
+    // The next block's value rows start their line fills while this block
+    // transposes (list entries past n prefetch rows that stay unread).
+    for j in 0..8_u32 {
+        a.load(Width::Dword, 0, 15, 256 + 32 * j + 16)?;
+        for line in 0..4_u32 {
+            a.emit_word(0xf980_0000 | ((line * 8) << 10)); // prfm pldl1keep, [x0, #64·line]
+        }
+    }
+    a.add_reg64(9, 18, 14)?;
+    a.add_reg64(9, 9, 14)?;
+    a.mov_imm64(12, 0)?;
+    a.mov_reg64(13, 21)?;
+    a.bind(columns)?;
+    for j in 0..8_u8 { load_q_index(a, j, 1 + j, 12); }
+    transpose8(a);
+    for column in 0..8_u8 { st1_post(a, column, 9, 10); }
+    a.add_imm64(12, 12, 16)?;
+    count_down(a, 13, columns)?;
+    a.add_imm64(15, 15, 256)?;
+    a.add_imm64(14, 14, 8)?;
+    a.b(block)?;
+    a.bind(blocks_done)?;
+    // +0 past n, then the rows leave the cache for the pass's DMA.
+    a.lsl_imm64(23, 21, 3)?;
+    pad_columns(a, 18, 10, 14, 23)?;
+    a.dsb_sy();
+    a.lsl_imm64(23, 21, 3)?;
+    a.mul_reg64(23, 23, 10)?;
+    a.add_reg64(23, 18, 23)?;
+    lines(a, 18, 23, RngdAssembler::dc_cvac)?;
+    a.dsb_sy();
+    put(a, 19, ValueWidth)?;
+    phase_stop(a, 19)?;
+    a.bind(done)?;
+    a.ret(30)
+}
+
+/// One endpoint of the descriptor at X22 + `descriptor`: limits [X16, l1,
+/// l2, l3, X16, ..] at `limits` and byte strides [s0, s1, s2, s3] after
+/// them (X16 holds 1).
+fn endpoint(a: &mut RngdAssembler, descriptor: u32, limits: u32, values: [u8; 3], strides: [u8; 4])
+    -> Result<(), String> {
+    a.store(Width::Half, 16, 22, descriptor + limits)?;
+    for (axis, &register) in values.iter().enumerate() {
+        a.store(Width::Half, register, 22, descriptor + limits + 2 + 2 * axis as u32)?;
+    }
+    for axis in 4..8 {
+        a.store(Width::Half, 16, 22, descriptor + limits + 2 * axis)?;
+    }
+    for (axis, &register) in strides.iter().enumerate() {
+        a.store(Width::Word, register, 22, descriptor + limits + 16 + 4 * axis as u32)?;
+    }
+    Ok(())
+}
+
+/// The token's value products on the tensor unit, every KV head in one TUC
+/// batch: slice `VALUE_SLICES·g + j` holds transposed value rows
+/// `16j..16j+16` of KV head g ([`values_transpose`]) as its channel rows and
+/// the group's probability rows ([`probability_rows`]) as its input rows;
+/// the DPE sums 16-product roots over K' in FP32 and its BF16 Commit rows
+/// `h < G` move straight into the token's output row, head `g·G + h`,
+/// columns `16j..16j+16`. A device wait that expires clears `PassMode` and
+/// branches to `restart`, where the heads run on the core. Uses X1..X27.
+fn tensor_values(a: &mut RngdAssembler, images: Label, restart: Label) -> Result<(), String> {
+    use Local::*;
+    let (expired, done) = (a.label(), a.label());
+    // X1 = K', X3 = F (8 rows of 2K' bytes), X5 = 2F, X4 = 8F.
+    get(a, 1, PassMode)?;
+    a.lsl_imm64(3, 1, 4)?;
+    a.lsl_imm64(5, 3, 1)?;
+    a.lsl_imm64(4, 3, 3)?;
+    a.mov_sp(22)?;
+    a.mov_imm64(9, u64::from(TENSOR_REGION) + 255)?;
+    a.add_reg64(22, 22, 9)?;
+    a.align_down_256(22, 22)?;
+    a.mov_reg64(9, 22)?;
+    for _ in 0..48 {
+        a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
+    }
+    get(a, 15, KvHeads)?;
+    a.mov_imm64(16, 1)?;
+    a.mov_imm64(17, 0)?;
+    a.mov_imm64(18, crate::native_matmul::PASS_SLICE_STRIDE)?;
+    a.mov_imm64(14, VALUE_SLICES * crate::native_matmul::PASS_SLICE_STRIDE)?;
+    a.mov_imm64(12, 2)?;
+    a.mov_imm64(13, VALUE_SLICES)?;
+    let window = |a: &mut RngdAssembler, register: u8, area: u32| -> Result<(), String> {
+        a.mov_imm64(register, crate::native_matmul::PASS_SLICE_WINDOW + u64::from(area))
+    };
+    // Transposed value rows into the channel rows: [F, 2 halves, slices, KV].
+    get(a, 9, KeyWindow)?;
+    a.store(Width::Dword, 9, 22, 0x10)?;
+    window(a, 9, crate::native_matmul::PASS_CHANNELS)?;
+    a.store(Width::Dword, 9, 22, 0x18)?;
+    endpoint(a, 0, 0x20, [12, 13, 15], [3, 3, 5, 4])?;
+    endpoint(a, 0, 0x50, [12, 13, 15], [3, 3, 18, 14])?;
+    // The group's probability rows into the input rows of its slices.
+    get(a, 9, PassBase)?;
+    a.store(Width::Dword, 9, 22, 256 + 0x10)?;
+    window(a, 9, crate::native_matmul::PASS_INPUT)?;
+    a.store(Width::Dword, 9, 22, 256 + 0x18)?;
+    endpoint(a, 256, 0x20, [13, 15, 16], [3, 17, 3, 17])?;
+    endpoint(a, 256, 0x50, [13, 15, 16], [3, 18, 14, 17])?;
+    // BF16 Commit rows (32 bytes each) of the group's heads into the
+    // output row: [32, G rows, slices, KV].
+    window(a, 9, crate::native_matmul::PASS_COMMIT)?;
+    a.store(Width::Dword, 9, 22, 512 + 0x10)?;
+    get(a, 10, TokenRow)?;
+    get(a, 11, QueryRowBytes)?;
+    a.mul_reg64(10, 10, 11)?;
+    get(a, 11, Output)?;
+    a.add_reg64(10, 10, 11)?;
+    a.store(Width::Dword, 10, 22, 512 + 0x18)?;
+    get(a, 19, Group)?;
+    a.mov_imm64(20, 32)?;
+    get(a, 21, HeadBytes)?;
+    get(a, 23, GroupBytes)?;
+    endpoint(a, 512, 0x20, [19, 13, 15], [20, 20, 18, 14])?;
+    endpoint(a, 512, 0x50, [19, 13, 15], [20, 21, 20, 23])?;
+    // The descriptors and probability rows leave the cache; an output row
+    // in SCM drops its lines around the DMA (X26..X27, empty for HBM).
+    a.dsb_sy();
+    a.add_imm64(24, 22, 768)?;
+    lines(a, 22, 24, RngdAssembler::dc_cvac)?;
+    get(a, 25, PassBase)?;
+    a.mul_reg64(24, 3, 15)?;
+    a.add_reg64(24, 25, 24)?;
+    lines(a, 25, 24, RngdAssembler::dc_cvac)?;
+    a.mov_reg64(26, 10)?;
+    get(a, 27, QueryRowBytes)?;
+    a.add_reg64(27, 26, 27)?;
+    a.mov_imm64(9, 0x1000_0000)?;
+    a.cmp_reg64(26, 9)?;
+    a.csel64(27, 26, 27, Condition::Cs)?;
+    put(a, 26, KeptOut)?;
+    put(a, 27, KeptEnd)?;
+    lines(a, 26, 27, RngdAssembler::dc_civac)?;
+    a.dsb_sy();
+    // DMA operands: descriptor | tag << 40, each transfer on its own tag.
+    for (register, offset, tag) in [(17_u8, 0_u16, TENSOR_TAG), (18, 256, TENSOR_TAG + 1),
+        (19, 512, TENSOR_TAG + 2)] {
+        a.add_imm64(register, 22, offset)?;
+        a.mov_imm64(26, u64::from(tag) << 40)?;
+        a.orr_reg64(register, register, 26)?;
+    }
+    // LOADSFR operands: X4 the page table, X5..X8 the width's TRF image,
+    // X9 its Main.
+    a.adr(24, images)?;
+    a.add_imm64(26, 24, TENSOR_PAGES as u16)?;
+    a.mov_imm64(4, 0xff_0200_1000_0000)?;
+    a.orr_reg64(4, 26, 4)?;
+    a.add_imm64(24, 24, VALUE_IMAGES as u16)?;
+    a.mov_imm64(25, u64::from(VALUE_BLOCK))?;
+    a.cmp_imm64(1, VALUE_WIDTHS[0] as u16)?;
+    a.csel64(25, 25, 31, Condition::Hi)?;
+    a.add_reg64(24, 24, 25)?;
+    for index in 0..4_u8 {
+        a.add_imm64(5 + index, 24, TENSOR_TRF as u16 + u16::from(index) * 64)?;
+        a.mov_imm64(26, 0xff_0100_0800_0000 + u64::from(index) * 0x40_0000_0000)?;
+        a.orr_reg64(5 + index, 5 + index, 26)?;
+    }
+    a.mov_imm64(26, 0xff_1000_a500_0000)?;
+    a.orr_reg64(9, 24, 26)?;
+    let imm = TucOperand::Immediate;
+    let empty = [imm(0); 4];
+    let none = imm(0xffff_ffff);
+    let op4 = TucCommand::registers(4, [0; 4], false)?;
+    let dma = TucCommand::dma_w([0, 1, 2, 3])?;
+    let mut batch = vec![
+        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
+        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+        (dma, [TucOperand::Register(17), none, none, none]),
+        (dma, [TucOperand::Register(18), none, none, none]),
+    ];
+    for register in 5..=8 {
+        batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+    }
+    batch.extend([
+        (TucCommand::wait(false, 1, TENSOR_TAG), empty),
+        (TucCommand::execute(true, 0, 0x141), empty),
+        (TucCommand::wait(true, 0, 0), empty),
+        (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
+        (TucCommand::wait(false, 1, TENSOR_TAG + 1), empty),
+        (TucCommand::execute(false, 0, 0x27), empty),
+        (TucCommand::wait(false, 0, 0), empty),
+        (dma, [TucOperand::Register(19), none, none, none]),
+        (TucCommand::wait(false, 1, TENSOR_TAG + 2), empty),
+    ]);
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(&batch, 11, [12, 13, 14, 15], Some(expired))?;
+    get(a, 26, KeptOut)?;
+    get(a, 27, KeptEnd)?;
+    lines(a, 26, 27, RngdAssembler::dc_ivac)?;
+    a.dsb_sy();
+    a.b(done)?;
+    a.bind(expired)?;
+    put_zero(a, PassMode)?;
+    a.b(restart)?;
     a.bind(done)
 }
 
@@ -2396,7 +3245,8 @@ fn dense_dispatch(a: &mut RngdAssembler, row: Label, dense: Label) -> Result<(),
 
 /// The dense path: X7 the product width and X8 the padded positions from
 /// [`dense_dispatch`]. Returns the embedded bodies' status in X0.
-fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, matmul: Label, softmax: Label)
+fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, indexed: Label, matmul: Label,
+    softmax: Label)
     -> Result<(), String> {
     use Dense::*;
     let (finished, failed, batches) = (a.label(), a.label(), a.label());
@@ -2493,7 +3343,7 @@ fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, matmul: Label,
     dget(a, 10, Batch)?;
     a.cmp_reg64(9, 10)?;
     a.b_cond(Condition::Cs, finished)?;
-    dense_batch(a, copy, matmul, softmax, failed)?;
+    dense_batch(a, copy, indexed, matmul, softmax, failed)?;
     dget(a, 9, BatchIndex)?;
     a.add_imm64(9, 9, 1)?;
     dput(a, 9, BatchIndex)?;
@@ -2506,7 +3356,8 @@ fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, matmul: Label,
 }
 
 /// One batch row of the dense path: stages, QK, softmax, uniform rows, PV.
-fn dense_batch(a: &mut RngdAssembler, copy: Label, matmul: Label, softmax: Label, failed: Label)
+fn dense_batch(a: &mut RngdAssembler, copy: Label, indexed: Label, matmul: Label, softmax: Label,
+    failed: Label)
     -> Result<(), String> {
     use Dense::*;
     dget(a, 9, BatchIndex)?;
@@ -2521,11 +3372,11 @@ fn dense_batch(a: &mut RngdAssembler, copy: Label, matmul: Label, softmax: Label
         dput(a, 10, row)?;
     }
     phase_start(a)?;
-    dense_keys(a, copy)?;
+    dense_keys(a, copy, indexed)?;
     phase_stop(a, 15)?;
     dense_mask(a, copy)?;
     phase_stop(a, 16)?;
-    dense_values(a, copy)?;
+    dense_values(a, copy, indexed)?;
     phase_stop(a, 17)?;
     // S[Q·QH, w] = Q[Q·QH, H] · K[w, H]ᵀ in FP32.
     a.mov_imm64(9, 0)?;
@@ -2652,13 +3503,16 @@ fn dense_avail(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 
 /// Rows of the cache at gathered slots into the frame: X15 destination, X16
 /// cache, X17 slot list, X14 rows, X0 row bytes. Runs of consecutive slots
-/// move with one copy, and so do runs of descending slots, whose frame rows
-/// the core then reverses; a negative slot writes a +0 row. Uses X1..X5,
-/// X9..X13, v0..v3.
-fn gather_rows(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
+/// move with one copy; the other rows with slots (descending runs, repeated
+/// or scattered slots) move up to 32 at a time in one source-indirect
+/// transfer (`indexed`, [`crate::native_copy::emit_indexed_rows`]), row by
+/// row when the routine returns rows; a negative slot writes a +0 row.
+/// Uses X1..X5, X9..X13.
+fn gather_rows(a: &mut RngdAssembler, copy: Label, indexed: Label) -> Result<(), String> {
     let (next, done, run, run_done, zero_row, zero) =
         (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
-    let (descend, descended, ascending) = (a.label(), a.label(), a.label());
+    let (group, take, grouped, singles, advanced, ascending) =
+        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
     a.mov_imm64(13, 0)?;
     a.bind(next)?;
     a.cmp_reg64(13, 14)?;
@@ -2666,61 +3520,68 @@ fn gather_rows(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     load_index(a, 1, 17, 13);
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Lt, zero_row)?;
-    // Descending run of two slots or more, rows of whole 32-byte pieces: the
-    // table rows slot - n + 1 ..= slot move with one copy, and the core
-    // reverses the n frame rows in place.
-    a.mov_imm64(3, 31)?;
-    a.and_reg64(3, 0, 3)?;
-    branch_nonzero(a, 3, ascending)?;
+    // A row whose successor continues its slot by one opens a run copy.
     a.add_imm64(3, 13, 1)?;
     a.cmp_reg64(3, 14)?;
     a.b_cond(Condition::Cs, ascending)?;
     load_index(a, 4, 17, 3);
-    a.sub_imm64(5, 1, 1)?;
+    a.add_imm64(5, 1, 1)?;
     a.cmp_reg64(4, 5)?;
-    a.b_cond(Condition::Ne, ascending)?;
-    a.mov_imm64(2, 2)?;
-    a.bind(descend)?;
+    a.b_cond(Condition::Eq, ascending)?;
+    // X2 = group rows: rows on while the slot is non-negative, the group
+    // holds fewer than 32 rows and the row's successor continues no slot.
+    a.mov_imm64(2, 1)?;
+    a.bind(group)?;
     a.add_reg64(3, 13, 2)?;
     a.cmp_reg64(3, 14)?;
-    a.b_cond(Condition::Cs, descended)?;
+    a.b_cond(Condition::Cs, grouped)?;
+    a.cmp_imm64(2, 32)?;
+    a.b_cond(Condition::Cs, grouped)?;
     load_index(a, 4, 17, 3);
-    a.sub_reg64(5, 1, 2)?;
-    a.cmp_reg64(4, 5)?;
-    a.b_cond(Condition::Ne, descended)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Lt, grouped)?;
+    a.add_imm64(5, 3, 1)?;
+    a.cmp_reg64(5, 14)?;
+    a.b_cond(Condition::Cs, take)?;
+    load_index(a, 5, 17, 5);
+    a.add_imm64(12, 4, 1)?;
+    a.cmp_reg64(5, 12)?;
+    a.b_cond(Condition::Eq, grouped)?;
+    a.bind(take)?;
     a.add_imm64(2, 2, 1)?;
-    a.b(descend)?;
-    a.bind(descended)?;
+    a.b(group)?;
+    a.bind(grouped)?;
+    a.cmp_imm64(2, 1)?;
+    a.b_cond(Condition::Eq, ascending)?;
+    // X9 destination rows, X10 cache, X11 rows, X12 row bytes, X13 the
+    // group's slots; the routine keeps X4 (the row index).
     a.mul_reg64(9, 13, 0)?;
     a.add_reg64(9, 15, 9)?;
-    a.sub_reg64(10, 1, 2)?;
-    a.add_imm64(10, 10, 1)?;
-    a.mul_reg64(10, 10, 0)?;
+    a.mov_reg64(10, 16)?;
+    a.mov_reg64(11, 2)?;
+    a.mov_reg64(12, 0)?;
+    a.mov_reg64(4, 13)?;
+    a.lsl_imm64(13, 4, 2)?;
+    a.add_reg64(13, 17, 13)?;
+    a.bl(indexed)?;
+    a.mov_reg64(13, 4)?;
+    branch_zero(a, 11, advanced)?;
+    // Row by row: X3 counts the group's rows.
+    a.mov_imm64(3, 0)?;
+    a.bind(singles)?;
+    a.cmp_reg64(3, 2)?;
+    a.b_cond(Condition::Cs, advanced)?;
+    a.add_reg64(5, 13, 3)?;
+    load_index(a, 1, 17, 5);
+    a.mul_reg64(9, 5, 0)?;
+    a.add_reg64(9, 15, 9)?;
+    a.mul_reg64(10, 1, 0)?;
     a.add_reg64(10, 16, 10)?;
-    a.mul_reg64(11, 2, 0)?;
+    a.mov_reg64(11, 0)?;
     crate::native_core::call_copy(a, copy)?;
-    // X3 low row, X4 high row, X5 bytes left of the pair.
-    let (pairs, piece, reversed) = (a.label(), a.label(), a.label());
-    a.mul_reg64(3, 13, 0)?;
-    a.add_reg64(3, 15, 3)?;
-    a.sub_imm64(4, 2, 1)?;
-    a.mul_reg64(4, 4, 0)?;
-    a.add_reg64(4, 3, 4)?;
-    a.bind(pairs)?;
-    a.cmp_reg64(3, 4)?;
-    a.b_cond(Condition::Cs, reversed)?;
-    a.mov_reg64(5, 0)?;
-    a.bind(piece)?;
-    load_qq(a, 0, 1, 3, 0)?;
-    load_qq(a, 2, 3, 4, 0)?;
-    store_qq_post(a, 2, 3, 3, 32)?;
-    store_qq_post(a, 0, 1, 4, 32)?;
-    a.sub_imm64(5, 5, 32)?;
-    branch_nonzero(a, 5, piece)?;
-    a.sub_reg64(4, 4, 0)?;
-    a.sub_reg64(4, 4, 0)?;
-    a.b(pairs)?;
-    a.bind(reversed)?;
+    a.add_imm64(3, 3, 1)?;
+    a.b(singles)?;
+    a.bind(advanced)?;
     a.add_reg64(13, 13, 2)?;
     a.b(next)?;
     a.bind(ascending)?;
@@ -2766,7 +3627,7 @@ fn gather_rows(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 /// scores, which the weights and offsets of positions past A turn into the
 /// floor; stale stage bytes there read as infinite or NaN scores take the
 /// probabilities of every position of their token.
-fn dense_keys(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
+fn dense_keys(a: &mut RngdAssembler, copy: Label, indexed: Label) -> Result<(), String> {
     use Dense::*;
     let (heads, done, rows, rows_done, words) = (a.label(), a.label(), a.label(), a.label(), a.label());
     let (gathered, staged) = (a.label(), a.label());
@@ -2785,7 +3646,7 @@ fn dense_keys(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     dget(a, 17, KeyIndices)?;
     dget(a, 14, Prefix)?;
     dget(a, 0, RowBytes)?;
-    gather_rows(a, copy)?;
+    gather_rows(a, copy, indexed)?;
     // The current rows past the prefix follow it with one copy.
     dget(a, 13, Prefix)?;
     dget(a, 11, Attention)?;
@@ -3051,7 +3912,7 @@ fn dense_mask(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 /// p < A (a gathered call reads the rows at their cache slots, +0 at a
 /// negative slot) and +0 for A ≤ p < A'. Position chunks pass through the value stage
 /// and land in the transposed stage, which moves to the workspace once.
-fn dense_values(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
+fn dense_values(a: &mut RngdAssembler, copy: Label, indexed: Label) -> Result<(), String> {
     use Dense::*;
     let (chunks, done, copied, zero, zeroed) = (a.label(), a.label(), a.label(), a.label(), a.label());
     dzero(a, Token)?;
@@ -3104,7 +3965,7 @@ fn dense_values(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
     a.lsl_imm64(9, 13, 2)?;
     a.add_reg64(17, 17, 9)?;
     dget(a, 0, RowBytes)?;
-    gather_rows(a, copy)?;
+    gather_rows(a, copy, indexed)?;
     a.bind(current)?;
     // X13 p0, X14 gathered rows, X15 valid rows: rows gathered .. valid
     // copy current rows p0 + gathered − prefix on.
@@ -3158,7 +4019,7 @@ fn dense_values(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 }
 
 /// Eight-by-eight TRN blocks of the staged value rows of positions
-/// `Token .. Token + Count` into the transposed stage. Uses X0..X8,
+/// `Token .. Token + Count` into the transposed stage. Uses X0..X10,
 /// X13..X17; v0..v7, v16..v31.
 fn dense_transpose(a: &mut RngdAssembler) -> Result<(), String> {
     use Dense::*;
@@ -3178,6 +4039,20 @@ fn dense_transpose(a: &mut RngdAssembler) -> Result<(), String> {
     a.bind(positions)?;
     a.cmp_reg64(6, 14)?;
     a.b_cond(Condition::Cs, head_next)?;
+    // The next position block's lines of this head start their fills while
+    // this block transposes: X9 = value stage + (pb + 8)·row bytes + g·H·2.
+    region(a, 9, 15, R_VALUES)?;
+    a.add_imm64(10, 6, 8)?;
+    a.mul_reg64(10, 10, 2)?;
+    a.add_reg64(9, 9, 10)?;
+    a.mul_reg64(10, 5, 8)?;
+    a.lsl_imm64(10, 10, 1)?;
+    a.add_reg64(9, 9, 10)?;
+    for _ in 0..8 {
+        a.emit_word(0xf980_0000 | (9 << 5)); // prfm pldl1keep, [x9]
+        a.emit_word(0xf980_0000 | (8 << 10) | (9 << 5)); // prfm pldl1keep, [x9, #64]
+        a.add_reg64(9, 9, 2)?;
+    }
     a.mov_imm64(7, 0)?;
     a.bind(columns)?;
     a.cmp_reg64(7, 8)?;
@@ -3206,19 +4081,7 @@ fn dense_transpose(a: &mut RngdAssembler) -> Result<(), String> {
         a.emit_word(0x3dc0_0080 | row); // ldr qR, [x4]
         a.add_reg64(4, 4, 2)?;
     }
-    for pair in 0..4_u8 {
-        let (x, y) = (2 * pair, 2 * pair + 1);
-        a.emit_word(three(0x4e40_2800, 16 + x, x, y)); // trn1 .8h
-        a.emit_word(three(0x4e40_6800, 16 + y, x, y)); // trn2 .8h
-    }
-    for (t0, t2, u0, u2) in [(16_u8, 18, 24, 26), (17, 19, 25, 27), (20, 22, 28, 30), (21, 23, 29, 31)] {
-        a.emit_word(three(0x4e80_2800, u0, t0, t2)); // trn1 .4s
-        a.emit_word(three(0x4e80_6800, u2, t0, t2)); // trn2 .4s
-    }
-    for (u, v, low, high) in [(24_u8, 28, 0_u8, 4), (25, 29, 1, 5), (26, 30, 2, 6), (27, 31, 3, 7)] {
-        a.emit_word(three(0x4ec0_2800, low, u, v)); // trn1 .2d
-        a.emit_word(three(0x4ec0_6800, high, u, v)); // trn2 .2d
-    }
+    transpose8(a);
     a.mov_reg64(4, 1)?;
     for column in 0..8_u32 {
         a.emit_word(0x3d80_0080 | column); // str qC, [x4]
@@ -3403,6 +4266,10 @@ impl LeafLowering for SeparateAttentionLeaves {
         // query-key dot products from one tensor-unit batch.
         let tensor = context.stage.get("tensor_scores").and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        // Those rows' value products run on the tensor unit as well unless
+        // the stage sets `tensor_values` false.
+        let values = context.stage.get("tensor_values").and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
         let mut bodies = Vec::new();
         let mut workspace_bytes = 0;
         for &record in context.closure {
@@ -3410,7 +4277,8 @@ impl LeafLowering for SeparateAttentionLeaves {
             let (task, native_stack_bytes) = match kind {
                 Leaf::Attention => {
                     if dense { workspace_bytes = DENSE_WORKSPACE; }
-                    (emit_attention(dense.then_some(context.workspace_offset), tensor)?, attention_stack(dense, tensor))
+                    (emit_attention(dense.then_some(context.workspace_offset), tensor, values)?,
+                        attention_stack(dense, tensor))
                 }
                 Leaf::Scatter => (emit_scatter()?, SCATTER_FRAME as usize),
             };

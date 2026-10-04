@@ -14,7 +14,7 @@ Linux PCI core는 BDF 함수 reset과 `/sys/bus/pci/devices/<BDF>/reset`을 소�
 
 관리 ioctl 번호는 x86-64에서 `0xc0f84e02`이고 payload 폭은 248B다. SQE·CQE는 각각 124B이며 `command:u16,status/reserved:u16,count:u32,data:[u32;29]`를 담는다. `admin.rs::exchange_raw`는 BAR 관리 SQ/CQ의 head·tail과 응답 command를 연결한다. 완료 대기는 poll 256회와 10–20 µs sleep의 반복이고 상한은 monotonic 5 s다. 명령 100/101 한 개의 firmware 응답은 약 3.4 ms다.
 
-`/sys/bus/pci/devices/<BDF>/reset_method`는 PCI core의 사용 가능한 방법을 표시한다. `driver` symlink는 함수의 driver owner, `iommu_group`은 VFIO group을 표시한다. `power/runtime_status=active`는 BAR 접근의 장치 전원 상태이며 `power/control=on`은 runtime PM 활성 정책을 설정한다. VFIO 함수 소유권은 `driver_override=vfio-pci`와 `drivers_probe`의 PCI core 경로를 따른다.
+`/sys/bus/pci/devices/<BDF>/reset_method`는 PCI core가 지원하는 reset 방법 목록을 표시한다. `driver` symlink는 함수의 driver owner, `iommu_group`은 VFIO group을 표시한다. `power/runtime_status=active`는 BAR 접근의 장치 전원 상태이며 `power/control=on`은 runtime PM 활성 정책을 설정한다. VFIO 함수 소유권은 `driver_override=vfio-pci`와 `drivers_probe`의 PCI core 경로를 따른다.
 
 | BAR0 PF 관리 offset | 값·필드 |
 |---|---|

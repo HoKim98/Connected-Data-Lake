@@ -1,4 +1,4 @@
-# BF16 contraction의 K leaf와 FP32 partial fold
+# BF16 행렬 곱의 K leaf와 FP32 partial fold
 
 `contrib/polytime-fxb-compiler/src/native_matmul.rs::emit_callable_output`는 BF16 `X[M,K]`, BF16 `W[N,K]`, BF16 또는 FP32 `Y[M,N]`의 호출을 내린다. `src/native_matmul/device.rs::Tile`은 K축을 `G`개 leaf로 나누고 128개 출력 channel의 32B packet을 배치한다. `src/native_matmul/group_sum.rs::emit`은 leaf의 FP32 partial을 VPU에서 group index 오름차순으로 더한다.
 
@@ -14,7 +14,7 @@
 | middle DOWN `0x114a8` | 4864 | 4/4 | 5 | 6 | 64 | 76/80 |
 | last LM head `0x117c0` | 896 | 3/3 | 28 | 2 | 4 | 224/224 |
 
-Main `+0xe0` bits0..15는 accumulation limit, `+0xe9`는 tree depth, `+0xf1`은 register read log, `+0x165`는 GAT `log2(G)`다. 한 leaf의 BF16 폭은 `2^read_log * temporal_limit`이고 DOWN은 물리 leaf의 네 BF16 tail cell을 0으로 채운다. 원형 IR node `+0x190`은 `contraction_size`, `+0x198`은 `routing_mask`다. ELF `0x484dd5f..0x484dd95`는 두 필드명을 직렬화한다. `0x3af05cb..0x3af05d1`은 `tzcnt(contraction_size)`를 main `+0x165`에, `0x3af0189`는 mask를 `+0x164`에 쓴다. `G=16/8/4/64`는 raw `4/3/2/6`을 낸다.
+Main `+0xe0` bits0..15는 accumulation limit, `+0xe9`는 tree depth, `+0xf1`은 register read log, `+0x165`는 GAT `log2(G)`다. 한 leaf의 BF16 폭은 `2^read_log * temporal_limit`이고 DOWN은 물리 leaf의 네 BF16 tail cell을 0으로 채운다. 원형 IR node `+0x190`은 K축 크기, `+0x198`은 `routing_mask`다. ELF `0x484dd5f..0x484dd95`는 두 필드명을 직렬화한다. `0x3af05cb..0x3af05d1`은 K축 크기의 `tzcnt`를 main `+0x165`에, `0x3af0189`는 mask를 `+0x164`에 쓴다. `G=16/8/4/64`는 raw `4/3/2/6`을 낸다.
 
 ## 자체 tile 선택과 byte 수
 
@@ -60,6 +60,6 @@ Staging 입력은 `2048*G`B, accumulator는 2048B다. `Tile::weight_scratch_byte
 | packing | lead core가 batch k+1의 row 1..3과 겹쳐 LD2(FP32)·LD4(BF16)로 batch k의 값을 SCM dense row(pitch 2048B)에 모은다 |
 | writeback | 제출 k+1의 첫 DMA가 dense row를 `Y`에 쓴다. row byte와 `Y` row가 256B 배수이면 256B fragment, 그 밖은 32B fragment와 core tail이다 |
 
-한 batch는 제출 둘이다: row 0까지(operand cell 47개)와 row 1..3(39개). 둘째 제출은 게시만 하고, 제출 k+1의 queue 대기가 그 완료를 확인한다. panel 마지막 batch는 pull 제출 하나와 packing으로 마감한다. Weight row는 `K=P`이고 `W`와 row stride가 32B 배수일 때 원본 행에서 바로 DMA된다; 그 밖의 panel은 `pack_row`가 linear-memory workspace에 `P` 폭으로 채운다.
+한 batch는 제출 둘이다: row 0까지(operand cell 47개)와 row 1..3(39개). 둘째 제출은 게시만 하고, 제출 k+1의 queue 대기가 그 완료를 기다린다. panel 마지막 batch는 pull 제출 하나와 packing으로 마감한다. Weight row는 `K=P`이고 `W`와 row stride가 32B 배수이면 원본 행에서 바로 DMA된다; 그 밖의 panel은 `pack_row`가 linear-memory workspace에 `P` 폭으로 채운다.
 
 row당 device 단계: broadcast 3.0 µs, TRF 1.3, DPE 0.9, gather 1.0. Commit 출력은 Main image 둘(commit base `0x20000`, `0x28000`)이 row마다 번갈아 쓰고, gather는 DMA tag 2·3으로 row r+1의 TRF·DPE와 겹친다. batch당 packing 5.6 µs는 row 1..3과 겹친다.

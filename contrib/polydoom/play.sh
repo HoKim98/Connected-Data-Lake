@@ -9,8 +9,10 @@
 # (default eDMA kind io-uring) started with exec in a fresh run directory under /tmp. RUN/polydoom.args carries
 # -display $DISPLAY -xauth ${XAUTHORITY:-$HOME/.Xauthority}; the guest connects to the forwarded X server (ssh -Y: localhost:10.0 = TCP 6010),
 # opens a window "polydoom (wasm-direct run)" and reads the keyboard and the mouse from it.
-# --npu emulate|device runs DOOM on an RNGD PE (polydoom-rngd, emulated here or a real card in a VM on the
-# NPU node) and the same window as the guest's watch mode; play-npu.sh holds that path.
+# --npu emulate|device runs the same game on wasm-direct-npu, the npu build of the runtime, whose AOT lane offloads
+# the guest's NPU-marked entries: emulate on this host (PE emulator inside the runtime, the same X11 window), device
+# inside the VM of a polylogy card lease on the NPU node (npu-vm.sh serve) with the guest's watch mode as the
+# window; play-npu.sh holds that path.
 #
 # Runtime: wasm-direct-llvm = current tree + the LLVM AOT emitter (contrib/polytime-llvm-aot, cargo feature
 # wasm-direct-dylib-polytime/llvm). POLYTIME_EMITTER=llvm, exported here, compiles the guest with LLVM 21 into the
@@ -133,6 +135,8 @@ args    $(cat "$RUN/polydoom.args")
 exec    $WASM_DIRECT run --namespace polydoom --name play $POLY
 lane    POLYTIME_EMITTER=${POLYTIME_EMITTER:-machine-host}${POLYTIME_LLVM_AOT_CACHE:+, LLVM AOT cache $POLYTIME_LLVM_AOT_CACHE (a new .poly or runtime compiles once: about 4.5 s on the workstation, 1.8 s on the node)}
 EOF
+[ -z "${POLYTIME_NPU:-}" ] ||
+    echo "npu     POLYTIME_NPU=$POLYTIME_NPU, FXB cache $POLYTIME_FXB_CACHE (boot runs on the CPU; frames move to the NPU once compile, load and admission finish)"
 
 cd "$RUN"
 exec "$WASM_DIRECT" run --namespace polydoom --name play "$POLY"

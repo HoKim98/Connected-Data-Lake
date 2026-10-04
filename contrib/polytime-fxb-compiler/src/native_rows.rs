@@ -5,8 +5,10 @@
 //! `slots[i]` into row `i` of `rows` and writes a zero row for a negative
 //! slot. `scatter_table_rows(rows, slots, table, count, row_bytes)` copies row
 //! `i` of `rows` into table row `slots[i]` and skips a negative slot. Runs of
-//! ascending slots move as one transfer; a negative run of a gather copies a
-//! 256-byte zero block with a zero row stride. A gather spreads its
+//! ascending slots move as one transfer; other slots (descending runs,
+//! scattered rows) move up to 32 rows on one indirect transfer whose table
+//! side reads row byte deltas from the descriptor tail; a negative run of a
+//! gather copies a 256-byte zero block with a zero row stride. A gather spreads its
 //! transfers over the four DMA engines of the fused group, one DMA_W per
 //! four transfers; a scatter posts on the lead PE's engine, which retires
 //! them in posting order, so a repeated slot keeps the last write as the
@@ -103,11 +105,95 @@ fn globalize(a: &mut RngdAssembler, register: u8) -> Result<(), String> {
     a.bind(keep)
 }
 
+/// Rows of one indirect transfer: the descriptor tail holds 32 byte deltas.
+const INDIRECT_ROWS: u64 = 32;
+
+/// A lone row (X13 = 1, slot X12 >= 0 at row X0) opens a group of up to
+/// [`INDIRECT_ROWS`] rows on one indirect transfer: the table address of
+/// group row k is the table base plus tail word k, `slot·row_bytes`, with
+/// the table side's row stride 0. The group ends before a negative slot, a
+/// delta past `i32::MAX`, a row whose successor continues its slot by one
+/// (an ascending run moves as one direct transfer) and, for a scatter, a
+/// slot the group already names: the writes of one transfer land in any
+/// order. A group of two or more rows continues at `positive` with
+/// X19 = 1 (source indirect, gather) or 2 (destination indirect, scatter);
+/// one row continues at `direct`. Uses X5 and X14..X18.
+fn indirect_group(a: &mut RngdAssembler, direction: Direction, direct: Label, positive: Label)
+    -> Result<(), String>
+{
+    let (grow, grown, lone) = (a.label(), a.label(), a.label());
+    a.cmp_imm64(13, 1)?;
+    a.b_cond(Condition::Ne, direct)?;
+    a.mul_reg64(14, 12, 25)?;
+    a.mov_imm64(15, 0x7fff_ffff)?;
+    a.cmp_reg64(14, 15)?;
+    a.b_cond(Condition::Hi, direct)?;
+    a.lsl_imm64(5, 1, 8)?;
+    a.add_reg64(5, 27, 5)?;
+    a.store(Width::Word, 14, 5, 0x80)?;
+    a.bind(grow)?;
+    // X14 = candidate row, X15 = its slot.
+    a.add_reg64(14, 0, 13)?;
+    a.cmp_reg64(14, 24)?;
+    a.b_cond(Condition::Cs, grown)?;
+    a.cmp_imm64(13, INDIRECT_ROWS as u16)?;
+    a.b_cond(Condition::Cs, grown)?;
+    ldrsw_index(a, 15, 22, 14);
+    branch_negative(a, 15, grown)?;
+    a.add_imm64(16, 14, 1)?;
+    a.cmp_reg64(16, 24)?;
+    a.b_cond(Condition::Cs, lone)?;
+    ldrsw_index(a, 17, 22, 16);
+    a.add_imm64(18, 15, 1)?;
+    a.cmp_reg64(17, 18)?;
+    a.b_cond(Condition::Eq, grown)?;
+    a.bind(lone)?;
+    a.mul_reg64(16, 15, 25)?;
+    a.mov_imm64(17, 0x7fff_ffff)?;
+    a.cmp_reg64(16, 17)?;
+    a.b_cond(Condition::Hi, grown)?;
+    if direction == Direction::Scatter {
+        let (scan, distinct) = (a.label(), a.label());
+        a.mov_imm64(17, 0)?;
+        a.bind(scan)?;
+        a.cmp_reg64(17, 13)?;
+        a.b_cond(Condition::Cs, distinct)?;
+        a.add_reg64(18, 0, 17)?;
+        ldrsw_index(a, 18, 22, 18);
+        a.cmp_reg64(18, 15)?;
+        a.b_cond(Condition::Eq, grown)?;
+        a.add_imm64(17, 17, 1)?;
+        a.b(scan)?;
+        a.bind(distinct)?;
+    }
+    a.lsl_imm64(17, 13, 2)?;
+    a.add_reg64(17, 5, 17)?;
+    a.store(Width::Word, 16, 17, 0x80)?;
+    a.add_imm64(13, 13, 1)?;
+    a.b(grow)?;
+    a.bind(grown)?;
+    a.cmp_imm64(13, 1)?;
+    a.b_cond(Condition::Eq, direct)?;
+    a.mov_imm64(19, if direction == Direction::Scatter { 2 } else { 1 })?;
+    a.mul_reg64(15, 0, 25)?;
+    a.add_reg64(15, 23, 15)?;
+    a.mov_reg64(16, 25)?;
+    if direction == Direction::Scatter {
+        a.mov_reg64(17, 15)?;
+        a.mov_reg64(18, 21)?;
+    } else {
+        a.mov_reg64(17, 21)?;
+        a.mov_reg64(18, 15)?;
+    }
+    a.b(positive)
+}
+
 /// One gather or scatter body on `pes` DMA engines of the fused group.
 /// Register use: X21 table, X22 slots, X23 rows, X24 count, X25 row bytes,
 /// X26 fragment, X27 descriptors, X28 zero block, X29 lead window, X0 row
-/// index, X1 batch transfers, X3 fragments per row, X9 TUC base, X10 tail;
-/// the batch post builds its command words in X6.
+/// index, X1 batch transfers, X3 fragments per row, X9 TUC base, X10 tail,
+/// X19 the gather's or scatter's indirect mode; the batch post builds its
+/// command words in X6.
 fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<NativeDeviceTask, String> {
     let frame = frame(pes);
     let batch = transfers(pes);
@@ -266,7 +352,8 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
         }
         a.b(positive)?;
     }
-    // X12 = slot, X13 = run length.
+    // X12 = slot, X13 = run length, X19 = the transfer's indirect mode.
+    a.mov_imm64(19, 0)?;
     ldrsw_index(&mut a, 12, 22, 0);
     a.mov_imm64(13, 1)?;
     let negative = a.label();
@@ -287,6 +374,11 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     a.add_imm64(13, 13, 1)?;
     a.b(extend)?;
     a.bind(extended)?;
+    let direct = a.label();
+    if matches!(direction, Direction::Gather | Direction::Scatter) {
+        indirect_group(&mut a, direction, direct, positive)?;
+    }
+    a.bind(direct)?;
     // X14 = table row address, X15 = rows address, X16 = source stride.
     a.mul_reg64(14, 12, 25)?;
     a.add_reg64(14, 21, 14)?;
@@ -376,6 +468,22 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     a.store(Width::Dword, 4, 5, 0x60)?;
     a.store(Width::Dword, 16, 5, 0x38)?;
     a.store(Width::Dword, if copy { 19 } else { 25 }, 5, 0x68)?;
+    if matches!(direction, Direction::Gather | Direction::Scatter) {
+        // Indirect transfer: mode, selected axis 2 with byte deltas, one
+        // access, and the table side's row stride 0.
+        let plain = a.label();
+        a.cmp_imm64(19, 0)?;
+        a.b_cond(Condition::Eq, plain)?;
+        a.store(Width::Dword, 19, 5, 0x00)?;
+        a.mov_imm64(4, 2 | (1 << 32))?;
+        a.store(Width::Dword, 4, 5, 0x08)?;
+        a.store(Width::Dword, 31, 5, if direction == Direction::Scatter { 0x68 } else { 0x38 })?;
+        for line in [128_u16, 192] {
+            a.add_imm64(6, 5, line)?;
+            a.dc_cvac(6)?;
+        }
+        a.bind(plain)?;
+    }
     a.dc_cvac(5)?;
     a.add_imm64(6, 5, 64)?;
     a.dc_cvac(6)?;

@@ -58,6 +58,6 @@ panel_base + p×2048×K×2 + g×1024×K×2 + s×32×K×2 + q×256
 
 Matrix fetch는 [14,128], byte strides [32,448]을 commit [14,4,32], strides [32,14336,448]로 재배치한다. Head DPE의 TPE Main `+0xf8..0xff` byte `08 04 08 02 00 00 00 00`은 입력 columns8, rows4, 출력 rows8, data type2, width shift0이다. DPE commit은 폭 8/8 B, limits [16,32], strides [256,8]이며 slice span은 4096 B다.
 
-출력 DMA destination limits [1,2,4,8,32], strides [256,2048,9723904,256,303872]은 한 token의 byte 수 `303872=151936×2`와 32-token group의 byte 수 `9723904=32×303872`를 지정한다. Source limits [1,2,32,32]는 panel의 packed slice를 담는다. T128 public BF16 출력 span은 `128×151936×2=38895616` B다. 공개 Copy shape는 [QWEN2_5_0_5B_FXB.md](QWEN2_5_0_5B_FXB.md)에 있다.
+출력 DMA destination limits [1,2,4,8,32], strides [256,2048,9723904,256,303872]은 한 token의 byte 수 `303872=151936×2`와 32-token group의 byte 수 `9723904=32×303872`를 지정한다. Source limits [1,2,32,32]는 panel의 packed slice를 담는다. T128 public BF16 출력 span은 `128×151936×2=38895616` B다. 공개 Copy 형상은 [QWEN2_5_0_5B_FXB.md](QWEN2_5_0_5B_FXB.md)에 있다.
 
 원형 PE의 관련 Main SPM 좌표는 first Q `0xabb8`, mid MLP `0xf4e8`, last head `0x117c0/0x11d28`, last down `0x10b90`이다.

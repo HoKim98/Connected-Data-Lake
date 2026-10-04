@@ -30,7 +30,19 @@ pub struct Aarch64Image {
     /// Upper edge of the reserved linear-memory frame area. Caller-stack
     /// entries compute their live guest R30 from the incoming native SP.
     pub guest_stack_top: u64,
+    /// Guest frame bytes the closure claims below its entry R30 at most.
+    pub guest_frame_bytes: u64,
 }
+
+/// Register that holds the page-log base inside a body lowered with a page
+/// log ([`aarch64_entries`]). The body keeps it intact.
+pub const PAGE_LOG_REGISTER: u8 = 23;
+/// Register each page-log mark computes its granule index in.
+pub const PAGE_LOG_SCRATCH: u8 = 24;
+/// One page-log byte stands for `1 << PAGE_LOG_GRANULE_SHIFT` guest bytes.
+pub const PAGE_LOG_GRANULE_SHIFT: u8 = 16;
+/// Page-log bytes: one per granule of the 32-bit guest address space.
+pub const PAGE_LOG_BYTES: u64 = 1 << (32 - PAGE_LOG_GRANULE_SHIFT);
 
 /// Storage selected for a callable's PolyASM frame addresses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,6 +52,11 @@ pub enum Aarch64GuestStack {
     /// Place frames below the caller's SP when the closure uses 64-bit
     /// memory addresses throughout. Other closures retain linear frames.
     Caller,
+    /// Keep the guest R30 the caller stores in the register file before
+    /// entry: frames grow below it inside the caller's own guest stack, at
+    /// the addresses the CPU body uses. The entry enters the record whose
+    /// text offset X2 holds.
+    Incoming,
 }
 
 /// Record number that MemoryCopy calls name for the bulk-copy routine.
@@ -150,6 +167,35 @@ pub fn aarch64_with_services(
     guest_stack: Aarch64GuestStack,
     services: Aarch64Services<'_>,
 ) -> Result<Aarch64Image> {
+    lower(container_bytes, &[entry], replacements, guest_stack, services, false)
+}
+
+/// Lowers several roots into one image over identity-mapped guest memory:
+/// [`Aarch64GuestStack::Incoming`] frames, one closure for every root, and
+/// the entry at offset 0 enters the record whose text offset X2 holds
+/// (`records`). With `page_log`, every guest store first clears the byte of
+/// its 64 KiB granule in the log X23 points at ([`PAGE_LOG_BYTES`]); X24 is
+/// the mark scratch.
+pub fn aarch64_entries(
+    container_bytes: &[u8],
+    roots: &[u32],
+    replacements: &[Aarch64Replacement<'_>],
+    page_log: bool,
+) -> Result<Aarch64Image> {
+    if roots.is_empty() { bail!(InvalidInput, "a device image enters at least one root") }
+    lower(container_bytes, roots, replacements, Aarch64GuestStack::Incoming,
+        Aarch64Services::default(), page_log)
+}
+
+fn lower(
+    container_bytes: &[u8],
+    entries: &[u32],
+    replacements: &[Aarch64Replacement<'_>],
+    guest_stack: Aarch64GuestStack,
+    services: Aarch64Services<'_>,
+    page_log: bool,
+) -> Result<Aarch64Image> {
+    let entry = entries[0];
     let opened = container::decode(container_bytes)
         .map_err(|failure| error!(InvalidData, "PolyASM container: {failure}"))?;
     let memory_bytes = opened.header.memory_bytes;
@@ -158,7 +204,7 @@ pub fn aarch64_with_services(
         header: opened.header,
         heap_end: Some(memory_bytes),
     }).map_err(|failure| error!(InvalidData, "PolyASM linking: {failure}"))?;
-    let mut roots = vec![entry];
+    let mut roots = entries.to_vec();
     loop {
         // The bodies link against the same heap boundary as `linked`, so the
         // rows name the addresses the data image places.
@@ -180,8 +226,9 @@ pub fn aarch64_with_services(
         };
         let caller_guest_stack = guest_stack == Aarch64GuestStack::Caller
             && closure.wide_addresses && !closure.narrow_addresses;
+        let incoming = (guest_stack == Aarch64GuestStack::Incoming).then_some(entries);
         match crate::arch::aarch64::Machine::raw_image(&plan, replacements, caller_guest_stack,
-            services)? {
+            services, incoming, page_log)? {
             Raw::Image(image) => return Ok(image),
             Raw::Entered(entered) => {
                 let before = roots.len();

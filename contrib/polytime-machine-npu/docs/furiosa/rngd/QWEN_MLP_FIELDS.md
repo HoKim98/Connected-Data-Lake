@@ -1,4 +1,4 @@
-# Qwen MLP의 weight·BF16 계약
+# Qwen MLP의 weight·BF16 경계
 
 Qwen mid-tokenwise EDF member `b0377e65585f5c0f9658b0978b5ddf50.edf`의 PE image는 EDF byte 2672에서 시작하며 크기는 87040 B다. 이 문서의 SPM offset은 그 PE image를 기준으로 한다. 일반 함수는 `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs::post_attention`이다. RF module과 Main image 필드는 [QWEN_MLP_RF.md](QWEN_MLP_RF.md)에 있다.
 

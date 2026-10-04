@@ -78,8 +78,8 @@ Stage entry는 marker 호출의 callee다(`source.rs::EntrySelector`). `{"case":
 
 ## 수치 경계
 
-- 하드웨어 수치는 native EDF 서빙 계측([OWN_EDF_SERVE.md](OWN_EDF_SERVE.md))에 있다.
-- 장치 reduction은 네 값 tree 순서로 더하고, source는 원소 순서로 더한다. RMS 역수의 BF16 결과 일치는 Qwen 서빙 비교 실행의 token id 일치로 판정한다.
+- Native EDF 서빙의 하드웨어 수치는 [OWN_EDF_SERVE.md](OWN_EDF_SERVE.md)에 있다.
+- 장치 reduction은 네 값 tree 순서로 더하고, source는 원소 순서로 더한다. RMS 역수의 BF16 결과는 Qwen 서빙에서 두 순서의 token id를 같게 유지한다.
 - SigmoidMul의 BF16 출력은 Add 계열 cast 설정(`+0x100`, `+0x10d`)을 쓰고, Mul·Div는 `+0x1c2 = 0x16` cast를 쓴다.
 - `project_with_bias`·`normalize`의 bias 덧셈과 row 복사는 stage 본문에 inline된 루프로 PE AArch64에서 실행된다.
 

@@ -137,9 +137,24 @@ pub(crate) fn try_bridge(chip: u32) -> Result<Option<BridgeLease>, i32> {
     Ok(None)
 }
 
+/// Waits for the first free PLDA channel in sleepable process context.
+/// The eight channels carry identical engines; vendor PE PDMA and DMA-BUF
+/// take the first free one (`npu_pdma_try_lock_chan`, npu_pdma_remote.c:122-133).
+/// Every channel command polls at this one rate, so each waiter receives an
+/// equal portion of the channel hand-offs.
+pub(crate) fn lease_channel(chip: u32) -> Result<BridgeLease, i32> {
+    loop {
+        if let Some(lease) = try_bridge(chip)? { return Ok(lease); }
+        unsafe { usleep_range_state(100, 200, 2) };
+    }
+}
+
+/// Waits for one named channel at the shared admission rate. Vendor
+/// `xfer_lock` waits until the channel frees (`npu_pdma.c:414-438`); PCI
+/// removal ends the wait.
 fn take_channel(slot: &Slot, channel: usize) -> Result<ChannelGuard<'_>, i32> {
     let lock = slot.channel_locks.get(channel).ok_or(INVALID)?;
-    for _ in 0..TIMEOUT_MS * 120 {
+    loop {
         if slot.bridge.load(Ordering::Acquire).is_null() {
             return Err(NO_DEVICE);
         }
@@ -149,11 +164,9 @@ fn take_channel(slot: &Slot, channel: usize) -> Result<ChannelGuard<'_>, i32> {
         {
             return Ok(ChannelGuard(lock));
         }
-        // A 60 GiB model may queue many commands on one channel. Waiting
-        // here does not hold the admin queue lock or another PLDA channel.
-        unsafe { msleep(1) };
+        // The wait holds neither the admin queue lock nor another channel.
+        unsafe { usleep_range_state(100, 200, 2) };
     }
-    Err(BUSY)
 }
 
 fn take(slot: &Slot) -> Result<Guard<'_>, i32> {

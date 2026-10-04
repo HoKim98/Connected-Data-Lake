@@ -128,6 +128,16 @@ pub struct LinkedImage {
     /// `Xpcadd`, and read-only data carries them in vtables and function
     /// tables, which no instruction of the image ever mentions.
     pub addressed: Vec<u32>,
+    /// The linked program counter of every `DataAddress` and
+    /// `FunctionAddress` row whose operand this linker overwrote with the
+    /// placed address, ascending.
+    ///
+    /// The decoded program reads its linked addresses from this list
+    /// ([`super::decode::decode_linked`]): a row named here holds the address
+    /// its relocation resolved to in its `target_index` field, which is the
+    /// same pairing of row and relocation the byte-level opening of a body
+    /// makes against the original image.
+    pub address_rows: Vec<u32>,
     pub data: Vec<u8>,
     /// Where every data record of the image was placed, by ordinal.
     ///
@@ -510,6 +520,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
     }
 
     let mut addressed = Vec::new();
+    let mut address_rows = Vec::new();
     let mut pointers = Vec::new();
     let mut functions = Vec::new();
     functions
@@ -519,14 +530,28 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
         if let Some(start) = function_starts.get(record).copied().flatten() {
             let mut code = function.code().to_vec();
             let mut data_address_frames = Vec::new();
+            let mut address_frames = Vec::new();
             let mut frame_start = 0;
+            let mut counter = 0_u32;
             for instruction in function.instructions() {
                 let operands = instruction.operands();
                 let operand_start = operands.as_ptr().addr() - function.code().as_ptr().addr();
                 if instruction.opcode() == executable::Opcode::DataAddress {
                     data_address_frames.push((operand_start + 1, frame_start));
                 }
+                if let Some(target) = address_namespace(instruction.opcode()) {
+                    address_frames.push(AddressFrame {
+                        operand: operand_start + 1,
+                        frame: frame_start,
+                        counter,
+                        opcode: instruction.opcode(),
+                        target,
+                    });
+                }
                 frame_start = operand_start + operands.len();
+                counter = counter
+                    .checked_add(u32::from(instruction.advance()))
+                    .ok_or_else(|| overflow(record))?;
             }
             relocate(Relocating {
                 addressed: &mut addressed,
@@ -540,6 +565,14 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
                 record: record_ordinal(record)?,
                 relocations: function.relocations(),
                 site: RelocationSite::Code,
+            })?;
+            linked_rows(LinkedRows {
+                code: &code,
+                frames: &address_frames,
+                record: record_ordinal(record)?,
+                relocations: function.relocations(),
+                rows: &mut address_rows,
+                start,
             })?;
             functions.push(RawFunction {
                 approximate_dot: function.approximate_dot(),
@@ -632,8 +665,10 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
 
     addressed.sort_unstable();
     addressed.dedup();
+    address_rows.sort_unstable();
     Ok(LinkedImage {
         addressed,
+        address_rows,
         data,
         data_placements,
         pointers,
@@ -762,6 +797,95 @@ fn verify_signature(signature: Signature<'_>) -> Result<()> {
         .ok_or_else(|| invalid(record))?;
     if function.params() != params || function.returns() != returns {
         return Err(invalid(record));
+    }
+    Ok(())
+}
+
+/// One address-producing row of a body, as the linker reads its frame.
+struct AddressFrame {
+    /// The code offset of the row's `target_index` field, which is where an
+    /// address relocation for the row is placed.
+    operand: usize,
+    /// The code offset the row's frame begins at, its opcode tag first.
+    frame: usize,
+    /// The program counter the row stands at, counted from the body's start
+    /// by the frames' own advances.
+    counter: u32,
+    /// The row's opcode before relocation.
+    opcode: executable::Opcode,
+    /// The namespace a relocation for this row resolves in.
+    target: RelocationTarget,
+}
+
+/// The relocation namespace an address-producing row reads, for the two
+/// rows that carry a relocated address operand.
+const fn address_namespace(opcode: executable::Opcode) -> Option<RelocationTarget> {
+    match opcode {
+        executable::Opcode::DataAddress => Some(RelocationTarget::Data),
+        executable::Opcode::FunctionAddress => Some(RelocationTarget::Function),
+        _ => None,
+    }
+}
+
+/// One relocated body and the list its linked address rows join.
+struct LinkedRows<'a> {
+    /// The body's bytes after [`relocate`] wrote them.
+    code: &'a [u8],
+    /// Every address-producing row of the body, ascending by offset.
+    frames: &'a [AddressFrame],
+    /// The record blamed when a row's counter leaves the code range.
+    record: u32,
+    /// The relocations the body's bytes carry.
+    relocations: &'a [Relocation],
+    /// The linked counters of every resolved address row, appended to.
+    rows: &'a mut Vec<u32>,
+    /// The linked address the body begins at.
+    start: u32,
+}
+
+/// Records the linked counter of every address row an absolute relocation
+/// of the row's own namespace resolved and the row still spells.
+///
+/// The pairing is the byte-level one: a relocation placed at the row's
+/// `target_index` field resolves that row. A row the linker widened into an
+/// `Xconst64` carries its address as an immediate and keeps out of the list.
+fn linked_rows(linking: LinkedRows<'_>) -> Result<()> {
+    let LinkedRows {
+        code,
+        frames,
+        record,
+        relocations,
+        rows,
+        start,
+    } = linking;
+    for relocation in relocations {
+        if !matches!(
+            relocation.kind,
+            RelocationKind::Absolute32 | RelocationKind::Absolute64
+        ) {
+            continue;
+        }
+        let Ok(offset) = usize::try_from(relocation.offset) else {
+            continue;
+        };
+        let Ok(at) = frames.binary_search_by_key(&offset, |frame| frame.operand)
+        else {
+            continue;
+        };
+        let Some(frame) = frames.get(at) else {
+            continue;
+        };
+        let tag = frame.opcode.tag().to_le_bytes();
+        let spelled = code
+            .get(frame.frame..frame.frame.saturating_add(tag.len()))
+            .is_some_and(|held| held == tag);
+        if frame.target != relocation.target || !spelled {
+            continue;
+        }
+        let pc = start
+            .checked_add(frame.counter)
+            .ok_or_else(|| overflow(record))?;
+        rows.push(pc);
     }
     Ok(())
 }

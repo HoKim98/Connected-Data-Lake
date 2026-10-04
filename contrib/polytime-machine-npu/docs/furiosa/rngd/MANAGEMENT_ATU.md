@@ -4,7 +4,7 @@
 
 ## Mailbox frame
 
-Mailbox pointer는 `2026.2.2:Image+0x834260`, `2026.3.0:Image+0x833260`이다. 관리 명령 128이 kind4 control(`≥0x62000`B)과 kind5 data(`≥0x1000`B) region을 준다.
+Mailbox pointer는 Image B(`management-2026.2.2-arm64-image.bin`) `+0x834260`, Image A(`management-arm64-image.bin`) `+0x833260`이다. 관리 명령 128이 kind4 control(`≥0x62000`B)과 kind5 data(`≥0x1000`B) region을 준다.
 
 | control offset | 메모리 형식 |
 |---|---|
@@ -24,9 +24,9 @@ invoke packet의 function은 `8`, parameter count는 `4`, 각 32B VALUE paramete
 
 ## Function 10과 ELF 적재
 
-`pe_bootstrap.rs::emit_management_run(mask,enabled)`은 같은 TEE session·ioctl frame으로 function `10`을 게시한다. 네 parameter attribute는 `[1,1,1,0]`, 값은 `{physical PE,enabled,0,0}`이다. `management_atu::set_run`은 `PTRUN S RRRRRRRR` 응답을 받는다. 관리 Image 2026.2.2의 enable 호출은 `0x370848→0x3730f0→0x35d300→0x35c420`, disable 호출은 `0x370204→0x373150→0x35d300`이다. `start_pe`가 enable, `stop_pe`가 disable을 게시한다.
+`pe_bootstrap.rs::emit_management_run(mask,enabled)`은 같은 TEE session·ioctl frame으로 function `10`을 게시한다. 네 parameter attribute는 `[1,1,1,0]`, 값은 `{physical PE,enabled,0,0}`이다. `management_atu::set_run`은 `PTRUN S RRRRRRRR` 응답을 받는다. Image B의 enable 호출은 `0x370848→0x3730f0→0x35d300→0x35c420`, disable 호출은 `0x370204→0x373150→0x35d300`이다. `start_pe`가 enable, `stop_pe`가 disable을 게시한다.
 
-ELF upload는 관리 명령 12의 base64 분할 전송, 관리 Linux의 `base64 -d`, `chmod 700`, 실행, 임시파일 제거로 구성된다. CQ poll 간격은 1 ms다. 적재 순서는 [DEVICE_CLAIM.md](DEVICE_CLAIM.md)에 있다.
+ELF upload는 관리 명령 12의 base64 분할 전송, 관리 Linux의 `base64 -d`, `chmod 700`, 실행, 실행 파일 삭제로 구성된다. CQ poll 간격은 1 ms다. 적재 순서는 [DEVICE_CLAIM.md](DEVICE_CLAIM.md)에 있다.
 
 ```sh
 rg -n 'atu_fusion_mask|tensor_dma_setup|fn prepare|fn set_run|execute_image_steps' contrib/polytime-machine-npu/src/runtime/{sfr.rs,management_atu.rs}

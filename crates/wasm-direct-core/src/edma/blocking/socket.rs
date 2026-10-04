@@ -425,6 +425,54 @@ impl crate::builtins::socket::Socket for super::Blocking {
         skip(),
         err(Display),
     ))]
+    async fn bind_udp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_INET;
+        let ty =
+            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_DGRAM;
+        let protocol = ::libc::IPPROTO_IP;
+
+        // Create a new socket
+        let family = address_family(domain)?;
+        let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
+        let handle = move || unsafe {
+            // SAFETY: Valid parameters
+            ::libc::socket(domain, ty, protocol)
+        };
+        let socket = super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_fd()
+            .block_once()?;
+
+        // Bind the socket
+        let handle = move || unsafe {
+            let address = ptr::from_ref(&address).cast();
+            // SAFETY: Valid parameters
+            ::libc::bind(socket, address, addrlen)
+        };
+        if let Err(error) = super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_ok()
+            .block_once()
+        {
+            // Close
+            let _ = super::pipe::close(socket).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(socket)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
     async unsafe fn bind_unix_raw(
         &self,
         path_ptr: *const c_char,
@@ -503,6 +551,63 @@ impl crate::builtins::socket::Socket for super::Blocking {
         // which dissolves the association and resets an established connection
         // instead of completing it, so the retried closure owns the address and
         // takes its pointer fresh on every call. `bind_tcp_raw` keeps the
+        // borrow because `block_once` never yields.
+        let handle = move || unsafe {
+            let address = ptr::from_ref(&address).cast();
+            // SAFETY: Valid parameters
+            ::libc::connect(socket, address, addrlen)
+        };
+        if let Err(error) = super::asyncify::AsyncifyBuilder::default()
+            .readiness(socket, ::libc::POLLOUT)
+            .repeat(handle)
+            .return_ok()
+            .await
+        {
+            // Close
+            let _ = super::pipe::close(socket).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(socket)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
+    async fn connect_udp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_INET;
+        let ty =
+            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_DGRAM;
+        let protocol = ::libc::PROT_NONE;
+
+        // Create a new socket
+        let family = address_family(domain)?;
+        let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
+        let handle = move || unsafe {
+            // SAFETY: Valid parameters
+            ::libc::socket(domain, ty, protocol)
+        };
+        let socket = super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_fd()
+            .block_once()?;
+
+        // Connect
+        //
+        // `address` is a local of this `async fn`, so a raw pointer taken to
+        // it here names a stack slot the future is free to relocate before the
+        // `.await` below resumes. Linux reads the stale bytes as `AF_UNSPEC`,
+        // which dissolves the association and resets an established connection
+        // instead of completing it, so the retried closure owns the address and
+        // takes its pointer fresh on every call. `bind_udp_raw` keeps the
         // borrow because `block_once` never yields.
         let handle = move || unsafe {
             let address = ptr::from_ref(&address).cast();

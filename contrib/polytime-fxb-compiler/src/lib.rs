@@ -12,6 +12,7 @@ pub mod device_vector;
 pub mod edf;
 pub mod hinted;
 pub mod isa;
+pub mod linear;
 pub mod manifest;
 pub mod matrix_idiom;
 pub mod native_codegen;

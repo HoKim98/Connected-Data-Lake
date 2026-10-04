@@ -23,10 +23,10 @@
 | slice-control `+8` | `ordinal|((count>1)<<32)` | `0x36aba4→0x369574` |
 | NEC `+0x2040/+0x2440`, tensor-DMA `+16` | mode 1에서 `1<<local` OR, `1` | `0x36ad44→0x360ce0/0x369aa4` |
 | slice `+0x10000*i`, `i=0..64` | spare 64, 나머지 logical `0..63` | `0x36abc0→0x3696f4` |
-| slice `+0x308/+0x300` | spare 제외 `3→0`, `0xffff` | 2026.2.2 `0x370600→0x36ee94` |
+| slice `+0x308/+0x300` | spare 제외 `3→0`, `0xffff` | Image B `0x370600→0x36ee94` |
 | TUC `+8`, tensor-DMA `+8` | `fusion` | `0x36ac28→0x369904`, `0x36ac50→0x369ad0` |
 
-Tensor-DMA endpoint는 물리 PE `p+4*bank`다. Silicon bank는 관리 Image `2026.2.2:+0x834250`, `2026.3.0:+0x833250`의 u32이고, mode는 config u64 배열(`+0x834210`/`+0x833210`)의 bits32..34, selector는 bits35..41이다. `ManagementBus::tensor_dma_setup`이 bank와 NEC offset·bit를 반환한다. Spare slice index는 prepare ioctl의 `reserved[8]`이다.
+Tensor-DMA endpoint는 물리 PE `p+4*bank`다. Silicon bank는 관리 Image B `+0x834250`, Image A `+0x833250`의 u32이고(Image 파일: [MANAGEMENT_PL330.md](MANAGEMENT_PL330.md)), mode는 config u64 배열(`+0x834210`/`+0x833210`)의 bits32..34, selector는 bits35..41이다. `ManagementBus::tensor_dma_setup`이 bank와 NEC offset·bit를 반환한다. Spare slice index는 prepare ioctl의 `reserved[8]`이다.
 
 원형 u64 writer는 `DMB OSHST; STR X`(`0x36efd4`)이고 PE writer도 `STR X`다. 자기 자원은 PE local 주소(slice `0x0e000000`, slice-control `0x0eff0000`, TUC `0x0c000000`, tensor-DMA `0x00c00000`), bank 1 endpoint는 물리주소다. NEC clock/reset bit는 `1<<(cluster*5+local)`, idle bit는 `1<<local`이며 `native_boot.rs`가 소유한다.
 

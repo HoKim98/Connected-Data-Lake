@@ -42,6 +42,8 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::SocketConnectTcpRaw,
     Id::SocketListen,
     Id::SocketConnectUnixRaw,
+    Id::SocketBindUdpRaw,
+    Id::SocketConnectUdpRaw,
     Id::FilesystemOpenFileRaw,
     Id::FilesystemOpenFileWithStatxRaw,
     Id::FilesystemStatxRaw,

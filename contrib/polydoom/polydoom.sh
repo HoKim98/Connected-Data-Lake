@@ -6,8 +6,13 @@
 #   ./polydoom.sh play-build                 guest .poly (polyasm-stage1-current, cranelift) = $PLAY_POLY = $POLY
 #   ./polydoom.sh cpu [doom args...]         guest on wasm-direct alone, last frame to PNG
 #   ./polydoom.sh play [play.sh options...]  DOOM on your X11 screen (ssh -Y): wasm-direct run alone, see play.sh
-#   ./polydoom.sh play-stage                 play.sh + play-npu.sh, $PLAY_WASM_DIRECT, $PLAY_POLY and WADs to $NODE:$NODE_DIR,
-#                                            then one LLVM AOT compile there fills $NODE_DIR/llvmaot-cache for play
+#   ./polydoom.sh play-stage                 play.sh + play-npu.sh + npu-vm.sh, $PLAY_WASM_DIRECT, $PLAY_POLY and WADs to
+#                                            $NODE:$NODE_DIR, then one LLVM AOT compile there fills $NODE_DIR/llvmaot-cache
+#   ./polydoom.sh npu-build                  $NPU_WASM_DIRECT (wasm-direct with $NPU_FEATURES) + own furiosa_rngd.ko,
+#                                            polytime-npu-claim and polylogy_control.poly beside it
+#   ./polydoom.sh npu-stage                  play-stage, then $NPU_WASM_DIRECT as wasm-direct-npu, its furiosa_rngd.ko,
+#                                            polytime-npu-claim, polylogy_control.poly, and the
+#                                            VM kernel and 9p modules ($NPU_KERNEL_STAGE on the node) to $NODE:$NODE_DIR/vm
 #   ./polydoom.sh viewer [viewer options...] GPU viewer spawns the guest (file protocol)
 #   ./polydoom.sh node [doom args...]        headless GPU viewer on the NPU node from $NODE_DIR/viewer-node, shots come back
 #   ./polydoom.sh rngd-compile [options...]  NPU-marked entries of $POLY to AArch64 PE images in $RNGD_OUT
@@ -20,6 +25,10 @@
 #   POLYDOOM_TARGET [/mnt/build/polydoom/target]   cargo target dir
 #   WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-production]   machine-host AOT lane, built from this tree
 #   PLAY_WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-llvm]   play runtime (LLVM AOT lane, POLYTIME_EMITTER=llvm), staged as wasm-direct-llvm
+#   NPU_WASM_DIRECT [/mnt/build/polydoom/bin/wasm-direct-npu]   play --npu runtime, staged as wasm-direct-npu
+#   NPU_FEATURES [dylib-full,runtime-jit,wasm-direct-dylib-polytime/llvm,npu-emulate]   its cargo features (the play runtime's set plus npu)
+#   NPU_TARGET [/mnt/build/polydoom/target-npu]  NPU_MODULE_WORK [/mnt/build/polydoom/own-module]  own module build
+#   NPU_KERNEL_RELEASE [7.0.0-30-generic]  NPU_KERNEL_STAGE [/mnt/build/polydoom-rngd-vm/stage] (node: vmlinuz, modules/)
 #   POLYDOOM_PLAY_TARGET [/mnt/build/polydoom/target-play]   cargo target dir for `play-build`
 #   PLAY_POLY [$POLYDOOM_PLAY_TARGET/.../polydoom_guest.poly]   guest (play-build output), staged as polydoom_guest.poly
 #   IWAD [/mnt/build/polydoom/wad/doom1.wad]
@@ -39,6 +48,12 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 TARGET="${POLYDOOM_TARGET:-/mnt/build/polydoom/target}"
 WASM_DIRECT="${WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-production}"
 PLAY_WASM_DIRECT="${PLAY_WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-llvm}"
+NPU_WASM_DIRECT="${NPU_WASM_DIRECT:-/mnt/build/polydoom/bin/wasm-direct-npu}"
+NPU_FEATURES="${NPU_FEATURES:-dylib-full,runtime-jit,wasm-direct-dylib-polytime/llvm,npu-emulate}"
+NPU_TARGET="${NPU_TARGET:-/mnt/build/polydoom/target-npu}"
+NPU_MODULE_WORK="${NPU_MODULE_WORK:-/mnt/build/polydoom/own-module}"
+NPU_KERNEL_RELEASE="${NPU_KERNEL_RELEASE:-7.0.0-30-generic}"
+NPU_KERNEL_STAGE="${NPU_KERNEL_STAGE:-/mnt/build/polydoom-rngd-vm/stage}"
 PLAY_TARGET="${POLYDOOM_PLAY_TARGET:-/mnt/build/polydoom/target-play}"
 PLAY_POLY="${PLAY_POLY:-$PLAY_TARGET/polyasm32-unknown-unknown/release/polydoom_guest.poly}"
 IWAD="${IWAD:-/mnt/build/polydoom/wad/doom1.wad}"
@@ -67,6 +82,23 @@ cargo_release() {
     shift 2
     (cd "$ROOT" && env "${RELEASE_PROFILE[@]}" cargo ${toolchain:+"$toolchain"} build \
         --manifest-path "$ROOT/Cargo.toml" --target-dir "$target_dir" --release "$@")
+}
+
+# play.sh, play-npu.sh, npu-vm.sh, the play runtime, the guest and the WADs to $NODE:$NODE_DIR, then the node's LLVM AOT .so.
+play_stage() {
+    ssh "$NODE" "mkdir -p $NODE_DIR"
+    scp -q "$HERE/play.sh" "$HERE/play-npu.sh" "$HERE/npu-vm.sh" "$IWAD" \
+        /mnt/build/polydoom/wad/freedoom-0.13.0/freedoom1.wad /mnt/build/polydoom/wad/freedoom-0.13.0/freedoom2.wad \
+        "$NODE:$NODE_DIR/"
+    scp -q "$PLAY_POLY" "$NODE:$NODE_DIR/polydoom_guest.poly"
+    scp -q "$PLAY_WASM_DIRECT" "$NODE:$NODE_DIR/wasm-direct-llvm"
+    # The node compiles the .so for its own CPU once (cc links it with libc and libgcc);
+    # play.sh then loads it from $NODE_DIR/llvmaot-cache in about a millisecond.
+    ssh "$NODE" "chmod +x $NODE_DIR/play.sh $NODE_DIR/npu-vm.sh $NODE_DIR/wasm-direct-llvm && mkdir -p $NODE_DIR/llvmaot-cache/emit \
+        && cd $NODE_DIR && POLYTIME_EMITTER=llvm POLYTIME_LLVM_AOT_CACHE=$NODE_DIR/llvmaot-cache \
+        ./wasm-direct-llvm build --artifact-dir $NODE_DIR/llvmaot-cache/emit --emit so $NODE_DIR/polydoom_guest.poly \
+        && rm -rf $NODE_DIR/llvmaot-cache/emit \
+        && ls -la $NODE_DIR/play.sh $NODE_DIR/wasm-direct-llvm $NODE_DIR/polydoom_guest.poly $NODE_DIR/*.wad $NODE_DIR/llvmaot-cache"
 }
 
 # polyasm32 guest with the polyasm-stage1-current toolchain (cranelift, core/alloc rebuilt): $1 target dir, $2 extra rustflags.
@@ -105,19 +137,48 @@ play)
     exec "$HERE/play.sh" "$@"
     ;;
 play-stage)
-    ssh "$NODE" "mkdir -p $NODE_DIR"
-    scp -q "$HERE/play.sh" "$HERE/play-npu.sh" "$IWAD" \
-        /mnt/build/polydoom/wad/freedoom-0.13.0/freedoom1.wad /mnt/build/polydoom/wad/freedoom-0.13.0/freedoom2.wad \
+    play_stage
+    ;;
+npu-build)
+    # The npu runtime: the hinted offload, the PE emulator and the LLVM AOT emitter (LLVM 21, linked in statically).
+    (cd "$ROOT" && env LLVM_SYS_211_PREFIX="${LLVM_SYS_211_PREFIX:-/usr/lib/llvm-21}" cargo build --release \
+        --manifest-path "$ROOT/Cargo.toml" --target-dir "$NPU_TARGET" -p wasm-direct --no-default-features \
+        --features "$NPU_FEATURES")
+    # The own furiosa_rngd.ko the runtime claims a card with, built from examples/furiosa-npu-driver-rngd.
+    (cd "$ROOT" && cargo run --release --manifest-path "$ROOT/Cargo.toml" --target-dir "$TARGET" \
+        -p furiosa-npu-driver-rngd-runner -- --work-dir "$NPU_MODULE_WORK" --target-dir "$NPU_MODULE_WORK/target" \
+        --kernel-release "$NPU_KERNEL_RELEASE" build)
+    # The RNGD class source and the polylogy/control work every card lease of npu-vm.sh runs through.
+    (cd "$ROOT" && cargo build --release --manifest-path "$ROOT/Cargo.toml" --target-dir "$NPU_TARGET" \
+        -p polytime-machine-npu --features linux --bin polytime-npu-claim)
+    (cd "$ROOT" && env CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
+        cargo +polyasm-stage1-current rustc -p polylogy-control --release --offline --lib --features works \
+        --crate-type cdylib --target polyasm32-unknown-unknown -Zbuild-std=core,alloc --target-dir "$NPU_TARGET-poly")
+    mkdir -p "$(dirname "$NPU_WASM_DIRECT")"
+    cp --remove-destination "$NPU_TARGET/release/wasm-direct" "$NPU_WASM_DIRECT"
+    cp --remove-destination "$NPU_MODULE_WORK/module/furiosa_rngd.ko" "$(dirname "$NPU_WASM_DIRECT")/furiosa_rngd.ko"
+    cp --remove-destination "$NPU_TARGET/release/polytime-npu-claim" "$(dirname "$NPU_WASM_DIRECT")/polytime-npu-claim"
+    cp --remove-destination "$NPU_TARGET-poly/polyasm32-unknown-unknown/release/polylogy_control.poly" \
+        "$(dirname "$NPU_WASM_DIRECT")/polylogy_control.poly"
+    ls -la "$NPU_WASM_DIRECT" "$(dirname "$NPU_WASM_DIRECT")"/{furiosa_rngd.ko,polytime-npu-claim,polylogy_control.poly}
+    ;;
+npu-stage)
+    # play --npu on the node: wasm-direct-npu with the own module beside it, and the VM kernel and 9p modules
+    # npu-vm.sh boots ($NODE_DIR/vm, the default POLYDOOM_NPU_VM_ROOT).
+    play_stage
+    scp -q "$NPU_WASM_DIRECT" "$NODE:$NODE_DIR/wasm-direct-npu"
+    scp -q "$(dirname "$NPU_WASM_DIRECT")/furiosa_rngd.ko" "$NODE:$NODE_DIR/furiosa_rngd.ko"
+    scp -q "$(dirname "$NPU_WASM_DIRECT")/polytime-npu-claim" "$(dirname "$NPU_WASM_DIRECT")/polylogy_control.poly" \
         "$NODE:$NODE_DIR/"
-    scp -q "$PLAY_POLY" "$NODE:$NODE_DIR/polydoom_guest.poly"
-    scp -q "$PLAY_WASM_DIRECT" "$NODE:$NODE_DIR/wasm-direct-llvm"
-    # The node compiles the .so for its own CPU once (cc links it with libc and libgcc);
-    # play.sh then loads it from $NODE_DIR/llvmaot-cache in about a millisecond.
-    ssh "$NODE" "chmod +x $NODE_DIR/play.sh $NODE_DIR/wasm-direct-llvm && mkdir -p $NODE_DIR/llvmaot-cache/emit \
-        && cd $NODE_DIR && POLYTIME_EMITTER=llvm POLYTIME_LLVM_AOT_CACHE=$NODE_DIR/llvmaot-cache \
-        ./wasm-direct-llvm build --artifact-dir $NODE_DIR/llvmaot-cache/emit --emit so $NODE_DIR/polydoom_guest.poly \
-        && rm -rf $NODE_DIR/llvmaot-cache/emit \
-        && ls -la $NODE_DIR/play.sh $NODE_DIR/wasm-direct-llvm $NODE_DIR/polydoom_guest.poly $NODE_DIR/*.wad $NODE_DIR/llvmaot-cache"
+    ssh "$NODE" "set -e
+        chmod 755 $NODE_DIR/wasm-direct-npu $NODE_DIR/polytime-npu-claim
+        mkdir -p $NODE_DIR/vm/modules $NODE_DIR/fxb-cache
+        [ -r $NODE_DIR/vm/vmlinuz-$NPU_KERNEL_RELEASE ] || cp $NPU_KERNEL_STAGE/vmlinuz-$NPU_KERNEL_RELEASE $NODE_DIR/vm/
+        for name in netfs 9pnet 9pnet_virtio 9p; do
+            [ -r $NODE_DIR/vm/modules/\$name.ko ] || cp $NPU_KERNEL_STAGE/modules/\$name.ko $NODE_DIR/vm/modules/
+        done
+        modinfo -F vermagic $NODE_DIR/furiosa_rngd.ko
+        ls -la $NODE_DIR/wasm-direct-npu $NODE_DIR/furiosa_rngd.ko $NODE_DIR/npu-vm.sh $NODE_DIR/vm $NODE_DIR/vm/modules"
     ;;
 viewer)
     shift
@@ -170,6 +231,6 @@ x11)
     exec "$HERE/x11/${1:-local}.sh" "${@:2}"
     ;;
 *)
-    sed -n '2,34p' "$0"
+    sed -n '2,41p' "$0"
     ;;
 esac

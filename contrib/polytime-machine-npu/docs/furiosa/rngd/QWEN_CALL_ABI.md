@@ -22,7 +22,7 @@ Prefill attention은 Query/K/V 0..2, scatter index 3/5, mutable K/V cache 4/6, B
 {"bucket_words":{"17":{"if_greater":[{"word":17},1,1024,128]}}}
 ```
 
-`offload.rs::extent`의 `if_greater` 배열은 `[lhs,rhs,true_extent,false_extent]`다. `scalar_compatible`은 compiled EDF scalar 용량과 이 식을 비교한다. `ports`는 동일 word 배열에서 각 input/output logical 축을 계산하고 EDF 공개 shape로 제한한다. Source의 logical row와 EDF bucket의 여백은 resident port mapping에 들어간다. 공급 last role의 T128 첫 AArch64 word는 `0x140011e5`, T1024는 `0x140034aa`다. EDF 프레임과 PE byte-string 주소는 [FXB 형식](FXB_FORMAT.md)에 있다.
+`offload.rs::extent`의 `if_greater` 배열은 `[lhs,rhs,true_extent,false_extent]`다. `scalar_compatible`은 compiled EDF scalar 용량과 이 식을 비교한다. `ports`는 동일 word 배열에서 각 input/output logical 축을 계산하고 EDF 공개 형상으로 제한한다. Source의 logical row와 EDF bucket의 여백은 resident port mapping에 들어간다. 공급 last role의 T128 첫 AArch64 word는 `0x140011e5`, T1024는 `0x140034aa`다. EDF 프레임과 PE byte-string 주소는 [FXB 형식](FXB_FORMAT.md)에 있다.
 
 `offload.rs::CallAbi`는 `word_count`, `dynamic_words`, `bucket_words`, port별 `inputs/outputs` extent, `device_writable_inputs`, cache index map, padding, leading rows, mask input을 읽는다. Adapter는 `word_count*8` guest byte를 읽고 source pointer의 logical byte 범위를 공개 Copy fragment에 맞춰 업로드한다. Mutable K/V port는 장치 identity를 유지한다. PE entry X0는 weight slot0, 예약 slot1, DRAM stack slots2/3, I/O block `i`의 slot `4+i`를 가리킨다. `task_data.io_block_map`은 block offset/크기를 제공하며 I/O 주소의 X0 byte offset은 `32+8*i`다.
 
@@ -30,6 +30,6 @@ Prefill attention은 Query/K/V 0..2, scatter index 3/5, mutable K/V cache 4/6, B
 
 Guest feature `repeat-prefix-cache`는 `lib.rs::REPEATED_PREFIX`의 atomic pointer 4개를 사용한다. `RepeatedPrefix`는 전체 token vector와 `model::Decode`를 소유한다. `held_prefix`는 전체 token vector를 비교하고 `publish_prefix`는 빈 slot에 소유 pointer를 compare-exchange로 게시한다. `prepared_decode`는 일치 owner의 `Decode::copy_prefix(capacity)` 또는 `Decode::new(capacity)`·`prefill` 경로를 선택한다. 복사된 decoder는 독립 K/V 배열과 logits를 가진다; 모델 weight는 `Model`이 공유한다.
 
-`StageState::copy_prefix`는 각 layer의 key/value plane에 `capacity*(K_HEADS*HEAD)`개 BF16 cell을 할당하고, 채워진 `position*(K_HEADS*HEAD)` cell을 복사한다. `position`, `prepared`, vocabulary logits도 복사한다. `model::Decode::copy_prefix`는 decoder cache를 복사한다. Resident allocation은 `InputPort.identity`와 content generation으로 연결되고, mutable prefix가 짧아진 부분은 resident zero buffer가 지운다. 캐시 포트의 writable 속성은 배포 call metadata가 전달한다.
+`StageState::copy_prefix`는 각 layer의 key/value plane에 `capacity*(K_HEADS*HEAD)`개 BF16 cell을 할당하고, 채워진 `position*(K_HEADS*HEAD)` cell을 복사한다. `position`, `prepared`, vocabulary logits도 복사한다. `model::Decode::copy_prefix`는 decoder cache를 복사한다. Resident allocation은 `InputPort.identity`와 content generation으로 연결되고, mutable prefix 길이 뒤의 byte는 resident zero buffer가 0으로 채운다. 캐시 포트의 writable 속성은 배포 call metadata가 전달한다.
 
 소스 좌표: `guest/src/{stage_model.rs,serving.rs,lib.rs,model.rs}`, `crates/wasm-direct-dylib-polytime/src/offload.rs::{CallAbi,extent,scalar_compatible,ports}`, 공급 Qwen `artifact.json`과 `binary_bundle.zip`.

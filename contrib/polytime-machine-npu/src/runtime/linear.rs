@@ -1,0 +1,152 @@
+//! Linear-class residency: one claimed PE holding a guest's whole linear
+//! block, the page log, the register file and native stack, the lowered text
+//! and the resident launcher.
+//!
+//! Region (offsets from [`LinearResident::region_base`], laid out by the
+//! caller): guest block, page log, register file and native stack, text,
+//! written-granule list, call block and upload list. The own bootstrap maps
+//! every HBM GiB twice, the identity Device map and the write-back alias at
+//! `PA + pe_bootstrap::HBM_WRITE_BACK_ALIAS`, so the launcher and the body
+//! reach the region through the PE caches. The launcher runs as resident
+//! task [`LinearResident::TASK`] on one PE of the claimed cluster.
+
+use std::{io, sync::Arc};
+
+use super::{ClaimRequest, DeviceBuffer, DeviceClaim, DmaDirection, DmaTransfer, DriverConfig, RngdSession,
+    pe_bootstrap};
+
+/// The PE group the launcher runs on.
+const GROUP: usize = 0;
+/// Region alignment: one HBM GiB keeps the guest block inside one alias block.
+const REGION_ALIGNMENT: u64 = 1 << 30;
+/// Resident load alignment of the launcher program.
+const LOAD_ALIGNMENT: u64 = 256;
+/// Zero bytes one upload moves while the region clears.
+const ZERO_CHUNK: usize = 32 << 20;
+/// Transfers one scatter submission carries.
+const SCATTER_BATCH: usize = 512;
+
+/// A claimed PE with one HBM region and the resident launcher.
+pub struct LinearResident {
+    session: RngdSession,
+    _reserve: DeviceBuffer,
+    region_base: u64,
+    region_bytes: u64,
+    launcher: Option<DeviceBuffer>,
+}
+
+impl LinearResident {
+    /// Resident task id of the launcher.
+    pub const TASK: u32 = 1;
+
+    /// Claims a free RNGD function, starts its lowest PE with the own
+    /// bootstrap and reserves `region_bytes` of HBM.
+    pub fn open(region_bytes: u64, timeout_ms: u64) -> io::Result<Self> {
+        let claim = DeviceClaim::acquire(ClaimRequest { chips: 1, clusters_per_chip: 1 })?;
+        let function = claim.functions().first()
+            .ok_or_else(|| io::Error::other("the claim needs one RNGD function"))?;
+        let mask = function.pe_mask & function.pe_mask.wrapping_neg();
+        let config = DriverConfig { chip: function.chip, pe_mask: mask, ..DriverConfig::default() };
+        let mut session = RngdSession::open(config)?;
+        session.retain_claim(Arc::clone(&claim));
+        session.configure_window()?;
+        let image = pe_bootstrap::emit_image().map_err(io::Error::other)?;
+        session.upload_bootstrap(&image)?;
+        session.start_pe()?;
+        session.init_runtime(GROUP, timeout_ms)?;
+        let reserve = session.allocate(region_bytes + REGION_ALIGNMENT, REGION_ALIGNMENT)?;
+        let region_base = reserve.address.next_multiple_of(REGION_ALIGNMENT);
+        Ok(Self { session, _reserve: reserve, region_base, region_bytes, launcher: None })
+    }
+
+    /// PE physical address of region byte 0.
+    pub fn region_base(&self) -> u64 { self.region_base }
+
+    pub fn region_bytes(&self) -> u64 { self.region_bytes }
+
+    fn span(&self, offset: u64, len: u64) -> io::Result<u64> {
+        let end = offset.checked_add(len).ok_or_else(|| io::Error::other("region span overflow"))?;
+        if end > self.region_bytes {
+            return Err(io::Error::other(format!("region span {offset:#x}+{len:#x} leaves the region of {:#x}",
+                self.region_bytes)));
+        }
+        Ok(self.region_base + offset)
+    }
+
+    /// Writes zeros over `[offset, offset + len)`.
+    pub fn zero(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        let zeros = vec![0_u8; ZERO_CHUNK.min(len as usize)];
+        let mut done = 0_u64;
+        while done < len {
+            let amount = (len - done).min(zeros.len() as u64) as usize;
+            self.upload(offset + done, &zeros[..amount])?;
+            done += amount as u64;
+        }
+        Ok(())
+    }
+
+    pub fn upload(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() { return Ok(()); }
+        let address = self.span(offset, bytes.len() as u64)?;
+        self.session.upload(address, bytes)
+    }
+
+    pub fn download(&mut self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        if out.is_empty() { return Ok(()); }
+        let address = self.span(offset, out.len() as u64)?;
+        self.session.download(address, out)
+    }
+
+    /// Host bytes to region offsets, many transfers per PDMA submission.
+    ///
+    /// # Safety
+    /// Each `(host, offset, len)` source stays readable through the call.
+    pub unsafe fn upload_runs(&mut self, runs: &[(*const u8, u64, u64)]) -> io::Result<()> {
+        unsafe { self.scatter(DmaDirection::HostToDevice, runs.iter().map(|&(host, offset, len)|
+            (host as u64, offset, len)).collect()) }
+    }
+
+    /// Region offsets to host bytes, many transfers per PDMA submission.
+    ///
+    /// # Safety
+    /// Each `(host, offset, len)` destination stays writable and unaliased
+    /// through the call.
+    pub unsafe fn download_runs(&mut self, runs: &[(*mut u8, u64, u64)]) -> io::Result<()> {
+        unsafe { self.scatter(DmaDirection::DeviceToHost, runs.iter().map(|&(host, offset, len)|
+            (host as u64, offset, len)).collect()) }
+    }
+
+    unsafe fn scatter(&mut self, direction: DmaDirection, runs: Vec<(u64, u64, u64)>) -> io::Result<()> {
+        let mut transfers = Vec::with_capacity(runs.len().min(SCATTER_BATCH));
+        for (host, offset, len) in runs {
+            if len == 0 { continue; }
+            let device = self.session.dma_address(self.span(offset, len)?, len)?;
+            transfers.push(match direction {
+                DmaDirection::HostToDevice => DmaTransfer { src: host, dst: device, len },
+                _ => DmaTransfer { src: device, dst: host, len },
+            });
+            if transfers.len() == SCATTER_BATCH {
+                unsafe { self.session.scatter(0, direction, &transfers)?; }
+                transfers.clear();
+            }
+        }
+        unsafe { self.session.scatter(0, direction, &transfers) }
+    }
+
+    /// Loads the launcher (at most 1 MiB) once as resident task
+    /// [`Self::TASK`], entered at byte 0.
+    pub fn load_launcher(&mut self, program: &[u8]) -> io::Result<()> {
+        let buffer = self.session.allocate(program.len() as u64, LOAD_ALIGNMENT)?;
+        self.session.upload(buffer.address, program)?;
+        self.session.load_task(GROUP, Self::TASK, buffer.address, program.len() as u32, 0)?;
+        self.launcher = Some(buffer);
+        Ok(())
+    }
+
+    /// Runs the launcher with `words` and waits for the bootstrap's reply.
+    /// Reply status -5 names a PE exception or a device fault.
+    pub fn call(&mut self, words: &[u64]) -> io::Result<()> {
+        if self.launcher.is_none() { return Err(io::Error::other("a call needs the loaded launcher")); }
+        self.session.run_task(GROUP, Self::TASK, words)
+    }
+}

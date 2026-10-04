@@ -552,13 +552,13 @@ for all acquired and queued transfer references before unmapping BAR0;
 reactivation is refused while references from the old bridge remain.
 
 An error after writing PLDA START can leave DMA active even when the final
-register read failed. `copy_user`, `copy_device`, `copy_local` and
+register read failed. `copy_user`, `copy_remote_device`, `copy_local` and
 `copy_iter` therefore request STOP and wait for START to clear before
 releasing coherent data and descriptors. An uncertain STOP retains those
 allocations and returns `EIO`, maintaining DMA memory ownership. The
 observed seventh-run SHA receipts and current module build/tests are in
-[VALIDATION.md](VALIDATION.md). Full official GPT-OSS-120B HTTP token
-generation remains its own four-card VM gate.
+[VALIDATION.md](VALIDATION.md). Official GPT-OSS-120B HTTP token
+generation on four cards gives token ids equal to the official module.
 
 The eighth four-card VM with these channel leases completed the first 64
 logged local opcode-1 writes. The kernel log limits successful channel

@@ -25,6 +25,8 @@ use crate::object::OffloadBinding;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod admission;
 mod cache;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod linear;
 mod classes;
 mod protect;
 
@@ -100,6 +102,7 @@ fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec
         Id::ProcessSpawnRaw => vec![ret, span(1, 2)?, span(3, 4)?, span(5, 6)?, span(7, 8)?, span(9, 10)?],
         Id::PipeCopyPiped | Id::PipeClose | Id::PipeGetMaxPipeSize | Id::PipeGetPipeSize
             | Id::SocketAcceptMultishotRaw | Id::SocketBindTcpRaw | Id::SocketConnectTcpRaw
+            | Id::SocketBindUdpRaw | Id::SocketConnectUdpRaw
             | Id::SocketListen | Id::FilesystemFsync | Id::FilesystemFlock | Id::ClockWallClockNowRaw
             | Id::TimeSleepRaw | Id::ProcessStatus | Id::ProcessTerminate | Id::ProcessRelease => vec![ret],
         _ => return None,
@@ -114,6 +117,8 @@ fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec
 pub(crate) fn gate_host_call(id: polyasm_format::syscall::Id, args: &[u64], memory: *mut u8)
     -> Result<(), String>
 {
+    #[cfg(all(feature = "npu", target_os = "linux"))]
+    linear::note_host_call(id, args, memory);
     let mut ranges = None;
     for execution in protect::registered() {
         if !execution.lazy || execution.guest_base.load(Ordering::Acquire) != memory as u64 { continue; }
@@ -167,7 +172,7 @@ fn merge_range(ranges: &mut Vec<(u64, u64)>, (mut start, mut end): (u64, u64)) {
 
 /// Bind the hinted calls of one image. No hinted call answers nothing.
 #[cfg(not(all(feature = "npu", target_os = "linux")))]
-pub(crate) fn open(bytes: &[u8], _output: &Path, _lazy: bool)
+pub(crate) fn open(bytes: &[u8], _output: &Path, _lazy: bool, _linear: bool)
     -> Result<Option<OffloadModule>, String> {
     if !polytime_fxb_compiler::hinted::carries_npu_hint(bytes)? { return Ok(None); }
     Err("resident NPU deployment requires Linux and the npu build feature".into())
@@ -175,7 +180,7 @@ pub(crate) fn open(bytes: &[u8], _output: &Path, _lazy: bool)
 
 /// Bind the hinted calls of one image. No hinted call answers nothing.
 #[cfg(all(feature = "npu", target_os = "linux"))]
-pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool)
+pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
     -> Result<Option<OffloadModule>, String> {
     if !polytime_fxb_compiler::hinted::carries_npu_hint(bytes)? { return Ok(None); }
     let image = polytime_fxb_compiler::decode_image(bytes)?;
@@ -184,16 +189,25 @@ pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool)
     for (record, reason) in &refused {
         std::eprintln!("Polytime hinted callee {record} keeps its CPU body: {reason}");
     }
+    let (held, callees): (Vec<_>, Vec<_>) = callees.into_iter()
+        .partition(|callee| callee.class == polytime_fxb_compiler::hinted::CalleeClass::Linear);
+    if !linear {
+        for callee in &held {
+            std::eprintln!("Polytime hinted callee {} keeps its CPU body: the linear class runs on the LLVM lane",
+                callee.record);
+        }
+    }
+    let linear = (linear && !held.is_empty()).then(|| linear::open(bytes, &image, &held)).transpose()?;
     let hint_calls = source.hint_calls().copied().collect::<Vec<_>>();
     let entries = callees.iter().filter_map(|callee| hint_calls.iter()
         .position(|call| call.callee_record == callee.record).map(|ordinal| (callee.record, ordinal)))
         .collect();
-    if callees.is_empty() { return Ok(None); }
+    if callees.is_empty() && linear.is_none() { return Ok(None); }
     let heap_end = polytime_core::geometry::stack_base_for(image.pointer_width())
         .unwrap_or_else(|| image.memory_bytes());
     // Device bytes stay on the device behind closed guest pages; the fault
     // handler brings them back where the CPU touches them.
-    let lazy = lazy && protect::install().inspect_err(|error|
+    let lazy = lazy && !callees.is_empty() && protect::install().inspect_err(|error|
         std::eprintln!("Polytime host visibility: {error}; resident outputs come back after each call")).is_ok();
     let execution = Arc::new(Execution {
         bytes: bytes.to_vec(), output: output.to_path_buf(), entries, tracer: OnceLock::new(), image: Arc::new(image),
@@ -226,27 +240,36 @@ pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool)
                 host_access_pages: &execution.page_pointer as *const AtomicPtr<AtomicU32> as u64,
                 host_access_base: &execution.guest_base as *const AtomicU64 as u64,
                 host_access_page_count: &execution.page_count as *const AtomicUsize as u64,
+                linear: false,
             });
             contexts.push(context);
         }
         std::eprintln!("Polytime hinted callee {} ({}) binds {} call sites; its buckets come from warm-up",
             callee.record, callee.entry, callee.sites.len());
     }
-    Ok(Some(OffloadModule { contexts, bindings, execution }))
+    // Port bindings lead: the emitted access gates read the first binding.
+    #[cfg(all(feature = "npu", target_os = "linux"))]
+    if let Some(linear) = &linear { bindings.extend_from_slice(linear.bindings()); }
+    Ok(Some(OffloadModule { _contexts: contexts, bindings, execution,
+        #[cfg(all(feature = "npu", target_os = "linux"))] linear }))
 }
 
-/// Claim free RNGD functions for the compiled EDF placement and open one
-/// session per function. The smallest EDF member supplies the chip count and
-/// PE clusters per chip that every stage shares.
+/// Lease RNGD cards for the compiled EDF placement through polylogy and open
+/// one session per card in the ring order of the placement. The smallest EDF
+/// member supplies the chip count and PE clusters per chip that every stage
+/// shares; the port traffic of every stage is the workload the graph places
+/// the cards for, so the placement with the best modelled step serves.
 #[cfg(all(feature = "npu", target_os = "linux"))]
 fn claim_sessions(archive: &polytime_machine_npu::runtime::edf::FxbArchive, members: &[String])
     -> Result<Vec<polytime_machine_npu::runtime::RngdSession>, String> {
-    use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig};
+    use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig, claim::program_workload};
     let smallest = members.iter().min_by_key(|member| archive.member(member).map_or(u64::MAX, |span| span.length))
         .ok_or("NPU placement requires an EDF stage")?;
     let program = archive.read_stage(smallest)?;
-    let claim = DeviceClaim::acquire(ClaimRequest { chips: program.chip_count,
-        clusters_per_chip: program.clusters_per_chip }).map_err(|error| format!("device claim: {error}"))?;
+    let programs = members.iter().map(|member| archive.read_stage(member)).collect::<Result<Vec<_>, _>>()?;
+    let claim = DeviceClaim::acquire_for(ClaimRequest { chips: program.chip_count,
+        clusters_per_chip: program.clusters_per_chip }, program_workload(&programs))
+        .map_err(|error| format!("device claim: {error}"))?;
     let template = DriverConfig { cache_programs: true, batch_runs: true, ..DriverConfig::default() };
     let mut sessions = claim.open_sessions(&template).map_err(|error| format!("device open: {error}"))?;
     for session in &mut sessions {
@@ -263,6 +286,8 @@ fn load_resident(prepared: &PreparedOffloads) -> Result<Box<dyn ResidentExecutio
     let archive = FxbArchive::open(&prepared.output)?;
     let members = prepared.stages.iter().map(|stage| stage.edf_path.clone()).collect::<Vec<_>>();
     let mut sessions = claim_sessions(&archive, &members)?;
+    // Peer-group ordinals, and with them the EDF chip indices, follow the
+    // ring order of the lease.
     if sessions.len() > 1 {
         let ids = sessions.iter().enumerate().map(|(ordinal, session)| (ordinal as u32, session.config().chip))
             .collect::<Vec<_>>();
@@ -680,18 +705,22 @@ struct CallContext {
 }
 
 pub(crate) struct OffloadModule {
-    contexts: Vec<Box<CallContext>>,
+    _contexts: Vec<Box<CallContext>>,
     bindings: Vec<OffloadBinding>,
     execution: Arc<Execution>,
+    #[cfg(all(feature = "npu", target_os = "linux"))]
+    linear: Option<linear::LinearModule>,
 }
 
 impl OffloadModule {
     pub fn bindings(&self) -> &[OffloadBinding] { &self.bindings }
-    pub fn call_count(&self) -> usize { self.contexts.len() }
+    pub fn call_count(&self) -> usize { self.bindings.len() }
 
     /// The guest answered one work: the first answer after traced hinted
     /// calls ends the warm-up and starts the deployment.
     pub fn answered(&self) {
+        #[cfg(all(feature = "npu", target_os = "linux"))]
+        if let Some(linear) = &self.linear { linear.answered(); }
         let execution = &self.execution;
         // Host operations of the answered work have finished with its memory.
         if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
@@ -751,6 +780,8 @@ impl OffloadModule {
 
     /// A guest work ends: device bytes it left come back.
     pub fn release_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
+        #[cfg(all(feature = "npu", target_os = "linux"))]
+        if let Some(linear) = &self.linear { linear.release_guest_memory(); }
         let execution = &self.execution;
         if let Ok(mut observed) = execution.observed.lock() { observed.pending = None; }
         if !execution.lazy { return Ok(()); }

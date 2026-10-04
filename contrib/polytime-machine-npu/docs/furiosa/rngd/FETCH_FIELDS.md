@@ -25,7 +25,7 @@ Main image `+0x08`의 u64는 마지막 축 padding·유효 원소 수·입력 �
 
 설치 b7 ELF formatter `0x8309120`은 byte4의 low3·bit3·high4, byte5 low7, byte6 low4·bit6, byte7을 표의 필드에 연결한다. Enum formatter `0x83093d0`은 길이 표 `0x9eb770`과 상대주소 표 `0x9eb7e8`을 소비한다.
 
-Qwen first-tokenwise PE의 시작 offset은 EDF byte 1753이다. SPM `0x8e40` Main의 `+0x0c=0x00080080`은 left padding 0과 `Bfloat16ToFloat32` conversion ordinal 8을 담는다.
+Qwen first-tokenwise PE의 시작 offset은 EDF byte 1753이다. SPM `0x8e40` Main의 `+0x0c=0x00080080`은 left padding 0과 `Bfloat16ToFloat32` 변환 ordinal 8을 담는다.
 
 ```sh
 RNGD_ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so

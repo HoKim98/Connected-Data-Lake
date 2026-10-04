@@ -2,7 +2,7 @@
 
 ## Inputs and source calls
 
-`examples/ai-inference/gpt-oss-120b/serving/src/lib.rs::invoke` marks seven ordinary Rust calls into `guest/src/serving.rs`: first_tokenwise, mid_tokenwise_moe, last_tokenwise_moe_with_lm_head, full_attention, sliding_window_attention, random_sample and greedy_sample. Their current word order is in [GPT_FXB_SERVE_PORTS.md](GPT_FXB_SERVE_PORTS.md); the tables below record the word order of the PE-object link schedule. The four tensor roots bind to the Apache-2.0 GPT PE library. The sampler functions retain ordinary source bodies; their own NPU bindings require scheduler roles and public ports.
+`examples/ai-inference/gpt-oss-120b/serving/src/lib.rs::invoke` marks seven ordinary Rust calls into `guest/src/serving.rs`: first_tokenwise, mid_tokenwise_moe, last_tokenwise_moe_with_lm_head, full_attention, sliding_window_attention, random_sample and greedy_sample. Their serving word order is in [GPT_FXB_SERVE_PORTS.md](GPT_FXB_SERVE_PORTS.md); the tables below record the word order of the PE-object link schedule. The four tensor roots bind to the Apache-2.0 GPT PE library. The sampler functions retain ordinary source bodies; their own NPU bindings require scheduler roles and public ports.
 
 | Input | Concrete location / extent |
 |---|---|
@@ -11,7 +11,7 @@
 | Packed checkpoint catalog | model directory `model.safetensors.index.json`, 687 tensors, 65,248,815,744 payload bytes |
 | Portable library | `examples/ai-inference/gpt-oss-120b/guest/src/serving.rs` |
 | Call markers | `examples/ai-inference/gpt-oss-120b/serving/src/lib.rs::invoke` |
-| Own compiler | `contrib/polytime-fxb-compiler/src/{source,pe_object,target_contract,manifest}.rs` |
+| Own compiler | `contrib/polytime-fxb-compiler/src/{source,pe_object,manifest}.rs` and the EDF reader `read_edf` |
 
 The model uses FXB format2, tensor parallelism32 and pipeline parallelism1. Its 297 EDF members comprise seven first, seven middle, seven last, 138 full attention and 138 sliding attention objects. Tokenwise bucket sizes are 4,8,16,32,64,256,512. Full and sliding attention consume the same portable masked-attention equation; the supplied Bool mask, gather index and cache contents select the sequence/window domain.
 
@@ -42,11 +42,11 @@ Scratch stores normalized/residual BF16 vectors, FP32 MoE intermediates, selecte
 | last, 18 ports | middle inputs0..15, final RMS gamma, vocabulary weight | BF16 logits `[T,201088]` |
 | attention, six ports | BF16 query `[B×q,4096]`, I32 gather `[B,A]`, BF16 K/V cache `[8192,1,8,64]`, Bool mask `[B,q,A]`, BF16 sinks `[64]` | BF16 weighted V `[B×q,4096]` |
 
-First K/V cache input ordinals11/12 and middle ordinals25/26 are mutable. Attention reads K/V cache through input ordinals2/3; tokenwise stages own cache scatter. Up/Gate logical blocks have shape `[128,2880,90,16]` U8 and scales `[128,2880,90]` U8. Their device shapes are `[128,96,768,16]` and `[128,96,768]`. Down device shapes are `[128,24,3072,16]` and `[128,3072,24]`. The PE object carries shard/padding tags and Copy fragments for these packed tensors.
+First K/V cache input ordinals11/12 and middle ordinals25/26 are mutable. Attention reads K/V cache through input ordinals2/3; tokenwise stages own cache scatter. Up/Gate logical blocks are U8 `[128,2880,90,16]` and scales U8 `[128,2880,90]`. Their device layouts are `[128,96,768,16]` and `[128,96,768]`. Down device layouts are `[128,24,3072,16]` and `[128,3072,24]`. The PE object carries shard/padding tags and Copy fragments for these packed tensors.
 
 ## Private PE argument table
 
-The first T128 PE binary has shape `[4,2,1,69888]`; its chip/cluster images use 69640/69032 bytes on chip0 and 69672/69032 on chips1..3. Its private stacks are 458752 and 737280 bytes; constants occupy 524288 bytes. Private argv contains weight, reserved slot and two stack pointers; public I/O ordinal `i` starts at byte `32+8i`.
+The first T128 PE binary has dimensions `[4,2,1,69888]`; its chip/cluster images use 69640/69032 bytes on chip0 and 69672/69032 on chips1..3. Its private stacks are 458752 and 737280 bytes; constants occupy 524288 bytes. Private argv contains weight, reserved slot and two stack pointers; public I/O ordinal `i` starts at byte `32+8i`.
 
 | Instruction coordinate | Public pointer |
 |---|---|
@@ -58,12 +58,12 @@ The first T128 PE binary has shape `[4,2,1,69888]`; its chip/cluster images use 
 | attention PC `0x18d0/0x229c` | K/V cache at argv `+48/+56` |
 | attention PC `0x1448/0x173c` | mask/sinks at argv `+64/+72` |
 
-First cache Copy aliases 75→814 and 76→815 connect mutable public cache buffers to PE task outputs. The original `task_binaries_map` slots, private allocations, constants, copies and AArch64 images supply all PE-side addresses.
+First cache Copy aliases 75→814 and 76→815 connect mutable public cache buffers to PE task outputs. The supplied `task_binaries_map` slots, private allocations, constants, copies and AArch64 images supply all PE-side addresses.
 
 ## Own object binding and FXB assembly
 
-The deployment `pe_object_link` names `source_polyasm` and the model's Apache license file. Each stage declares `entry`, `role`, `bucket`, `pe_object`, public `inputs/outputs`, source `arguments`, `scratch_bytes` and `source_conditions`. `pe_object.rs::lower_stage` locates the marked source root and its ordinary source-library record; `source.rs::bind_source_contract` compares their typed reachable instruction graphs. The linker relates each source pointer word to a public port and evaluates scalar/extent conditions. `PeObject::link` writes public names and reordered signature and retains private PE nodes, binaries, constants, layouts, Copy order and cache aliases. `manifest.rs::plan_manifest` supplies scheduler buckets and FXB archive paths. [SOURCE_OBJECT_CONTRACT.md](SOURCE_OBJECT_CONTRACT.md) gives the condition-expression grammar.
+The deployment `pe_object_link` names `source_polyasm` and the model's Apache license file. Each stage declares `entry`, `role`, `bucket`, `pe_object`, public `inputs/outputs`, source `arguments`, `scratch_bytes` and `source_conditions`. `pe_object.rs::lower_stage` locates the marked source root and its ordinary source-library record; the source binding function in `source.rs` (`rg -n 'pub fn bind_source'`) compares their typed reachable instruction graphs. The linker relates each source pointer word to a public port and evaluates scalar/extent conditions. `PeObject::link` writes public names and reordered signature and retains private PE nodes, binaries, constants, layouts, Copy order and cache aliases. `manifest.rs::plan_manifest` supplies scheduler buckets and FXB archive paths. [SOURCE_OBJECT_BINDING.md](SOURCE_OBJECT_BINDING.md) gives the condition-expression grammar.
 
-The 297-member schedule binds first, middle, last and attention. Its stage entries cover these four roles; its sampler and greedy marked source roots run as ordinary PolyASM functions. The 372-member schedule binds the sampler through eleven declared random-sample EDF entries. An `argmax` role and the host SDK sampling callback are separate contracts; [NATIVE_SAMPLER_CONTRACT.md](NATIVE_SAMPLER_CONTRACT.md) gives the callback and row-selection addresses. All stage binaries use the same source word ABI and public tensor port map declared in the deployment.
+The 297-member schedule binds first, middle, last and attention. Its stage entries cover these four roles; its sampler and greedy marked source roots run as ordinary PolyASM functions. The 372-member schedule binds the sampler through eleven declared random-sample EDF entries. An `argmax` role and the host SDK sampling callback are separate interfaces; [NATIVE_SAMPLER.md](NATIVE_SAMPLER.md) gives the callback and row-selection addresses. All stage binaries use the same source word ABI and public tensor port map declared in the deployment.
 
 The own `polytime-fxb compile` command receives `--polyasm`, `--model`, `--layout`, `--loader-identity` and `--output`. The source build supplies PolyASM; the stage layout supplies licensed EDF objects, public ports, word bindings and bucket schedules. The resulting FXB contains 297 scheduler EDF entries and 687 checkpoint tensor catalog entries.

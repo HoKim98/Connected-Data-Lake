@@ -74,6 +74,7 @@ machine-targets = [
     "dep:wgpu",
 ]
 npu = ["dylib-polytime", "wasm-direct-dylib-polytime/npu"]
+npu-emulate = ["npu", "wasm-direct-dylib-polytime/npu-emulate"]
 polyverse = ["dep:polyverse", "machine-targets", "polyverse/window"]
 runtime-interpreter = ["wasm-direct-dylib-polytime?/runtime-interpreter"]
 runtime-jit = ["wasm-direct-dylib-polytime?/runtime-jit"]

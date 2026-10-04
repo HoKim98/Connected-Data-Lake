@@ -313,15 +313,15 @@ fn emit_cbor_head(
     let length = if value <= 23 {
         output[0] = tag | value as u8;
         1
-    } else if value <= u8::MAX.into() {
+    } else if value <= u64::from(u8::MAX) {
         output[0] = tag | 24;
         output[1] = value as u8;
         2
-    } else if value <= u16::MAX.into() {
+    } else if value <= u64::from(u16::MAX) {
         output[0] = tag | 25;
         output[1..3].copy_from_slice(&(value as u16).to_be_bytes());
         3
-    } else if value <= u32::MAX.into() {
+    } else if value <= u64::from(u32::MAX) {
         output[0] = tag | 26;
         output[1..5].copy_from_slice(&(value as u32).to_be_bytes());
         5

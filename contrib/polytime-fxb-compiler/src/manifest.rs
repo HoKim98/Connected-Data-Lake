@@ -270,13 +270,19 @@ impl ModelConfig {
     }
 }
 
-/// Kernelwise serving roles of a dense decoder. Tokenwise stages carry one
-/// layer boundary each; attention stages carry one layer's cache.
+/// Kernelwise serving roles of a decoder. Tokenwise stages carry one layer
+/// boundary each; attention stages carry one layer's cache. The mixture
+/// roles and the sliding-window attention roles belong to decoders whose
+/// checkpoint carries routed experts and attention sinks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum KernelRole { First, Mid, Last, Prefill, Decode }
+pub enum KernelRole {
+    First, Mid, Last, Prefill, Decode,
+    MidMixture, LastMixture, SlidingPrefill, SlidingDecode,
+}
 
 impl KernelRole {
-    pub const ALL: [Self; 5] = [Self::First, Self::Mid, Self::Last, Self::Prefill, Self::Decode];
+    pub const ALL: [Self; 9] = [Self::First, Self::Mid, Self::Last, Self::Prefill, Self::Decode,
+        Self::MidMixture, Self::LastMixture, Self::SlidingPrefill, Self::SlidingDecode];
 
     /// Deployment template key.
     pub fn key(self) -> &'static str {
@@ -286,6 +292,10 @@ impl KernelRole {
             Self::Last => "last_tokenwise_with_lm_head",
             Self::Prefill => "prefill_attention",
             Self::Decode => "decode_attention",
+            Self::MidMixture => "mid_tokenwise_moe",
+            Self::LastMixture => "last_tokenwise_moe_with_lm_head",
+            Self::SlidingPrefill => "sliding_prefill_attention",
+            Self::SlidingDecode => "sliding_decode_attention",
         }
     }
 
@@ -293,11 +303,14 @@ impl KernelRole {
     pub fn manifest_role(self) -> &'static str {
         match self {
             Self::Prefill | Self::Decode => "full_attention",
+            Self::SlidingPrefill | Self::SlidingDecode => "sliding_window_attention",
             role => role.key(),
         }
     }
 
-    pub fn attention(self) -> bool { matches!(self, Self::Prefill | Self::Decode) }
+    pub fn attention(self) -> bool {
+        matches!(self, Self::Prefill | Self::Decode | Self::SlidingPrefill | Self::SlidingDecode)
+    }
 }
 
 /// Activation passed from one kernelwise stage to the next.
@@ -318,16 +331,33 @@ pub enum PortSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KernelPort {
     pub name: &'static str,
-    /// EDF element type (`Bfloat16`, `RawInt32`, `Bool`).
+    /// EDF element type (`Bfloat16`, `RawInt32`, `Bool`, `RawUint8`).
     pub dtype: &'static str,
     pub shape: Vec<u64>,
     pub mutable: bool,
     pub source: PortSource,
+    /// A parameter port fed by every `period`-th row of axis 1 of its
+    /// checkpoint tensor, from row `phase`: the loader splits one joined
+    /// tensor into several ports this way.
+    pub interleave: Option<Interleave>,
 }
+
+/// Row selection of an interleaved parameter port on checkpoint axis 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interleave { pub period: u64, pub phase: u64 }
 
 impl KernelPort {
     fn new(name: &'static str, dtype: &'static str, shape: Vec<u64>, source: PortSource) -> Self {
-        Self { name, dtype, shape, mutable: false, source }
+        Self { name, dtype, shape, mutable: false, source, interleave: None }
+    }
+
+    /// The checkpoint shape this port reads: axis 1 spans every period.
+    pub fn checkpoint_shape(&self) -> Vec<u64> {
+        let mut shape = self.shape.clone();
+        if let (Some(rows), Some(axis)) = (self.interleave, shape.get_mut(1)) {
+            *axis *= rows.period;
+        }
+        shape
     }
 
     /// Stage-local checkpoint name, or the scheduler origin with its indices.
@@ -342,7 +372,7 @@ impl KernelPort {
     /// Artifact tensor dtype spelling.
     pub fn artifact_dtype(&self) -> &'static str {
         match self.dtype { "Bfloat16" => "bf16", "RawInt32" => "i32", "Bool" => "bool",
-            "Float32" => "f32", other => other }
+            "Float32" => "f32", "RawUint8" => "u8", other => other }
     }
 }
 
@@ -397,6 +427,9 @@ pub struct KernelStage {
     pub bucket: KernelBucket,
     pub inputs: Vec<KernelPort>,
     pub outputs: Vec<KernelPort>,
+    /// Stage extents beyond the bucket symbols: `G` gathered cache slots
+    /// and `M` mask columns of an attention stage.
+    pub extents: Vec<(&'static str, u64)>,
 }
 
 /// Bucket sets the kernelwise serving scheduler selects from.
@@ -502,6 +535,31 @@ impl KernelInterface {
     }
 }
 
+/// Checkpoint tensor that marks a decoder with routed experts.
+const MIXTURE_ROUTER: &str = "model.layers.0.mlp.router.weight";
+
+/// Every parameter port names a checkpoint tensor of its shape on the first
+/// and the second-to-last layer.
+fn check_parameters(stages: &[KernelStage], catalog: &CheckpointCatalog, layers: u64)
+    -> Result<(), String>
+{
+    for stage in stages {
+        for port in stage.inputs.iter() {
+            for layer_index in [0, layers.saturating_sub(2)] {
+                let Some(name) = port.parameter(layer_index) else { continue };
+                let tensor = catalog.get(&name)
+                    .ok_or_else(|| format!("{} port {} requires checkpoint {name}",
+                        stage.role.key(), port.name))?;
+                if tensor.shape != port.checkpoint_shape() {
+                    return Err(format!("{} port {} requires {name} shape {:?}; checkpoint has {:?}",
+                        stage.role.key(), port.name, port.checkpoint_shape(), tensor.shape));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Complete kernelwise EDF schedule of one dense decoder, derived from
 /// `config.json` and the checkpoint tensor names. Stage order is EDF order.
 #[derive(Clone, Debug)]
@@ -524,6 +582,9 @@ impl KernelwisePlan {
     pub fn with_interface(config: ModelConfig, catalog: &CheckpointCatalog,
         options: KernelwiseOptions, interface: KernelInterface) -> Result<Self, String>
     {
+        if interface == KernelInterface::Fxb && catalog.get(MIXTURE_ROUTER).is_some() {
+            return Self::mixture_fxb(config, catalog, options);
+        }
         let hidden = config.positive("hidden_size")?;
         let intermediate = config.positive("intermediate_size")?;
         let heads = config.positive("num_attention_heads")?;
@@ -650,7 +711,7 @@ impl KernelwisePlan {
                         }
                     };
                     stages.push(KernelStage { role, bucket: KernelBucket::Tokenwise { input_size: rows },
-                        inputs, outputs });
+                        inputs, outputs, extents: Vec::new() });
                 }
             }
             for (role, batch, attention, cached) in options.attention_buckets() {
@@ -664,7 +725,8 @@ impl KernelwisePlan {
                         cache("k_cache", 0, false), cache("v_cache", 1, false),
                         runtime("attention_mask", "Bool", vec![batch, attention - cached, attention],
                             "attention_masks_mask", false, vec![])],
-                    outputs: vec![activation("output", vec![rows, query], Activation::WeightedValue)] });
+                    outputs: vec![activation("output", vec![rows, query], Activation::WeightedValue)],
+                    extents: vec![("G", attention), ("M", attention)] });
             }
         }
         for role in [KernelRole::First, KernelRole::Mid, KernelRole::Last]
@@ -693,7 +755,7 @@ impl KernelwisePlan {
                     }
                 };
                 stages.push(KernelStage { role, bucket: KernelBucket::Tokenwise { input_size: rows },
-                    inputs, outputs });
+                    inputs, outputs, extents: Vec::new() });
             }
         }
         for (role, batch, attention, cached) in options.attention_buckets()
@@ -729,23 +791,192 @@ impl KernelwisePlan {
             stages.push(KernelStage { role, bucket: KernelBucket::Attention {
                 batch_size: batch, attention_size: attention, kv_cache_size: cached },
                 inputs, outputs: vec![activation("weighted_v", vec![rows, query],
-                    Activation::WeightedValue)] });
+                    Activation::WeightedValue)], extents: Vec::new() });
         }
-        for stage in &stages {
-            for port in stage.inputs.iter() {
-                for layer_index in [0, layers.saturating_sub(2)] {
-                    let Some(name) = port.parameter(layer_index) else { continue };
-                    let tensor = catalog.get(&name)
-                        .ok_or_else(|| format!("{} port {} requires checkpoint {name}",
-                            stage.role.key(), port.name))?;
-                    if tensor.shape != port.shape {
-                        return Err(format!("{} port {} requires {name} shape {:?}; checkpoint has {:?}",
-                            stage.role.key(), port.name, port.shape, tensor.shape));
-                    }
+        check_parameters(&stages, catalog, layers)?;
+        Ok(Self { config, options, interface, layers, stages })
+    }
+
+    /// The `--fxb` kernel table of a decoder with routed MXFP4 experts and
+    /// attention sinks, in the loader's operand layout: first (14 inputs,
+    /// 2 outputs), mid and last mixture stages (28/2, 18/1) and the full and
+    /// sliding-window attention stages (6/1). Q, K and V carry their biases
+    /// as ports; one joined gate/up tensor feeds the gate (even rows) and up
+    /// (odd rows) ports.
+    fn mixture_fxb(config: ModelConfig, catalog: &CheckpointCatalog, options: KernelwiseOptions)
+        -> Result<Self, String>
+    {
+        let hidden = config.positive("hidden_size")?;
+        let heads = config.positive("num_attention_heads")?;
+        let kv_heads = config.positive("num_key_value_heads")?;
+        let head = config.positive("head_dim")?;
+        let vocabulary = config.positive("vocab_size")?;
+        let positions = config.positive("max_position_embeddings")?;
+        let layers = config.positive("num_hidden_layers")?;
+        let (query, key) = (heads * head, kv_heads * head);
+        let shape = |name: &str| catalog.get(name).map(|tensor| tensor.shape.clone())
+            .ok_or_else(|| format!("checkpoint requires {name}"));
+        let experts = shape(MIXTURE_ROUTER)?.first().copied().ok_or("router weight shape")?;
+        let joined = shape("model.layers.0.mlp.experts.gate_up_proj_blocks")?;
+        let down = shape("model.layers.0.mlp.experts.down_proj_blocks")?;
+        let [_, joined_rows, row_blocks, block_bytes] = joined[..] else {
+            return Err(format!("gate_up_proj_blocks shape {joined:?} requires four axes"));
+        };
+        let [_, down_rows, down_blocks, _] = down[..] else {
+            return Err(format!("down_proj_blocks shape {down:?} requires four axes"));
+        };
+        let intermediate = config.positive("intermediate_size")?;
+        if joined_rows % intermediate != 0 || down_rows != hidden {
+            return Err(format!("expert planes {joined:?}/{down:?} disagree with the config extents"));
+        }
+        let period = joined_rows / intermediate;
+        let has = |name: &str| catalog.get(name).is_some();
+        let embedding = ["model.embed_tokens.weight", "lm_head.weight"].into_iter()
+            .find(|name| has(name)).ok_or("checkpoint requires an embedding table")?.to_owned();
+        let head_weight = ["lm_head.weight", "model.embed_tokens.weight"].into_iter()
+            .find(|name| has(name)).ok_or("checkpoint requires a vocabulary projection")?.to_owned();
+        let layer = |suffix: &str, relative: &str| format!("model.layers.{{{relative}}}.{suffix}");
+        let (bf16, u8) = ("Bfloat16", "RawUint8");
+        let parameter = |name: &'static str, dtype: &'static str, shape: Vec<u64>, source: String|
+            KernelPort::new(name, dtype, shape, PortSource::Parameter(source));
+        let rows_of = |port: KernelPort, phase: u64|
+            KernelPort { interleave: Some(Interleave { period, phase }), ..port };
+        let activation = |name: &'static str, shape: Vec<u64>, value: Activation|
+            KernelPort::new(name, bf16, shape, PortSource::Activation(value));
+        let runtime = |name: &'static str, dtype: &'static str, shape: Vec<u64>,
+            origin: &'static str, layer: bool, indices: Vec<u64>|
+            KernelPort::new(name, dtype, shape, PortSource::Runtime { origin, layer, indices });
+        let block = options.cache_block_size;
+        let blocks = options.attention_sizes.iter()
+            .map(|&attention| (options.decode_batch.max(options.prefill_batch) * attention)
+                .div_ceil(block))
+            .max().unwrap_or(0) + options.cache_margin_blocks;
+        let cache = |name: &'static str, index: u64, mutable: bool| KernelPort { mutable,
+            ..runtime(name, bf16, vec![blocks, block, kv_heads, head], "kv_caches", true, vec![index]) };
+        let projections = |relative: &str, rows: u64| {
+            let mut ports = Vec::new();
+            for (weight, bias, width, name) in [
+                ("attn_q_proj_weight", "attn_q_proj_bias", query, "q_proj"),
+                ("attn_k_proj_weight", "attn_k_proj_bias", key, "k_proj"),
+                ("attn_v_proj_weight", "attn_v_proj_bias", key, "v_proj")]
+            {
+                ports.push(parameter(weight, bf16, vec![width, hidden],
+                    layer(&format!("self_attn.{name}.weight"), relative)));
+                ports.push(parameter(bias, bf16, vec![width],
+                    layer(&format!("self_attn.{name}.bias"), relative)));
+            }
+            ports.push(runtime("rope_table", bf16, vec![positions, head / 2, 2, 2],
+                "rotary_cache", false, vec![]));
+            ports.push(runtime("position_ids", "RawInt32", vec![rows], "position_ids", false, vec![]));
+            ports.push(runtime("kv_scatter_index", "RawInt32", vec![1, rows],
+                "attention_metadata__full_cache_write_block_mapping", false, vec![]));
+            ports.extend([cache("k_cache", 0, true), cache("v_cache", 1, true)]);
+            ports.push(parameter("input_norm_weight", bf16, vec![hidden],
+                layer("input_layernorm.weight", relative)));
+            ports
+        };
+        let expert = |prefix: &str| {
+            let tensor = |part: &str| layer(&format!("mlp.experts.{prefix}_{part}"), "layer");
+            let (rows, blocks, columns) = if prefix == "down_proj" { (hidden, down_blocks, hidden) }
+                else { (intermediate, row_blocks, intermediate) };
+            [parameter("", u8, vec![experts, rows, blocks, block_bytes], tensor("blocks")),
+                parameter("", u8, vec![experts, rows, blocks], tensor("scales")),
+                parameter("", bf16, vec![experts, columns], tensor("bias"))]
+        };
+        let mixture = |rows: u64| {
+            let mut ports = vec![
+                activation("weighted_v", vec![rows, query], Activation::WeightedValue),
+                activation("hidden_states", vec![rows, hidden], Activation::Hidden),
+                parameter("attn_o_proj_weight", bf16, vec![hidden, query], layer("self_attn.o_proj.weight", "layer")),
+                parameter("attn_o_proj_bias", bf16, vec![hidden], layer("self_attn.o_proj.bias", "layer")),
+                parameter("post_attention_norm_weight", bf16, vec![hidden],
+                    layer("post_attention_layernorm.weight", "layer")),
+                parameter("router_weight", bf16, vec![experts, hidden], layer("mlp.router.weight", "layer")),
+                parameter("router_bias", bf16, vec![experts], layer("mlp.router.bias", "layer"))];
+            for (names, phase) in [(["mlp_up_weight", "mlp_up_scale", "mlp_up_bias"], 1),
+                (["mlp_gate_weight", "mlp_gate_scale", "mlp_gate_bias"], 0)]
+            {
+                for (port, name) in expert("gate_up_proj").into_iter().zip(names) {
+                    ports.push(rows_of(KernelPort { name, ..port }, phase));
                 }
             }
+            for (port, name) in expert("down_proj").into_iter()
+                .zip(["mlp_down_weight", "mlp_down_scale", "mlp_down_bias"])
+            {
+                ports.push(KernelPort { name, ..port });
+            }
+            ports
+        };
+        let mut stages = Vec::new();
+        for role in [KernelRole::First, KernelRole::MidMixture, KernelRole::LastMixture] {
+            for &rows in &options.tokenwise_sizes {
+                let query_flat = activation("query_flat", vec![rows, query], Activation::Query);
+                let (inputs, outputs) = match role {
+                    KernelRole::First => {
+                        let mut inputs = vec![
+                            parameter("embedding_table", bf16, vec![vocabulary, hidden], embedding.clone()),
+                            runtime("input_ids", "RawInt32", vec![rows], "input_ids", false, vec![])];
+                        inputs.extend(projections("layer", rows));
+                        (inputs, vec![query_flat,
+                            activation("hidden_states", vec![rows, hidden], Activation::Hidden)])
+                    }
+                    KernelRole::MidMixture => {
+                        let mut inputs = mixture(rows);
+                        inputs.extend(projections("next", rows));
+                        (inputs, vec![query_flat,
+                            activation("hidden_states_out", vec![rows, hidden], Activation::Hidden)])
+                    }
+                    _ => {
+                        let mut inputs = mixture(rows);
+                        inputs.push(parameter("final_norm_weight", bf16, vec![hidden], String::from("model.norm.weight")));
+                        inputs.push(parameter("lm_head_weight", bf16, vec![vocabulary, hidden], head_weight.clone()));
+                        (inputs, vec![runtime("logits", bf16, vec![rows, vocabulary], "logits", false, vec![])])
+                    }
+                };
+                stages.push(KernelStage { role, bucket: KernelBucket::Tokenwise { input_size: rows },
+                    inputs, outputs, extents: Vec::new() });
+            }
         }
-        Ok(Self { config, options, interface, layers, stages })
+        // Layer kinds: `layer_types` names each layer's attention; a window
+        // without that list applies to every layer.
+        let kinds = config.values().get("layer_types").and_then(serde_json::Value::as_array)
+            .map(|kinds| kinds.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let window = config.values().get("sliding_window").and_then(serde_json::Value::as_u64)
+            .filter(|&window| window > 0);
+        let sliding = window.filter(|_| kinds.is_empty() || kinds.contains(&"sliding_attention"));
+        let full = window.is_none() || kinds.contains(&"full_attention");
+        for (role, batch, attention, cached) in options.attention_buckets() {
+            let rows = batch * (attention - cached);
+            let queries = attention - cached;
+            let mut variants = Vec::new();
+            if full { variants.push((role, attention, attention)); }
+            if let Some(window) = sliding {
+                // One query row reads the window; a block of rows reads the
+                // window before its first row and masks whole windows.
+                let (gather, mask) = if queries == 1 { (attention.min(window), attention.min(window)) }
+                    else { (attention.min(queries + window), attention.min(2 * window)) };
+                let role = if role == KernelRole::Prefill { KernelRole::SlidingPrefill }
+                    else { KernelRole::SlidingDecode };
+                variants.push((role, gather, mask));
+            }
+            for (role, gather, mask) in variants {
+                stages.push(KernelStage { role, bucket: KernelBucket::Attention {
+                    batch_size: batch, attention_size: attention, kv_cache_size: cached },
+                    inputs: vec![
+                        activation("query", vec![rows, query], Activation::Query),
+                        runtime("kv_gather_index", "RawInt32", vec![batch, gather],
+                            "attention_metadata__full_cache_load_block_mapping", false, vec![]),
+                        cache("k_cache", 0, false), cache("v_cache", 1, false),
+                        runtime("attention_mask", "Bool", vec![batch, queries, mask],
+                            "attention_masks_mask", false, vec![]),
+                        parameter("sinks", bf16, vec![heads], layer("self_attn.sinks", "layer"))],
+                    outputs: vec![activation("output", vec![rows, query], Activation::WeightedValue)],
+                    extents: vec![("G", gather), ("M", mask)] });
+            }
+        }
+        check_parameters(&stages, catalog, layers)?;
+        Ok(Self { config, options, interface: KernelInterface::Fxb, layers, stages })
     }
 
     /// FXB scheduler variants in EDF order.

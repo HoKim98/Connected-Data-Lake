@@ -146,6 +146,7 @@ impl<'lent> Emission<'lent> {
             assembler: Assembler {
                 into: code,
                 written: 0,
+                page_log: false,
             },
             options,
             capabilities,

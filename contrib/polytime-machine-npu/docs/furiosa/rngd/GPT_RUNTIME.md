@@ -1,6 +1,6 @@
 # GPT-OSS stage, 공개 포트와 resident 메모리
 
-공급 FXB의 role·bucket·파일 크기는 [GPT FXB](GPT_OSS_120B_FXB.md), 공개 port의 checkpoint byte 경계는 [GPT checkpoint](GPT_CHECKPOINT.md)에 있다. `guest/src/serving.rs`의 Rust stage 함수는 u64 word 배열로 입력과 출력을 받고 word 순서는 [GPT --fxb 포트](GPT_FXB_SERVE_PORTS.md)에 있다. `target_contract.rs`는 EDF Copy 조각과 `task_data.io_block_map`을 읽고, `runtime/resident.rs`는 장치 주소를 task X0 표에 결선한다.
+공급 FXB의 role·bucket·파일 크기는 [GPT FXB](GPT_OSS_120B_FXB.md), 공개 port의 checkpoint byte 경계는 [GPT checkpoint](GPT_CHECKPOINT.md)에 있다. `guest/src/serving.rs`의 Rust stage 함수는 u64 word 배열로 입력과 출력을 받고 word 순서는 [GPT --fxb 포트](GPT_FXB_SERVE_PORTS.md)에 있다. `contrib/polytime-fxb-compiler/src`의 `read_edf`는 EDF Copy 조각과 `task_data.io_block_map`을 읽고, `runtime/resident.rs`는 장치 주소를 task X0 표에 결선한다.
 
 ## Role별 인자와 계산 경계
 
@@ -16,7 +16,7 @@ First stage는 embedding BF16[201088,2880], IDs I32[T], Q/K/V weight·bias, RoPE
 
 Attention은 Query BF16[B*q,4096], gather I32[B,G], mutable K/V, Bool mask [B,q,M], sinks BF16[64]을 읽는다. Full은 `G=M=A, q=A−K`, sliding decode는 `G=M=128`, sliding prefill/chunk는 `G=min(A,q+128), M=min(A,256)`이다. Source `Decode::run`은 IDs·position·scatter·causal mask를 active row와 cache position에서 만든다. 마지막 출력의 마지막 유효 row가 `Decode.logits`에 들어간다. Harmony mask와 BF16 선택은 [GPT Harmony](GPT_HARMONY_SAMPLING.md)에 연결된다.
 
-원형 first 공개 K/V tensor 75/76은 device 814/815, middle 205/206은 2556/2557과 mutable Copy alias를 이룬다. 각 쌍은 같은 I/O block byte range를 공유한다. 칩당 장치 cache shape는 BF16[8192,1,2,64], Rust source의 row는 8*64*2=1024B다. Source logical row 0은 physical row 1에 놓고, index 변환은 active 값에 1을 더하고 sentinel −1을 physical 0으로 매핑한다. First/middle/attention의 index input ordinal은 10/24/1, cache ordinal은 11·12/25·26/2·3이다. 이 배열 변환은 `offload.rs`의 공개 포트 결선에 들어간다.
+원형 first 공개 K/V tensor 75/76은 device 814/815, middle 205/206은 2556/2557과 mutable Copy alias를 이룬다. 각 쌍은 같은 I/O block byte range를 공유한다. 칩당 장치 cache 형상은 BF16[8192,1,2,64], Rust source의 row는 8*64*2=1024B다. Source logical row 0은 physical row 1에 놓고, index 변환은 active 값에 1을 더하고 sentinel −1을 physical 0으로 매핑한다. First/middle/attention의 index input ordinal은 10/24/1, cache ordinal은 11·12/25·26/2·3이다. 이 배열 변환은 `offload.rs`의 공개 포트 결선에 들어간다.
 
 ## MXFP4 Copy와 물리 여백
 
@@ -29,7 +29,7 @@ Middle의 논리 packed up/gate weight는 U8[128,2880,90,16], scale은 U8[128,28
 | down packed | [128,4147200], [2880,1440], [384,1] | [128,1179648], [2880,384], [384,1] | 150994944 |
 | down scale | [128,259200], [2880,90], [24,1] | [128,73728], [2880,24], [24,1] | 9437184 |
 
-Up/gate 장치 row는 Copy source 밖에 packed 96B와 scale 6B를 예약한다. `resident.rs::device_padding`은 목적지 조각 사이의 byte gap을 계산하고 `execute_inner`는 bounded HBM 복사로 0을 쓴다. 읽기 전용 weight allocation은 `InputPort.identity`로 연결되어 초기화된 gap과 함께 재사용된다.
+Up/gate 장치 row는 Copy source 밖에 packed 96B와 scale 6B를 예약한다. `resident.rs::device_padding`은 목적지 조각 사이의 byte gap을 계산하고 `execute_inner`는 bounded HBM 복사로 0을 쓴다. `InputPort.identity`는 읽기 전용 weight allocation을 초기화된 gap과 함께 재사용한다.
 
 ## PE X0 표와 상주 할당
 
@@ -43,11 +43,11 @@ PE X0의 u64 slot 0은 EDF weight block, slot 1은 예약, slot 2/3은 두 DRAM 
 | full attention B1 A128 K0 | 4608 / 0 | 526592 | 50880 / 53248 |
 | random sampler N4 | 2052096 / 409600 | 13231104 | source EDF `binary_info` |
 
-공급 legacy 297 EDF에서 stack ordinal 0의 최대 private block은 323485696B, ordinal 1의 최대 shared block은 3686400B다. `ResidentProgram::load`는 ordinal·memory kind별 최대 byte 수를 칩당 한 번 할당하고 4MiB zero source를 `copy_hbm_many`에 연결한다. `execute_inner`는 공개 Copy 조각, mutable alias와 `InputPort.identity`를 장치 주소에 결선한다. `download_result_spans`는 출력 Copy 좌표를 host byte span에 결선한다.
+공급 FXB `6317c7f93b`의 EDF 297개에서 stack ordinal 0의 최대 private block은 323485696B, ordinal 1의 최대 shared block은 3686400B다. `ResidentProgram::load`는 ordinal·memory kind별 최대 byte 수를 칩당 한 번 할당하고 4MiB zero source를 `copy_hbm_many`에 연결한다. `execute_inner`는 공개 Copy 조각, mutable alias와 `InputPort.identity`를 장치 주소에 결선한다. `download_result_spans`는 출력 Copy 좌표를 host byte span에 결선한다.
 
-`pe_bootstrap.rs`의 image cache는 `[0x100000,0x200000)`과 `[0x300000,0x380000)`이고 4096B 올림 image를 배치한다. `STATE+0xd0`은 할당 cursor, `STATE+0xd8`은 cache 선택값, `CACHED_TASKS+4*task`는 task별 SPM entry다. Cache page 속성은 `0x407`이다. 공급 legacy EDF의 image 최대 span/할당 byte 쌍은 first T4 71904/73728, mid T4 220144/221184, last T4 209840/212992, first T256 73968/77824, mid T256 391040/393216, last T256 379776/380928, full attention B1 A128 K0 50880/53248이다. [PE 상주 메모리](PE_LIVE_STATE.md)가 이 cache의 page·slot 주소를 정의한다.
+`pe_bootstrap.rs`의 image cache는 `[0x100000,0x200000)`과 `[0x300000,0x380000)`이고 4096B 올림 image를 배치한다. `STATE+0xd0`은 할당 cursor, `STATE+0xd8`은 cache 선택값, `CACHED_TASKS+4*task`는 task별 SPM entry다. Cache page 속성은 `0x407`이다. 공급 FXB `6317c7f93b` EDF의 image 최대 span/할당 byte 쌍은 first T4 71904/73728, mid T4 220144/221184, last T4 209840/212992, first T256 73968/77824, mid T256 391040/393216, last T256 379776/380928, full attention B1 A128 K0 50880/53248이다. [PE 상주 메모리](PE_LIVE_STATE.md)가 이 cache의 page·slot 주소를 정의한다.
 
-소스 좌표: 공급 legacy `gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb`의 EDF Copy·task_data·binary_info, `contrib/polytime-fxb-compiler/src/target_contract.rs`, `contrib/polytime-machine-npu/src/runtime/{resident,pe_bootstrap}.rs`, `examples/ai-inference/gpt-oss-120b/guest/src/stage_model.rs`.
+소스 좌표: 공급 `gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb`의 EDF Copy·task_data·binary_info, `contrib/polytime-fxb-compiler/src`의 `read_edf`, `contrib/polytime-machine-npu/src/runtime/{resident,pe_bootstrap}.rs`, `examples/ai-inference/gpt-oss-120b/guest/src/stage_model.rs`.
 
 ## YaRN RoPE 계수
 
@@ -68,7 +68,7 @@ Position 0의 대각 coefficient는 BF16 `0x3fac`다. First/middle tokenwise sta
 
 ## Host logits와 D2H buffer 소유
 
-공식 SDK 2026.3.0와 b7의 installed `llm_native.so`는 shared allocation의 signed i32 `[shared+0x10]`으로 CPU/IO lease를 구분한다. CPU access는 state≤0에서 CAS(state−1), IO access는 state≥0에서 CAS(state+1)을 쓴다. SDK3 CPU/IO gate ELF VA는 `0x7e253b0/0x7e25450`, b7 gate는 `0x84cbb80/0x84cba30`이다. IO guard는 shared pointer를 첫 u64에 보관하고 `lock dec DWORD PTR [shared+0x10]`으로 lease, 별도 `lock dec QWORD PTR [arc]`으로 allocation owner를 해제한다.
+공식 SDK3와 b7의 installed `llm_native.so`는 shared allocation의 signed i32 `[shared+0x10]`으로 CPU/IO lease를 구분한다. CPU access는 state≤0에서 CAS(state−1), IO access는 state≥0에서 CAS(state+1)을 쓴다. SDK3 CPU/IO gate ELF VA는 `0x7e253b0/0x7e25450`, b7 gate는 `0x84cbb80/0x84cba30`이다. IO guard는 shared pointer를 첫 u64에 보관하고 `lock dec DWORD PTR [shared+0x10]`으로 lease, 별도 `lock dec QWORD PTR [arc]`으로 allocation owner를 해제한다.
 
 | b7 ELF 경로 | 객체·동작 |
 |---|---|
@@ -78,6 +78,6 @@ Position 0의 대각 coefficient는 BF16 `0x3fac`다. First/middle tokenwise sta
 | `0x8514507→0x8514546→0x84d8600` | batch error 경로의 descriptor release |
 | `0x84fc2f0/0x84fc3e0` | closure/future release, future state `+0x1a18` |
 
-Collected batch의 element는 최대 4개 × `0x498`B이고 count는 `+0x1260`에 있다. Element의 group은 최대 2개 × `0x248`B, group의 descriptor는 최대 4개 × `0x90`B다. Guard vector는 capacity `+0`, pointer `+8`, length `+0x10`을 갖는다. Descriptor는 offset·length·scatter 배열도 소유한다. b7 frontend `0x278e880→GOT 0xa8dbdf8→0x84cbcd0→0x84cbb80`은 BF16 logits host view를 가져오고, `0x2aaea7b→0x2c37c90`은 선택된 유효 마지막 row를 읽는다. Temperature-zero branch `0x2c37da3→0x2cefa70→0x26f1840→0x2f99070`은 CPU greedy token을 산출한다. 이 row·rank 계약은 [NATIVE_SAMPLER_CONTRACT.md](NATIVE_SAMPLER_CONTRACT.md)에 있다.
+Collected batch의 element는 최대 4개 × `0x498`B이고 count는 `+0x1260`에 있다. Element의 group은 최대 2개 × `0x248`B, group의 descriptor는 최대 4개 × `0x90`B다. Guard vector는 capacity `+0`, pointer `+8`, length `+0x10`을 갖는다. Descriptor는 offset·length·scatter 배열도 소유한다. b7 frontend `0x278e880→GOT 0xa8dbdf8→0x84cbcd0→0x84cbb80`은 BF16 logits host view를 가져오고, `0x2aaea7b→0x2c37c90`은 선택된 유효 마지막 row를 읽는다. Temperature-zero branch `0x2c37da3→0x2cefa70→0x26f1840→0x2f99070`은 CPU greedy token을 산출한다. 이 row·rank 규칙은 [NATIVE_SAMPLER.md](NATIVE_SAMPLER.md)에 있다.
 
 SDK3 ELF `0x7e0c250`과 b7 ELF `0x851acd0`은 `io_uring_params.flags=2`(`IORING_SETUP_SQPOLL`)를 사용해 syscall 425를 호출한다. Flag write는 각각 `0x7e0c288/0x851ad0a`이며 queue entry 수는 builder `+0x80`에 놓인다. IO lease의 수명은 DMA descriptor·future의 host target 소유 구간과 같다. `contrib/polytime-machine-npu/src/runtime/resident.rs::download_result_spans`는 공개 출력의 host byte span을 선택한다.

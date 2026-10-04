@@ -405,15 +405,25 @@ unsafe fn repeat_row(source: *const u16, destination: *mut u16, width: usize, co
     unsafe { fill_rows(source.cast::<u8>(), destination.cast::<u8>(), width * 2, copies); }
 }
 
+/// Rows from which a contiguous RMSNorm runs as one call over the rows in
+/// place: one slice of eight rows on the vector unit.
+const DIRECT_NORM_ROWS: usize = 8;
+
 /// RMS-normalize `rows` contiguous BF16 rows of `width` elements into rows
-/// `output_stride` elements apart. Rows pass through local windows in groups
-/// of nearly equal size and read gamma in place; each group's results go
-/// straight to contiguous output rows, its input filling windows 1 and 2,
-/// or through a local copy in window 2 to strided ones.
+/// `output_stride` elements apart. Contiguous outputs of at least
+/// [`DIRECT_NORM_ROWS`] rows take one call over the rows in place; other
+/// rows pass through local windows in groups of nearly equal size and read
+/// gamma in place; each group's results go straight to contiguous output
+/// rows, its input filling windows 1 and 2, or through a local copy in
+/// window 2 to strided ones.
 unsafe fn normalize_rows(windows: &mut Windows, input: *const u16, weight: *const u16,
     output: *mut u16, rows: usize, width: usize, output_stride: usize, epsilon: f32,
     ranges: (usize, usize)) {
     unsafe {
+        if output_stride == width && rows >= DIRECT_NORM_ROWS {
+            rms_norm_rows(input, weight, output, rows, width, epsilon, ranges.0, ranges.1);
+            return;
+        }
         if width * 2 > windows.bytes || rows == 0 {
             for row in 0..rows {
                 normalize(input.add(row * width), weight, output.add(row * output_stride),
@@ -914,8 +924,7 @@ unsafe fn post_attention_row(windows: &mut Windows, weighted_v: *const u16,
         let staged_normalized = windows.get::<u16>(2);
         let (partials, mirrored) = partition(Site::Attention, true);
         matmul_bf16(weighted_v, o_weight, staged_normalized, 1, hidden_width, query_width);
-        core::ptr::copy_nonoverlapping(hidden, staged_sum, hidden_width);
-        add_bf16(staged_normalized, staged_sum, staged_sum, hidden_width);
+        add_bf16(staged_normalized, hidden, staged_sum, hidden_width);
         core::ptr::copy_nonoverlapping(post_norm, staged_gamma, hidden_width);
         rms_norm_rows(staged_sum, staged_gamma, staged_normalized, 1, hidden_width, epsilon,
             partials, mirrored);
@@ -1761,6 +1770,17 @@ unsafe fn project_and_rotate(windows: &mut Windows, normalized: *const u16,
     }
 }
 
+/// The start of the joined bias row when the Q, K and V biases lie back to
+/// back at their joined-row columns `at`, else null.
+fn joined_biases(biases: [*const u16; 3], at: [usize; 3]) -> *const u16 {
+    let [q, k, v] = biases;
+    let [q_at, k_at, v_at] = at;
+    let base = if q_at == 0 { q } else if k_at == 0 { k } else { v };
+    if !q.is_null() && !k.is_null() && !v.is_null() && q == base.wrapping_add(q_at)
+        && k == base.wrapping_add(k_at) && v == base.wrapping_add(v_at) { base }
+    else { core::ptr::null() }
+}
+
 /// The Q, K and V bias rows at their joined-row columns `at` of `target`
 /// (a null bias gives zeros): biases that lie back to back in that column
 /// order take one copy.
@@ -1769,9 +1789,8 @@ unsafe fn stage_biases(biases: [*const u16; 3], at: [usize; 3], widths: [usize; 
     unsafe {
         let [q, k, v] = biases;
         let [q_at, k_at, v_at] = at;
-        let base = if q_at == 0 { q } else if k_at == 0 { k } else { v };
-        if !q.is_null() && !k.is_null() && !v.is_null() && q == base.wrapping_add(q_at)
-            && k == base.wrapping_add(k_at) && v == base.wrapping_add(v_at) {
+        let base = joined_biases(biases, at);
+        if !base.is_null() {
             core::ptr::copy_nonoverlapping(base, target, widths[0] + widths[1] + widths[2]);
             return;
         }
@@ -1797,7 +1816,8 @@ unsafe fn stage_bias(bias: *const u16, target: *mut u16, width: usize) {
 /// local window 2 at the returned column offsets of Q, K and V. Weights back
 /// to back in Q·K·V or V·K·Q order take one product over them; others take
 /// three products in Q·K·V order. The FP32 products fill window 0, the
-/// biases and the position's coefficients window 1. Returns `None`, before
+/// position's coefficients and biases outside one joined row window 1; a
+/// joined bias row adds from its own place. Returns `None`, before
 /// any write, when the row's parts exceed a window.
 unsafe fn project_row(windows: &mut Windows, normalized: *const u16, weights: [*const u16; 3],
     biases: [*const u16; 3], rope: *const u16, positions: *const i32, hidden_width: usize,
@@ -1828,8 +1848,14 @@ unsafe fn project_row(windows: &mut Windows, normalized: *const u16, weights: [*
         }
         let bias = windows.get::<u16>(1);
         let results = windows.get::<u16>(2);
-        stage_biases(biases, at, [query_width, kv_width, kv_width], bias);
-        add_f32_bf16_to_bf16(staged, bias, results, joined);
+        // A joined bias row enters the sum in place; other biases stage in
+        // window 1.
+        let mut row = joined_biases(biases, at);
+        if row.is_null() {
+            stage_biases(biases, at, [query_width, kv_width, kv_width], bias);
+            row = bias;
+        }
+        add_f32_bf16_to_bf16(staged, row, results, joined);
         let coefficients = bias.add((joined + 127) & !127);
         let position = *positions as usize;
         core::ptr::copy_nonoverlapping(rope.add(position * half * 4), coefficients, half * 4);

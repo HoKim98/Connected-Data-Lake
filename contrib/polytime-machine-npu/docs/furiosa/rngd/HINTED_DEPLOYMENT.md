@@ -4,9 +4,9 @@ Gateway는 PolyASM의 NPU 힌트와 warm-up에서 guest가 하는 일만으로 E
 
 ## 인자 word 분류 (`hinted.rs::Tracer::trace`)
 
-bucket의 첫 호출에서 callee를 PolyASM interpreter로 실제 guest memory 위에 실행한다. guest memory를 가리키는 값의 word `i`는 lane 주소 `(i+1)<<40 + 값`으로 들어가므로 각 접근이 근거 word를 스스로 밝힌다.
+bucket의 첫 호출에서 callee를 PolyASM interpreter로 실제 guest memory 위에 실행한다. guest memory를 가리키는 값의 word `i`는 lane 주소 `(i+1)<<40 + 값`으로 들어가므로 각 접근이 출처 word를 스스로 밝힌다.
 
-| 분류 | 근거 |
+| 분류 | 기준 |
 |---|---|
 | 주소 base | lane 접근이 있는 word, 접근 byte 범위·첫 접근 종류·쓰기 폭 기록 |
 | 값 word(extent·scalar) | callee가 값으로 읽는 word(lane 접근 0회), bucket key |

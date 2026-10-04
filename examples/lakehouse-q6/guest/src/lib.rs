@@ -37,6 +37,9 @@ use wasm_direct_core::{
 };
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
+#[cfg(feature = "works")]
+mod works;
+
 const BATCH_ROWS: usize = 65_536;
 
 const Q6_START_DAY: i32 = 8_766;

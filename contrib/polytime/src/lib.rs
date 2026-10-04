@@ -199,7 +199,7 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
             heap_end,
             sections: &sections,
         })?;
-        let program = decode::decode(&linked.functions)?;
+        let program = decode::decode_linked(&linked)?;
         for id in program.host_calls() {
             if !linked.imports.contains(&id) {
                 return Err(refusal(ErrorKind::InvalidModule));

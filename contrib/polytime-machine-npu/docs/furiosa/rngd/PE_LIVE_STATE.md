@@ -18,6 +18,6 @@
 | `0x2d0000+4*task` | task별 SPM 슬롯 u32 | `program_ready` |
 | `0x300000..0x37ffff` | 추가 프로그램 캐시 | `program_extra_bound` |
 
-프로그램 슬롯은 image 길이를 4096B로 올림해 할당한다. 첫 영역 끝에 걸린 image는 `0x300000`에서 할당하고, 두 영역의 경계를 넘는 image는 실행 주소 0을 사용한다. `CACHED_TASKS`의 u32 슬롯 값은 task ID의 상주 위치를 가리킨다. 그 page-table entry의 속성은 `0x407`이며 `MAIR_EL1=0xff44`의 index 1은 Normal write-back이다. `program_invalidate`의 `DC IVAC` → DMA/정렬 scalar 복사 → `program_clean`의 `DC CVAC` → `IC IALLU` → `ISB`가 instruction fetch 경계를 구성한다. 원형 PEOS mapper `0x316d0`은 4096B stride helper `0x338a0`의 `0x407`과 별도 helper `0x35778`의 `0x403`을 사용한다. [PE 프로그램 복사](PE_PROGRAM_DMA.md)는 descriptor와 cache 게시 주소를 연결한다.
+프로그램 슬롯은 image 길이를 4096B로 올림해 할당한다. 첫 영역 끝에 걸린 image는 `0x300000`에서 할당하고, 두 영역의 경계를 넘는 image는 실행 주소 0을 사용한다. `CACHED_TASKS`의 u32 슬롯 값은 task ID의 상주 위치를 가리킨다. 그 page-table entry의 속성은 `0x407`이며 `MAIR_EL1=0xff44`의 index 1은 Normal write-back이다. `DC IVAC` → DMA/정렬 scalar 복사 → `program_clean`의 `DC CVAC` → `IC IALLU` → `ISB`가 instruction fetch 경계를 구성한다. 원형 PEOS mapper `0x316d0`은 4096B stride helper `0x338a0`의 `0x407`과 별도 helper `0x35778`의 `0x403`을 사용한다. [PE 프로그램 복사](PE_PROGRAM_DMA.md)는 descriptor와 cache 게시 주소를 연결한다.
 
 소스 좌표: `contrib/polytime-machine-npu/src/runtime/pe_bootstrap.rs::{main,run_program,program_cache_slot,program_ready}`; NPU host 설치 SDK3 PEOS image `llm_native.so` file offset `0x98de0c`, 길이 `0x48000`.

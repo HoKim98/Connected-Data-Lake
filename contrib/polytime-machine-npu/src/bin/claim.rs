@@ -1,10 +1,18 @@
-//! Claim free RNGD functions, start the own PE runtime on them and release them.
+//! Claim free RNGD cards through a polylogy lease, start the own PE runtime
+//! on them and release them; `--class` prints the RNGD accelerator class
+//! polylogy schedules by.
 
 use std::{process::ExitCode, time::{Duration, Instant}};
 
-use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig, pe_bootstrap};
+use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig, claim, pe_bootstrap};
 
 fn run() -> Result<(), String> {
+    if std::env::args().nth(1).as_deref() == Some("--class") {
+        let class = claim::rngd_class(claim::locate_module().ok().as_deref());
+        let text = serde_json::to_string_pretty(&class).map_err(|error| error.to_string())?;
+        println!("{text}");
+        return Ok(());
+    }
     let mut args = std::env::args().skip(1);
     let (mut chips, mut clusters, mut hold) = (1usize, 1usize, 0u64);
     while let Some(key) = args.next() {
@@ -14,7 +22,8 @@ fn run() -> Result<(), String> {
             "--chips" => chips = number as usize,
             "--clusters" => clusters = number as usize,
             "--hold-ms" => hold = number,
-            _ => return Err(format!("usage: polytime-npu-claim [--chips N] [--clusters N] [--hold-ms N]; {key}")),
+            _ => return Err(format!(
+                "usage: polytime-npu-claim [--chips N] [--clusters N] [--hold-ms N] | --class; {key}")),
         }
     }
     let started = Instant::now();
@@ -22,6 +31,7 @@ fn run() -> Result<(), String> {
     let claim = DeviceClaim::acquire(ClaimRequest { chips, clusters_per_chip: clusters })
         .map_err(|error| format!("claim: {error}"))?;
     lap("claim", started);
+    println!("lease {}", claim.lease().id);
     for function in claim.functions() {
         println!("function {} chip {} pe_mask {:#04x}", function.address, function.chip, function.pe_mask);
     }

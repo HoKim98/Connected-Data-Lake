@@ -18,6 +18,15 @@ impl crate::builtins::socket::Socket for super::LocalTokio {
     }
 
     #[inline]
+    async fn bind_udp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        super::spawn_local(crate::edma::blocking::socket::bind_udp_raw(addr))
+            .await
+    }
+
+    #[inline]
     async unsafe fn bind_unix_raw(
         &self,
         path_ptr: *const c_char,
@@ -35,6 +44,15 @@ impl crate::builtins::socket::Socket for super::LocalTokio {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         super::spawn_local(crate::edma::blocking::socket::connect_tcp_raw(addr))
+            .await
+    }
+
+    #[inline]
+    async fn connect_udp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        super::spawn_local(crate::edma::blocking::socket::connect_udp_raw(addr))
             .await
     }
 

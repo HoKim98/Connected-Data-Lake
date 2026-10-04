@@ -31,7 +31,7 @@ use crate::{
     consts::{BUCKET_SHIFT, BUCKETS_PAST_THE_LAST},
     portable::{
         error::{At, AtSite, Error, ErrorKind, Result},
-        link::RawFunction,
+        link::{LinkedImage, RawFunction},
     },
 };
 
@@ -52,6 +52,13 @@ pub struct Instruction {
     pub address_target_index: u32,
     /// The byte offset within an address-producing row's relocation target.
     pub address_target_offset: u32,
+    /// Whether the linker resolved this address-producing row, in which case
+    /// `address_target_index` holds the placed address.
+    ///
+    /// Set by [`decode_linked`] from [`LinkedImage::address_rows`];
+    /// [`decode`] alone reads bodies with no relocation table beside them and
+    /// leaves every row unlinked.
+    pub address_linked: bool,
     pub aux: u32,
     pub immediate: i64,
     /// The step a `SteppedTarget` row adds before it compares, zero for every
@@ -483,6 +490,27 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
     Ok(program)
 }
 
+/// Decodes every body of one linked image and marks the address rows the
+/// linker resolved.
+///
+/// The linker overwrites a `DataAddress` or `FunctionAddress` operand with
+/// the address its relocation resolved to and names the row in
+/// [`LinkedImage::address_rows`]. A row named there answers that address
+/// through [`IrProgram::linked_address`], so a consumer entering through the
+/// IR door (the interpreter's `Bodies::from_ir`) reads the same placement the
+/// byte-level opening reads from the original relocation table.
+pub fn decode_linked(linked: &LinkedImage) -> Result<Program> {
+    let mut program = decode(&linked.functions)?;
+    for instruction in &mut program.instructions {
+        if matches!(instruction.opcode, Opcode::DataAddress | Opcode::FunctionAddress)
+            && linked.address_rows.binary_search(&instruction.pc).is_ok()
+        {
+            instruction.address_linked = true;
+        }
+    }
+    Ok(program)
+}
+
 /// Builds the record-numbered index `function_by_record` answers through.
 ///
 /// Entry `r` names the position in `functions` of the first function decoded
@@ -656,6 +684,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         address: 0,
         address_target_index: 0,
         address_target_offset: 0,
+        address_linked: false,
         aux: 0,
         immediate: 0,
         step: 0,
@@ -1559,6 +1588,19 @@ impl IrProgram for Program {
     #[inline]
     fn counter(&self, site: IrSite) -> Option<u32> {
         Some(self.instruction_at(site)?.pc)
+    }
+
+    /// Answers the address the linker placed into one address row.
+    ///
+    /// A row [`decode_linked`] marked holds the resolved address in its
+    /// `target_index` field, where the linker wrote it; every other row
+    /// answers `None`.
+    #[inline]
+    fn linked_address(&self, site: IrSite) -> Option<u32> {
+        let instruction = self.instruction_at(site)?;
+        instruction
+            .address_linked
+            .then_some(instruction.address_target_index)
     }
 
     /// Refuses to write one step back over another.

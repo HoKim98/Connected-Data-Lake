@@ -67,7 +67,35 @@ pub struct LeafContext<'a> {
     pub scratch_offset: u64,
     /// First linear-memory byte this lowering owns, 256-byte aligned.
     pub workspace_offset: u64,
+    /// Chip placement of a stage that spans several chips.
+    pub placement: Option<ChipPlacement>,
 }
+
+/// One stage spread over several chips. Every chip runs the same text;
+/// each chip's linear memory carries its own placement words. Chip index `c`
+/// runs on the card at ring position `c` of the polylogy lease the runtime
+/// opens its sessions over, so the graph's ring order is the chip order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChipPlacement {
+    /// Chips the stage spans.
+    pub chips: u32,
+    /// Guest offset of the placement words: +0 the chip index, +8 the PE
+    /// address of the shared exchange block (written at task entry), +16 the
+    /// exchange sequence, +64 a 64-byte outbox.
+    pub words: u64,
+    /// Byte offset of this stage's exchange area in the shared block.
+    pub area: u64,
+    /// Nonzero tag of this stage's exchange tokens.
+    pub tag: u32,
+}
+
+/// Placement-word offsets relative to [`ChipPlacement::words`].
+pub const PLACEMENT_CHIP: u64 = 0;
+pub const PLACEMENT_SHARED: u64 = 8;
+pub const PLACEMENT_SEQUENCE: u64 = 16;
+pub const PLACEMENT_OUTBOX: u64 = 64;
+/// Linear-memory bytes of the placement words.
+pub const PLACEMENT_BYTES: u64 = 256;
 
 /// Device body that replaces one source record of the closure.
 pub struct LeafBody {
@@ -88,15 +116,49 @@ pub struct LeafLowered {
 pub trait LeafLowering: Send + Sync {
     fn name(&self) -> &str;
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String>;
+    /// Stage key that enables this lowering; `None` runs it on every stage.
+    fn stage_key(&self) -> Option<&str> { None }
+    /// Bytes of the shared exchange area a stage spread over `chips` chips
+    /// takes for this lowering's bodies.
+    fn exchange_bytes(&self, _stage: &Value, _chips: u32) -> Result<u64, String> { Ok(0) }
 }
 
 /// Integration point for device bodies supplied outside the idiom matchers.
 /// Attention bodies from `device_source_attention.rs` join this list; each
-/// entry runs for every native stage after the built-in leaf idioms.
+/// entry runs for every native stage after the built-in leaf idioms. The
+/// expert-mixture, sink-attention, GPT row and MXFP4 lowerings run on the
+/// stages whose role carries their `moe`, `attention`, `rows` and `mxfp4` keys.
 fn source_leaf_lowerings() -> Vec<Box<dyn LeafLowering>> {
     vec![crate::device::NativeSplitBf16OnlineAttention::source_leaf_lowering(),
         Box::new(crate::native_core::NormLeaves), Box::new(crate::native_softmax::SoftmaxLeaves),
-        Box::new(crate::native_softmax::TransposeLeaves), Box::new(crate::native_rows::RowLeaves), Box::new(crate::native_core::PairRowLeaves)]
+        Box::new(crate::native_softmax::TransposeLeaves), Box::new(crate::native_rows::RowLeaves), Box::new(crate::native_core::PairRowLeaves),
+        Box::new(crate::native_moe::MixtureLeaves), Box::new(crate::native_sink_attention::SinkAttentionLeaves),
+        Box::new(crate::native_gpt_rows::GptRowLeaves), Box::new(crate::native_mxfp4::Mxfp4Leaves)]
+}
+
+/// Role keys a kernelwise template hands to its stages' leaf lowerings.
+const LEAF_KEYS: [&str; 4] = ["moe", "attention", "rows", "mxfp4"];
+
+/// PEs of one RNGD cluster, the fused group one stage image drives.
+const CLUSTER_PES: u64 = 4;
+
+/// A role value with every layout expression evaluated: an object with one
+/// operation key is an expression, other objects and arrays map their
+/// members, a string naming a symbol is its value.
+fn evaluate_tree(value: &Value, symbols: &BTreeMap<String, f64>) -> Result<Value, String> {
+    const OPERATIONS: [&str; 8] = ["add", "mul", "max", "min", "sub", "div", "align", "rsqrt"];
+    Ok(match value {
+        Value::Object(object) if object.len() == 1
+            && object.keys().all(|key| OPERATIONS.contains(&key.as_str())) =>
+            Value::from(whole(evaluate(value, symbols)?)?),
+        Value::Object(object) => Value::Object(object.iter()
+            .map(|(key, member)| Ok((key.clone(), evaluate_tree(member, symbols)?)))
+            .collect::<Result<_, String>>()?),
+        Value::Array(items) => Value::Array(items.iter()
+            .map(|item| evaluate_tree(item, symbols)).collect::<Result<_, _>>()?),
+        Value::String(name) if symbols.contains_key(name) => Value::from(whole(symbols[name])?),
+        other => other.clone(),
+    })
 }
 
 impl DescriptorLowering {
@@ -254,6 +316,7 @@ pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &Che
             .ok_or_else(|| format!("kernelwise role {} requires a template", stage.role.key()))?;
         let mut symbols = config_symbols.clone();
         symbols.extend(stage.bucket.symbols().map(|(name, value)| (name.to_owned(), value as f64)));
+        symbols.extend(stage.extents.iter().map(|&(name, value)| (name.to_owned(), value as f64)));
         let arguments = array(role, "arguments")?.iter()
             .map(|word| kernelwise_argument(word, stage, &symbols))
             .collect::<Result<Vec<_>, _>>()?;
@@ -266,18 +329,49 @@ pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &Che
             .map(|widths| widths.iter().map(|expression| evaluate(expression, &symbols)
                 .and_then(whole)).collect::<Result<Vec<_>, _>>()).transpose()?
             .unwrap_or_default();
-        // `bucket_entries`: `{"symbol", "value", "entry"}` items; the first
-        // whose bucket symbol equals its value names the stage's entry.
-        let bucket_entry = role.get("bucket_entries").and_then(Value::as_array)
+        // `bucket_entries`: items naming one bucket symbol and value
+        // (`{"symbol", "value"}`) or several (`{"symbols": {name: value}}`);
+        // the first whose symbols all hold their values gives the stage its
+        // `entry` and its `dense_attention` / `tensor_scores` keys, each in
+        // place of the role's.
+        let bucket_item = role.get("bucket_entries").and_then(Value::as_array)
             .and_then(|items| items.iter().find(|item| {
-                item.get("symbol").and_then(Value::as_str)
-                    .and_then(|symbol| symbols.get(symbol))
+                let named = item.get("symbol").and_then(Value::as_str)
                     .zip(item.get("value").and_then(Value::as_f64))
-                    .is_some_and(|(bound, value)| *bound == value)
-            }))
-            .and_then(|item| item.get("entry"));
-        Ok(json!({
-            "entry": bucket_entry.or_else(|| role.get("entry")).cloned()
+                    .into_iter().collect::<Vec<_>>();
+                let listed = item.get("symbols").and_then(Value::as_object).map(|map| map.iter()
+                    .filter_map(|(name, value)| value.as_f64().map(|value| (name.as_str(), value)))
+                    .collect::<Vec<_>>()).unwrap_or_default();
+                let pairs = named.into_iter().chain(listed).collect::<Vec<_>>();
+                !pairs.is_empty() && pairs.iter()
+                    .all(|(symbol, value)| symbols.get(*symbol).is_some_and(|bound| bound == value))
+            }));
+        let key = |name: &str| bucket_item.and_then(|item| item.get(name))
+            .or_else(|| role.get(name));
+        // `chip_split`: `[[port, axis], ..]` ports split over the chips
+        // along one axis, an input by its selector and an output as
+        // `{"output": selector}` (port ordinals count the inputs first);
+        // every other port holds the whole tensor on each chip.
+        let chip_split = role.get("chip_split").and_then(Value::as_array).map(|pairs| pairs.iter()
+            .map(|pair| match pair.as_array().map(Vec::as_slice) {
+                Some([port, axis]) => {
+                    let ordinal = match port.get("output") {
+                        Some(output) => stage.inputs.len() as u64
+                            + port_index(output, &stage.outputs, "chip_split")?,
+                        None => port_index(port, &stage.inputs, "chip_split")?,
+                    };
+                    Ok(json!([ordinal, axis.as_u64().ok_or_else(|| format!("chip_split axis {axis}"))?]))
+                }
+                _ => Err(format!("chip_split entry {pair} names [port, axis]")),
+            }).collect::<Result<Vec<_>, String>>()).transpose()?.unwrap_or_default();
+        let mut leaf_keys = serde_json::Map::new();
+        for name in LEAF_KEYS {
+            if let Some(value) = key(name) {
+                leaf_keys.insert(name.to_owned(), evaluate_tree(value, &symbols)?);
+            }
+        }
+        let mut described = json!({
+            "entry": key("entry").cloned()
                 .ok_or_else(|| format!("kernelwise role {} requires entry", stage.role.key()))?,
             "role": stage.role.manifest_role(),
             "bucket": bucket_value(stage.bucket),
@@ -287,15 +381,16 @@ pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &Che
             "port_widths": role.get("port_widths").and_then(Value::as_bool).unwrap_or(true),
             // Role key `dense_attention`: the attention leaf carries the
             // tensor-unit path (`device_separate_attention.rs`).
-            "dense_attention": role.get("dense_attention").and_then(Value::as_bool)
-                .unwrap_or(false),
+            "dense_attention": key("dense_attention").and_then(Value::as_bool).unwrap_or(false),
             // Role key `tensor_scores`: the attention leaf's row path takes
             // its query-key dot products from the tensor unit.
-            "tensor_scores": role.get("tensor_scores").and_then(Value::as_bool)
-                .unwrap_or(false),
+            "tensor_scores": key("tensor_scores").and_then(Value::as_bool).unwrap_or(false),
             "source_conditions": role.get("source_conditions").cloned().unwrap_or(json!([])),
             "clusters_per_chip": clusters,
-        }))
+        });
+        if !chip_split.is_empty() { described["chip_split"] = Value::Array(chip_split); }
+        described.as_object_mut().unwrap().extend(leaf_keys);
+        Ok(described)
     }).collect()
 }
 
@@ -452,7 +547,17 @@ fn unlabeled_shape(axes: &[TaggedAxis]) -> CborValue {
             .map(|axis| CborValue::Unsigned(axis.size)).collect()))]))]))])
 }
 
-fn port(value: &Value, index: u64)
+/// Placement of one public tensor over a stage's chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Distribution {
+    /// Every chip holds the whole tensor.
+    Whole { chips: u64 },
+    /// Chip `c` holds indices `c·stride ..` of `axis`; the last chips hold
+    /// fewer indices or none, and every chip allocates `stride` of them.
+    Split { chips: u64, axis: usize, stride: u64 },
+}
+
+fn port(value: &Value, index: u64, distribution: Distribution)
     -> Result<(TensorPort, EdfBlock), String>
 {
     let element_type = text(value, "dtype")?.to_owned();
@@ -467,31 +572,72 @@ fn port(value: &Value, index: u64)
         Ok(TaggedAxis { tag: AxisTag::LabelStride { label: i.to_string(), stride: 1 },
             size: integer(extent)? })
     }).collect::<Result<Vec<_>, String>>()?;
-    let size = axes.iter().map(|axis| axis.size).product::<u64>() * element_bytes;
-    let layout = shape(&axes);
+    let total = axes.iter().map(|axis| axis.size).product::<u64>() * element_bytes;
+    let (layout, size, fragments_by_chip) = match distribution {
+        Distribution::Whole { chips } => {
+            let mut layout = shape(&axes);
+            layout.inter_chip_axes = vec![TaggedAxis { tag: AxisTag::Broadcast, size: chips }];
+            // The serving loader derives each public tensor's PCIe
+            // projection from its host/DRAM Copy edge. CopySlice
+            // coordinates describe byte ranges.
+            let endpoint = CopySlice {
+                axes: vec![StridedAxis { tag: AxisTag::None, size: total, stride: 1 }], base: 0,
+            };
+            let whole = CopyFragment { source: endpoint.clone(), destination: endpoint };
+            (layout, total, vec![vec![whole]; chips as usize])
+        }
+        Distribution::Split { chips, axis, stride } => {
+            let extent = axes.get(axis).map(|axis| axis.size)
+                .ok_or_else(|| format!("chip split axis {axis} of a rank-{} tensor", axes.len()))?;
+            let outer = axes[..axis].iter().map(|axis| axis.size).product::<u64>();
+            let inner = axes[axis + 1..].iter().map(|axis| axis.size).product::<u64>() * element_bytes;
+            let mut local = axes.clone();
+            local[axis].size = stride;
+            let mut layout = shape(&local);
+            layout.inter_chip_axes = vec![TaggedAxis {
+                tag: AxisTag::LabelStride { label: axis.to_string(), stride }, size: chips }];
+            let fragments = (0..chips).map(|chip| {
+                let first = chip * stride;
+                let count = extent.saturating_sub(first).min(stride);
+                if count == 0 { return Vec::new(); }
+                let slice = |pitch: u64, base: u64| {
+                    let mut slice_axes = Vec::new();
+                    if outer > 1 {
+                        slice_axes.push(StridedAxis { tag: AxisTag::None, size: outer, stride: pitch });
+                    }
+                    slice_axes.push(StridedAxis { tag: AxisTag::None, size: count * inner, stride: 1 });
+                    CopySlice { axes: slice_axes, base }
+                };
+                vec![CopyFragment { source: slice(extent * inner, first * inner),
+                    destination: slice(stride * inner, 0) }]
+            }).collect();
+            (layout, outer * stride * inner, fragments)
+        }
+    };
     let signature = TensorSignature::distributed(&layout, &axes, element_type.clone());
     let placeholder = TensorPlaceholder::dram(text(value, "name")?.into(),
         &layout, &axes, element_type.clone(), Some(&layout.inter_chip_axes[0]), None, vec![]);
-    // The serving loader derives each public tensor's PCIe projection from
-    // its host/DRAM Copy edge. CopySlice coordinates describe byte ranges.
-    let endpoint = CopySlice {
-        axes: vec![StridedAxis { tag: AxisTag::None, size, stride: 1 }], base: 0,
-    };
     let mut host = TensorPlaceholder::host(unlabeled_shape(&axes), element_type);
     host.name = text(value, "name")?.into();
     host.buffer_type = String::from("Host");
     let host_transfer = Some(HostTransfer {
         tensor_index: index + 1,
         placeholder: host,
-        fragments_by_chip: vec![vec![CopyFragment {
-            source: endpoint.clone(), destination: endpoint,
-        }]],
+        fragments_by_chip,
     });
     Ok((TensorPort {
         binding: TaskTensorBinding { tensor_index: index, block_index: index / 2,
             offset: 0, size_in_bytes: size },
         signature, placeholder, host_transfer,
     }, block(size, vec![])))
+}
+
+/// The nonzero exchange tag of EDF `ordinal`: the loader identity's leading
+/// hexadecimal digits mixed with the ordinal, distinct per compile.
+fn exchange_tag(uuid: &str, ordinal: usize) -> u32 {
+    let digits = uuid.chars().filter(char::is_ascii_hexdigit).take(8).collect::<String>();
+    let prefix = u32::from_str_radix(&digits, 16).unwrap_or(0);
+    (prefix ^ (ordinal as u32 + 1).rotate_left(16)).max(1)
 }
 
 impl DeviceLowering for DescriptorLowering {
@@ -578,6 +724,14 @@ impl DeviceLowering for DescriptorLowering {
             .unwrap_or(true);
         let deployment_clusters = self.deployment.get("clusters_per_chip")
             .and_then(Value::as_u64).unwrap_or(2);
+        // PEs per chip cluster; the loader's tensor-parallel size counts the
+        // PEs of every chip the deployment spans.
+        let cluster_pes = self.deployment.get("cluster_pes").and_then(Value::as_u64)
+            .unwrap_or(CLUSTER_PES);
+        let parallel_pes = u64::from(identity.parallel_config.tensor_parallel_size);
+        // Exchange areas of the multi-chip stages, disjoint in the shared
+        // block that every stage of a chip shares.
+        let mut exchange_end = 0_u64;
         let mut result = Vec::with_capacity(stages.len());
         let mut object_bindings = Vec::new();
         let mut native_bindings = Vec::new();
@@ -606,7 +760,15 @@ impl DeviceLowering for DescriptorLowering {
             let entry = entry.as_str();
             let clusters = stage.get("clusters_per_chip").and_then(Value::as_u64)
                 .unwrap_or(deployment_clusters) as u32;
-            eprintln!("{}: {} {} entry {entry} (record {record})", variant.edf_path,
+            // Chips: the tensor-parallel PEs over the PEs of one chip's
+            // clusters; a group within one chip spans one chip.
+            let chip_pes = u64::from(clusters) * cluster_pes;
+            let chips = parallel_pes.div_ceil(chip_pes).max(1);
+            if chips > 1 && parallel_pes % chip_pes != 0 {
+                return Err(format!("{}: {parallel_pes} tensor-parallel PEs leave a partial chip of \
+                    {clusters} clusters × {cluster_pes} PEs", variant.edf_path));
+            }
+            eprintln!("{}: {} {} entry {entry} (record {record}) chips {chips}", variant.edf_path,
                 variant.scheduler.role, stage.get("bucket").unwrap_or(&Value::Null));
             let input_values = array(stage, "inputs")?;
             let output_values = array(stage, "outputs")?;
@@ -917,12 +1079,34 @@ impl DeviceLowering for DescriptorLowering {
                     array_comparison_tasks.len());
             }
             let mut leaf_offset = (array_comparison_offset + array_comparison_bytes).next_multiple_of(256);
+            let enabled = |lowering: &&Box<dyn LeafLowering>| lowering.stage_key()
+                .is_none_or(|key| stage.get(key).is_some());
+            // A stage over several chips keeps its placement words in linear
+            // memory and its exchange area in the shared block.
+            let placement = if chips > 1 {
+                let words = leaf_offset;
+                leaf_offset += PLACEMENT_BYTES;
+                let mut area_bytes = 0;
+                for lowering in self.leaf_lowerings.iter().filter(enabled) {
+                    area_bytes += lowering.exchange_bytes(stage, chips as u32)
+                        .map_err(|error| format!("{} {}: {error}", variant.edf_path, lowering.name()))?
+                        .next_multiple_of(256);
+                }
+                let area = exchange_end;
+                exchange_end += area_bytes;
+                if area_bytes > 0 {
+                    eprintln!("{}: exchange area {area:#x}..{exchange_end:#x}", variant.edf_path);
+                }
+                Some((ChipPlacement { chips: chips as u32, words, area,
+                    tag: exchange_tag(&identity.uuid, ordinal) }, area_bytes))
+            } else { None };
             let mut leaf_bodies = Vec::new();
-            for lowering in &self.leaf_lowerings {
+            for lowering in self.leaf_lowerings.iter().filter(enabled) {
                 let lowered = lowering.lower(&LeafContext {
                     image: input.image, polyasm_bytes: input.polyasm_bytes,
                     root_record: record, closure: &closure.reachable_records, stage,
                     invocation_offset, scratch_offset, workspace_offset: leaf_offset,
+                    placement: placement.map(|(placement, _)| placement),
                 }).map_err(|error| format!("{} {}: {error}", variant.edf_path, lowering.name()))?;
                 if !lowered.bodies.is_empty() {
                     eprintln!("{}: {} {} bodies", variant.edf_path, lowered.bodies.len(), lowering.name());
@@ -1088,12 +1272,20 @@ impl DeviceLowering for DescriptorLowering {
                 variant.edf_path, callable.image.native_stack_bytes,
                 callable.image.register_file_bytes, callable.image.text.len());
             // X0: weight, reserved, two stack blocks, then I/O allocations.
+            // A stage over several chips takes the private native stack at
+            // slot 2 and the shared exchange block at slot 3, the loader's
+            // NpuDram and NpuDramShared stack ordinals.
             let registers = EdfTensorSlice { table_slot: 2, offset: 0,
                 block_bytes: callable.image.register_file_bytes as u64 };
-            let native_stack = EdfTensorSlice { table_slot: 3, offset: 0,
+            let native_stack = EdfTensorSlice { table_slot: if chips > 1 { 2 } else { 3 }, offset: 0,
                 block_bytes: native_stack_bytes };
+            let shared_exchange = placement.filter(|&(_, bytes)| bytes > 0).map(|(placement, bytes)|
+                (placement, EdfTensorSlice { table_slot: 3, offset: 0, block_bytes: placement.area + bytes }));
             let linear_memory = EdfTensorSlice { table_slot: 0, offset: 0,
                 block_bytes: memory_bytes };
+            let splits = stage.get("chip_split").and_then(Value::as_array).map(|pairs| pairs.iter()
+                .filter_map(|pair| Some((pair.get(0)?.as_u64()? as usize, pair.get(1)?.as_u64()? as usize)))
+                .collect::<BTreeMap<_, _>>()).unwrap_or_default();
             let mut io_blocks = Vec::new();
             let mut inputs = Vec::new();
             let mut outputs = Vec::new();
@@ -1102,7 +1294,18 @@ impl DeviceLowering for DescriptorLowering {
             let mut invalidate = Vec::new();
             for (i, value) in input_values.iter().chain(output_values).enumerate() {
                 let is_output = i >= input_values.len();
-                let (tensor, allocation) = port(value, i as u64 * 2)?;
+                let distribution = match splits.get(&i).filter(|_| chips > 1) {
+                    Some(&axis) => {
+                        let extent = array(value, "shape")?.get(axis).map(integer).transpose()?
+                            .ok_or_else(|| format!("chip split axis {axis} of port {i}"))?;
+                        Distribution::Split { chips, axis, stride: extent.div_ceil(chips) }
+                    }
+                    None => Distribution::Whole { chips },
+                };
+                let (tensor, mut allocation) = port(value, i as u64 * 2, distribution)?;
+                // Outputs of a stage over several chips sit in peer-visible
+                // memory, as the loader's chip-to-chip copies read them.
+                if is_output && chips > 1 { allocation.kind = String::from("NpuDramShared"); }
                 let slice = EdfTensorSlice { table_slot: 4 + i as u32,
                     offset: 0, block_bytes: allocation.size };
                 let mutable = value.get("mutable").and_then(Value::as_bool).unwrap_or(false);
@@ -1169,17 +1372,26 @@ impl DeviceLowering for DescriptorLowering {
                 // their invocation words in linear memory.
                 linear_words: device_matrix && !matrix_tasks.is_empty(),
                 port_records: stage_base.filter(|_| profile_stages).map(|base| base + 16 * 16),
+                // The exchange bodies find the shared block in their
+                // placement words.
+                entry_addresses: shared_exchange.map(|(placement, slice)|
+                    vec![(slice, placement.words + PLACEMENT_SHARED)]).unwrap_or_default(),
             })?;
-            let mut tasks = vec![ClusterTask { chip: 0, cluster: 0, task }];
-            for cluster in 1..clusters {
-                let mut a = RngdAssembler::new();
-                a.exit_runtime_pointer(0)?;
-                tasks.push(ClusterTask { chip: 0, cluster, task: NativeDeviceTask {
-                    bytes: a.finish()?, required_load_alignment: 256,
-                }});
+            // Every chip runs the same text on cluster 0; the other clusters
+            // return at entry.
+            let mut tasks = Vec::new();
+            for chip in 0..chips as u32 {
+                tasks.push(ClusterTask { chip, cluster: 0, task: task.clone() });
+                for cluster in 1..clusters {
+                    let mut a = RngdAssembler::new();
+                    a.exit_runtime_pointer(0)?;
+                    tasks.push(ClusterTask { chip, cluster, task: NativeDeviceTask {
+                        bytes: a.finish()?, required_load_alignment: 256,
+                    }});
+                }
             }
             let memory_chip = TaggedAxis {
-                tag: AxisTag::LabelStride { label: "chip".into(), stride: 1 }, size: 1,
+                tag: AxisTag::LabelStride { label: "chip".into(), stride: 1 }, size: chips,
             };
             let memory_inner = StridedAxis {
                 tag: AxisTag::LabelStride { label: "inner".into(), stride: 1 },
@@ -1200,19 +1412,39 @@ impl DeviceLowering for DescriptorLowering {
                 let start = offset as usize;
                 initial_memory[start..start + data.len()].copy_from_slice(&data);
             }
+            // Each chip's linear memory: the same image and constants, its
+            // own chip index in the placement words.
+            let weight_bytes = match placement {
+                Some((placement, _)) => {
+                    let mut chips_memory = Vec::with_capacity(initial_memory.len() * chips as usize);
+                    for chip in 0..chips {
+                        let start = chips_memory.len() + (placement.words + PLACEMENT_CHIP) as usize;
+                        chips_memory.extend_from_slice(&initial_memory);
+                        chips_memory[start..start + 8].copy_from_slice(&chip.to_le_bytes());
+                    }
+                    chips_memory
+                }
+                None => initial_memory,
+            };
+            let dram_stack_blocks = if chips > 1 {
+                let shared = shared_exchange.map(|(_, slice)| slice.block_bytes).unwrap_or(0);
+                vec![StackBlock { block: block(native_stack_bytes, vec![]), tensor_offsets: BTreeMap::new() },
+                    StackBlock { block: EdfBlock { size: shared, kind: "NpuDramShared".into(),
+                        buffer: EdfBytes::Inline(vec![]) }, tensor_offsets: BTreeMap::new() }]
+            } else {
+                vec![StackBlock { block: block(registers.block_bytes, vec![]), tensor_offsets: BTreeMap::new() },
+                    StackBlock { block: block(native_stack_bytes, vec![]), tensor_offsets: BTreeMap::new() }]
+            };
             let edf = EdfStage {
                 role: variant.scheduler.role.clone(), bucket: variant.scheduler.bucket.clone(),
-                edf_path: variant.edf_path.clone(), chip_count: 1, clusters_per_chip: clusters,
+                edf_path: variant.edf_path.clone(), chip_count: chips as u32, clusters_per_chip: clusters,
                 tasks, inputs, outputs, io_blocks,
                 weight_block: WeightBlock {
-                    block: block(memory_bytes, initial_memory),
+                    block: block(memory_bytes * chips, weight_bytes),
                     host_shape: memory_host_shape.to_cbor(),
                     dram_shape: memory_shape.to_cbor(),
                 },
-                dram_stack_blocks: vec![
-                    StackBlock { block: block(registers.block_bytes, vec![]), tensor_offsets: BTreeMap::new() },
-                    StackBlock { block: block(native_stack_bytes, vec![]), tensor_offsets: BTreeMap::new() },
-                ],
+                dram_stack_blocks,
                 sram_stack_size: 0, io_block_map: BTreeMap::new(), tensor_aliases: BTreeMap::new(),
             };
             let cbor = input.scratch_directory.join(format!("polytime-{ordinal:05}.edf.cbor"));

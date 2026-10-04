@@ -79,12 +79,16 @@ pub struct MatmulPlan {
     /// that the streamed form declines at run time; without it those calls
     /// run on the core and the body drops the K-group text.
     pub one_row_groups: bool,
+    /// MAC rows (4; 0 keeps the eight-row shape) of the narrow stationary
+    /// slices of one-row bodies: a call whose channels fit one panel of
+    /// `2 · narrow_mac_rows` channels per slice takes that shape.
+    pub narrow_mac_rows: u64,
 }
 
 impl Default for MatmulPlan {
     fn default() -> Self {
         Self { k_split: KSplit::Fit, placement: Placement::CLUSTER, phases: None,
-            stationary: 11, max_rows: None, one_row_groups: true }
+            stationary: 11, max_rows: None, one_row_groups: true, narrow_mac_rows: 4 }
     }
 }
 
@@ -742,9 +746,26 @@ pub fn emit_callable_shared(columns: &[u64], plan: MatmulPlan)
         let narrow = (cross_slice::narrow(plan.stationary)
             || (plan.max_rows != Some(1) && cross_slice::whole_groups(width)))
             && cross_blocks.0.is_some();
+        // One-row calls whose channels fit one panel of narrow slices take
+        // the narrow blocks.
+        let narrow_blocks = if plan.max_rows == Some(1) && plan.narrow_mac_rows > 0 && !narrow {
+            (stationary::narrow_block(&mut a, width, MatrixOutput::F32, plan.stationary,
+                plan.narrow_mac_rows)?,
+             stationary::narrow_block(&mut a, width, MatrixOutput::Bf16, plan.stationary,
+                plan.narrow_mac_rows)?)
+        } else { (None, None) };
         match (stationary_blocks, cross_blocks) {
             ((Some(f32_block), Some(bf16_block)), _) if !narrow => {
                 select(&mut a, f32_block, bf16_block)?;
+                if let (Some(f32_narrow), Some(bf16_narrow)) = narrow_blocks {
+                    let wide_panel = a.label();
+                    a.load(Width::Dword, 2, 31, OUTPUTS)?;
+                    a.mov_imm64(3, 64 * pes as u64 * 2 * plan.narrow_mac_rows)?;
+                    a.cmp_reg64(2, 3)?;
+                    a.b_cond(Condition::Hi, wide_panel)?;
+                    select(&mut a, f32_narrow, bf16_narrow)?;
+                    a.bind(wide_panel)?;
+                }
                 a.b(copies_entry)?;
                 stationary_widths = true;
             }
@@ -2381,15 +2402,22 @@ pub(crate) const PASS_SLICE_STRIDE: u64 = 0x40_0000;
 /// `None` for K outside the stationary schedule.
 pub(crate) fn stationary_pass_images(columns: u64, rows: u16)
     -> Result<Option<(Vec<u8>, [u8; 256], [u8; 128])>, String> {
-    let Some(shape) = stationary::Shape::of(columns, MatrixOutput::F32) else { return Ok(None) };
-    if shape.slots() * shape.part_flits() * u64::from(rows) > u64::from(u32::MAX) {
+    stationary_pass_images_as(columns, rows, MatrixOutput::F32)
+}
+
+/// [`stationary_pass_images`] with the Commit in `output`: FP32 rows of 64
+/// bytes, or BF16 rows of 32 bytes (channels 0..8, then 8..16, each sum
+/// rounded to nearest even) at `PASS_COMMIT + 32·r`.
+pub(crate) fn stationary_pass_images_as(columns: u64, rows: u16, output: MatrixOutput)
+    -> Result<Option<(Vec<u8>, [u8; 256], [u8; 128])>, String> {
+    let Some(shape) = stationary::Shape::of(columns, output) else { return Ok(None) };
+    if shape.feed_flits() * u64::from(rows) > u64::from(u32::MAX) {
         return Ok(None);
     }
-    let mut main = stationary::main_template(shape, MatrixOutput::F32)?;
+    let mut main = stationary::main_template(shape, output)?;
     for offset in [stationary::FETCH_ROWS, stationary::ITER_ROWS, stationary::COMMIT_ROWS] {
         main.set_u16(offset as usize, rows)?;
     }
-    main.set_u32(stationary::FETCH_FLITS as usize,
-        (shape.slots() * shape.part_flits() * u64::from(rows)) as u32)?;
+    main.set_u32(stationary::FETCH_FLITS as usize, (shape.feed_flits() * u64::from(rows)) as u32)?;
     Ok(Some((main.bytes().to_vec(), stationary::trf_image(shape)?, sram_page_table())))
 }

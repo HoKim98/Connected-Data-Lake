@@ -45,6 +45,8 @@ std = [
 
 clap = ["dep:clap", "polytime/clap", "std", "wasm-direct-core/clap"]
 npu = ["std", "polytime-machine-npu/linux"]
+# `POLYTIME_NPU=emulate` runs linear-class offloads on the emulated RNGD PE.
+npu-emulate = ["npu", "dep:polytime-pe-emulate"]
 # `--polytime-emitter llvm` 이 LLVM 21 AOT 방출기를 고른다.
 llvm = ["dep:polytime-llvm-aot"]
 
@@ -108,6 +110,7 @@ polytime-core = { workspace = true }
 polytime-machine-host = { workspace = true }
 polytime-machine-wasm = { workspace = true }
 polytime-machine-npu = { workspace = true }
+polytime-pe-emulate = { workspace = true, optional = true }
 polytime-fxb-compiler = { path = "../../contrib/polytime-fxb-compiler", optional = true }
 polytime-llvm-aot = { path = "../../contrib/polytime-llvm-aot", optional = true }
 polytime = { workspace = true, features = ["runtime-portable"] }

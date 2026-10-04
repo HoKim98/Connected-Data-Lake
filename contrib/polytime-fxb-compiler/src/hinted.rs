@@ -65,16 +65,30 @@ pub fn carries_npu_hint(polyasm_bytes: &[u8]) -> Result<bool, String> {
     Ok(false)
 }
 
-/// One hinted callee whose closure passes the static portability scan.
+/// How a hinted callee reaches the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalleeClass {
+    /// The closure passes the static portability scan: one EDF stage per
+    /// traced bucket, one port per address word.
+    Port,
+    /// The closure runs over the whole guest linear block at the CPU's
+    /// addresses ([`SourcePlan::linear_admission`], `crate::linear`).
+    Linear,
+}
+
+/// One hinted callee whose closure passes the static portability scan or
+/// the linear class.
 #[derive(Clone, Debug)]
 pub struct HintedCallee {
     pub record: u32,
     pub entry: String,
     pub sites: Vec<MarkedCallsite>,
+    pub class: CalleeClass,
 }
 
-/// Hinted callees of an image whose closures pass [`SourcePlan::admissions`],
-/// and the refusal of every other hinted callee.
+/// Hinted callees of an image whose closures pass [`SourcePlan::admissions`]
+/// (port class) or [`SourcePlan::linear_admission`] (linear class), and the
+/// refusal of every other hinted callee.
 pub fn hinted_callees(image: &RuntimeImage, source: &SourcePlan)
     -> Result<(Vec<HintedCallee>, Vec<(u32, String)>), String>
 {
@@ -82,14 +96,21 @@ pub fn hinted_callees(image: &RuntimeImage, source: &SourcePlan)
     let mut refused = Vec::new();
     for admission in source.admissions(image)? {
         let record = admission.root_record;
-        if let Some(issue) = admission.issues.first() {
-            refused.push((record, format!("{} at {}:{} ({:?})", issue.reason, issue.record,
-                issue.pc, issue.opcode)));
-            continue;
-        }
+        let class = match admission.issues.first() {
+            None => CalleeClass::Port,
+            Some(issue) => match SourcePlan::linear_admission(image, &admission) {
+                Ok(()) => CalleeClass::Linear,
+                Err(linear) => {
+                    refused.push((record, format!("{} at {}:{} ({:?}); linear class: {linear}", issue.reason,
+                        issue.record, issue.pc, issue.opcode)));
+                    continue;
+                }
+            },
+        };
         admitted.push(HintedCallee { record,
             entry: image.record_name(record).unwrap_or("").to_owned(),
-            sites: source.hint_calls().filter(|call| call.callee_record == record).copied().collect() });
+            sites: source.hint_calls().filter(|call| call.callee_record == record).copied().collect(),
+            class });
     }
     Ok((admitted, refused))
 }

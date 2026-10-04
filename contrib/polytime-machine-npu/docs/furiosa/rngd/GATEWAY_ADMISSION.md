@@ -1,8 +1,8 @@
-# Gateway 적재 판정·상주·FXB 캐시
+# Gateway 적재 조건·상주·FXB 캐시
 
-Gateway는 정적 이식성 검사를 통과한 힌트 콜리를 binding으로 연결하고, warm-up에서 관측한 bucket 중 차등 실행을 통과한 bucket을 NPU에서 실행한다. 나머지 bucket은 CPU 본문을 실행한다.
+Gateway는 정적 이식성 조건을 충족하는 힌트 콜리를 binding으로 연결하고, warm-up에서 관측한 bucket 중 차등 실행 결과가 CPU 결과와 일치하는 bucket을 NPU에서 실행한다. 나머지 bucket은 CPU 본문을 실행한다.
 
-## 정적 이식성 검사
+## 정적 이식성 조건
 
 `polytime-fxb-compiler/src/source.rs::SourcePlan::admissions`가 콜리 폐포의 `ClosureIssue`를 기록하고 `hinted.rs::hinted_callees`가 issue 0개 콜리를 binding한다. `discover_for(image, Architecture)`가 힌트 대상 장치를 고른다.
 
@@ -20,7 +20,7 @@ Gateway는 정적 이식성 검사를 통과한 힌트 콜리를 binding으로 �
 
 ## 차등 실행 (`offload/admission.rs::admit`)
 
-입력·결과 포착을 모두 가진 bucket마다 별도 guest memory에 포착 입력, 파일 영역 byte(live guest memory에서 복사), 새 주소의 인자 word를 놓고 서빙 경로 `execute`로 장치에서 실행한다. `differential::agreement`(정수 byte 일치, 부동소수 `|d−c| ≤ |c|/16 + rms/32`, 상대 L2 ≤ 1/64, 원소는 최소 쓰기 폭 2→BF16·4→FP32)로 CPU 결과와 비교한다. class stage는 low·high 값의 reference 호출도 재실행한다([RUNTIME_WORDS.md](RUNTIME_WORDS.md)). 허용치 초과·장치 오류·`Declined` 상태의 bucket·class plan은 지워지고 그 호출은 CPU 본문을 실행한다.
+입력·결과 포착을 모두 가진 bucket마다 별도 guest memory에 포착 입력, 파일 영역 byte(live guest memory에서 복사), 그 memory 주소로 재배치한 인자 word를 놓고 서빙 경로 `execute`로 장치에서 실행한다. `differential::agreement`(정수 byte 일치, 부동소수 `|d−c| ≤ |c|/16 + rms/32`, 상대 L2 ≤ 1/64, 원소는 최소 쓰기 폭 2→BF16·4→FP32)로 CPU 결과와 비교한다. class stage는 low·high 값의 reference 호출도 재실행한다([RUNTIME_WORDS.md](RUNTIME_WORDS.md)). 허용치 초과·장치 오류·`Declined` 상태의 bucket·class plan은 지워지고 그 호출은 CPU 본문을 실행한다.
 
 ## 상주와 FXB 캐시
 

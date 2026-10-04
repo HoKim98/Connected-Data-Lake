@@ -1,0 +1,41 @@
+//! The polylogy topology graph: machines, NUMA nodes and memory tiers, the
+//! PCI tree with its ACS state, IOMMU groups, modules, class devices,
+//! network interfaces, InfiniBand ports, switches and VMs, merged from
+//! fragments by discovered identity, with the placement model polylogy
+//! leases accelerators by.
+//!
+//! The crate holds the model alone and calls no host operation; the probe
+//! fills it, the control plane acts on it, and a host build answers
+//! placement for the offload runtime from the same source.
+#![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
+#![no_std]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
+pub mod class;
+pub mod edge;
+pub mod graph;
+pub mod id;
+pub mod lease;
+pub mod model;
+pub mod vertex;
+#[cfg(feature = "works")]
+mod works;
+
+pub use self::{
+    class::{AcceleratorClass, ExternalLock, LockProtocol, ModuleSpec},
+    edge::{Edge, EdgeBody, EdgeKind},
+    graph::{DomainNode, Graph, Summary, View},
+    lease::{
+        Availability, Demand, Holder, Lease, LeaseMode, LeasedDevice,
+        PlacedDevice, Placement, PreviousBinding, VmHandle,
+    },
+    model::{
+        Calibration, Candidate, Hop, KRange, Offload, OffloadEstimate,
+        PathClass, Route, Workload, k_range, link_gbps, offload_efficiency,
+        place, rank,
+    },
+    vertex::{Body, Kind, Vertex},
+};

@@ -14,7 +14,7 @@
 | `0x100` | Sub `+0x83` high nibble과 `+0x84` | TRF row count |
 | `0x200` | Sub `+0x92` u16 | vector register-file row count |
 
-각 limits 배열은 u16 여덟 원소가 모두 양수일 때 unit bit를 제공한다. DPE fetch·compute·commit mask는 `0x03|0x04|0x20=0x27`, vector 경로는 `0x03|0x08|0x20=0x2b`다. 설치 b7 ELF `0x82f1920`은 Main bitmap을, `0x82f2040`은 Sub bitmap을 산출한다. `pcmpeqw`·`pmovmskb`는 limits의 영 원소를 판별한다.
+각 limits 배열은 u16 여덟 원소가 모두 양수이면 unit bit를 제공한다. DPE fetch·compute·commit mask는 `0x03|0x04|0x20=0x27`, vector 경로는 `0x03|0x08|0x20=0x2b`다. 설치 b7 ELF `0x82f1920`은 Main bitmap을, `0x82f2040`은 Sub bitmap을 산출한다. `pcmpeqw`·`pmovmskb`는 limits의 영 원소를 판별한다.
 
 ```sh
 RNGD_ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so

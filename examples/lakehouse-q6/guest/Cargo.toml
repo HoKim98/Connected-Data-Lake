@@ -16,6 +16,13 @@ default = []
 # `wasm-direct-core` and `wasm-direct-http` through the per-functionality
 # features listed below.  The `std` suite is never forwarded.
 std = []
+# The lakehouse-q6 pods as wasm-direct works (`src/works.rs`), which the
+# polylogy node agent runs; the Q6 runner's artifact leaves them out and
+# publishes its one work.
+works = [
+    "wasm-direct-core/builtins-clock",
+    "wasm-direct-core/builtins-time",
+]
 
 [dependencies]
 arrow-array = { version = "=58.1.0", default-features = false }

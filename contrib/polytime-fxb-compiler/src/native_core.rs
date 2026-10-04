@@ -586,6 +586,51 @@ pub fn append_copy(a: &mut RngdAssembler, entry: Label) -> Result<(), String> {
     Ok(())
 }
 
+/// Append the [`crate::native_copy::emit_indexed_rows`] routine at `entry`,
+/// 64-byte aligned.
+pub fn append_indexed_rows(a: &mut RngdAssembler, entry: Label) -> Result<(), String> {
+    while a.word_count() % 16 != 0 { a.emit_word(0xd503_201f); }
+    a.bind(entry)?;
+    for word in crate::native_copy::emit_indexed_rows()?.chunks(4) {
+        a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+    }
+    Ok(())
+}
+
+/// Copy X`words` 8-byte words from X`src` to X`dst`, both advancing past
+/// them: four words a step through paired loads and stores of X`temps`
+/// while four remain (X`steps` counts them), then single words. X`words`
+/// ends at 0.
+pub fn copy_words(a: &mut RngdAssembler, src: u8, dst: u8, words: u8, steps: u8, temps: [u8; 4])
+    -> Result<(), String> {
+    let (quad, single, word, done) = (a.label(), a.label(), a.label(), a.label());
+    let [t0, t1, t2, t3] = temps.map(u32::from);
+    let (n, d) = (u32::from(src), u32::from(dst));
+    a.lsr_imm64(steps, words, 2)?;
+    a.mov_imm64(t0 as u8, 3)?;
+    a.and_reg64(words, words, t0 as u8)?;
+    a.cmp_imm64(steps, 0)?;
+    a.b_cond(Condition::Eq, single)?;
+    a.bind(quad)?;
+    a.emit_word(0xa8c1_0000 | (t1 << 10) | (n << 5) | t0); // ldp t0, t1, [src], #16
+    a.emit_word(0xa8c1_0000 | (t3 << 10) | (n << 5) | t2); // ldp t2, t3, [src], #16
+    a.emit_word(0xa881_0000 | (t1 << 10) | (d << 5) | t0); // stp t0, t1, [dst], #16
+    a.emit_word(0xa881_0000 | (t3 << 10) | (d << 5) | t2); // stp t2, t3, [dst], #16
+    a.sub_imm64(steps, steps, 1)?;
+    a.cmp_imm64(steps, 0)?;
+    a.b_cond(Condition::Ne, quad)?;
+    a.bind(single)?;
+    a.cmp_imm64(words, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    a.bind(word)?;
+    a.emit_word(0xf840_8400 | (n << 5) | t0); // ldr t0, [src], #8
+    a.emit_word(0xf800_8400 | (d << 5) | t0); // str t0, [dst], #8
+    a.sub_imm64(words, words, 1)?;
+    a.cmp_imm64(words, 0)?;
+    a.b_cond(Condition::Ne, word)?;
+    a.bind(done)
+}
+
 /// Copy X11 bytes from X10 to X9: the embedded routine moves the aligned
 /// body and a word or byte loop moves what it leaves. Uses X9..X12.
 pub fn call_copy(a: &mut RngdAssembler, copy_entry: Label) -> Result<(), String> {

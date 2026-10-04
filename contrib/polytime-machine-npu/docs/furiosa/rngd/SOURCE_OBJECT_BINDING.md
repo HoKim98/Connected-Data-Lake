@@ -1,6 +1,6 @@
-# 일반 함수와 PE 객체의 호출 계약
+# 일반 함수와 PE 객체의 호출 결합
 
-`pe_object_link.source_polyasm`은 일반 Rust 함수의 PolyASM 라이브러리를 지정한다. 입력 PolyASM의 NPU 요청 호출은 함수 본문과 호출 그래프를 제공한다. `contrib/polytime-fxb-compiler/src/source.rs::bind_source_contract`는 두 일반 함수 이미지를 구조적으로 대응시키고 배포 JSON이 지정한 PE 객체를 연결한다. PE의 장치 산술과 명령어는 객체 라이브러리가 공급한다.
+`pe_object_link.source_polyasm`은 일반 Rust 함수의 PolyASM 라이브러리를 지정한다. 입력 PolyASM의 NPU 요청 호출은 함수 본문과 호출 그래프를 제공한다. `contrib/polytime-fxb-compiler/src/source.rs`의 source 결합 함수(`rg -n 'pub fn bind_source'`)는 두 일반 함수 이미지를 구조적으로 대응시키고 배포 JSON이 지정한 PE 객체를 연결한다. PE의 장치 산술과 명령어는 객체 라이브러리가 공급한다.
 
 ## 함수 본문과 호출 그래프
 
@@ -58,6 +58,6 @@
 
 차원·active·pitch는 양수이고 `active≤E`, `H%32=0`, `I%32=0`이다. eps는 양수이며 alpha·scale은 유한값, limit은 유한한 0 이상의 값이다. First IDs 1·positions 9·scatter 10, mid positions 23·scatter 24, attention gather 1은 각 입력 tensor의 행 범위에 연결된다. Scatter·gather의 −1은 패딩 표식이다.
 
-## 수치 계약의 경계
+## 수치 경계
 
-함수 대응은 입력 PolyASM과 명시한 source 라이브러리의 구조 일치를 뜻한다. PE 객체는 DPE 가수 묶음, 누산 순서, BF16 변환 규칙을 자체 명령어로 담는다. 배포의 객체 선택은 source 함수와 그 PE 산술의 관계를 명시하며, [PE_OBJECT_LINK.md](PE_OBJECT_LINK.md)는 EDF 결합을 설명한다. [QWEN_DTYPE.md](QWEN_DTYPE.md), [MAC_FP32.md](MAC_FP32.md), [GPT_PE_OBJECTS.md](GPT_PE_OBJECTS.md)는 장치 수치 경계를 설명한다.
+함수 대응의 범위는 입력 PolyASM과 명시한 source 라이브러리의 구조 일치다. PE 객체는 DPE 가수 묶음, 누산 순서, BF16 변환 규칙을 자체 명령어로 담는다. 배포의 객체 선택은 source 함수와 그 PE 산술의 관계를 명시한다. EDF 결합은 [PE_OBJECT_LINK.md](PE_OBJECT_LINK.md), 장치 수치 경계는 [QWEN_DTYPE.md](QWEN_DTYPE.md)·[MAC_FP32.md](MAC_FP32.md)·[GPT_PE_OBJECTS.md](GPT_PE_OBJECTS.md)에 있다.

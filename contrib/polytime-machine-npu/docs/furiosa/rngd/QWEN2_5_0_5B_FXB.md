@@ -46,8 +46,8 @@ attention stage `metadata = {"mask_dim": 3}`, `symbols = [batch_size, q_len, kv_
 
 `model.pipeline_metadata_list[0]`의 `composition_type`은 `kernelwise`다.
 - tokenwise `input_size` T ∈ {128, 1024, 2048, 3072, 4096}
-- attention prefill: B = 1, A ∈ {1024, 2048, 3072, 4096}, K = 0 (레거시 key `"1,A,A"`)
-- attention decode: B = 128, A ∈ {1024, 2048, 3072, 4096}, K = A − 1 (레거시 key `"128,1,A"`)
+- attention prefill: B = 1, A ∈ {1024, 2048, 3072, 4096}, K = 0 (artifact key `"1,A,A"`)
+- attention decode: B = 128, A ∈ {1024, 2048, 3072, 4096}, K = A − 1 (artifact key `"128,1,A"`)
 
 ## 4. EDF 23 개
 
@@ -124,7 +124,7 @@ first_tokenwise는 L0 `k_proj.bias`, `v_proj.bias`(bf16)를 FP32 값으로 펼�
 `task_data.weight_block.block.buffer`에 싣는다. T128 EDF의 CBOR byte55248부터
 FP32 `K bias`가 시작한다. 첫 16바이트는 `00 00 0d c1 00 00 55 c0 00 00 ca c0 00 00 1e 3f`다.
 - T128 (131072 B = 256 행 × 512 B): 행 r = [K bias[32c : 32c+32] FP32 128 B][V bias 같은 조각 128 B]
-  [선택 비트 128 B][0 × 128 B], c = r >> 6. 선택 비트: q = r >> 2 일 때 u64 0–3 을 256 비트 LE 정수로
+  [선택 비트 128 B][0 × 128 B], c = r >> 6. 선택 비트: q = r >> 2 이면 u64 0–3 을 256 비트 LE 정수로
   보면 비트 4q 가 1, u64 4–7 은 각각 비트 q 가 1.
 - T1024 (262144 B = 256 행 × 1024 B): 행 = [K bias 128 × FP32][V bias 128 × FP32].
 - T2048/3072/4096 (327680 B = 256 행 × 1280 B): 행 = [K 512 B][V 512 B][선택 비트 128 B][0 × 128 B].

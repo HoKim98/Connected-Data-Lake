@@ -10,23 +10,22 @@
 | TRF | grouped GEMV Sub의 사본 하나 구성: fetch 4F word, flit F, write row F (MAC row 1) |
 | DPE | grouped GEMV Main: fetch `[2,F]`·strides `[2K,32]`, acc column 2, EXEC 하나가 slice마다 weight row 둘; Main0·Main1에 같은 image를 싣고 EXEC마다 SETSFR로 fetch base(`+0x18`)·commit base(`+0x108`)를 옮긴다 |
 | 출력 | slice의 R sum(8 B씩 연속)을 fragment 하나로 lead SCM에 모으고(channel 순서), core가 각 8 B의 첫 값을 Y로 옮긴다(Y가 HBM이면 SCM 사본에서 PE마다 run 하나) |
-| TUC | core가 실행 시점에 묶음 표(command word·operand cell)를 만들어 ring tail에 싣는다 |
-| BF16 | Commit conversion 1이 sum을 nearest-even BF16으로 쓴다 |
+| TUC | core가 runtime에 묶음 표(command word·operand cell)를 만들어 ring tail에 싣는다 |
+| BF16 | Commit 변환 1이 sum을 nearest-even BF16으로 쓴다 |
 
 ## 수치
 
-product root는 K 연속 16개를 더하고 accumulator는 root를 K 순서로 하나의 FP32 사슬로 더한다. 단일 본문 비교에서 출력 byte가 stationary·K-group 형식과 같다(QKV·O·gate·up·down, `benchmarks/rngd-matmul-bodies-20261003T021853`). 꼬리가 긴 SiLU·up 분포의 FP32 출력은 K-group과 896개 중 847개가 다르다(float64 기준 최대 상대 오차 streamed 6.3e−7, K-group 1.8e−7).
+product root는 K 연속 16개를 더하고 accumulator는 root를 K 순서로 하나의 FP32 사슬로 더한다. 단일 본문의 출력 byte는 stationary·K-group 형식과 같다(QKV·O·gate·up·down). 꼬리가 긴 SiLU·up 분포의 FP32 출력은 K-group과 896개 중 847개가 다르다(float64 기준 최대 상대 오차 streamed 6.3e−7, K-group 1.8e−7).
 
 ## 하드웨어 계측 (고정 VM, fused PE 4)
 
 | 구성 | 결과 |
 |---|---|
-| EXEC 하나(row 둘) | 0.43 µs (K=896), 1.25 µs (K=4864); 같은 slice로 weight DMA가 흐르는 동안 더 길다 |
-| chunk마다 8 B fragment gather(S·CR개) | fragment당 21 ns로 weight DMA queue를 막는다: gate 98 µs |
+| EXEC 하나(row 둘) | 0.43 µs (K=896), 1.25 µs (K=4864); 같은 slice로 weight DMA가 흐르면 더 길다 |
 | 상주 weight·끝 gather 한 번 | down 896×4864 BF16 38.0 µs (S=14), K-group 56.6 µs |
-| 같은 구성, down S=28 (`benchmarks/rngd-matmul-long-20261003T024813`) | 41.8 µs: 마지막 EXEC·gather 단계 31.5 µs |
+| 같은 구성, down S=28 | 41.8 µs: 마지막 EXEC·gather 단계 31.5 µs |
 | 같은 구성, gate 1×4864×896 | 39.8 µs, stationary 32.6 µs: 4864 cell pack 6.5 µs, gather 대기 12.7 µs |
-| chunk 1..7을 descriptor가 서는 대로 하나씩 게시 (`benchmarks/rngd-matmul-split-20261003T094017`) | down 38.1 µs로 같아 거두었다 |
+| chunk마다 8 B fragment gather(S·CR개) | fragment당 21 ns로 weight DMA queue를 막는다: gate 98 µs. 그래서 gather는 끝에 한 번이다 |
 
 ```sh
 rg -n 'fn least_slices|fn weight_chunk|fn push_chunks|fn pack|pub\(super\) fn emit' contrib/polytime-fxb-compiler/src/native_matmul/streamed.rs

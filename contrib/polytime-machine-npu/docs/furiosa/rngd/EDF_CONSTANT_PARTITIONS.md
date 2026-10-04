@@ -7,7 +7,7 @@
 | chip 수 | `∏ inter_chip_axes.inner[i].size` |
 | chip 좌표 `c_i` | `(chip / ∏ size[i+1..]) % size[i]` |
 | host base | `host_shape.offset + Σ c_i × host_axis[i].stride` |
-| chip 축의 host 크기 | 같은 tag의 `inter_chip_axes` 크기를 확인하고 1로 설정 |
+| chip 축의 host 크기 | 같은 tag의 `inter_chip_axes` 크기와 같고, fragment 축 크기는 1 |
 | destination | `intra_chip_axes.offset`와 내부 축의 `size`, `stride` |
 | device extent | `offset + 1 + Σ (size_i − 1) × stride_i` |
 

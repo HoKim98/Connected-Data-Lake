@@ -1111,6 +1111,8 @@ pub struct SinkAttentionLeaves;
 impl LeafLowering for SinkAttentionLeaves {
     fn name(&self) -> &str { "sink attention" }
 
+    fn stage_key(&self) -> Option<&str> { Some("attention") }
+
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         let mut plan = AttentionPlan::default();
         if let Some(columns) = context.stage.get("attention").and_then(|object| object.get("max_columns"))

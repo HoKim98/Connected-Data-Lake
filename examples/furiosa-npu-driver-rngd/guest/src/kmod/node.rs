@@ -354,7 +354,6 @@ unsafe extern "C" {
     fn furiosa_pdma_work_schedule(work: *mut c_void);
     fn furiosa_pdma_work_free(work: *mut c_void);
     fn ktime_get_mono_fast_ns() -> u64;
-    fn usleep_range_state(min: usize, max: usize, state: u32);
 }
 
 /// One published character device.
@@ -833,9 +832,9 @@ unsafe fn node_remote_iter(
     let position = unsafe { (*kiocb).ki_pos };
     let Ok(local_start) = u64::try_from(position) else { return OUTSIDE as isize; };
     let chip = unsafe { (*device).chip };
-    let Some(channel) = unsafe { (*device).index }.checked_sub(12).filter(|n| *n < 8) else {
+    if unsafe { (*device).index }.checked_sub(12).filter(|n| *n < 8).is_none() {
         return OUTSIDE as isize;
-    };
+    }
     let ats = unsafe { (*device).remote_ats.load(Ordering::Acquire) };
     let mut total = 0u64;
     for pass in 0..2 {
@@ -854,9 +853,9 @@ unsafe fn node_remote_iter(
                 let Some(physical) = local.checked_add(PF_HBM_OFFSET) else { return OUTSIDE as isize; };
                 let peer = entry.iov_base as usize as u64;
                 let result = if direction == 1 {
-                    crate::peer::copy_peer(chip, channel, 1, physical, peer, length as usize, ats)
+                    crate::peer::copy_peer(chip, 1, physical, peer, length as usize, ats)
                 } else {
-                    crate::peer::copy_peer(chip, channel, 0, peer, physical, length as usize, ats)
+                    crate::peer::copy_peer(chip, 0, peer, physical, length as usize, ats)
                 };
                 match result {
                     Ok(done) if done == length as usize => {}
@@ -1170,11 +1169,8 @@ unsafe fn channel_dma_prepare(
     if total == 0 { return Ok(None); }
     progress.stage = "channel_lease";
     // Blocking io-wq admission waits for channel ownership; hardware timing
-    // starts after START. try_bridge returns the published PCI removal error.
-    let lease = loop {
-        if let Some(lease) = crate::admin::try_bridge(chip)? { break lease; }
-        unsafe { usleep_range_state(100, 200, 2) };
-    };
+    // starts after START. The lease returns the published PCI removal error.
+    let lease = crate::admin::lease_channel(chip)?;
     progress.stage = "dmabuf_map";
     let mut mapping = if dmabuf {
         let dma_direction = if direction == 0 { bindings::dma_data_direction_DMA_TO_DEVICE }
@@ -1482,83 +1478,94 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
     if event < 64 {
         pr_info!("channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} count={} desc={:#x}\n", header.count, header.desc_addr);
     }
-    let mut total = 0u64;
-    for pass in 0..2 {
-        for index in 0..header.count {
-            let Some(at) = index.checked_mul(24).and_then(|offset| header.desc_addr.checked_add(offset)) else {
-                return OUTSIDE;
-            };
-            let mut bytes = [0u8; 24];
-            let left = unsafe {
-                bindings::copy_from_user(
-                    bytes.as_mut_ptr().cast(),
-                    ptr::with_exposed_provenance::<c_void>(at as usize),
-                    bytes.len(),
-                )
-            };
-            if left != 0 { return NO_ACCESS; }
-            let src = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
-            let dst = u64::from_le_bytes(bytes[8..16].try_into().unwrap_or([0; 8]));
-            let len = u64::from_le_bytes(bytes[16..24].try_into().unwrap_or([0; 8]));
-            if len == 0 { continue; }
-            let device_addr = if remote || opcode == 0 || opcode == 2 { src } else { dst };
-            if device_addr < HBM_BASE
-                || device_addr.checked_add(len).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
-            {
-                pr_err!("channel: npu{chip} ch{channel} invalid HBM source or target op={opcode} address={device_addr:#x} size={len}\n");
-                return OUTSIDE;
+    let total = if remote {
+        let ats = unsafe { (*device).remote_ats.load(Ordering::Acquire) };
+        match unsafe { remote_sg_cmd(chip, &header, ats) } {
+            Ok(total) => total,
+            Err(code) => {
+                pr_err!("channel: npu{chip} ch{channel} remote uring chain returned {code}\n");
+                return code;
             }
-            if !remote && opcode == 2
-                && (dst < HBM_BASE || dst.checked_add(len).is_none_or(|end| end > HBM_BASE + HBM_USABLE))
-            {
-                return OUTSIDE;
-            }
-            if pass == 0 {
-                let Some(next) = total.checked_add(len) else { return -7; };
-                if next >= (1u64 << 32) { return -7; } // E2BIG per PLDA.
-                total = next;
-                continue;
-            }
-            let count = match usize::try_from(len) {
-                Ok(count) => count,
-                Err(_) => return -7,
-            };
-            let translated = match device_addr.checked_add(PF_HBM_OFFSET) {
-                Some(address) => address,
-                None => return OUTSIDE,
-            };
-            let result = if remote {
-                crate::peer::copy_peer(
-                    chip, channel, 1, translated, dst, count,
-                    unsafe { (*device).remote_ats.load(Ordering::Acquire) },
-                )
-            } else if opcode == 2 {
-                let target = match dst.checked_add(PF_HBM_OFFSET) {
+        }
+    } else {
+        let mut total = 0u64;
+        for pass in 0..2 {
+            for index in 0..header.count {
+                let Some(at) = index.checked_mul(24).and_then(|offset| header.desc_addr.checked_add(offset)) else {
+                    return OUTSIDE;
+                };
+                let mut bytes = [0u8; 24];
+                let left = unsafe {
+                    bindings::copy_from_user(
+                        bytes.as_mut_ptr().cast(),
+                        ptr::with_exposed_provenance::<c_void>(at as usize),
+                        bytes.len(),
+                    )
+                };
+                if left != 0 { return NO_ACCESS; }
+                let src = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+                let dst = u64::from_le_bytes(bytes[8..16].try_into().unwrap_or([0; 8]));
+                let len = u64::from_le_bytes(bytes[16..24].try_into().unwrap_or([0; 8]));
+                if len == 0 { continue; }
+                let device_addr = if opcode == 0 || opcode == 2 { src } else { dst };
+                if device_addr < HBM_BASE
+                    || device_addr.checked_add(len).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+                {
+                    pr_err!("channel: npu{chip} ch{channel} invalid HBM source or target op={opcode} address={device_addr:#x} size={len}\n");
+                    return OUTSIDE;
+                }
+                if opcode == 2
+                    && (dst < HBM_BASE || dst.checked_add(len).is_none_or(|end| end > HBM_BASE + HBM_USABLE))
+                {
+                    return OUTSIDE;
+                }
+                if pass == 0 {
+                    let Some(next) = total.checked_add(len) else { return -7; };
+                    if next >= (1u64 << 32) { return -7; } // E2BIG per PLDA.
+                    total = next;
+                    continue;
+                }
+                let count = match usize::try_from(len) {
+                    Ok(count) => count,
+                    Err(_) => return -7,
+                };
+                let translated = match device_addr.checked_add(PF_HBM_OFFSET) {
                     Some(address) => address,
                     None => return OUTSIDE,
                 };
-                crate::admin::with_bridge(chip, channel, |bridge| unsafe {
-                    bridge.copy_local(channel, translated, target, count)
-                })
-            } else {
-                let (direction, user) = if opcode == 0 { (1, dst) } else { (0, src) };
-                crate::admin::with_bridge(chip, channel, |bridge| unsafe {
-                    bridge.copy_user(channel, direction, user, translated, count)
-                })
-            };
-            match result {
-                Ok(done) if done == count => {}
-                Ok(done) => {
-                    pr_err!("channel: npu{chip} ch{channel} uring short DMA expected={count} actual={done}\n");
-                    return -5;
-                }
-                Err(code) => {
-                    pr_err!("channel: npu{chip} ch{channel} uring DMA opcode={opcode} returned {code} size={len}\n");
-                    return code;
+                // The first free channel serves the element at the H2D/D2H
+                // admission rate; vendor `xfer_lock` waits in FIFO order.
+                let lease = match crate::admin::lease_channel(chip) {
+                    Ok(lease) => lease,
+                    Err(code) => return code,
+                };
+                let engine = lease.channel();
+                let result = if opcode == 2 {
+                    let target = match dst.checked_add(PF_HBM_OFFSET) {
+                        Some(address) => address,
+                        None => return OUTSIDE,
+                    };
+                    unsafe { lease.bridge().copy_local(engine, translated, target, count) }
+                } else {
+                    let (direction, user) = if opcode == 0 { (1, dst) } else { (0, src) };
+                    unsafe { lease.bridge().copy_user(engine, direction, user, translated, count) }
+                };
+                drop(lease);
+                match result {
+                    Ok(done) if done == count => {}
+                    Ok(done) => {
+                        pr_err!("channel: npu{chip} ch{channel} uring short DMA expected={count} actual={done}\n");
+                        return -5;
+                    }
+                    Err(code) => {
+                        pr_err!("channel: npu{chip} ch{channel} uring DMA opcode={opcode} returned {code} size={len}\n");
+                        return code;
+                    }
                 }
             }
         }
-    }
+        total
+    };
     if event < 64 {
         pr_info!("channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} complete bytes={total}\n");
     }
@@ -1597,6 +1604,69 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
         }
     }
     0
+}
+
+/// Runs one remote scatter request (cmd_op 0 on `ch{N}r`) as one PLDA chain.
+///
+/// Vendor `npu_pdma_scattered_local_to_remote` copies the descriptor array
+/// once, links every element into one descriptor chain and starts it once
+/// (`npu_pdma_dma_d2d_io`, npu_pdma_remote.c:271-343). This request keeps
+/// the same form: one snapshot, one peer IOVA admission for all elements,
+/// one free channel, one START and one STOP. The SDK lowers a cross-chip
+/// CopyScattered to this command, round-robin over its remote channel nodes.
+unsafe fn remote_sg_cmd(chip: u32, header: &PdmaScatterIo, ats: bool) -> Result<u64, i32> {
+    let count = usize::try_from(header.count).map_err(|_| -7)?;
+    let bytes = count.checked_mul(24).ok_or(OUTSIDE)?;
+    let mut snapshot = KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    for _ in 0..count {
+        snapshot.push(PdmaScatterDesc { src: 0, dst: 0, len: 0 }, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    }
+    if unsafe { bindings::copy_from_user(snapshot.as_mut_ptr().cast(),
+        ptr::with_exposed_provenance::<c_void>(header.desc_addr as usize), bytes) } != 0
+    { return Err(NO_ACCESS); }
+    let mut total = 0u64;
+    let mut spans = KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    for descriptor in &snapshot {
+        if descriptor.len == 0 { continue; }
+        if descriptor.src < HBM_BASE
+            || descriptor.src.checked_add(descriptor.len).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+        {
+            pr_err!("channel: npu{chip} remote HBM source outside range address={:#x} size={}\n",
+                descriptor.src, descriptor.len);
+            return Err(OUTSIDE);
+        }
+        total = total.checked_add(descriptor.len).ok_or(-7)?;
+        if total >= (1u64 << 32) { return Err(-7); } // E2BIG per PLDA.
+        spans.push((descriptor.dst, descriptor.len), GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    }
+    if total == 0 { return Ok(0); }
+    // The admission keeps every peer IOVA mapped until this request returns.
+    let _mapping = crate::peer::admit_remote(chip, &spans)?;
+    let mut parts = KVVec::new();
+    for descriptor in &snapshot {
+        if descriptor.len == 0 { continue; }
+        let local = descriptor.src.checked_add(PF_HBM_OFFSET).ok_or(OUTSIDE)?;
+        // Direction one reads local HBM and writes the peer IOVA on PCIe.
+        channel_sg_parts(&mut parts, descriptor.dst, local, descriptor.len)?;
+    }
+    let lease = crate::admin::lease_channel(chip)?;
+    let channel = lease.channel();
+    let bridge = lease.bridge();
+    let mut stage = "remote_chain";
+    let chain = unsafe { bridge.prepare_sg_chain(channel, 1, &parts, &mut stage)? };
+    let mut result = unsafe { bridge.start_sg_chain_as(channel, 1, &chain, ats, 2) };
+    if result.is_ok() {
+        result = unsafe { bridge.wait_sg_chain(channel, &chain, 0) };
+    }
+    if unsafe { bridge.finish_sg_chain(channel) }.is_err() {
+        // STOP left DMA ownership open: the chain pages and peer IOVAs stay.
+        pr_err!("channel: npu{chip} ch{channel} remote chain retained after STOP\n");
+        crate::peer::mark_uncertain(chip);
+        core::mem::forget(chain);
+        return Err(-5);
+    }
+    unsafe { bridge.release_sg_chain(channel, chain) };
+    result.map(|()| total)
 }
 
 /// Maps the region a node addresses, at the extent that node admits.

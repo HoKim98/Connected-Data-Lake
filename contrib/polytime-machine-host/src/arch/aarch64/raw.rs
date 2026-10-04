@@ -15,7 +15,8 @@ use crate::{
 
 impl super::Machine<'_> {
     pub(crate) fn raw_image(plan: &Plan, replacements: &[Aarch64Replacement<'_>],
-        caller_guest_stack: bool, services: Aarch64Services<'_>) -> Result<Raw> {
+        caller_guest_stack: bool, services: Aarch64Services<'_>, incoming: Option<&[u32]>,
+        page_log: bool) -> Result<Raw> {
         let caller_guest_bytes = if caller_guest_stack {
             plan.stack_top - plan.stack_bottom
         } else { 0 };
@@ -36,6 +37,7 @@ impl super::Machine<'_> {
         machine.freestanding = true;
         machine.bulk_copy = services.bulk_copy.map(|copy| copy.threshold);
         machine.assembler.written = STARTUP_BYTES;
+        machine.assembler.page_log = page_log;
         let mut records = Vec::new();
         let mut native_frames = Vec::new();
         for &record in &plan.records {
@@ -78,6 +80,7 @@ impl super::Machine<'_> {
             }
             native_frames.push((record, frame, callees));
         }
+        machine.assembler.page_log = false;
         // Shared bodies follow the replacements that enter them; the `B`
         // word ending each entering text lands on the body.
         for body in services.shared {
@@ -130,8 +133,10 @@ impl super::Machine<'_> {
         }
         // The bulk-copy routine runs below the deepest frame that copies.
         let service_bytes = services.bulk_copy.map_or(0, |copy| copy.native_stack_bytes + 16);
-        let native_stack_bytes = native_frames.iter().position(|(record, _, _)| *record == plan.entry)
-            .and_then(|entry| native_extents[entry])
+        let roots = incoming.unwrap_or(core::slice::from_ref(&plan.entry));
+        let native_stack_bytes = roots.iter().try_fold(0_usize, |widest, root|
+            native_frames.iter().position(|(record, _, _)| record == root)
+                .and_then(|entry| native_extents[entry]).map(|bytes| widest.max(bytes)))
             .and_then(|bytes| bytes.checked_add(48 + service_bytes))
             .and_then(|bytes| usize::try_from(caller_guest_bytes).ok()
                 .and_then(|guest| bytes.checked_add(guest)));
@@ -243,23 +248,29 @@ impl super::Machine<'_> {
         })?;
         machine.assembler.word(0x8b0a_026a)?; // add x10, x19, x10
         machine.assembler.word(0xf900_0149)?; // str x9, [x10]
-        if caller_guest_stack {
-            machine.assembler.word(0x9100_03e9)?; // mov x9, sp
-            machine.assembler.immediate(Immediate {
-                destination: Register::X10, value: caller_guest_bytes,
-            })?;
-            machine.assembler.word(0xcb0a_012a)?; // sub x10, x9, x10
-            machine.assembler.word(0x9100_015f)?; // mov sp, x10
-            machine.assembler.word(0xcb14_0129)?; // sub x9, x9, x20
+        if incoming.is_some() {
+            // The caller's R30 stays; X2 names the record to enter.
+            machine.assembler.word(0x8b02_02d0)?; // add x16, x22, x2
+            machine.assembler.word(0xd63f_0200)?; // blr x16
         } else {
-            machine.assembler.immediate(Immediate { destination: Register::X9, value: plan.stack_top })?;
+            if caller_guest_stack {
+                machine.assembler.word(0x9100_03e9)?; // mov x9, sp
+                machine.assembler.immediate(Immediate {
+                    destination: Register::X10, value: caller_guest_bytes,
+                })?;
+                machine.assembler.word(0xcb0a_012a)?; // sub x10, x9, x10
+                machine.assembler.word(0x9100_015f)?; // mov sp, x10
+                machine.assembler.word(0xcb14_0129)?; // sub x9, x9, x20
+            } else {
+                machine.assembler.immediate(Immediate { destination: Register::X9, value: plan.stack_top })?;
+            }
+            machine.assembler.store_guest(GuestStore {
+                destination: polyasm_format::register::Register::R30,
+                source: Register::X9, width: Width::Doubleword,
+            })?;
+            let call = machine.assembler.pending_call()?;
+            machine.assembler.resolve(Resolved { transfer: call, landing: entry })?;
         }
-        machine.assembler.store_guest(GuestStore {
-            destination: polyasm_format::register::Register::R30,
-            source: Register::X9, width: Width::Doubleword,
-        })?;
-        let call = machine.assembler.pending_call()?;
-        machine.assembler.resolve(Resolved { transfer: call, landing: entry })?;
         if caller_guest_stack {
             machine.assembler.immediate(Immediate {
                 destination: Register::X9, value: caller_guest_bytes,
@@ -281,6 +292,7 @@ impl super::Machine<'_> {
             native_stack_bytes,
             linear_memory_bytes: plan.stack_top,
             guest_stack_top: plan.stack_top,
+            guest_frame_bytes: plan.stack_top - plan.stack_bottom,
         }))
     }
 

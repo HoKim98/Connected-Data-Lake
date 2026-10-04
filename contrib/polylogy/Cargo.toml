@@ -1,0 +1,76 @@
+[package]
+name = "polylogy"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+# This crate is a *wasm-direct guest*: the polylogy works (`#[export]`) and the
+# node and Kubernetes routes (`#[offload]`) over polylogy-graph, -probe,
+# -control and -kube, built for `polyasm32-unknown-unknown` into
+# `polylogy.poly`.
+[lib]
+crate-type = ["cdylib", "rlib"]
+# The lib carries zero harness targets (the examples/*/guest pattern): a
+# harness links `std` and shares one feature set with the cdylib unit, which
+# takes `panic_impl` and the allocator from `wasm-direct-core`.
+bench = false
+test = false
+
+[features]
+default = []
+# Host builds of the cdylib: `std` links `std`, and `wasm-direct-core` hands
+# `panic_impl` and the allocator to it. The polyasm32 guest build leaves it
+# off.
+std = [
+    "base64/std",
+    "polylogy-control/std",
+    "polylogy-graph/std",
+    "polylogy-kube/std",
+    "polylogy-probe/std",
+    "serde/std",
+    "serde-json/std",
+    "wasm-direct-core/std",
+    "wasm-direct-http/std",
+]
+# A `no_std` host build of the cdylib takes the unwinder of
+# `wasm-direct-core`; the polyasm32 guest build leaves it off.
+unwind = ["wasm-direct-core/unwind"]
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+polylogy-control = { workspace = true }
+polylogy-graph = { workspace = true }
+polylogy-kube = { workspace = true }
+polylogy-probe = { workspace = true, features = ["snmp"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+# `alloc` owns the global allocator, `macros` carries `#[export]`, and the
+# `builtins-*` features carry the host operations the works call directly
+# (process status of the containers the agent starts, TCP probes, sleeps).
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-process",
+    "builtins-socket",
+    "builtins-stdio",
+    "builtins-time",
+    "macros",
+    "serde-json",
+] }
+wasm-direct-http = { workspace = true, features = ["macros", "serde-json"] }

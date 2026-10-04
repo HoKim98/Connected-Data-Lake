@@ -878,6 +878,8 @@ pub struct GptRowLeaves;
 impl LeafLowering for GptRowLeaves {
     fn name(&self) -> &str { "GPT row leaves" }
 
+    fn stage_key(&self) -> Option<&str> { Some("rows") }
+
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         let columns = context.stage.get("rows").and_then(|object| object.get("columns"))
             .and_then(|value| value.as_array())
