@@ -257,7 +257,7 @@ impl crate::builtins::pipe::Pipe for super::LocalIoUring {
         // SAFETY: impl u8: Copy
         unsafe { CURRENT_GUEST.map_slice_with_ptr(dst, count)? };
 
-        let src_offset = 0;
+        let src_offset = -1;
         unsafe { self.pread_raw(src, src_offset, dst, count, nonblock) }.await
     }
 
@@ -346,7 +346,7 @@ impl crate::builtins::pipe::Pipe for super::LocalIoUring {
         // SAFETY: impl u8: Copy
         unsafe { CURRENT_GUEST.map_slice_with_ptr(src, count)? };
 
-        let dst_offset = 0;
+        let dst_offset = -1;
         unsafe { self.pwrite_raw(src, dst, dst_offset, count, nonblock) }.await
     }
 }

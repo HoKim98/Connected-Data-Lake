@@ -5,8 +5,9 @@
 //!   its dependents, then the finalizer.
 //! - An owner deleting with the `foregroundDeletion` finalizer deletes its
 //!   dependents first and leaves once none blocks it.
-//! - A deleting object without finalizers leaves the store (a pod on a node
-//!   waits for its node agent; the node controller ends that wait).
+//! - A deleting object with an empty finalizer list leaves the store (a pod
+//!   on a node waits for its node agent; the node controller ends that
+//!   wait).
 //! - A DeviceLease whose pod ended leaves, so its cards count as free.
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};

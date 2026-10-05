@@ -5,9 +5,13 @@
 //!
 //! The source runs the experts token by token. The body runs them expert by
 //! expert over a block of tokens: every token row an expert receives joins
-//! one gathered matrix, the expert's three MXFP4 planes dequantize once per
-//! block through the embedded [`native_mxfp4::emit_dequantize`] callable and
-//! the embedded [`native_matmul`] body forms all its rows at once. Each
+//! one gathered matrix, and each of the expert's three MXFP4 planes meets all
+//! its rows in the embedded fused GEMV ([`native_mxfp4::emit_gemv`]: the
+//! vector units dequantize the plane into slice SRAM and the grouped GEMV
+//! Main streams it against each row). Blocks outside the GEMV form (more
+//! rows than [`native_mxfp4::GEMV_MAX_ROWS`]) dequantize the plane once
+//! through [`native_mxfp4::emit_dequantize`] into a workspace matrix that
+//! the embedded [`native_matmul`] body multiplies with all rows. Each
 //! (token, rank) result row keeps the source rounding `bf16(bf16(d + b) · w)`
 //! in a stash, and the combination adds a token's stash rows in rank order
 //! from 0.0, as the source's `total` does, so the dispatch order leaves the
@@ -66,13 +70,26 @@ pub struct MoePlan {
     /// chip's columns, and the chips add their FP32 partial products in chip
     /// order before the O bias.
     pub query_split: bool,
+    /// Address of `{count, ticks}` pairs the body adds its phases to:
+    /// [`PHASE_NAMES`] in order.
+    pub phases: Option<u64>,
+    /// Clusters of the chip that run experts: with 2 the chip's second
+    /// cluster runs the worker body ([`emit_worker`]) and takes every other
+    /// expert with rows.
+    pub clusters: u64,
 }
+
+/// Phases of a phased mixture body.
+/// With the fused expert GEMV, `expert matrix` holds its calls.
+pub const PHASE_NAMES: [&str; crate::descriptor::LEAF_PHASES as usize] = ["output projection", "output exchange", "residual norm",
+    "router matrix", "route", "gather", "dequantize", "expert matrix", "swiglu", "stash",
+    "stash exchange", "combine", "setup"];
 
 impl Default for MoePlan {
     /// GPT-OSS-120B: H 2880, I 2880, 64 × 64 query width, 128 experts, 4 active.
     fn default() -> Self {
         Self { hidden: 2880, intermediate: 2880, query_width: 4096, experts: 128, active: 4,
-            tokens: 128, pes: 4, shard: None, query_split: false }
+            tokens: 128, pes: 4, shard: None, query_split: false, phases: None, clusters: 1 }
     }
 }
 
@@ -111,7 +128,7 @@ pub struct Shard {
 /// a request identity, and of `yield_task(code, 0, 0)`, which with code
 /// `0x300 | identity` returns once that request completes. The supplied GPT
 /// mid image (`mid_tokenwise_moe_tw4` PE text `0x1aa40..0x1aa64`) issues the
-/// same yield and continues without reading its return value.
+/// same yield and proceeds at its return.
 const PEER_DMA_SLOT: u32 = 0x4f90;
 const YIELD_SLOT: u32 = 0x4fc0;
 const CALLBACK_PAGE: u64 = 0xfb000;
@@ -122,7 +139,7 @@ const LOCAL_HBM: u64 = 0xc0_0000_0000;
 const REMOTE_WINDOWS: u64 = 0x80;
 const WINDOW_SLOTS: u64 = 16;
 /// Flag polls before a missing peer token reports a stall.
-const FLAG_POLLS: u64 = 1 << 32;
+const FLAG_POLLS: u64 = 1 << 26;
 
 impl Shard {
     fn region_bytes(&self, plan: &MoePlan) -> u64 {
@@ -204,7 +221,25 @@ const PORTS: u32 = 384;
 const RF: u32 = 512;
 /// Register file of the embedded dequantization.
 const DQ: u32 = 560;
-const LOCALS: u32 = 640;
+/// CNTVCT of the last phase mark of a phased body.
+const L_PHASE: u32 = 616;
+/// Register file of the embedded fused expert GEMV.
+const GV: u32 = 624;
+/// FP32 square sums of one norm group's rows.
+const L_SUMS: u32 = 704;
+/// Two-cluster plans: experts with rows seen so far, this call's count, and
+/// whether the lead posted.
+const L_RANK: u32 = 720;
+const L_CALL: u32 = 728;
+const L_POSTED: u32 = 736;
+/// Request identities of one exchange round, a word per peer chip.
+const L_REQUESTS: u32 = 752;
+const LOCALS: u32 = 816;
+/// Rows of one RMSNorm group: the lanes of
+/// [`crate::native_gpt_rows::column_square_sums`].
+const NORM_ROWS: u64 = 4;
+/// Score rows of one router batch.
+const ROUTE_ROWS: u64 = 32;
 
 /// SCM arena offsets for one plan.
 #[derive(Clone, Copy, Debug)]
@@ -228,6 +263,10 @@ struct Arena {
     entries: u64,
     zero: u64,
     descriptor: u64,
+    /// The held top-k of one token: `{key u32, expert u32}` rows.
+    topk: u64,
+    /// Bytes of buf0.
+    buf0_bytes: u64,
     bytes: u64,
 }
 
@@ -246,7 +285,41 @@ struct Workspace {
     dequantized: u64,
     matrix: u64,
     bytes: u64,
+    /// Two-cluster plans: the worker's expert areas and the mailbox.
+    worker: Option<WorkerAreas>,
 }
+
+/// The worker cluster's expert matrices and the shared mailbox.
+#[derive(Clone, Copy, Debug)]
+struct WorkerAreas {
+    gathered: u64,
+    up: u64,
+    gate: u64,
+    activated: u64,
+    down: u64,
+    dequantized: u64,
+    matrix: u64,
+    mailbox: u64,
+}
+
+/// Mailbox of a two-cluster mixture in linear memory: the lead's and the
+/// worker's call counts (each side counts its own calls), the lead's post
+/// `count << 8 | state` (1 experts posted, 2 the lead runs every expert),
+/// the worker's done `count << 8 | 1`, the published frame locals
+/// [`STATE_FIRST`]..[`STATE_END`], then the published arena span.
+const MB_LEAD: u64 = 0;
+const MB_WORKER: u64 = 64;
+const MB_GO: u64 = 128;
+const MB_DONE: u64 = 192;
+const MB_FRAME: u64 = 256;
+const STATE_FIRST: u32 = L_WORDS;
+const STATE_END: u32 = PORTS + 128;
+const MAILBOX_STATE: u64 = 1024;
+const _: () = assert!(MB_FRAME + (STATE_END - STATE_FIRST) as u64 <= MAILBOX_STATE);
+const GO_EXPERTS: u64 = 1;
+const GO_SOLO: u64 = 2;
+/// Mailbox polls before a missing post or done reports a stall.
+const MAILBOX_POLLS: u64 = 1 << 18;
 
 fn round256(bytes: u64) -> u64 { bytes.next_multiple_of(256) }
 
@@ -259,7 +332,8 @@ impl MoePlan {
             && self.experts > 0 && self.experts % 4 == 0 && self.experts <= 1024
             && (1..=MAX_ACTIVE).contains(&self.active) && self.active <= self.experts
             && self.tokens > 0 && self.tokens <= 1024 && (1..=4).contains(&self.pes)
-            && self.hidden <= 0xffff && self.intermediate <= 0xffff;
+            && self.hidden <= 0xffff && self.intermediate <= 0xffff
+            && (1..=2).contains(&self.clusters);
         let shard_ok = self.shard.is_none_or(|shard| shard.chips >= 2 && shard.slice > 0
             && shard.slice * shard.chips >= self.experts && shard.tag != 0
             && shard.words % 256 == 0 && shard.area % 256 == 0)
@@ -288,7 +362,8 @@ impl MoePlan {
         let buf0 = take((GROUP * wide * 4).max(self.active * self.hidden * 2));
         let buf1 = take(GROUP * wide * 2);
         let buf2 = take(GROUP * wide * 2);
-        let buf3 = take(GROUP * self.intermediate * 4);
+        // buf3 also holds NORM_ROWS normalized BF16 rows (2·GROUP·wide ≥ NORM_ROWS·H).
+        let buf3 = take(GROUP * wide * 4);
         let buf4 = take(GROUP * self.hidden * 4);
         let row0 = take(2 * 2 * wide);
         let row1 = take(2 * 2 * wide);
@@ -303,8 +378,11 @@ impl MoePlan {
         let entries = take(8 * self.tokens * self.active);
         let zero = take(256);
         let descriptor = take(256);
+        let topk = take(8 * MAX_ACTIVE);
+        let buf0_bytes = buf1 - buf0;
         Arena { buf0, buf1, buf2, buf3, buf4, row0, row1, router_bias, scores, keys, routes,
-            route_count, counts, offsets, cursor, entries, zero, descriptor, bytes: at }
+            route_count, counts, offsets, cursor, entries, zero, descriptor, topk, buf0_bytes,
+            bytes: at }
     }
 
     fn workspace(&self, base: u64) -> Result<Workspace, String> {
@@ -323,19 +401,61 @@ impl MoePlan {
         let dequantized = take(2 * h.max(i) * self.padded_hidden().max(self.padded_intermediate()));
         let matrix = take(native_matmul::workspace_bytes_planned(&self.widths(), MatrixOutput::F32,
             self.matmul_plan())?);
-        Ok(Workspace { projected, normalized, scores, gathered, up, gate, activated, down, stash,
-            dequantized, matrix, bytes: at - base })
+        let mut lead = Workspace { projected, normalized, scores, gathered, up, gate, activated,
+            down, stash, dequantized, matrix, bytes: 0, worker: None };
+        if self.clusters == 2 {
+            // The worker's expert matrices beside the lead's, then the mailbox.
+            let mut worker = lead;
+            worker.gathered = take(2 * t * self.padded_hidden());
+            worker.up = take(4 * t * i);
+            worker.gate = take(4 * t * i);
+            worker.activated = take(2 * t * self.padded_intermediate());
+            worker.down = take(4 * t * h);
+            worker.dequantized = take(2 * h.max(i)
+                * self.padded_hidden().max(self.padded_intermediate()));
+            worker.matrix = take(native_matmul::workspace_bytes_planned(&self.widths(),
+                MatrixOutput::F32, self.matmul_plan())?);
+            let mailbox = take(MAILBOX_STATE + (self.arena_span().1 - self.arena_span().0));
+            lead.worker = Some(WorkerAreas { gathered: worker.gathered, up: worker.up,
+                gate: worker.gate, activated: worker.activated, down: worker.down,
+                dequantized: worker.dequantized, matrix: worker.matrix, mailbox });
+        }
+        lead.bytes = at - base;
+        Ok(lead)
+    }
+
+    /// The worker's view of the workspace: its expert matrices, the lead's
+    /// normalized rows and stash.
+    fn worker_workspace(&self, base: u64) -> Result<(Workspace, u64), String> {
+        let lead = self.workspace(base)?;
+        let areas = lead.worker.ok_or("mixture worker workspace of a one-cluster plan")?;
+        Ok((Workspace { gathered: areas.gathered, up: areas.up, gate: areas.gate,
+            activated: areas.activated, down: areas.down, dequantized: areas.dequantized,
+            matrix: areas.matrix, ..lead }, areas.mailbox))
+    }
+
+    /// Arena span the lead publishes to the worker: routes through entries.
+    fn arena_span(&self) -> (u64, u64) {
+        let map = self.arena();
+        (map.routes, map.entries + 8 * self.tokens * self.active)
     }
 
     /// Linear-memory bytes of the body's workspace.
     pub fn workspace_bytes(&self) -> Result<u64, String> { Ok(self.workspace(0)?.bytes) }
+
+    /// Guest offset of a two-cluster plan's mailbox done word for a body at
+    /// guest `workspace`.
+    pub fn mailbox_done(&self, workspace: u64) -> Result<Option<u64>, String> {
+        Ok(self.workspace(workspace)?.worker.map(|areas| areas.mailbox + MB_DONE))
+    }
 
     fn frame(&self) -> u32 { (LOCALS + 256 + self.arena().bytes as u32).next_multiple_of(16) }
 
     /// Native stack of the body and its embedded callables.
     pub fn stack_bytes(&self) -> usize {
         self.frame() as usize + native_matmul::STACK_BYTES
-            .max(native_mxfp4::DEQUANTIZE_STACK_BYTES).max(crate::native_copy::STACK_BYTES) + 64
+            .max(native_mxfp4::DEQUANTIZE_STACK_BYTES).max(native_mxfp4::GEMV_STACK_BYTES)
+            .max(crate::native_copy::STACK_BYTES) + 64
     }
 }
 
@@ -430,24 +550,6 @@ pub(crate) fn copy(a: &mut RngdAssembler, entry: Label, dst: u8, src: u8, bytes:
     native_core::call_copy(a, entry)
 }
 
-/// The SCM row of an exponential-free FP32 sum `Σ x²` over `width` BF16
-/// elements at X1 into s0, in column order. Uses X1, X5, s1.
-fn square_sum(a: &mut RngdAssembler, width: u64) -> Result<(), String> {
-    let next = a.label();
-    a.emit_word(0x2f00_e400); // movi d0, #0
-    a.mov_imm64(6, width)?;
-    a.bind(next)?;
-    a.load(Width::Half, 5, 1, 0)?;
-    a.add_imm64(1, 1, 2)?;
-    a.lsl_imm64(5, 5, 16)?;
-    a.fmov_s_from_w(1, 5)?;
-    a.fmul_s(1, 1, 1)?;
-    a.fadd_s(0, 0, 1)?;
-    a.sub_imm64(6, 6, 1)?;
-    a.cmp_imm64(6, 0)?;
-    a.b_cond(Condition::Ne, next)
-}
-
 /// Device body of the source `mixture(words, output, workspace, shape)`.
 /// Status X0: 0 done; 1 a record value outside the compiled geometry or
 /// MXFP4 planes outside the device form; other values from the embedded
@@ -465,9 +567,11 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
         output: 2, rows: 3, outputs: 4, columns: 5, input_stride: None, weight_stride: None },
         &plan.widths(), ws.matrix, &[], MatrixOutput::F32, plan.matmul_plan())?;
     let dequantize = native_mxfp4::emit_dequantize(plan.pes)?;
+    let gemv = native_mxfp4::emit_gemv(plan.pes, &[h, i])?;
 
     let mut a = RngdAssembler::new();
-    let (copy_entry, matrix_entry, dequantize_entry) = (a.label(), a.label(), a.label());
+    let (copy_entry, matrix_entry, dequantize_entry, gemv_entry) =
+        (a.label(), a.label(), a.label(), a.label());
     let (outside, finished, stalled, returned) = (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(frame)?;
     for register in 19..=30_u8 {
@@ -547,11 +651,24 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
         }
     }
 
+    if let Some(WorkerAreas { mailbox, .. }) = ws.worker {
+        // This call's count; the worker counts its own calls alike.
+        a.store(Width::Dword, 31, 31, L_POSTED)?;
+        guest(&mut a, 1, mailbox + MB_LEAD)?;
+        a.load(Width::Dword, 2, 1, 0)?;
+        a.add_imm64(2, 2, 1)?;
+        a.store(Width::Dword, 2, 1, 0)?;
+        a.store(Width::Dword, 2, 31, L_CALL)?;
+        a.dc_civac(1)?;
+        a.dsb_sy();
+    }
+    phase_start(&mut a, plan)?;
     // Zero columns of the gathered and activated matrices past H and I.
     zero_columns(&mut a, &arena_map, ws.gathered, 2 * h, 2 * kph, plan.tokens, stalled)?;
     zero_columns(&mut a, &arena_map, ws.activated, 2 * i, 2 * kpi, plan.tokens, stalled)?;
     // The router bias stays in its own arena row for the call.
     stage_row(&mut a, copy_entry, arena_map.router_bias, 6, 2 * e)?;
+    phase_mark(&mut a, plan, 12)?;
 
     // Token blocks.
     a.store(Width::Dword, 31, 31, L_T0)?;
@@ -578,22 +695,63 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     // O bias and post-attention gamma: the expert passes reuse these rows.
     stage_row(&mut a, copy_entry, arena_map.row0, 3, 2 * h)?;
     stage_row(&mut a, copy_entry, arena_map.row1, 4, 2 * h)?;
+    phase_mark(&mut a, plan, 0)?;
     if let Some(shard) = plan.shard.filter(|_| plan.query_split) {
         exchange(&mut a, plan, &shard, stalled, ws.projected, 4 * h)?;
+        phase_mark(&mut a, plan, 1)?;
     }
     residual_norm(&mut a, copy_entry, &arena_map, &ws, plan)?;
+    phase_mark(&mut a, plan, 2)?;
     // Router scores S = N · R^T.
     a.load(Width::Dword, 3, 31, L_TB)?;
     matrix_call(&mut a, matrix_entry, returned, [Arg::Const(ws.normalized), Arg::Port(5),
         Arg::Const(ws.scores), Arg::Reg(3), Arg::Const(e), Arg::Const(h)])?;
+    phase_mark(&mut a, plan, 3)?;
     route(&mut a, copy_entry, &arena_map, &ws, e, act)?;
     dispatch_lists(&mut a, &arena_map, e, act)?;
-    experts(&mut a, Entries { copy: copy_entry, matrix: matrix_entry, dequantize: dequantize_entry },
-        &arena_map, &ws, plan, returned, outside)?;
+    phase_mark(&mut a, plan, 4)?;
+    let entries = Entries { copy: copy_entry, matrix: matrix_entry, dequantize: dequantize_entry,
+        gemv: gemv_entry };
+    match ws.worker {
+        Some(WorkerAreas { mailbox, .. }) => {
+            // One block a call: the worker takes every other expert with rows;
+            // more blocks run every expert here.
+            let (solo, joined) = (a.label(), a.label());
+            a.load(Width::Dword, 1, 31, L_T0)?;
+            a.cmp_imm64(1, 0)?;
+            a.b_cond(Condition::Ne, solo)?;
+            a.load(Width::Dword, 1, 31, L_TB)?;
+            a.load(Width::Dword, 2, 31, L_T)?;
+            a.cmp_reg64(1, 2)?;
+            a.b_cond(Condition::Ne, solo)?;
+            publish(&mut a, copy_entry, plan, mailbox)?;
+            post(&mut a, mailbox, GO_EXPERTS)?;
+            experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, Some(0))?;
+            let (arrived, missing) = (a.label(), a.label());
+            await_word(&mut a, mailbox + MB_DONE, 1, arrived, missing)?;
+            // A worker past its polls leaves its experts here.
+            a.bind(missing)?;
+            experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, Some(1))?;
+            a.bind(arrived)?;
+            a.b(joined)?;
+            a.bind(solo)?;
+            let posted = a.label();
+            a.load(Width::Dword, 1, 31, L_POSTED)?;
+            a.cmp_imm64(1, 0)?;
+            a.b_cond(Condition::Ne, posted)?;
+            post(&mut a, mailbox, GO_SOLO)?;
+            a.bind(posted)?;
+            experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, None)?;
+            a.bind(joined)?;
+        }
+        None => experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, None)?,
+    }
     if let Some(shard) = plan.shard {
         exchange(&mut a, plan, &shard, stalled, ws.stash, 2 * act * h)?;
+        phase_mark(&mut a, plan, 10)?;
     }
     combine(&mut a, copy_entry, &arena_map, &ws, plan)?;
+    phase_mark(&mut a, plan, 11)?;
     a.load(Width::Dword, 1, 31, L_T0)?;
     a.load(Width::Dword, 2, 31, L_TB)?;
     a.add_reg64(1, 1, 2)?;
@@ -609,6 +767,17 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     a.bind(stalled)?;
     a.mov_imm64(0, 37)?;
     a.bind(returned)?;
+    if let Some(WorkerAreas { mailbox, .. }) = ws.worker {
+        // A call that never posted releases the worker.
+        let posted = a.label();
+        a.load(Width::Dword, 1, 31, L_POSTED)?;
+        a.cmp_imm64(1, 0)?;
+        a.b_cond(Condition::Ne, posted)?;
+        a.mov_reg64(19, 0)?;
+        post(&mut a, mailbox, GO_SOLO)?;
+        a.mov_reg64(0, 19)?;
+        a.bind(posted)?;
+    }
     for pair in 0..4_u32 { // ldp q8+2p, q9+2p, [sp, #QSAVE + 32p]
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
         a.emit_word(0xad40_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
@@ -620,16 +789,210 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     a.ret(30)?;
     native_core::append_copy(&mut a, copy_entry)?;
     native_mxfp4::append_callable(&mut a, dequantize_entry, &dequantize)?;
+    native_mxfp4::append_callable(&mut a, gemv_entry, &gemv)?;
+    native_mxfp4::append_callable(&mut a, matrix_entry, &matrix)?;
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
+/// Publish the frame state and the arena span the worker's experts read.
+fn publish(a: &mut RngdAssembler, entry: Label, plan: &MoePlan, mailbox: u64) -> Result<(), String> {
+    let (first, end) = plan.arena_span();
+    guest(a, 1, mailbox + MB_FRAME)?;
+    a.add_imm64(2, 31, STATE_FIRST as u16)?;
+    a.mov_imm64(3, u64::from(STATE_END - STATE_FIRST))?;
+    copy(a, entry, 1, 2, 3)?;
+    guest(a, 1, mailbox + MAILBOX_STATE)?;
+    arena(a, 2, first)?;
+    a.mov_imm64(3, end - first)?;
+    copy(a, entry, 1, 2, 3)
+}
+
+/// The lead's post `count << 8 | state`. Uses X1..X3, X9.
+fn post(a: &mut RngdAssembler, mailbox: u64, state: u64) -> Result<(), String> {
+    a.dsb_sy();
+    a.load(Width::Dword, 2, 31, L_CALL)?;
+    a.lsl_imm64(2, 2, 8)?;
+    a.mov_imm64(3, state)?;
+    a.orr_reg64(2, 2, 3)?;
+    guest(a, 1, mailbox + MB_GO)?;
+    a.store(Width::Dword, 2, 1, 0)?;
+    a.dc_civac(1)?;
+    a.dsb_sy();
+    a.mov_imm64(1, 1)?;
+    a.store(Width::Dword, 1, 31, L_POSTED)
+}
+
+/// Poll the mailbox word at guest `offset` until it holds
+/// `L_CALL << 8 | state` (then `arrived`) or [`MAILBOX_POLLS`] pass (then
+/// `missing`). Uses X1..X4.
+fn await_word(a: &mut RngdAssembler, offset: u64, state: u64, arrived: Label, missing: Label)
+    -> Result<(), String>
+{
+    let poll = a.label();
+    a.load(Width::Dword, 2, 31, L_CALL)?;
+    a.lsl_imm64(2, 2, 8)?;
+    a.mov_imm64(3, state)?;
+    a.orr_reg64(2, 2, 3)?;
+    guest(a, 1, offset)?;
+    a.mov_imm64(4, MAILBOX_POLLS)?;
+    a.bind(poll)?;
+    a.dc_civac(1)?;
+    a.dsb_sy();
+    a.load(Width::Dword, 3, 1, 0)?;
+    a.cmp_reg64(3, 2)?;
+    a.b_cond(Condition::Eq, arrived)?;
+    a.sub_imm64(4, 4, 1)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Ne, poll)?;
+    a.b(missing)
+}
+
+/// Body of the chip's second cluster for a two-cluster mixture: count the
+/// call, wait for the lead's post of this count, and on an experts post take
+/// the published frame state and arena span and run every other expert with
+/// rows ([`experts`] parity 1) into its own matrices and the shared stash,
+/// then post done. X20 holds the linear memory base. Status X0: 0 done, 1 a
+/// geometry outside the device form, 37 a device stall or a missing post.
+pub fn emit_worker(plan: &MoePlan, workspace: u64) -> Result<NativeDeviceTask, String> {
+    plan.check()?;
+    let plan = &MoePlan { phases: None, ..plan.clone() };
+    let arena_map = plan.arena();
+    let (ws, mailbox) = plan.worker_workspace(workspace)?;
+    let frame = plan.frame();
+    let (h, i) = (plan.hidden, plan.intermediate);
+    let (kph, kpi) = (plan.padded_hidden(), plan.padded_intermediate());
+    let matrix = native_matmul::emit_callable_planned(MatmulArguments { input: 0, weights: 1,
+        output: 2, rows: 3, outputs: 4, columns: 5, input_stride: None, weight_stride: None },
+        &plan.widths(), ws.matrix, &[], MatrixOutput::F32, plan.matmul_plan())?;
+    let dequantize = native_mxfp4::emit_dequantize(plan.pes)?;
+    let gemv = native_mxfp4::emit_gemv(plan.pes, &[h, i])?;
+
+    let mut a = RngdAssembler::new();
+    let (copy_entry, matrix_entry, dequantize_entry, gemv_entry) =
+        (a.label(), a.label(), a.label(), a.label());
+    let (outside, finished, stalled, returned) = (a.label(), a.label(), a.label(), a.label());
+    a.reserve_stack(frame)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    for pair in 0..4_u32 {
+        let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
+        a.emit_word(0xad00_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+    }
+    let set_arena = |a: &mut RngdAssembler| -> Result<(), String> {
+        a.add_imm64(1, 31, (LOCALS + 255) as u16)?;
+        a.align_down_256(1, 1)?;
+        a.store(Width::Dword, 1, 31, L_ARENA)
+    };
+    set_arena(&mut a)?;
+    guest(&mut a, 1, mailbox + MB_WORKER)?;
+    a.load(Width::Dword, 2, 1, 0)?;
+    a.add_imm64(2, 2, 1)?;
+    a.store(Width::Dword, 2, 1, 0)?;
+    a.store(Width::Dword, 2, 31, L_CALL)?;
+    a.dc_civac(1)?;
+    a.dsb_sy();
+    zero_columns(&mut a, &arena_map, ws.gathered, 2 * h, 2 * kph, plan.tokens, stalled)?;
+    zero_columns(&mut a, &arena_map, ws.activated, 2 * i, 2 * kpi, plan.tokens, stalled)?;
+    // Wait for this call's post: (post >> 8) = count.
+    let (poll, posted) = (a.label(), a.label());
+    a.load(Width::Dword, 2, 31, L_CALL)?;
+    guest(&mut a, 1, mailbox + MB_GO)?;
+    a.mov_imm64(4, MAILBOX_POLLS)?;
+    a.bind(poll)?;
+    a.dc_civac(1)?;
+    a.dsb_sy();
+    a.load(Width::Dword, 3, 1, 0)?;
+    a.lsr_imm64(5, 3, 8)?;
+    a.cmp_reg64(5, 2)?;
+    a.b_cond(Condition::Eq, posted)?;
+    a.sub_imm64(4, 4, 1)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Ne, poll)?;
+    a.b(stalled)?;
+    a.bind(posted)?;
+    a.mov_imm64(5, 0xff)?;
+    a.and_reg64(3, 3, 5)?;
+    a.cmp_imm64(3, GO_EXPERTS as u16)?;
+    a.b_cond(Condition::Ne, finished)?;
+    // The lead's frame state and arena span.
+    a.add_imm64(1, 31, STATE_FIRST as u16)?;
+    guest(&mut a, 2, mailbox + MB_FRAME)?;
+    a.mov_imm64(3, u64::from(STATE_END - STATE_FIRST))?;
+    copy(&mut a, copy_entry, 1, 2, 3)?;
+    set_arena(&mut a)?;
+    let (first, end) = plan.arena_span();
+    arena(&mut a, 1, first)?;
+    guest(&mut a, 2, mailbox + MAILBOX_STATE)?;
+    a.mov_imm64(3, end - first)?;
+    copy(&mut a, copy_entry, 1, 2, 3)?;
+    experts(&mut a, Entries { copy: copy_entry, matrix: matrix_entry, dequantize: dequantize_entry,
+        gemv: gemv_entry }, &arena_map, &ws, plan, returned, outside, Some(1))?;
+    a.dsb_sy();
+    a.load(Width::Dword, 2, 31, L_CALL)?;
+    a.lsl_imm64(2, 2, 8)?;
+    a.mov_imm64(3, 1)?;
+    a.orr_reg64(2, 2, 3)?;
+    guest(&mut a, 1, mailbox + MB_DONE)?;
+    a.store(Width::Dword, 2, 1, 0)?;
+    a.dc_civac(1)?;
+    a.dsb_sy();
+    a.b(finished)?;
+
+    a.bind(outside)?;
+    a.mov_imm64(0, 1)?;
+    a.b(returned)?;
+    a.bind(finished)?;
+    a.mov_imm64(0, 0)?;
+    a.b(returned)?;
+    a.bind(stalled)?;
+    a.mov_imm64(0, 37)?;
+    a.bind(returned)?;
+    for pair in 0..4_u32 {
+        let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
+        a.emit_word(0xad40_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+    }
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(frame)?;
+    a.ret(30)?;
+    native_core::append_copy(&mut a, copy_entry)?;
+    native_mxfp4::append_callable(&mut a, dequantize_entry, &dequantize)?;
+    native_mxfp4::append_callable(&mut a, gemv_entry, &gemv)?;
     native_mxfp4::append_callable(&mut a, matrix_entry, &matrix)?;
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }
 
 #[derive(Clone, Copy)]
-struct Entries { copy: Label, matrix: Label, dequantize: Label }
+struct Entries { copy: Label, matrix: Label, dequantize: Label, gemv: Label }
 
 /// One register-file entry of an embedded call.
 #[derive(Clone, Copy)]
 enum Arg { Reg(u8), Port(u32), Const(u64) }
+
+/// Start the phase clock of a phased body.
+fn phase_start(a: &mut RngdAssembler, plan: &MoePlan) -> Result<(), String> {
+    if plan.phases.is_none() { return Ok(()); }
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.store(Width::Dword, 9, 31, L_PHASE)
+}
+
+/// Add the ticks since the last mark to phase `index` and restart the
+/// clock. Uses X9..X12.
+fn phase_mark(a: &mut RngdAssembler, plan: &MoePlan, index: u64) -> Result<(), String> {
+    let Some(base) = plan.phases else { return Ok(()) };
+    a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
+    a.load(Width::Dword, 10, 31, L_PHASE)?;
+    a.store(Width::Dword, 9, 31, L_PHASE)?;
+    a.sub_reg64(9, 9, 10)?;
+    a.mov_imm64(10, base + 16 * index)?;
+    a.emit_word(0xa940_314b); // ldp x11, x12, [x10]
+    a.emit_word(0x9100_056b); // add x11, x11, #1
+    a.emit_word(0x8b09_018c); // add x12, x12, x9
+    a.emit_word(0xa900_314b); // stp x11, x12, [x10]
+    a.dc_civac(10)
+}
 
 fn fill_slots(a: &mut RngdAssembler, base: u32, args: &[Arg]) -> Result<(), String> {
     for (slot, arg) in args.iter().enumerate() {
@@ -674,6 +1037,25 @@ fn dequantize_call(a: &mut RngdAssembler, entry: Label, returned: Label, outside
     a.b_cond(Condition::Eq, outside)?;
     a.b(returned)?;
     a.bind(done)
+}
+
+/// Call the fused expert GEMV; status 0 continues at `done`, status 1
+/// falls through to the caller's dequantization and matrix calls with X3,
+/// X5 and X6 reloaded from the code-plane, exponent-plane and pitch slots;
+/// other statuses return.
+fn gemv_call(a: &mut RngdAssembler, entry: Label, returned: Label, done: Label, args: [Arg; 9])
+    -> Result<(), String>
+{
+    fill_slots(a, GV, &args)?;
+    a.add_imm64(19, 31, GV as u16)?;
+    a.bl(entry)?;
+    a.cmp_imm64(0, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    a.cmp_imm64(0, 1)?;
+    a.b_cond(Condition::Ne, returned)?;
+    a.load(Width::Dword, 3, 31, GV + 8)?;
+    a.load(Width::Dword, 5, 31, GV + 16)?;
+    a.load(Width::Dword, 6, 31, GV + 56)
 }
 
 /// Stage `bytes` of operand `index` into the arena at `offset`.
@@ -839,16 +1221,66 @@ fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspac
     arena(a, 2, map.buf2)?;
     scale(a, 3, 22, 2 * h)?;
     copy(a, entry, 1, 2, 3)?;
-    // RMSNorm rows into buf1.
+    a.add_reg64(21, 21, 22)?;
+    a.store(Width::Dword, 21, 31, L_J)?;
+    a.b(next)?;
+    a.bind(done)?;
+    norm_rows(a, entry, map, ws, plan)
+}
+
+/// RMSNorm of the block's output rows, [`NORM_ROWS`] at a time: the rows
+/// into buf0, their column-order square sums in FP32 lanes
+/// ([`crate::native_gpt_rows::column_square_sums`]), then per row
+/// `inv = 1/sqrt(Σ/H + ε)` and `bf16((x·inv)·γ)` into buf3 and the
+/// normalized rows. Row1 holds γ.
+fn norm_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan)
+    -> Result<(), String>
+{
+    let h = plan.hidden;
+    let (next, done) = (a.label(), a.label());
+    a.store(Width::Dword, 31, 31, L_J)?;
+    a.bind(next)?;
+    a.load(Width::Dword, 21, 31, L_J)?;
+    a.load(Width::Dword, 2, 31, L_TB)?;
+    a.cmp_reg64(21, 2)?;
+    a.b_cond(Condition::Cs, done)?;
+    a.sub_reg64(22, 2, 21)?;
+    a.mov_imm64(3, NORM_ROWS)?;
+    a.cmp_reg64(22, 3)?;
+    a.csel64(22, 22, 3, Condition::Cc)?; // X22 = rows of the group
+    // Output rows of the group into buf0.
+    a.load(Width::Dword, 2, 31, L_T0)?;
+    a.add_reg64(2, 2, 21)?;
+    scale(a, 2, 2, 2 * h)?;
+    a.load(Width::Dword, 3, 31, L_OUTPUT)?;
+    a.add_reg64(2, 2, 3)?;
+    arena(a, 1, map.buf0)?;
+    scale(a, 3, 22, 2 * h)?;
+    copy(a, entry, 1, 2, 3)?;
+    // Square sums: rows past the group read buf0's first row and leave
+    // their lanes unused.
+    for (row, pointer) in (6_u8..6 + NORM_ROWS as u8).enumerate() {
+        arena(a, pointer, map.buf0)?;
+        let keep = a.label();
+        a.cmp_imm64(22, row as u16)?;
+        a.b_cond(Condition::Ls, keep)?;
+        a.mov_imm64(5, row as u64 * 2 * h)?;
+        a.add_reg64(pointer, pointer, 5)?;
+        a.bind(keep)?;
+    }
+    a.mov_imm64(1, h)?;
+    crate::native_gpt_rows::column_square_sums(a, &[6, 7, 8, 9], 1, 18)?;
+    a.emit_word(0x3d80_0000 | ((L_SUMS / 16) << 10) | (31 << 5) | 18); // str q18, [sp, #L_SUMS]
+    vector_constants(a)?;
     a.mov_imm64(23, 0)?;
     let (norm_row, norm_done) = (a.label(), a.label());
     a.bind(norm_row)?;
     a.cmp_reg64(23, 22)?;
     a.b_cond(Condition::Cs, norm_done)?;
-    arena(a, 1, map.buf2)?;
-    scale(a, 5, 23, 2 * h)?;
-    a.add_reg64(1, 1, 5)?;
-    square_sum(a, h)?;
+    a.lsl_imm64(2, 23, 2)?;
+    a.add_imm64(1, 31, L_SUMS as u16)?; // SP + L_SUMS
+    a.add_reg64(1, 1, 2)?;
+    a.load_fp32(0, 1, 0)?;
     a.mov_imm64(5, u64::from((h as f32).to_bits()))?;
     a.fmov_s_from_w(1, 5)?;
     a.fdiv_s(0, 0, 1)?;
@@ -861,11 +1293,11 @@ fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspac
     a.fdiv_s(0, 1, 0)?;
     a.fmov_w_from_s(5, 0)?;
     splat_register(a, INVERSE, 5);
-    arena(a, 1, map.buf2)?;
+    arena(a, 1, map.buf0)?;
     scale(a, 5, 23, 2 * h)?;
     a.add_reg64(1, 1, 5)?;
     arena(a, 2, map.row1)?;
-    arena(a, 3, map.buf1)?;
+    arena(a, 3, map.buf3)?;
     a.add_reg64(3, 3, 5)?;
     a.mov_imm64(6, h / 8)?;
     let lanes = a.label();
@@ -890,7 +1322,7 @@ fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspac
     a.mov_imm64(2, ws.normalized)?;
     a.add_reg64(1, 1, 2)?;
     a.add_reg64(1, 1, 20)?;
-    arena(a, 2, map.buf1)?;
+    arena(a, 2, map.buf3)?;
     scale(a, 3, 22, 2 * h)?;
     copy(a, entry, 1, 2, 3)?;
     a.add_reg64(21, 21, 22)?;
@@ -966,14 +1398,21 @@ pub(crate) fn round_scalar(a: &mut RngdAssembler, src: u8) -> Result<(), String>
     a.fmov_s_from_w(src, 5)
 }
 
-/// Router scores, top-k and weights of every token in the block. Per token:
-/// `s = bf16(r + b)`, keys of the `total_cmp` order, `active` passes of a
-/// strict maximum (ties keep the lower expert), weights through [`exp8`].
-/// A token with a non-finite score takes zero routes. Fills routes,
-/// route counts and the per-expert counts.
+/// Router scores, top-k and weights of every token in the block. Score rows
+/// move [`ROUTE_ROWS`] at a time into buf0. Per token, four experts a step:
+/// `s = bf16(r + b)`, the `total_cmp` keys (`bits | 0x80000000` for a
+/// positive score, `!bits` for a negative one) and the non-finite flag; one
+/// scan over the keys keeps the `active` largest by insertion with strict
+/// `>` (ties keep the lower expert ahead); weights through [`exp8`]. A token
+/// with a non-finite score takes zero routes. Fills routes, route counts and
+/// the per-expert counts.
 fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u64, act: u64)
     -> Result<(), String>
 {
+    const EXPONENT: u8 = 13;
+    const SIGN: u8 = 14;
+    const NONFINITE: u8 = 15;
+    let rows = ROUTE_ROWS.min(map.buf0_bytes / (4 * e)).max(1);
     arena(a, 1, map.counts)?;
     for index in 0..e { a.store(Width::Dword, 31, 1, (8 * index) as u32)?; }
     let (next, done) = (a.label(), a.label());
@@ -983,111 +1422,142 @@ fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u6
     a.load(Width::Dword, 2, 31, L_TB)?;
     a.cmp_reg64(21, 2)?;
     a.b_cond(Condition::Cs, done)?;
-    arena(a, 1, map.scores)?;
+    // A new batch of score rows at every multiple of `rows`.
+    let staged = a.label();
+    a.mov_imm64(1, rows)?;
+    a.udiv_reg64(3, 21, 1)?;
+    a.mul_reg64(3, 3, 1)?;
+    a.cmp_reg64(3, 21)?;
+    a.b_cond(Condition::Ne, staged)?;
+    a.sub_reg64(3, 2, 21)?;
+    a.cmp_reg64(3, 1)?;
+    a.csel64(3, 3, 1, Condition::Cc)?;
+    scale(a, 3, 3, 4 * e)?;
     scale(a, 2, 21, 4 * e)?;
-    a.mov_imm64(3, ws.scores)?;
-    a.add_reg64(2, 2, 3)?;
+    a.mov_imm64(4, ws.scores)?;
+    a.add_reg64(2, 2, 4)?;
     a.add_reg64(2, 2, 20)?;
-    a.mov_imm64(3, 4 * e)?;
+    arena(a, 1, map.buf0)?;
     copy(a, entry, 1, 2, 3)?;
-    // Scores, keys and the finite flag (X24).
-    arena(a, 1, map.scores)?;
+    a.bind(staged)?;
+    // Scores, keys and the finite flag, four experts a step.
+    vector_constants(a)?;
+    splat(a, EXPONENT, 9, 0x7f80_0000)?;
+    splat(a, SIGN, 9, 0x8000_0000)?;
+    a.emit_word(0x6f00_e400 | u32::from(NONFINITE)); // movi #0
+    a.mov_imm64(1, rows)?;
+    a.udiv_reg64(2, 21, 1)?;
+    a.mul_reg64(2, 2, 1)?;
+    a.sub_reg64(2, 21, 2)?;
+    scale(a, 2, 2, 4 * e)?;
+    arena(a, 1, map.buf0)?;
+    a.add_reg64(1, 1, 2)?; // the token's row in the batch
     arena(a, 2, map.router_bias)?;
-    arena(a, 3, map.keys)?;
-    a.mov_imm64(24, 1)?;
-    a.mov_imm64(4, e)?;
-    let (score, scored) = (a.label(), a.label());
-    a.bind(score)?;
-    a.load_fp32(0, 1, 0)?;
-    a.load(Width::Half, 5, 2, 0)?;
-    a.lsl_imm64(5, 5, 16)?;
-    a.fmov_s_from_w(1, 5)?;
-    a.fadd_s(0, 0, 1)?;
-    round_scalar(a, 0)?;
-    a.store_fp32(0, 1, 0)?;
-    // X5 = bits: exponent field all ones → infinite or NaN.
-    a.mov_imm64(6, 0x7f80_0000)?;
-    a.and_reg64(7, 5, 6)?;
-    a.cmp_reg64(7, 6)?;
-    a.csel64(24, 24, 31, Condition::Ne)?;
-    // Key: positive → bits | 0x80000000; negative → !bits (32 bits).
-    let (negative, keyed) = (a.label(), a.label());
-    a.mov_imm64(6, 0x8000_0000)?;
-    a.and_reg64(7, 5, 6)?;
-    a.cmp_imm64(7, 0)?;
-    a.b_cond(Condition::Ne, negative)?;
-    a.orr_reg64(5, 5, 6)?;
-    a.b(keyed)?;
-    a.bind(negative)?;
-    a.mov_imm64(6, 0xffff_ffff)?;
-    a.eor_reg64(5, 5, 6)?;
-    a.bind(keyed)?;
-    a.store(Width::Dword, 5, 3, 0)?;
-    a.add_imm64(1, 1, 4)?;
-    a.add_imm64(2, 2, 2)?;
-    a.add_imm64(3, 3, 8)?;
-    a.sub_imm64(4, 4, 1)?;
-    a.cmp_imm64(4, 0)?;
-    a.b_cond(Condition::Ne, score)?;
-    a.bind(scored)?;
+    arena(a, 3, map.scores)?;
+    arena(a, 4, map.keys)?;
+    a.mov_imm64(5, e / 4)?;
+    let step = a.label();
+    a.bind(step)?;
+    ldr_q_post(a, 0, 1, 16);
+    a.emit_word(0xfc40_8441); // ldr d1, [x2], #8
+    a.emit_word(three(0x2e61_3800, 1, 1, 0)); // shll v1.4s, v1.4h, #16
+    a.emit_word(three(0x4e20_d400, 0, 0, 1)); // fadd
+    round_bf16(a, 0, 2);
+    str_q_post(a, 0, 3, 16);
+    a.emit_word(three(0x4e20_1c00, 2, 0, EXPONENT)); // and
+    a.emit_word(three(0x6ea0_8c00, 2, 2, EXPONENT)); // cmeq
+    a.emit_word(three(0x4ea0_1c00, NONFINITE, NONFINITE, 2)); // orr
+    a.emit_word(three(0x4f21_0400, 3, 0, 0)); // sshr v3.4s, v0.4s, #31
+    a.emit_word(three(0x6e20_1c00, 4, 0, 3)); // eor
+    a.emit_word(three(0x4e60_1c00, 5, SIGN, 3)); // bic v5 = sign & !m
+    a.emit_word(three(0x4ea0_1c00, 4, 4, 5)); // orr
+    str_q_post(a, 4, 4, 16);
+    a.sub_imm64(5, 5, 1)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Ne, step)?;
+    a.emit_word(0x6eb0_a800 | (u32::from(NONFINITE) << 5) | 2); // umaxv s2, v15.4s
+    a.emit_word(0x1e26_0045); // fmov w5, s2
     // Route count of the token.
     arena(a, 1, map.route_count)?;
     a.lsl_imm64(2, 21, 3)?;
     a.add_reg64(1, 1, 2)?;
     let (routed, token_done) = (a.label(), a.label());
-    a.cmp_imm64(24, 0)?;
-    a.b_cond(Condition::Ne, routed)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Eq, routed)?;
     a.store(Width::Dword, 31, 1, 0)?;
     a.b(token_done)?;
     a.bind(routed)?;
     a.mov_imm64(2, act)?;
     a.store(Width::Dword, 2, 1, 0)?;
-    // Selection: route k in X22, its expert at routes[(t·A + k)·8].
-    a.mov_imm64(22, 0)?;
-    let (pick, picked) = (a.label(), a.label());
-    a.bind(pick)?;
-    a.cmp_imm64(22, act as u16)?;
-    a.b_cond(Condition::Cs, picked)?;
-    arena(a, 3, map.keys)?;
-    a.mov_imm64(4, 0)?; // expert
-    a.mov_imm64(6, 0)?; // best key
-    a.mov_imm64(7, 0)?; // best expert
-    let (scan, scanned) = (a.label(), a.label());
+    // Selection: X24 held, X25 the last held key once `act` are held; the
+    // held keys and experts at the arena's top-k rows.
+    a.mov_imm64(24, 0)?;
+    a.mov_imm64(25, 0)?;
+    arena(a, 26, map.keys)?;
+    a.mov_imm64(22, 0)?; // expert
+    let (scan, scanned, keep) = (a.label(), a.label(), a.label());
     a.bind(scan)?;
-    a.cmp_imm64(4, e as u16)?;
+    a.cmp_imm64(22, e as u16)?;
     a.b_cond(Condition::Cs, scanned)?;
-    a.load(Width::Dword, 5, 3, 0)?;
-    a.cmp_reg64(5, 6)?;
-    a.csel64(6, 5, 6, Condition::Hi)?;
-    a.csel64(7, 4, 7, Condition::Hi)?;
-    a.add_imm64(3, 3, 8)?;
-    a.add_imm64(4, 4, 1)?;
+    a.load(Width::Word, 5, 26, 0)?;
+    a.cmp_reg64(5, 25)?;
+    a.b_cond(Condition::Ls, keep)?;
+    // Insert at the first held position whose key the new key exceeds.
+    arena(a, 3, map.topk)?;
+    a.mov_reg64(4, 24)?; // position
+    let (full, placed, shift, shifted) = (a.label(), a.label(), a.label(), a.label());
+    a.cmp_imm64(24, act as u16)?;
+    a.b_cond(Condition::Cs, full)?;
+    a.add_imm64(24, 24, 1)?;
+    a.b(placed)?;
+    a.bind(full)?;
+    a.sub_imm64(4, 4, 1)?;
+    a.bind(placed)?;
+    a.bind(shift)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Eq, shifted)?;
+    a.lsl_imm64(6, 4, 3)?;
+    a.add_reg64(6, 6, 3)?; // entry pos: {key, expert}
+    a.sub_imm64(7, 6, 8)?;
+    a.load(Width::Word, 8, 7, 0)?; // key at pos − 1
+    a.cmp_reg64(5, 8)?;
+    a.b_cond(Condition::Ls, shifted)?;
+    a.load(Width::Dword, 8, 7, 0)?;
+    a.store(Width::Dword, 8, 6, 0)?;
+    a.sub_imm64(4, 4, 1)?;
+    a.b(shift)?;
+    a.bind(shifted)?;
+    a.lsl_imm64(6, 4, 3)?;
+    a.add_reg64(6, 6, 3)?;
+    a.store(Width::Word, 5, 6, 0)?;
+    a.store(Width::Word, 22, 6, 4)?;
+    // Once full, the last held key bounds the scan.
+    let not_full = a.label();
+    a.cmp_imm64(24, act as u16)?;
+    a.b_cond(Condition::Cc, not_full)?;
+    a.load(Width::Word, 25, 3, (8 * (act - 1)) as u32)?;
+    a.bind(not_full)?;
+    a.bind(keep)?;
+    a.add_imm64(26, 26, 4)?;
+    a.add_imm64(22, 22, 1)?;
     a.b(scan)?;
     a.bind(scanned)?;
-    // Exclude the expert, record the route, count the expert.
-    arena(a, 3, map.keys)?;
-    a.lsl_imm64(5, 7, 3)?;
-    a.add_reg64(3, 3, 5)?;
-    a.store(Width::Dword, 31, 3, 0)?;
-    arena(a, 3, map.routes)?;
-    scale(a, 5, 21, 8 * act)?;
-    a.add_reg64(3, 3, 5)?;
-    a.lsl_imm64(5, 22, 3)?;
-    a.add_reg64(3, 3, 5)?;
-    a.store(Width::Word, 7, 3, 0)?;
-    arena(a, 3, map.counts)?;
-    a.lsl_imm64(5, 7, 3)?;
-    a.add_reg64(3, 3, 5)?;
-    a.load(Width::Dword, 5, 3, 0)?;
-    a.add_imm64(5, 5, 1)?;
-    a.store(Width::Dword, 5, 3, 0)?;
-    a.add_imm64(22, 22, 1)?;
-    a.b(pick)?;
-    a.bind(picked)?;
-    // Weights: peak = max over the selected scores; v2/v3 lanes hold s − peak.
+    // Routes of the token in rank order, and the expert counts.
     arena(a, 3, map.routes)?;
     scale(a, 5, 21, 8 * act)?;
     a.add_reg64(23, 3, 5)?; // X23 = routes of the token
+    arena(a, 3, map.topk)?;
+    for k in 0..act {
+        a.load(Width::Word, 7, 3, (8 * k + 4) as u32)?;
+        a.store(Width::Word, 7, 23, (8 * k) as u32)?;
+        arena(a, 1, map.counts)?;
+        a.lsl_imm64(5, 7, 3)?;
+        a.add_reg64(1, 1, 5)?;
+        a.load(Width::Dword, 5, 1, 0)?;
+        a.add_imm64(5, 5, 1)?;
+        a.store(Width::Dword, 5, 1, 0)?;
+    }
+    // Weights: peak = max over the selected scores; v2/v3 lanes hold s − peak.
     a.mov_imm64(5, u64::from(f32::NEG_INFINITY.to_bits()))?;
     a.fmov_s_from_w(16, 5)?; // s16 = peak
     for k in 0..act {
@@ -1222,33 +1692,58 @@ fn stage_bias(a: &mut RngdAssembler, entry: Label, offset: u64, index: u32, firs
     scale(a, 3, 4, 2 * count)?;
     arena(a, 1, offset)?;
     copy(a, entry, 1, 2, 3)?;
-    // In place: row[u] = row[u · pitch].
+    // In place: row[u] = row[u · pitch]. Pitch 1 keeps the row; pitch 2
+    // takes the even elements eight a step (LD2); other pitches and the
+    // tail move element by element.
+    let (done, scalar) = (a.label(), a.label());
     arena(a, 1, offset)?;
     a.mov_reg64(2, 1)?;
     a.load(Width::Dword, 4, 31, L_PITCH)?;
-    a.lsl_imm64(4, 4, 1)?;
+    a.cmp_imm64(4, 1)?;
+    a.b_cond(Condition::Eq, done)?;
     a.mov_imm64(6, count)?;
+    a.cmp_imm64(4, 2)?;
+    a.b_cond(Condition::Ne, scalar)?;
+    if count >= 8 {
+        let steps = a.label();
+        a.mov_imm64(7, count / 8)?;
+        a.bind(steps)?;
+        a.emit_word(0x4cdf_8400 | (2 << 5)); // ld2 {v0.8h, v1.8h}, [x2], #32
+        str_q_post(a, 0, 1, 16);
+        a.sub_imm64(7, 7, 1)?;
+        a.cmp_imm64(7, 0)?;
+        a.b_cond(Condition::Ne, steps)?;
+        a.mov_imm64(6, count % 8)?;
+    }
+    a.bind(scalar)?;
+    a.lsl_imm64(4, 4, 1)?;
     let next = a.label();
     a.bind(next)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Eq, done)?;
     a.load(Width::Half, 5, 2, 0)?;
     a.store(Width::Half, 5, 1, 0)?;
     a.add_imm64(1, 1, 2)?;
     a.add_reg64(2, 2, 4)?;
     a.sub_imm64(6, 6, 1)?;
-    a.cmp_imm64(6, 0)?;
-    a.b_cond(Condition::Ne, next)
+    a.b(next)?;
+    a.bind(done)
 }
 
 /// Every expert with routes: gather its rows, the up and gate projections,
 /// SwiGLU, the down projection and the weighted stash rows.
+/// With `share = Some(p)` the experts with rows alternate between the two
+/// clusters in expert order and this body takes those of parity `p`.
+#[allow(clippy::too_many_arguments)]
 fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace, plan: &MoePlan,
-    returned: Label, outside: Label) -> Result<(), String>
+    returned: Label, outside: Label, share: Option<u64>) -> Result<(), String>
 {
     let (h, i, act) = (plan.hidden, plan.intermediate, plan.active);
     let (kph, kpi) = (plan.padded_hidden(), plan.padded_intermediate());
     let (next, done, skip) = (a.label(), a.label(), a.label());
     a.load(Width::Dword, 21, 31, L_LO)?;
     a.store(Width::Dword, 21, 31, L_E)?;
+    a.store(Width::Dword, 31, 31, L_RANK)?;
     a.bind(next)?;
     a.load(Width::Dword, 21, 31, L_E)?;
     a.load(Width::Dword, 2, 31, L_HI)?;
@@ -1260,6 +1755,15 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     a.load(Width::Dword, 3, 1, 0)?;
     a.cmp_imm64(3, 0)?;
     a.b_cond(Condition::Eq, skip)?;
+    if let Some(parity) = share {
+        a.load(Width::Dword, 4, 31, L_RANK)?;
+        a.add_imm64(5, 4, 1)?;
+        a.store(Width::Dword, 5, 31, L_RANK)?;
+        a.mov_imm64(5, 1)?;
+        a.and_reg64(4, 4, 5)?;
+        a.cmp_imm64(4, parity as u16)?;
+        a.b_cond(Condition::Ne, skip)?;
+    }
     a.store(Width::Dword, 3, 31, L_COUNT)?;
     arena(a, 1, map.offsets)?;
     a.add_reg64(1, 1, 2)?;
@@ -1288,6 +1792,7 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     a.add_imm64(22, 22, 1)?;
     a.b(gather)?;
     a.bind(gathered)?;
+    phase_mark(a, plan, 5)?;
     // Up and gate: planes from physical row e·I·pitch of this chip's planes.
     for (codes, scales, target) in [(7_u32, 8_u32, ws.up), (10, 11, ws.gate)] {
         local_expert(a, 1)?;
@@ -1301,12 +1806,20 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
         a.load(Width::Dword, 4, 31, PORTS + 8 * scales)?;
         a.add_reg64(5, 5, 4)?;
         a.load(Width::Dword, 6, 31, L_PITCH)?;
+        a.load(Width::Dword, 4, 31, L_COUNT)?;
+        let fused = a.label();
+        gemv_call(a, entries.gemv, returned, fused, [Arg::Const(ws.gathered), Arg::Reg(3),
+            Arg::Reg(5), Arg::Const(target), Arg::Reg(4), Arg::Const(i), Arg::Const(h), Arg::Reg(6),
+            Arg::Const(kph)])?;
         dequantize_call(a, entries.dequantize, returned, outside, [Arg::Reg(3), Arg::Reg(5),
             Arg::Const(i), Arg::Const(h), Arg::Reg(6), Arg::Const(ws.dequantized), Arg::Const(kph)])?;
+        phase_mark(a, plan, 6)?;
         a.load(Width::Dword, 3, 31, L_COUNT)?;
         matrix_call(a, entries.matrix, returned, [Arg::Const(ws.gathered),
             Arg::Const(ws.dequantized), Arg::Const(target), Arg::Reg(3), Arg::Const(i),
             Arg::Const(kph)])?;
+        a.bind(fused)?;
+        phase_mark(a, plan, 7)?;
     }
     // SwiGLU rows into the activated matrix (rows of KpI columns).
     local_expert(a, 21)?;
@@ -1316,6 +1829,7 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     scale(a, 21, 21, i)?;
     stage_bias(a, entries.copy, map.row1, 12, 21, i)?;
     swiglu_rows(a, entries.copy, map, ws, i, kpi)?;
+    phase_mark(a, plan, 8)?;
     // Down: planes from row e·H.
     local_expert(a, 1)?;
     scale(a, 1, 1, h)?;
@@ -1325,11 +1839,20 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     scale(a, 5, 1, i / 32)?;
     a.load(Width::Dword, 4, 31, PORTS + 8 * 14)?;
     a.add_reg64(5, 5, 4)?;
+    a.mov_imm64(6, 1)?;
+    a.load(Width::Dword, 4, 31, L_COUNT)?;
+    let fused = a.label();
+    gemv_call(a, entries.gemv, returned, fused, [Arg::Const(ws.activated), Arg::Reg(3), Arg::Reg(5),
+        Arg::Const(ws.down), Arg::Reg(4), Arg::Const(h), Arg::Const(i), Arg::Reg(6),
+        Arg::Const(kpi)])?;
     dequantize_call(a, entries.dequantize, returned, outside, [Arg::Reg(3), Arg::Reg(5),
         Arg::Const(h), Arg::Const(i), Arg::Const(1), Arg::Const(ws.dequantized), Arg::Const(kpi)])?;
+    phase_mark(a, plan, 6)?;
     a.load(Width::Dword, 3, 31, L_COUNT)?;
     matrix_call(a, entries.matrix, returned, [Arg::Const(ws.activated), Arg::Const(ws.dequantized),
         Arg::Const(ws.down), Arg::Reg(3), Arg::Const(h), Arg::Const(kpi)])?;
+    a.bind(fused)?;
+    phase_mark(a, plan, 7)?;
     // Weighted stash rows.
     arena(a, 1, map.row0)?;
     port(a, 2, 15)?;
@@ -1339,6 +1862,7 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     a.mov_imm64(3, 2 * h)?;
     copy(a, entries.copy, 1, 2, 3)?;
     stash_rows(a, entries.copy, map, ws, h)?;
+    phase_mark(a, plan, 9)?;
     a.bind(skip)?;
     a.load(Width::Dword, 21, 31, L_E)?;
     a.add_imm64(21, 21, 1)?;
@@ -1363,11 +1887,8 @@ fn runtime_call(a: &mut RngdAssembler, slot: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Copy X2 bytes from local X0 to peer-window X1 and yield until the
-/// transfer completes.
-fn peer_copy(a: &mut RngdAssembler) -> Result<(), String> {
-    a.dsb_sy();
-    runtime_call(a, PEER_DMA_SLOT)?;
+/// Yield until the peer transfer of request identity X0 completes.
+fn peer_wait(a: &mut RngdAssembler) -> Result<(), String> {
     a.mov_imm64(9, 0xff)?;
     a.and_reg64(0, 0, 9)?;
     a.mov_imm64(9, 0x300)?;
@@ -1419,30 +1940,47 @@ fn exchange(a: &mut RngdAssembler, plan: &MoePlan, shard: &Shard, stalled: Label
     a.add_imm64(1, 21, PLACEMENT_OUTBOX as u16)?;
     a.dc_civac(1)?;
     a.dsb_sy();
-    for peer in 0..shard.chips {
-        let skip = a.label();
-        a.cmp_imm64(26, peer as u16)?;
-        a.b_cond(Condition::Eq, skip)?;
-        // X22 = the peer's exchange area through its window.
-        a.load(Width::Dword, 22, 21, PLACEMENT_SHARED as u32)?;
-        a.mov_imm64(9, shard.window(peer)?.wrapping_add(shard.area))?;
-        a.add_reg64(22, 22, 9)?;
-        // Stash rows of the block into this chip's region.
-        exchange_slot(a, 1, 26, shard.chips, region)?;
-        a.add_reg64(1, 22, 1)?;
-        guest(a, 0, source)?;
-        a.load(Width::Dword, 2, 31, L_TB)?;
-        scale(a, 2, 2, row_bytes)?;
-        peer_copy(a)?;
-        // The token into this chip's flag.
-        exchange_slot(a, 1, 26, shard.chips, 64)?;
-        a.add_reg64(1, 22, 1)?;
-        a.mov_imm64(9, flags)?;
-        a.add_reg64(1, 1, 9)?;
-        a.add_imm64(0, 21, PLACEMENT_OUTBOX as u16)?;
-        a.mov_imm64(2, 64)?;
-        peer_copy(a)?;
-        a.bind(skip)?;
+    // Round 0 posts the block's rows to every peer and round 1 the token;
+    // each round posts every transfer and then waits for each, so the
+    // tokens follow the rows.
+    for round in 0..2 {
+        for peer in 0..shard.chips {
+            let skip = a.label();
+            a.cmp_imm64(26, peer as u16)?;
+            a.b_cond(Condition::Eq, skip)?;
+            // X22 = the peer's exchange area through its window.
+            a.load(Width::Dword, 22, 21, PLACEMENT_SHARED as u32)?;
+            a.mov_imm64(9, shard.window(peer)?.wrapping_add(shard.area))?;
+            a.add_reg64(22, 22, 9)?;
+            if round == 0 {
+                // Stash rows of the block into this chip's region.
+                exchange_slot(a, 1, 26, shard.chips, region)?;
+                a.add_reg64(1, 22, 1)?;
+                guest(a, 0, source)?;
+                a.load(Width::Dword, 2, 31, L_TB)?;
+                scale(a, 2, 2, row_bytes)?;
+            } else {
+                // The token into this chip's flag.
+                exchange_slot(a, 1, 26, shard.chips, 64)?;
+                a.add_reg64(1, 22, 1)?;
+                a.mov_imm64(9, flags)?;
+                a.add_reg64(1, 1, 9)?;
+                a.add_imm64(0, 21, PLACEMENT_OUTBOX as u16)?;
+                a.mov_imm64(2, 64)?;
+            }
+            a.dsb_sy();
+            runtime_call(a, PEER_DMA_SLOT)?;
+            a.store(Width::Dword, 0, 31, L_REQUESTS + 8 * peer as u32)?;
+            a.bind(skip)?;
+        }
+        for peer in 0..shard.chips {
+            let skip = a.label();
+            a.cmp_imm64(26, peer as u16)?;
+            a.b_cond(Condition::Eq, skip)?;
+            a.load(Width::Dword, 0, 31, L_REQUESTS + 8 * peer as u32)?;
+            peer_wait(a)?;
+            a.bind(skip)?;
+        }
     }
     a.load(Width::Dword, 25, 31, L_EXCHANGE)?;
     for peer in 0..shard.chips {
@@ -1740,6 +2278,38 @@ fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, pla
     arena(a, 3, map.buf2)?;
     a.mov_imm64(6, h / 8)?;
     a.mov_imm64(7, 2 * h)?;
+    // A token with every route: the rank rows' pointers X8.. advance eight
+    // columns a step, the sum unrolled over the ranks.
+    let (general, combined) = (a.label(), a.label());
+    a.cmp_imm64(22, act as u16)?;
+    a.b_cond(Condition::Ne, general)?;
+    for k in 0..act {
+        a.mov_imm64(4, k * 2 * h)?;
+        a.add_reg64(8 + k as u8, 1, 4)?;
+    }
+    let unrolled = a.label();
+    a.bind(unrolled)?;
+    a.emit_word(0x6f00_e400); // movi v0.2d, #0
+    a.emit_word(0x6f00_e401); // movi v1.2d, #0
+    for k in 0..act {
+        ldr_q_post(a, 2, 8 + k as u8, 16);
+        widen(a, 16, 18, 2);
+        a.emit_word(three(0x4e20_d400, 0, 0, 16));
+        a.emit_word(three(0x4e20_d400, 1, 1, 18));
+    }
+    round_bf16(a, 0, 6);
+    round_bf16(a, 1, 6);
+    ldr_q(a, 2, 3);
+    widen(a, 16, 18, 2);
+    a.emit_word(three(0x4e20_d400, 0, 16, 0));
+    a.emit_word(three(0x4e20_d400, 1, 18, 1));
+    narrow(a, 0, 1, 6, 7);
+    str_q_post(a, 6, 3, 16);
+    a.sub_imm64(6, 6, 1)?;
+    a.cmp_imm64(6, 0)?;
+    a.b_cond(Condition::Ne, unrolled)?;
+    a.b(combined)?;
+    a.bind(general)?;
     let lanes = a.label();
     a.bind(lanes)?;
     a.emit_word(0x6f00_e400); // movi v0.2d, #0
@@ -1770,6 +2340,7 @@ fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, pla
     a.sub_imm64(6, 6, 1)?;
     a.cmp_imm64(6, 0)?;
     a.b_cond(Condition::Ne, lanes)?;
+    a.bind(combined)?;
     arena(a, 2, map.buf2)?;
     a.mov_imm64(3, 2 * h)?;
     copy(a, entry, 23, 2, 3)?;
@@ -2014,6 +2585,20 @@ fn mixture_case(probe: &mut Probe, record: u32, layout: &ShapeLayout) -> Option<
 #[derive(Clone, Debug, Default)]
 pub struct MixtureLeaves;
 
+/// [`find_mixtures`] of a stage's closure; the stage's worker lowering reads
+/// the lead lowering's selection.
+fn stage_mixtures(context: &LeafContext<'_>) -> Vec<(u32, ShapeLayout)> {
+    type Found = (usize, usize, Vec<(u32, ShapeLayout)>);
+    static LAST: std::sync::Mutex<Option<Found>> = std::sync::Mutex::new(None);
+    let key = (context.closure.as_ptr() as usize, context.closure.len());
+    if let Ok(last) = LAST.lock()
+        && let Some((pointer, length, found)) = last.as_ref()
+        && (*pointer, *length) == key { return found.clone(); }
+    let found = find_mixtures(context.image, context.polyasm_bytes, context.closure);
+    if let Ok(mut last) = LAST.lock() { *last = Some((key.0, key.1, found.clone())); }
+    found
+}
+
 fn stage_plan(stage: &serde_json::Value) -> MoePlan {
     let mut plan = MoePlan::default();
     let Some(object) = stage.get("moe") else { return plan };
@@ -2025,6 +2610,7 @@ fn stage_plan(stage: &serde_json::Value) -> MoePlan {
     if let Some(value) = read("active") { plan.active = value; }
     if let Some(value) = read("tokens") { plan.tokens = value; }
     if let Some(value) = read("pes") { plan.pes = value as usize; }
+    if let Some(value) = read("clusters") { plan.clusters = value; }
     plan
 }
 
@@ -2096,6 +2682,7 @@ impl LeafLowering for MixtureLeaves {
 
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         let mut plan = stage_plan(context.stage);
+        plan.phases = context.phases;
         plan.shard = context.placement.map(|placement| {
             let chips = u64::from(placement.chips);
             Shard { chips, slice: plan.experts.div_ceil(chips), words: placement.words,
@@ -2105,14 +2692,28 @@ impl LeafLowering for MixtureLeaves {
         // projection's contraction over the chips.
         plan.query_split = plan.shard.is_some() && context.stage.get("chip_split")
             .and_then(serde_json::Value::as_array)
-            .is_some_and(|pairs| pairs.iter().any(|pair| pair == &serde_json::json!([0, 1])));
+            .is_some_and(|pairs| pairs.iter().any(|pair| pair.get(0).and_then(serde_json::Value::as_u64)
+                == Some(0) && pair.get(1).and_then(serde_json::Value::as_u64) == Some(1)));
         let mut bodies = Vec::new();
         let mut workspace_bytes = 0;
-        for (record, layout) in find_mixtures(context.image, context.polyasm_bytes, context.closure) {
+        for (record, layout) in stage_mixtures(context) {
             let task = emit_mixture(&plan, &layout, context.workspace_offset)?;
             workspace_bytes = plan.workspace_bytes()?;
             bodies.push(LeafBody { record, task, native_stack_bytes: plan.stack_bytes() });
         }
         Ok(LeafLowered { bodies, workspace_bytes })
+    }
+
+    fn worker(&self, context: &LeafContext<'_>) -> Result<Option<LeafBody>, String> {
+        let mut plan = stage_plan(context.stage);
+        if plan.clusters < 2 { return Ok(None); }
+        plan.shard = context.placement.map(|placement| {
+            let chips = u64::from(placement.chips);
+            Shard { chips, slice: plan.experts.div_ceil(chips), words: placement.words,
+                area: placement.area, tag: placement.tag }
+        });
+        let Some((record, _)) = stage_mixtures(context).into_iter().next() else { return Ok(None) };
+        Ok(Some(LeafBody { record, task: emit_worker(&plan, context.workspace_offset)?,
+            native_stack_bytes: plan.stack_bytes() }))
     }
 }

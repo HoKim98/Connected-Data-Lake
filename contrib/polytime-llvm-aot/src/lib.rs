@@ -27,6 +27,11 @@
 //! 모듈 한 개로 컴파일하고, 공유 객체 열쇠는 요청한 나누기 선택지를 쓴다. 그래서 한
 //! 코어에 묶인 실행도 여러 스레드가 만든 공유 객체를 연다.
 //!
+//! 상주 호출 묶음이 있는 이미지도 같은 캐시를 쓴다. 방출한 코드는 묶음의 진입점, 문맥,
+//! 접근 관문 주소를 칸 표 ([`OFFLOAD_SLOTS_SYMBOL`]) 에서 읽고, 런타임이 공유 객체를
+//! 연 직후 그 표를 채운다. 공유 객체 열쇠에는 묶음의 모양 (호출 자리, 대상, 호출 방식,
+//! 접근 관문 여부) 이 든다.
+//!
 //! 선택 환경 변수:
 //! - `POLYTIME_LLVM_AOT_CPU`, `POLYTIME_LLVM_AOT_FEATURES`: 코드 생성 대상.
 //!   기본값은 이 호스트의 CPU 와 기능이다.
@@ -71,6 +76,75 @@ use ::wasm_direct_core::result::Result;
 const MIN_SPLIT_THREADS: usize = 4;
 
 pub use ::polytime_machine_host::library::OffloadBinding;
+
+/// 상주 호출 묶음이 있는 공유 객체가 내보내는 진입점. 부르면 칸 표의 주소를 돌려준다.
+/// 표는 묶음마다 [`SLOT_FIELDS`] 칸을 차지하고, 런타임이 공유 객체를 연 직후
+/// [`offload_slots`] 값을 써 넣는다. 방출한 코드는 진입점, 문맥, 접근 관문 주소를 모두
+/// 이 표에서 읽으므로 코드는 실행마다 같고, 공유 객체 캐시가 그 코드를 다시 쓴다.
+pub const OFFLOAD_SLOTS_SYMBOL: &str = "polytime_offload_slots";
+
+/// 묶음 하나가 칸 표에서 차지하는 칸 수.
+pub const SLOT_FIELDS: usize = 6;
+
+/// 칸 표 전역의 이름.
+pub(crate) const SLOTS: &str = "@polytime.offload.slots";
+
+/// 칸 표에 넣을 값. 묶음 `i` 는 `i * SLOT_FIELDS` 부터 진입점, 문맥, 접근 관문 진입점,
+/// 쪽 표 포인터 칸 주소, 쪽 표 기준 칸 주소, 쪽 수 칸 주소를 차례로 둔다.
+#[must_use]
+pub fn offload_slots(offloads: &[OffloadBinding]) -> ::std::vec::Vec<u64> {
+    offloads
+        .iter()
+        .flat_map(|binding| {
+            [
+                binding.entry,
+                binding.context,
+                binding.host_access_entry,
+                binding.host_access_pages,
+                binding.host_access_base,
+                binding.host_access_page_count,
+            ]
+        })
+        .collect()
+}
+
+/// 칸 표 전역과 그 주소를 돌려주는 진입점의 모듈 문장.
+pub(crate) fn slot_table(offloads: &[OffloadBinding]) -> ::std::string::String {
+    if offloads.is_empty() {
+        return ::std::string::String::new();
+    }
+    ::std::format!(
+        "{SLOTS} = internal global [{} x i64] zeroinitializer, align 8\n\
+         define ptr @{OFFLOAD_SLOTS_SYMBOL}() #1 {{\nentry:\n  ret ptr {SLOTS}\n}}\n\n",
+        offloads.len() * SLOT_FIELDS
+    )
+}
+
+/// 칸 표에서 묶음 `binding` 의 `field` 칸을 가리키는 상수 주소 식.
+pub(crate) fn slot_address(offloads: &[OffloadBinding], binding: usize, field: usize) -> ::std::string::String {
+    ::std::format!(
+        "getelementptr inbounds ([{} x i64], ptr {SLOTS}, i64 0, i64 {})",
+        offloads.len() * SLOT_FIELDS,
+        binding * SLOT_FIELDS + field
+    )
+}
+
+/// 공유 객체 캐시 열쇠에 드는 묶음의 모양: 호출 자리, 대상, 호출 방식, 접근 관문 여부.
+/// 주소 값은 칸 표로 가므로 열쇠에 들지 않는다.
+fn binding_shape(offloads: &[OffloadBinding]) -> ::std::string::String {
+    let mut shape = ::std::string::String::new();
+    for binding in offloads {
+        shape.push_str(&::std::format!(
+            "{}:{}:{}:{}:{};",
+            binding.caller_record,
+            binding.call_pc,
+            binding.callee_record,
+            binding.linear,
+            binding.host_access_entry != 0
+        ));
+    }
+    shape
+}
 
 /// 가벼운 파이프라인의 코드 생성 수준. 기본값 0 은 빠른 명령 선택을 쓴다: 되돌이
 /// 가지가 없는 큰 함수는 한 번 지나가므로 코드 품질보다 코드 생성 시간이 크다.
@@ -153,7 +227,7 @@ pub fn compile_with_offloads(
             let length = fs::metadata(&path).map_or(0, |held| held.len());
             (path, length)
         }),
-    );
+    ) + &self::binding_shape(offloads);
     // 열쇠는 요청한 나누기 선택지로 만든다: 한 코어에 묶인 실행(`taskset`)도 여러 스레드가
     // 조각으로 컴파일해 둔 공유 객체를 그대로 연다. 두 방식의 결과는 같은 프로그램이다.
     // 스레드가 적으면 사본이 늘리는 일이 나눠 얻는 시간보다 크다: 모듈 한 개로 컴파일한다.
@@ -162,7 +236,7 @@ pub fn compile_with_offloads(
     }
     let directory =
         cache::directory().filter(|dir| fs::create_dir_all(cache::parts_directory(dir)).is_ok());
-    let cached = directory.as_ref().filter(|_| offloads.is_empty()).map(|dir| {
+    let cached = directory.as_ref().map(|dir| {
         let stamp = cache::stamp(poly, &choices);
         cache::entry(dir, poly, stamp)
     });

@@ -47,7 +47,10 @@ impl Tensors {
         self.attended.resize(hidden, 0);
         self.normalized.resize(hidden, 0);
         self.residual.resize(hidden, 0);
-        self.activated.resize(intermediate.checked_mul(3)?.div_ceil(2), 0);
+        // BF16 up and FP32 gate rows; a one-row step's joined FP32 up and
+        // gate rows past its BF16 row.
+        self.activated.resize(intermediate.checked_mul(3)?.div_ceil(2)
+            .max(HIDDEN.checked_mul(5)?.div_ceil(2)), 0);
         // FP32 joined Q·K·V rows, then their BF16 sums.
         self.projection.resize(rows.checked_mul(JOINED_WIDTH)?.checked_mul(3)?.div_ceil(2), 0.0);
         // The final stage writes the logits row of the step's last token.

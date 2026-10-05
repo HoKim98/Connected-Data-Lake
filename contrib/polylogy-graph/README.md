@@ -2,8 +2,9 @@
 
 The topology model of polylogy: one graph of machines, NUMA nodes, memory
 tiers, the PCI tree with its ACS state, IOMMU groups, kernel modules, class
-devices, network interfaces, InfiniBand ports, network switches and VMs, and
-the placement model polylogy leases accelerators by.
+devices, network interfaces, InfiniBand ports, network switches, VMs,
+Kubernetes clusters with their nodes and devices, routers and internet
+regions, and the placement model polylogy leases accelerators by.
 
 The crate holds the model alone: `#![no_std]` with `alloc`, zero host
 operations. `polylogy-probe` fills the graph, `polylogy-control` acts on it,
@@ -26,32 +27,85 @@ one object carry one id:
 | NetInterface, IbPort | `if:<machine>/<ifname>`, `ib:<machine>/<device>/<port>` |
 | NetSwitch, SwitchPort | `switch:<chassis>`, `switch:<chassis>/<port>` |
 | Vm | `vm:<uuid>` (the SMBIOS uuid equals the lease id) |
+| Cluster | `cluster:<context>` (the context name the polylogy config gives) |
+| Machine of a Kubernetes node | `machine:<nodeInfo.machineID>`, else `node:<context>/<node>` |
+| KubeDevice | `kdev:<context>/<node>/<device>` (`<resource>/<index>` for an extended-resource unit) |
+| Router, Internet | `router:<address>`, `internet:<region>` |
 
-Aliases (`mac:`, `chassis:`, `addr:`) join vertices of one kind across
-fragments. A producer gives the `mac:` alias to the interface that owns the
-address (the permanent address of a bond member).
+Aliases (`mac:`, `chassis:`, `addr:`, `api:<url>`, `node:<context>/<node>`)
+join vertices of one kind across fragments. A producer gives the `mac:` alias
+to the interface that owns the address (the permanent address of a bond
+member). A Kubernetes node that reports the machine id of a probed host joins
+that host's machine vertex.
 
 ## Graph
 
-A vertex is `{id, aliases, availability, kind, ...}`, an edge
-`{from, to, kind, ...}`. Edge kinds: `contains`, `pci_link`, `acs`,
+A vertex is `{id, realm, aliases, availability, kind, ...}`, an edge
+`{from, to, line, kind, ...}`. Edge kinds: `contains`, `pci_link`, `acs`,
 `affinity`, `numa_distance`, `fabric`, `exposes`, `lower`, `net_link`,
-`learned`, `passthrough`, `holds`.
+`learned`, `passthrough`, `holds`, `member` (cluster → node, with roles),
+`route {hop, rtt_us}` (one L3 hop) and `endpoint {url}` (cluster → the vertex
+answering its API server).
+
+- `line` is `solid` where a physical link is observed: a PCIe link from
+  sysfs, an LLDP cable, a forwarding entry on an edge port whose table holds
+  that single station, a passthrough the host set up, containment inside one
+  machine. Everything else is `dotted` (a forwarding entry on an uplink or a
+  shared port included), and an edge whose source leaves `line` unset reads
+  dotted. `Edge::new` draws the line `EdgeBody::observed_line` names
+  (dotted for `member`, `route`, `endpoint`); `Edge::dotted`/`solid` set it.
+- `realm` is `owned` for what polylogy controls or observes directly and
+  `foreign` for clusters, routers, internet regions, Kubernetes devices and
+  machines known only through a cluster API. `Vertex::new` takes the realm
+  `Body::realm` names.
+- A Kubernetes node is a `machine` with `origin: kubernetes`, `cluster`,
+  `node`, `addresses`, `labels`, `capacity` and `allocatable` (extended
+  resources included), `dra_devices` and `ready`. A `kube_device` is one
+  ResourceSlice device or one unit of an extended resource (driver, pool,
+  resource, accelerator, BDF, NUMA node, PCIe root, attributes, capacity);
+  its node `contains` it, and placement takes it like a PCI function.
+  A `cluster` carries its context name, API endpoints, version, `writable`
+  (read-only clusters take get, list and watch alone) and labels.
 
 - `Graph::merge` joins a fragment: a vertex joins the vertex of its id, or the
   vertex of its kind that the graph holds under one of its aliases.
   The incoming body wins, aliases unite, edges follow the joined ids and merge by
-  (from, to, kind). Vertices of one fragment stay apart.
+  (from, to, kind). Vertices of one fragment stay apart. A machine folds both
+  observations (probe facts and node facts), a direct observation makes the
+  vertex owned, and a solid observation keeps an edge solid.
+- `resolve_routers` joins a `router` whose address an interface of a machine
+  in the graph carries (a peer machine a trace reached) to that machine: the
+  route ends at the machine and the router's aliases join it.
 - `join_vms` puts a guest machine under the VM whose uuid its
   `product_uuid` names; `derive_acs` adds `acs {direct}` edges between sibling
-  downstream ports; `classify` marks the functions an accelerator class
-  matches; `normalize` sorts both lists, so guest and host builds print
-  identical JSON.
-- `View` indexes one graph. `contains` and `pci_link` edges from a machine,
-  NUMA node, root complex, PCI port or switch form the domain tree, and the
-  nearest enclosure claims a child that several list. `ancestors`, `lca`,
-  `enclosing`, `machine_of`, `numa_of`, `domain_tree`, `dfs_order` and
-  `accelerators` read it.
+  downstream ports; `classify` marks the functions and Kubernetes devices an
+  accelerator class matches; `confirm_routes` draws a `route` solid where
+  solid edges join both of its ends, crossing a switch from the port that
+  learned one end to another port; `normalize` sorts both lists, so guest
+  and host builds print identical JSON.
+- `View` indexes one graph. `contains`, `pci_link` and `member` edges from a
+  cluster, machine, NUMA node, root complex, PCI port or switch form the
+  domain tree, and the nearest enclosure claims a child that several list.
+  `ancestors`, `lca`, `enclosing`, `machine_of`, `numa_of`, `domain_tree`,
+  `dfs_order`, `accelerators`, `select`, `below` and `label_value` read it.
+
+## Paths and rendering
+
+`View::path(a, b)` takes ids or selectors and answers the way across the
+relations that carry traffic, each `PathHop` with its edge kind, `line`, the
+realm of the vertex it reaches and the route RTT. The search takes the
+fewest dotted hops, then the fewest hops, and crosses a switch from the
+port that learned one end to another port (a switch port that learned two
+MACs holds both behind it, so the way between them runs past that switch);
+a cluster, an IOMMU group and a module stand at a path's ends alone, so two
+nodes of one cluster meet over their network hops. `Path::text` prints `a -[kind]-> b` for a solid hop and
+`a .[kind].> b` for a dotted one, marking foreign vertices.
+
+`Graph::render(Format::Dot)` writes Graphviz text: one box per machine
+(dotted for a foreign machine), `style=dotted` on dotted edges, on foreign
+vertices and on edge ends absent from the vertex list, `dir=none` on cables,
+routes and fabrics. `Format::Json` writes the
+graph, `Format::Text` the domain trees.
 
 ## Routes and the efficiency model
 
@@ -88,6 +142,9 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
   which peer-group ordinals follow.
 - `offload_efficiency`: E = host seconds / (device seconds + transfer seconds
   + launch seconds) over the host-to-device route; E > 1 admits the offload.
+  The transfer charges the upload (`bytes_in` over the route) plus
+  `refill_seconds` once and divides that charge over the `reuse` calls that
+  read the uploaded bytes; `reuse` 1 charges one-shot data in full.
 
 ## Classes, availability and leases
 
@@ -102,14 +159,29 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
 - `Availability` is `free`, `held {holders}`, `faulted {reason}` or
   `degraded {reason}`; holders are `lease`, `vfio_group_open`, `device_open`,
   `file_lock`, `external_lock`, `driver` and `engines`.
-- `Demand` (class, request, limit, counts, footprint, mode, machine, host
-  NUMA node, exclusions, translated, workload), `Placement`, and `Lease`
-  (devices with their previous binding, TTL, holder pid, module ownership,
-  VM handle, placement, labels).
+- `Demand` is the ResourceClaim of polylogy, `AcceleratorClass` the
+  DeviceClass (`kube_resources`, `dra_drivers` and `device_classes` match
+  Kubernetes devices), `Placement` and `Lease` the allocation result.
+  `Demand::class(name).count(3..=4).numa_local().peer_direct().on(selector)
+  .label(key, value).machine(name)` builds one; `count` takes `n`, `a..=b`,
+  `a..b`, `a..` or `..=b`, and `footprint`, `mode`, `host_numa`, `exclude`,
+  `translated`, `workload`, `counts` and `candidates` set the rest. The JSON
+  form carries `on`, `labels`, `numa_local` and `peer_direct` beside the
+  earlier fields.
+- `place` keeps the free cards that pass the selectors: the machine (vertex
+  id, machine id, hostname, node name or address), `on` (a vertex above the
+  card), `labels` (on the card's attributes or on an enclosure's labels) and
+  the exclusions. A NUMA-local demand groups cards by NUMA node and leaves
+  cards with an unnamed node aside; a peer-direct demand keeps the rings
+  whose every hop turns inside one switch and steps the count down to the
+  largest such ring. `PlacedDevice` carries the machine and, for a
+  Kubernetes card, `kube {cluster, node, device, driver, pool, resource}`.
+- `Holder` adds `pod` (an extended-resource request) and `resource_claim`
+  (an allocated ResourceClaim) for Kubernetes devices.
 
 ## Works
 
-The `works` feature adds three works that read one JSON request on standard
+The `works` feature adds five works that read one JSON request on standard
 input and answer JSON on standard output:
 
 | Work | Input | Output |
@@ -117,6 +189,8 @@ input and answer JSON on standard output:
 | `polylogy/graph-merge` | an array of fragments | the merged, normalized graph |
 | `polylogy/graph-place` | `{graph, class, demand, calibration?, ks?, offload?}` | summary, free and held cards, k range, placement, rankings per k, offload estimates, domain tree |
 | `polylogy/graph-domain` | a graph | the domain tree as indented text |
+| `polylogy/graph-path` | `{graph, from, to}` | the hops with their lines, and the path as text |
+| `polylogy/graph-render` | `{graph, format?}` | Graphviz text (`dot`), JSON or the domain trees |
 
 ```sh
 cargo +polyasm-stage1-current rustc -p polylogy-graph --release --lib \

@@ -1,11 +1,12 @@
-//! Runtime claim of RNGD cards through a polylogy lease.
+//! Runtime claim of RNGD cards through a polylogy claim.
 //!
-//! polylogy decides and performs every hardware change. The graph of this
-//! machine places the demand and ranks the cards in ring order; the lease
-//! ledger grants them, resets each function while the own module is absent,
-//! loads the own module with automatic probing paused, binds exactly the
-//! leased functions and waits for their management devices. Dropping the
-//! claim releases the lease, which unloads the module the lease loaded and
+//! polylogy decides and performs every hardware change. The namespace of
+//! this machine (`polylogy::Namespace::local`) places the demand and ranks
+//! the cards in ring order; the lease ledger grants them, resets each
+//! function while the own module is absent, loads the own module with
+//! automatic probing paused, binds exactly the leased functions and waits
+//! for their management devices. Dropping the claim drops the
+//! `polylogy::Claim`, whose release unloads the module the lease loaded and
 //! returns every function to its previous binding.
 //!
 //! This module reads sysfs alone: the management index of each leased
@@ -22,12 +23,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use polylogy_control::{Config, Fault, Ledger, Outcome, Request, attr};
+use polylogy::{Claim, Namespace};
+use polylogy_control::{Config, Fault, Outcome};
 use polylogy_graph::{
-    AcceleratorClass, Calibration, Demand, ExternalLock, Lease, LeaseMode, LockProtocol,
-    ModuleSpec, Placement, Workload, vertex::LinkState,
+    AcceleratorClass, Demand, ExternalLock, Lease, LeaseMode, LockProtocol, ModuleSpec, Workload,
+    vertex::LinkState,
 };
-use wasm_direct_core::{default::TryDefault, edma::EDMAKind};
 
 use super::{driver::{DriverConfig, RngdSession}, edf::{EdfProgram, PublicPort}};
 use crate::{arch::furiosa::{Architecture, PCI_VENDOR_ID, rngd}, pci::Address};
@@ -78,12 +79,14 @@ pub struct ClaimedFunction {
     pub pe_mask: u8,
 }
 
-/// Cards this process holds through one polylogy lease; `Drop` releases it.
+/// Cards this process holds through one polylogy claim; `Drop` releases it.
 #[derive(Debug)]
 pub struct DeviceClaim {
     devfs: PathBuf,
+    sysfs: PathBuf,
     lease: Lease,
     functions: Vec<ClaimedFunction>,
+    claim: Option<Claim>,
 }
 
 /// The PCIe transfer rate of one generation, in GT/s.
@@ -130,6 +133,7 @@ pub fn rngd_class(module_file: Option<&Path>) -> AcceleratorClass {
             max_width: u32::from(width),
         }),
         peer_dma: true,
+        device_bytes: super::driver::DriverConfig::default().hbm_size,
         external_locks: vec![ExternalLock { path: legacy_lock(), protocol: LockProtocol::Flock }],
         ready_wait_ms: u64::try_from(READY_WAIT.as_millis()).ok(),
         ..AcceleratorClass::default()
@@ -137,19 +141,16 @@ pub fn rngd_class(module_file: Option<&Path>) -> AcceleratorClass {
 }
 
 /// Runs one polylogy call on a thread of its own, over a runtime with the
-/// blocking eDMA, with the node configuration.
-fn polylogy<T, F, Fut>(call: F) -> io::Result<T>
+/// default eDMA, with the node configuration.
+pub(super) fn polylogy<T, F, Fut>(call: F) -> io::Result<T>
 where
     T: Send + 'static,
     F: FnOnce(Config) -> Fut + Send + 'static,
     Fut: Future<Output = polylogy_control::Result<T>>,
 {
     thread::Builder::new().name(String::from("polylogy")).spawn(move || {
-        let mut builder = wasm_direct_core::RuntimeBuilder::try_default()
-            .map_err(|error| io::Error::other(format!("polylogy runtime: {error}")))?;
-        builder.edma.edma_kind = EDMAKind::Blocking;
         let mut answer = None;
-        builder.try_block_on(async {
+        wasm_direct_core::try_block_on(async {
             answer = Some(match Config::load().await {
                 Ok(config) => call(config).await,
                 Err(fault) => Err(fault),
@@ -161,31 +162,6 @@ where
     })?.join().map_err(|_| io::Error::other("polylogy call panicked"))?
 }
 
-/// The placement of one demand over the graph of this machine, with the
-/// availability polylogy observes and the calibration on file.
-async fn place(config: &Config, ledger: &Ledger<'_>, class: &AcceleratorClass, demand: &Demand)
-    -> polylogy_control::Result<Placement>
-{
-    let observation = polylogy_probe::observe().await?;
-    let mut graph = polylogy_probe::fragment::build(&observation);
-    let leases = ledger.leases().await?;
-    polylogy_probe::status(&observation, std::slice::from_ref(class), &leases, true, &mut graph).await;
-    let calibration = match attr::text_opt(&config.state_path("calibration.json")).await? {
-        Some(text) => serde_json::from_str(&text)?,
-        None => Calibration::default(),
-    };
-    polylogy_graph::place(&graph, class, demand, &calibration).map_err(|error| {
-        // The refusal names how polylogy reads every card of the class.
-        let cards = polylogy_graph::View::new(&graph).accelerators(class).into_iter()
-            .map(|(vertex, _)| format!("{} {}", vertex.pci().map_or(vertex.id.as_str(), |pci| pci.bdf.as_str()),
-                vertex.availability.as_ref().and_then(|availability| serde_json::to_string(availability).ok())
-                    .unwrap_or_else(|| String::from("unobserved"))))
-            .collect::<Vec<_>>();
-        Fault::new(*error.kind(), format!("placement of {} {} cards: {error}; cards: [{}]", demand.request,
-            class.name, cards.join("; ")))
-    })
-}
-
 impl DeviceClaim {
     /// Lease `request.chips` cards with `clusters_per_chip` free PE clusters each.
     pub fn acquire(request: ClaimRequest) -> io::Result<Arc<Self>> {
@@ -195,10 +171,27 @@ impl DeviceClaim {
     /// Lease `request.chips` cards placed by the graph of this machine for
     /// one step of `workload`, in the ring order of the placement.
     pub fn acquire_for(request: ClaimRequest, workload: Workload) -> io::Result<Arc<Self>> {
+        let chips = u32::try_from(request.chips).map_err(|_| invalid("RNGD card count"))?;
+        Self::acquire_demand(request, chips, Some(chips), 0, workload)
+    }
+
+    /// Lease cards for work of one chip a card that keeps `footprint` bytes
+    /// on the cards: one card when the footprint fits one card's memory,
+    /// else every free card, at least as many as the footprint needs, in
+    /// the ring order of the placement.
+    pub fn acquire_spread(clusters_per_chip: usize, footprint: u64, workload: Workload) -> io::Result<Arc<Self>> {
+        let per_card = super::driver::DriverConfig::default().hbm_size;
+        let limit = if footprint > per_card { u32::MAX } else { 1 };
+        Self::acquire_demand(ClaimRequest { chips: 1, clusters_per_chip }, 1, Some(limit),
+            if footprint > per_card { footprint } else { 0 }, workload)
+    }
+
+    fn acquire_demand(request: ClaimRequest, chips: u32, limit: Option<u32>, footprint_bytes: u64,
+        workload: Workload) -> io::Result<Arc<Self>>
+    {
         if request.chips == 0 || request.clusters_per_chip == 0 {
             return Err(invalid(format!("RNGD claim geometry {request:?}")));
         }
-        let chips = u32::try_from(request.chips).map_err(|_| invalid("RNGD card count"))?;
         let class = rngd_class(locate_module().ok().as_deref());
         let holder = std::env::current_exe().ok().and_then(|path| path.file_name()
             .map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| String::from("polytime"));
@@ -206,28 +199,25 @@ impl DeviceClaim {
         let demand = Demand {
             class: class.name.clone(),
             request: chips,
-            limit: Some(chips),
+            limit,
+            footprint_bytes,
             mode: LeaseMode::Host,
             workload,
             ..Demand::default()
         };
-        let call_class = class.clone();
-        let (devfs, lease) = polylogy(move |config| async move {
-            let ledger = Ledger::new(&config);
-            ledger.install_class(&call_class).await?;
-            let placement = place(&config, &ledger, &call_class, &demand).await?;
-            let request = Request {
-                demand,
-                holder: format!("{holder} {pid}"),
-                pid: Some(pid),
-                placement: Some(placement),
-                ..Request::default()
-            };
-            let report = ledger.acquire(&request).await?;
-            eprintln!("polylogy lease {}: {}", report.lease.id, changes(&report.outcomes));
-            Ok((config.devfs.clone(), report.lease))
+        let (devfs, sysfs, held) = polylogy(move |config| async move {
+            let namespace = Namespace::local(std::slice::from_ref(&class)).await?;
+            let held = namespace.claim_for(demand, format!("{holder} {pid}"), Some(pid)).await?;
+            eprintln!("polylogy lease {}: {}", held.lease().id, changes(held.outcomes()));
+            Ok((config.devfs.clone(), config.sysfs.clone(), held))
         })?;
-        let mut claim = Self { devfs: PathBuf::from(devfs).join("rngd"), lease, functions: Vec::new() };
+        let mut claim = Self {
+            devfs: PathBuf::from(devfs).join("rngd"),
+            sysfs: PathBuf::from(sysfs),
+            lease: held.lease().clone(),
+            functions: Vec::new(),
+            claim: Some(held),
+        };
         if let Err(error) = claim.select(request) {
             return Err(match claim.release() {
                 Ok(()) => error,
@@ -245,12 +235,11 @@ impl DeviceClaim {
     /// The management index and PE selection of every leased function, in
     /// the ring order of the lease.
     fn select(&mut self, request: ClaimRequest) -> io::Result<()> {
-        let sysfs = Path::new("/sys");
         for bdf in self.lease.bdfs() {
             let address = bdf.parse::<Address>().map_err(|_| invalid(format!("leased function {bdf}")))?;
             let deadline = Instant::now() + READY_WAIT;
             let (chip, pe_mask) = loop {
-                if let Some((chip, held, pes)) = served(sysfs, &address)? {
+                if let Some((chip, held, pes)) = served(&self.sysfs, &address)? {
                     let mask = select_mask(held, pes, request.clusters_per_chip).ok_or_else(|| io::Error::new(
                         io::ErrorKind::ResourceBusy, format!("{address}: {} free PE clusters of {} PEs held {held:#x}",
                             request.clusters_per_chip, pes)))?;
@@ -264,7 +253,7 @@ impl DeviceClaim {
             };
             self.functions.push(ClaimedFunction { address, chip, pe_mask });
         }
-        if self.functions.len() != request.chips {
+        if self.functions.len() < request.chips {
             return Err(io::Error::new(io::ErrorKind::ResourceBusy,
                 format!("lease {} grants {} RNGD cards for {} requested", self.lease.id, self.functions.len(),
                     request.chips)));
@@ -273,6 +262,9 @@ impl DeviceClaim {
     }
 
     pub fn functions(&self) -> &[ClaimedFunction] { &self.functions }
+
+    /// The directory of the own module's character devices on this node.
+    pub fn devfs(&self) -> &Path { &self.devfs }
 
     /// The polylogy lease behind the claim.
     pub fn lease(&self) -> &Lease { &self.lease }
@@ -291,10 +283,10 @@ impl DeviceClaim {
         }).collect()
     }
 
-    fn release(&self) -> io::Result<()> {
-        let lease = self.lease.id.clone();
-        polylogy(move |config| async move {
-            let report = Ledger::new(&config).release(&lease).await?;
+    fn release(&mut self) -> io::Result<()> {
+        let Some(held) = self.claim.take() else { return Ok(()) };
+        polylogy(move |_| async move {
+            let report = held.release().await?;
             eprintln!("polylogy release {}: {}", report.lease.id, changes(&report.outcomes));
             Ok(())
         })

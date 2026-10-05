@@ -3,6 +3,7 @@
 pub mod claim;
 pub mod driver;
 pub mod edf;
+pub mod efficiency;
 pub mod linear;
 pub mod resident;
 pub mod wire;

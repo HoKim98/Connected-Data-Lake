@@ -323,7 +323,7 @@ impl Store {
         Ok(())
     }
 
-    /// Gives the lock back without writing.
+    /// Gives the lock back and leaves the store as it stands.
     pub async fn release(mut self) -> Result<()> {
         self.release_lock().await
     }

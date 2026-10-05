@@ -778,6 +778,18 @@ impl StubEmission {
         self.code.extend_from_slice(&i32::default().to_le_bytes());
     }
 
+    /// Continues in `record` on this stub's own frame: the body answers the
+    /// caller the stub was entered by.
+    #[inline]
+    fn continue_in_record(&mut self, record: u32) {
+        self.code.push(Primary::JumpRelative.byte());
+        self.relocations.push(NativeStubRelocation {
+            offset: self.offset(),
+            target: NativeStubTarget::Record(record),
+        });
+        self.code.extend_from_slice(&i32::default().to_le_bytes());
+    }
+
     #[inline]
     fn answer(&mut self) {
         self.code.push(Primary::Return.byte());
@@ -793,7 +805,8 @@ impl StubEmission {
 }
 
 impl Emission<'_> {
-    /// Keep the guest bases across a host C call and return its native status.
+    /// Keep the guest bases across a host C call and return its native
+    /// status; a declined call continues in the callee body.
     pub fn emit_offload_stub(
         &self,
         command: crate::native::NativeOffloadStub,
@@ -813,6 +826,15 @@ impl Emission<'_> {
         stub.pop(Register::R11);
         stub.pop(linear_memory());
         stub.pop(register_file());
+        // The declined status leaves the guest register file and stack as
+        // the call site handed them over, so the body runs as a direct call.
+        stub.compare(RegisterComparison {
+            register: scratch(),
+            value: crate::library::OFFLOAD_DECLINED as u32,
+        });
+        let answered = stub.jump_when(Condition::NotEqual);
+        stub.continue_in_record(command.record);
+        stub.land(answered)?;
         stub.answer();
         Ok(stub.finish())
     }

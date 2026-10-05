@@ -10,7 +10,7 @@
 //!   elastic grant. The pod's request is the fewest cards, its limit the
 //!   most; the node's Topology graph places `k = min(limit, free)` cards
 //!   with `polylogy_graph::place`, which ranks ring-ordered card sets by the
-//!   modelled step time. A node without a graph grants by its allocatable
+//!   modelled step time. A node with an empty graph grants by its allocatable
 //!   count;
 //! - score: the larger grant first, then the faster modelled step, then the
 //!   node with the most room.

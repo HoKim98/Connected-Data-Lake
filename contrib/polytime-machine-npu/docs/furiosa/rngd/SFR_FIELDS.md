@@ -30,7 +30,9 @@ LOADSFR target `0x10/0x18`은 Main0/1을 선택한다. Main0 fetch·commit base�
 | `+0x110/+0x120` | u16[8]/i32[8] | commit limits, byte strides |
 | `+0x140` | 32 B | commit mask |
 
-Main route의 원형 DPE 값은 9, vector 값은 10이다. Fetch 폭의 원형 값은 8·16·32다. 마지막 축의 packed bit는 [FETCH_FIELDS.md](FETCH_FIELDS.md), EXEC unit bitmap은 [EXEC_FIELDS.md](EXEC_FIELDS.md)에 있다.
+Main route의 원형 DPE 값은 9, vector 값은 10이다. Fetch 폭의 원형 값은 8·16·32다.
+
+Main `+0x58` network geometry `00 06 00 00 01`은 slice마다 자기 fetch stream을 DPE로 보낸다. `01 08 00 n 02`(Dim0)는 연속 slice 2ⁿ개(첫 slice `s & ~(2ⁿ−1)`)의 fetch stream을 member 순서로 모아 group의 모든 slice DPE에 보낸다. member 한 차례는 packet 하나이고 packet은 `+0x54`개의 8 B source word다. DPE는 fetch flit의 2ⁿ배를 소비하고 pass 시간은 소비 flit 수로 정해진다(n=1..6). `02 08 04 06 01`(Dim1)은 16 slice 간격 네 slice를 64 B packet씩 모으고 같은 소비량에서 pass가 네 배 이상 길다(`benchmarks/rngd-dpe-network-*`). 마지막 축의 packed bit는 [FETCH_FIELDS.md](FETCH_FIELDS.md), EXEC unit bitmap은 [EXEC_FIELDS.md](EXEC_FIELDS.md)에 있다.
 
 ## TRF Sub image
 

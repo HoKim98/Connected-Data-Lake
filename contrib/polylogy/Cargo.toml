@@ -31,8 +31,27 @@ crate-type = ["cdylib", "rlib"]
 bench = false
 test = false
 
+[[bin]]
+name = "polylogy-claim"
+path = "src/bin/claim.rs"
+required-features = ["runtime"]
+bench = false
+test = false
+
 [features]
-default = []
+default = ["works"]
+# The works (`#[export]`) and the gateway route (`#[offload]`) of the
+# `polylogy.poly` module; a library user such as the NPU runtime leaves them
+# out.
+works = []
+# A host build linked into a runtime binary: a dropped `Claim` releases on a
+# thread of its own over a runtime with the default eDMA (io-uring). Every
+# other build runs `polylogy-claim --return` inside `drop`.
+runtime = [
+    "std",
+    "wasm-direct-core/edma-io-uring",
+    "wasm-direct-core/runtime",
+]
 # Host builds of the cdylib: `std` links `std`, and `wasm-direct-core` hands
 # `panic_impl` and the allocator to it. The polyasm32 guest build leaves it
 # off.

@@ -91,6 +91,43 @@ pub unsafe fn mul_f32_bf16_to_bf16(lhs: *const f32, rhs: *const u16,
     }
 }
 
+/// The BF16 SiLU product of an FP32 gate product and BF16 up values:
+/// `bf16(bf16(silu(gate)) · up)`.
+///
+/// # Safety
+/// All pointers cover `length` elements. Output may equal `up` and occupies
+/// storage disjoint from `gate`.
+#[inline(never)]
+pub unsafe fn silu_mul_bf16(gate: *const f32, up: *const u16, output: *mut u16,
+    length: usize) {
+    unsafe {
+        for element in 0..length {
+            let gate = *gate.add(element);
+            let sigmoid = 1.0 / (1.0 + Portable.exp(-gate));
+            bf16_write(output, element, bf16_round(sigmoid * gate) * bf16_read(up, element));
+        }
+    }
+}
+
+/// The BF16 SiLU product of FP32 gate and up products:
+/// `bf16(bf16(silu(gate)) · bf16(up))`, each product rounded to BF16 first.
+///
+/// # Safety
+/// All pointers cover `length` elements; output occupies storage disjoint
+/// from both inputs.
+#[inline(never)]
+pub unsafe fn silu_product_bf16(gate: *const f32, up: *const f32, output: *mut u16,
+    length: usize) {
+    unsafe {
+        for element in 0..length {
+            let gate = *gate.add(element);
+            let sigmoid = 1.0 / (1.0 + Portable.exp(-gate));
+            bf16_write(output, element,
+                bf16_round(sigmoid * gate) * bf16_round(*up.add(element)));
+        }
+    }
+}
+
 /// Multiplies FP32 arrays and stores round-to-nearest-even BF16 results.
 ///
 /// # Safety
@@ -889,9 +926,7 @@ unsafe fn post_attention(windows: &mut Windows, weighted_v: *const u16, hidden: 
             tokens, intermediate, hidden_width);
         matmul_f32(normalized, gate_weight, projection,
             tokens, intermediate, hidden_width);
-        let gate_activation = projection.cast::<u16>();
-        silu_f32_to_bf16(projection, gate_activation, tokens * intermediate);
-        mul_bf16(gate_activation, activated, activated, tokens * intermediate);
+        silu_mul_bf16(projection, activated, activated, tokens * intermediate);
         let rounded = projection.cast::<u16>();
         let down = rounded.add(elements);
         down_rows(activated, down_weight, rounded, down, tokens, hidden_width,
@@ -907,6 +942,25 @@ unsafe fn post_attention(windows: &mut Windows, weighted_v: *const u16, hidden: 
 
 /// Whether a local window holds one BF16 row of `width`.
 fn row_windows(windows: &Windows, width: usize) -> bool { width * 2 <= windows.bytes }
+
+/// The BF16 SiLU product of one normalized row: `activated` takes
+/// `bf16(bf16(silu(gate)) · bf16(up))` of the row's FP32 up and gate
+/// products, which `projection` holds in that order. Gate rows that follow
+/// the up rows in storage form one product of `2 · intermediate` channels.
+unsafe fn up_gate_row(normalized: *const u16, up_weight: *const u16,
+    gate_weight: *const u16, activated: *mut u16, projection: *mut f32, hidden_width: usize,
+    intermediate: usize) {
+    unsafe {
+        if up_weight.wrapping_add(intermediate * hidden_width) == gate_weight {
+            matmul_f32(normalized, up_weight, projection, 1, 2 * intermediate, hidden_width);
+        } else {
+            matmul_f32(normalized, up_weight, projection, 1, intermediate, hidden_width);
+            matmul_f32(normalized, gate_weight, projection.add(intermediate), 1, intermediate,
+                hidden_width);
+        }
+        silu_product_bf16(projection.add(intermediate), projection, activated, intermediate);
+    }
+}
 
 /// [`post_attention`] of one decode row: the gamma rows, the residual sums
 /// and the normalized rows stay in local windows 0, 1 and 2, so the
@@ -928,11 +982,8 @@ unsafe fn post_attention_row(windows: &mut Windows, weighted_v: *const u16,
         core::ptr::copy_nonoverlapping(post_norm, staged_gamma, hidden_width);
         rms_norm_rows(staged_sum, staged_gamma, staged_normalized, 1, hidden_width, epsilon,
             partials, mirrored);
-        matmul_bf16(staged_normalized, up_weight, activated, 1, intermediate, hidden_width);
-        matmul_f32(staged_normalized, gate_weight, projection, 1, intermediate, hidden_width);
-        let gate_activation = projection.cast::<u16>();
-        silu_f32_to_bf16(projection, gate_activation, intermediate);
-        mul_bf16(gate_activation, activated, activated, intermediate);
+        up_gate_row(staged_normalized, up_weight, gate_weight, activated, projection,
+            hidden_width, intermediate);
         matmul_bf16(activated, down_weight, staged_normalized, 1, hidden_width, intermediate);
         add_bf16(staged_normalized, staged_sum, staged_sum, hidden_width);
         core::ptr::copy_nonoverlapping(staged_sum, output, hidden_width);
@@ -1149,11 +1200,8 @@ unsafe fn post_attention_one(windows: &mut Windows, weighted_v: *const u16,
         add_bf16(normalized, hidden, residual, hidden_width);
         rms_norm_rows(residual, post_norm, normalized, 1, hidden_width, epsilon, partials,
             mirrored);
-        matmul_bf16(normalized, up_weight, activated, 1, intermediate, hidden_width);
-        matmul_f32(normalized, gate_weight, projection, 1, intermediate, hidden_width);
-        let gate_activation = projection.cast::<u16>();
-        silu_f32_to_bf16(projection, gate_activation, intermediate);
-        mul_bf16(gate_activation, activated, activated, intermediate);
+        up_gate_row(normalized, up_weight, gate_weight, activated, projection, hidden_width,
+            intermediate);
         matmul_bf16(activated, down_weight, normalized, 1, hidden_width, intermediate);
         add_bf16(normalized, residual, output, hidden_width);
         if !next_gamma.is_null() {
@@ -1360,7 +1408,8 @@ pub fn first_tokenwise_rows(words: *const u64) {
 /// table of joined rows; zero gives each table its own part's width.
 /// Workspaces: 24 BF16 residual[T, hidden], 25 BF16 normalized[T, hidden],
 /// 26 activated storage of 2·T·intermediate + 4·T·max(intermediate, hidden)
-/// bytes, 27 FP32 projected[T, max(Q, KV)], 28 BF16 key[T, KV], 29 BF16 value.
+/// bytes and at least 10·intermediate (a one-row step's BF16 row, then its
+/// joined FP32 up and gate rows), 27 FP32 projected[T, max(Q, KV)], 28 BF16 key[T, KV], 29 BF16 value.
 /// Words 30..37: tokens, hidden, intermediate, query heads, KV heads, head
 /// width, epsilon bits, cache block size; 38 bias row stride.
 /// Every row depends on its weighted V, hidden and position rows, so
@@ -1441,7 +1490,8 @@ pub fn mid_tokenwise_rows(words: *const u64) {
 /// BF16 workspace addresses: 10 hidden[tokens, hidden],
 /// 11 normalized[tokens, hidden], 12 activated storage for BF16 up
 /// [tokens, intermediate] followed by FP32 projection[tokens,max(intermediate,hidden)]
-/// reused for FP32 gate SiLU, 13 residual[tokens, hidden].
+/// reused for FP32 gate SiLU, at least 10·intermediate bytes (a one-row
+/// step's joined FP32 up and gate rows past the BF16 row), 13 residual[tokens, hidden].
 /// Dimensions/scalars: 14 tokens, 15 hidden, 16 intermediate, 17 query_width,
 /// 18 vocabulary, 19 epsilon f32 bits.
 /// Every bucket rounds the down projection once over the whole inner
@@ -1752,6 +1802,25 @@ unsafe fn project_and_rotate(windows: &mut Windows, normalized: *const u16,
                 [query_width, kv_width, kv_width], bias);
             repeat_row(bias, sums, joined, tokens);
             add_f32_bf16_to_bf16(products, sums, sums, joined_rows);
+            // The K and Q columns lie side by side in the joined row: their
+            // rows move together, take one rotation over all their heads,
+            // and then leave for their outputs.
+            let rotated_width = query_width + kv_width;
+            let first = core::cmp::min(q_at, k_at);
+            if joined_rows * 6 + tokens * rotated_width * 2 <= wide.1 {
+                let rotated = sums.add(joined_rows);
+                copy_rows(sums.add(first).cast::<u8>(), joined * 2, rotated.cast::<u8>(),
+                    rotated_width * 2, rotated_width * 2, tokens);
+                rotate_rows(windows, &[(rotated, query_heads + kv_heads)], rope, positions,
+                    tokens, head_width);
+                for (at, output, width) in [(q_at, query, query_width), (k_at, key, kv_width)] {
+                    copy_rows(rotated.add(at - first).cast::<u8>(), rotated_width * 2,
+                        output.cast::<u8>(), width * 2, width * 2, tokens);
+                }
+                copy_rows(sums.add(v_at).cast::<u8>(), joined * 2, value.cast::<u8>(),
+                    kv_width * 2, kv_width * 2, tokens);
+                return;
+            }
             for (at, output, width) in [(q_at, query, query_width), (k_at, key, kv_width),
                 (v_at, value, kv_width)] {
                 copy_rows(sums.add(at).cast::<u8>(), joined * 2, output.cast::<u8>(), width * 2,

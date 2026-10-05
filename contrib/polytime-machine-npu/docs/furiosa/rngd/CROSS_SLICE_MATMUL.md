@@ -2,7 +2,7 @@
 
 K가 slice TRF의 1024 column을 넘는 행렬 곱(Qwen down, K=4864)은 slice G개가 K를 나누고 vector route의 group accumulator가 slice partial을 더한다. 공급 mid T128 image의 down이 이 경로를 쓰고, `contrib/polytime-fxb-compiler/src/native_matmul/cross_slice.rs`가 같은 경로를 weight-stationary 배치로 구현한다. Layout `stationary_forms` 기본값 11이 이 경로를 고르고, bit 4는 split-K core fold([STATIONARY_MATMUL.md](STATIONARY_MATMUL.md))를 고른다. 한 row bucket(decode T=1)의 K>1024 호출은 [STREAMED_MATMUL.md](STREAMED_MATMUL.md)의 weight 흐름 형식이 맡는다. 여러 row bucket은 K가 1024(G 8 × 128)의 배수인 폭(K=1024 포함, `cross_slice::whole_groups`)도 K group으로 돈다.
 
-K가 128의 배수가 아닌 flit(16 column) 배수 폭(GPT K=2880)도 K group으로 돈다. `Chunks::of`가 slice chunk를 u unit(128u column)로 두고, 앞 `hi = ⌊K/128u⌋` slice가 chunk 전체, 나머지 `lo` slice가 `short = (K − hi·128u)/lo` column과 zero column(`zero_fragments`, 256·128·64·32 B fragment)을 받는다. 입력·weight fragment는 chunk 전체와 short chunk byte의 최대공약수(32 B 배수 run, 8 KiB 이하)다. K=2880(G 8, u 3, hi 7, short 192)은 장치에서 float64 곱과 최대 상대오차 1.4e-7(FP32 출력), BF16 출력 LM head(N 201088)는 CPU 본문과 201036/201088 같다(`benchmarks/rngd-gpt-bodies-*`).
+128-column unit 사이에 끝나는 flit(16 column) 배수 폭(GPT K=2880)도 K group으로 돈다. `Chunks::of`가 slice chunk를 u unit(128u column)로 두고, 앞 `hi = ⌊K/128u⌋` slice가 chunk 전체, 나머지 `lo` slice가 `short = (K − hi·128u)/lo` column과 zero column(`zero_fragments`, 256·128·64·32 B fragment)을 받는다. 입력·weight fragment는 chunk 전체와 short chunk byte의 최대공약수(32 B 배수 run, 8 KiB 이하)다. K=2880(G 8, u 3, hi 7, short 192, fragment 384 B)의 장치 값은 float64 곱과 최대 상대오차 1.3e-7(FP32 출력), BF16 출력 LM head(N 201088)는 3.0e-3(BF16 반올림)이다. 1×4096 201 µs, 128×4096 417 µs, 1×201088 9.83 ms(`benchmarks/rngd-gpt-bodies-*`).
 
 ## 공급 mid image의 TUC 명령열
 
@@ -86,6 +86,8 @@ Bit 5..7은 Main 변형이다: 1 fetch network geometry `+0x59=8`, 2 VRD cluster
 | K 896, 변형 7(E 8) | stationary가 빠르다: N 4864 M 49 stationary 109.3 / K group 140.4 µs, N 896 40.5 / 58.4 µs |
 | 64 row, N 896 K 1024 BF16 | K group이 빠르다: K group 26.5 / stationary 39.0 µs (`benchmarks/rngd-matmul-bodies-*`) |
 | Group 0 SRAM 복제 | input을 group 0에 싣고 SRAM에서 group 1..7로 복제하는 배치는 HBM 반복 적재와 같은 시간이다(M 49 약 150 µs) |
+
+다섯 range(1024·768 column)를 한 호출의 K group step으로 잇고 다음 step weight와 다음 range 입력을 계산 중인 slice의 다른 buffer로 옮기는 배치는 112·80·48 row에서 203·161·114 µs로, range마다 shared 본문을 부르는 186·152·112 µs보다 느리다: 같은 slice로 흐르는 DMA와 DPE가 서로를 늦추고, range 호출은 고정 11.5 µs와 row·range당 0.228 µs(복제 입력 DMA 0.14, DPE 0.096)다(`benchmarks/rngd-range-products-*`).
 
 Serving(own module, profile build, 48 token prompt, 16 token 생성)에서 K group은 prefill mid T=128 stage 1324 µs(split-K fold 1713 µs), decode mid T=1 stage 304.4 µs(split-K fold 324.5 µs)이고, 16 token id가 공식 서빙과 같다.
 

@@ -144,6 +144,9 @@ pub struct LinearProgram {
     pub heap_end: u64,
     /// Host-service records lowered as trap stubs.
     pub host_stubs: Vec<u32>,
+    /// Records a native leaf body serves (`crate::native_scan`): each call
+    /// reads and writes exactly the guest ranges its argument words name.
+    pub leaves: Vec<u32>,
 }
 
 /// Host-service opcodes; each needs the CPU host.
@@ -181,9 +184,13 @@ pub fn compile(poly_bytes: &[u8], records: &[u32], heap_end: u64) -> Result<Line
         .filter(|record| !records.contains(record))
         .collect::<Vec<_>>();
     let stub_text = host_stubs.iter().map(|&record| (record, host_stub(record))).collect::<Vec<_>>();
+    let leaves = crate::native_scan::linear_leaves(poly_bytes, records)?;
     let replacements = stub_text.iter().map(|(record, text)| Aarch64Replacement {
         record: *record, text, alignment: 4, native_stack_bytes: Some(0),
-    }).collect::<Vec<_>>();
+    }).chain(leaves.iter().map(|(record, task)| Aarch64Replacement {
+        record: *record, text: &task.bytes, alignment: task.required_load_alignment as usize,
+        native_stack_bytes: Some(crate::native_scan_vector::STACK_BYTES),
+    })).collect::<Vec<_>>();
     let mut header = opened.header;
     header.memory_bytes = heap_end;
     let relinked = encode_container(Container { domain: &[], header, sections: &opened.sections })
@@ -199,10 +206,11 @@ pub fn compile(poly_bytes: &[u8], records: &[u32], heap_end: u64) -> Result<Line
         register_file_bytes: lowered.register_file_bytes as u64,
         native_stack_bytes: lowered.native_stack_bytes.unwrap_or(0) as u64,
         frame_bytes: lowered.guest_frame_bytes, heap_end, host_stubs,
+        leaves: leaves.iter().map(|(record, _)| *record).collect(),
     })
 }
 
-const MAGIC: &[u8; 8] = b"PTLINEAR";
+const MAGIC: &[u8; 8] = b"PTLINLF1";
 
 impl LinearProgram {
     /// Text offset of `record`'s entry.
@@ -210,18 +218,22 @@ impl LinearProgram {
         self.entries.iter().find(|entry| entry.record == record).map(|entry| entry.offset)
     }
 
-    /// The cache form: magic, five u64 fields, entry and stub tables, text.
+    /// The cache form: magic, eight u64 fields, entry, stub and leaf tables,
+    /// text.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         for value in [self.register_file_bytes, self.native_stack_bytes, self.frame_bytes, self.heap_end,
-            self.entries.len() as u64, self.host_stubs.len() as u64, self.text.len() as u64] {
+            self.entries.len() as u64, self.host_stubs.len() as u64, self.leaves.len() as u64,
+            self.text.len() as u64] {
             out.extend_from_slice(&value.to_le_bytes());
         }
         for entry in &self.entries {
             out.extend_from_slice(&u64::from(entry.record).to_le_bytes());
             out.extend_from_slice(&entry.offset.to_le_bytes());
         }
-        for &record in &self.host_stubs { out.extend_from_slice(&u64::from(record).to_le_bytes()); }
+        for &record in self.host_stubs.iter().chain(&self.leaves) {
+            out.extend_from_slice(&u64::from(record).to_le_bytes());
+        }
         out.extend_from_slice(&self.text);
         out
     }
@@ -238,13 +250,15 @@ impl LinearProgram {
         let native_stack_bytes = next(&mut at)?;
         let frame_bytes = next(&mut at)?;
         let heap_end = next(&mut at)?;
-        let (entries, stubs, text) = (next(&mut at)?, next(&mut at)?, next(&mut at)?);
+        let (entries, stubs, leaves, text) = (next(&mut at)?, next(&mut at)?, next(&mut at)?, next(&mut at)?);
         let entries = (0..entries).map(|_| Ok(LinearEntry { record: next(&mut at)? as u32, offset: next(&mut at)? }))
             .collect::<Result<Vec<_>, String>>()?;
         let host_stubs = (0..stubs).map(|_| next(&mut at).map(|record| record as u32))
             .collect::<Result<Vec<_>, _>>()?;
+        let leaves = (0..leaves).map(|_| next(&mut at).map(|record| record as u32))
+            .collect::<Result<Vec<_>, _>>()?;
         let text = body.get(at..).filter(|rest| rest.len() as u64 == text).ok_or("linear program text")?.to_vec();
-        Ok(Self { text, entries, register_file_bytes, native_stack_bytes, frame_bytes, heap_end, host_stubs })
+        Ok(Self { text, entries, register_file_bytes, native_stack_bytes, frame_bytes, heap_end, host_stubs, leaves })
     }
 }
 

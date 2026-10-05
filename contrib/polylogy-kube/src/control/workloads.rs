@@ -207,7 +207,7 @@ async fn replica_sets(store: &mut Store, ctx: Ctx<'_>, registry: &Registry, stor
             active.push((super::key_of(&pods, &created), created));
         }
         if active.len() > desired {
-            // unscheduled first, then not ready, then the newest
+            // unscheduled first, then unready, then the newest
             active.sort_by(|(_, a), (_, b)| {
                 let rank = |pod: &Value| {
                     (

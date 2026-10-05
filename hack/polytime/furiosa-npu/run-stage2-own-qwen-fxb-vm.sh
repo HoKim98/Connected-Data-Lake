@@ -14,20 +14,72 @@ kernel_image=/boot/vmlinuz-$kernel_release
 module_image=${RNGD_MODULE_IMAGE:-$work/stage/furiosa_rngd.ko}
 ipc_timeout_ms=${RNGD_IPC_TIMEOUT_MS:-0}
 module_source=$work/stage/modules
-card=${RNGD_STAGE2_CARD:-0000:e3:00.0}
+# RNGD_STAGE2_CARD names the card polylogy grants; empty takes any free card.
+card=${RNGD_STAGE2_CARD:-}
 host_npu_id=${RNGD_STAGE2_HOST_NPU_ID:-2}
 host_port=${RNGD_STAGE2_HOST_PORT:-18127}
 engine_mode=${RNGD_STAGE2_ENGINE_MODE:-fxb}
 server_executable=${RNGD_SERVER_EXECUTABLE:-/mnt/build/venvs/furiosa-llm-2026.4.0b7/bin/furiosa-llm}
 irqchip=${RNGD_VM_IRQCHIP:-split}
 [[ $engine_mode == fxb || $engine_mode == artifact ]]
-[[ $card =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]]
+[[ -z $card || $card =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]]
 [[ $host_npu_id =~ ^[0-9]+$ && $host_port =~ ^[0-9]+$ ]]
-card_slot=${card#*:}
-card_slot=${card_slot%%:*}
-lock=/run/lock/polytime-rngd-${card_slot}-vm.lock
-host_driver=/sys/bus/pci/drivers/furiosa_rngd
-vfio_driver=/sys/bus/pci/drivers/vfio-pci
+
+# polylogy selects and hands over the RNGD cards: one VFIO-mode lease of free cards of the class
+# `polytime-npu-claim --class` names, through the polylogy/control work on the default eDMA; the
+# release returns every card to its previous binding, and the ledger reclaims a lease whose holder
+# process is gone once its TTL passes.
+# Environment: POLYLOGY_RUNTIME [/mnt/build/polydoom/wasm-direct-npu], POLYLOGY_CONTROL
+#   [/mnt/build/polydoom/polylogy_control.poly], POLYLOGY_CLAIM [/mnt/build/polydoom/polytime-npu-claim]
+#   (the class source).
+polylogy_runtime=${POLYLOGY_RUNTIME:-/mnt/build/polydoom/wasm-direct-npu}
+polylogy_control=${POLYLOGY_CONTROL:-/mnt/build/polydoom/polylogy_control.poly}
+polylogy_claim=${POLYLOGY_CLAIM:-/mnt/build/polydoom/polytime-npu-claim}
+lease=
+cards=()
+
+# One polylogy/control call: the JSON call on standard input, its `ok` answer on standard output; a
+# refusal prints its kind and words on standard error and fails.
+polylogy() {
+  local answer
+  answer=$(printf '%s' "$1" | "$polylogy_runtime" run --namespace polylogy --name control "$polylogy_control" | cat)
+  if jq -e 'has("ok")' <<<"$answer" >/dev/null 2>&1; then
+    jq -c '.ok' <<<"$answer"
+  else
+    printf 'polylogy: %s\n' "$(jq -r '.error | "\(.kind): \(.message)"' <<<"$answer" 2>/dev/null || printf '%s' "$answer")" >&2
+    return 1
+  fi
+}
+
+# Leases COUNT free RNGD cards in VFIO mode for HOLDER and fills `lease` and `cards` in ring order;
+# WANTED (addresses separated by spaces) narrows the grant to those cards.
+polylogy_acquire() {
+  local count=$1 holder=$2 wanted=${3:-} class exclude='[]' report
+  class=$("$polylogy_claim" --class)
+  if [[ -n $wanted ]]; then
+    exclude=$(polylogy "$(jq -cn --argjson class "$class" '{op: "survey", class: $class}')" |
+      jq -c --arg wanted "$wanted" '[.[].function.address] - ($wanted | split(" "))')
+  fi
+  report=$(polylogy "$(jq -cn --argjson class "$class" --argjson count "$count" --argjson pid $$ \
+    --arg holder "$holder" --argjson exclude "$exclude" \
+    '{op: "acquire", class: $class, holder: $holder, pid: $pid,
+      demand: {class: $class.name, request: $count, limit: $count, mode: "vfio", exclude: $exclude}}')")
+  lease=$(jq -r '.lease.id' <<<"$report")
+  mapfile -t cards < <(jq -r '.lease.devices | sort_by(.ordinal)[] | .bdf' <<<"$report")
+  printf 'POLYLOGY_LEASE %s CARDS %s\n' "$lease" "${cards[*]}"
+}
+
+# Returns the lease once the VM over its cards has ended; a repeated call returns at once.
+polylogy_release() {
+  [[ -n $lease ]] || return 0
+  if polylogy "$(jq -cn --arg lease "$lease" '{op: "release", lease: $lease}')" >/dev/null; then
+    printf 'POLYLOGY_RELEASED %s\n' "$lease"
+    lease=
+  else
+    printf 'POLYLOGY_RELEASE_FAILED %s\n' "$lease" >&2
+    return 1
+  fi
+}
 
 stage_remote() {
   local local_fxb=${1:?Usage: stage LOCAL_FXB}
@@ -169,68 +221,30 @@ GUEST_INIT
   sha256sum "$root/modules/furiosa_rngd.ko" "$work/initramfs.cpio.gz"
 }
 
-bound=0
 vm_pid=
 restore() {
-  local status=$? device=/sys/bus/pci/devices/$card group
+  local status=$?
   trap - EXIT INT TERM
   set +e
   if [[ -n $vm_pid ]] && kill -0 "$vm_pid" 2>/dev/null; then
     kill -TERM "$vm_pid"
     wait "$vm_pid"
   fi
-  if (( bound )); then
-    group=$(basename "$(readlink -f "$device/iommu_group")")
-    for _ in {1..50}; do
-      [[ ! -e /dev/vfio/$group ]] || ! fuser "/dev/vfio/$group" >/dev/null 2>&1 && break
-      sleep 0.1
-    done
-    if [[ -e /dev/vfio/$group ]] && fuser "/dev/vfio/$group" >/dev/null 2>&1; then
-      printf 'CUSTOM_QWEN_HOST_VFIO_BUSY %s\n' "$card" >&2
-      exit 1
-    fi
-    if [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]; then
-      printf '%s' "$card" >"$vfio_driver/unbind"
-    fi
-    printf '\n' >"$device/driver_override"
-    if [[ ! -L $device/driver ]]; then
-      printf '%s' "$card" >"$host_driver/bind"
-    fi
-    if [[ $(readlink -f "$device/driver") == "$host_driver" ]]; then
-      printf 'CUSTOM_QWEN_HOST_DRIVER_RESTORED %s\n' "$card"
-    else
-      status=1
-    fi
-  fi
+  polylogy_release || status=1
   exit "$status"
 }
 
 serve() {
-  local device=/sys/bus/pci/devices/$card group
   [[ -f $kernel_image && -f $work/initramfs.cpio.gz ]]
   [[ -f $model/config.json && -s $fxb ]]
   [[ -x $server_executable ]]
   [[ $(sha256sum "$module_image" | cut -d ' ' -f 1) == \
      $(sha256sum "$work/root/modules/furiosa_rngd.ko" | cut -d ' ' -f 1) ]]
-  [[ $(readlink -f "$device/driver") == "$host_driver" ]]
-  [[ $(<"$device/driver_override") == '(null)' ]]
-  group=$(basename "$(readlink -f "$device/iommu_group")")
-  [[ $(find "/sys/kernel/iommu_groups/$group/devices" -mindepth 1 -maxdepth 1 -type l | wc -l) == 1 ]]
-  if fuser /dev/rngd/npu"$host_npu_id"* >/dev/null 2>&1; then
-    printf 'CUSTOM_QWEN_HOST_CARD_OWNED\n' >&2
-    return 1
-  fi
-  exec 9>"$lock"
-  flock -n 9
-  modprobe vfio-pci
   rm -f "$work/trace/stop"
   rm -f "$work/trace/vm-identity.json"
   trap restore EXIT INT TERM
-  printf 'vfio-pci' >"$device/driver_override"
-  bound=1
-  printf '%s' "$card" >"$host_driver/unbind"
-  printf '%s' "$card" >"$vfio_driver/bind"
-  [[ $(readlink -f "$device/driver") == "$vfio_driver" && -e /dev/vfio/$group ]]
+  polylogy_acquire 1 "$(basename "$0")" "$card"
+  card=${cards[0]}
   printf 'CUSTOM_QWEN_QEMU log=%s\n' "$work/serve.log"
   qemu-system-x86_64 \
     -machine "q35,accel=kvm,kernel-irqchip=$irqchip" -cpu host -m 16G -smp 16 \

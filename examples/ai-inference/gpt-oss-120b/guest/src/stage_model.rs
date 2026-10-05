@@ -136,9 +136,16 @@ struct Cache { key: Vec<u16>, value: Vec<u16> }
 #[derive(Default)]
 struct Buffers {
     ids: Vec<i32>, positions: Vec<i32>, scatter: Vec<i32>,
+    /// The rotary rows of the step's positions; `positions` index them.
+    rope: Vec<u16>,
     gather: Vec<i32>, mask: Vec<u8>, scores: Vec<f32>,
     query: Vec<u16>, attended: Vec<u16>, hidden: [Vec<u16>; 2],
+    /// New key and value rows a stage hands to the attention stage.
+    keys: Vec<u16>, values: Vec<u16>,
     logits: Vec<u16>, workspace: Vec<u64>,
+    /// The projection workspace of a mixture stage beside its mixture
+    /// workspace.
+    projection: Vec<u64>,
     allowed: Vec<u8>, indices: Vec<i32>, result: Vec<i32>,
 }
 
@@ -146,18 +153,23 @@ impl Buffers {
     fn resize(&mut self, rows: usize, attention: usize) -> Option<()> {
         self.ids.resize(rows, 0);
         self.positions.resize(rows, 0);
+        self.rope.resize(rows.checked_mul(HEAD * 2)?, 0);
         self.scatter.resize(rows, 0);
         self.gather.resize(attention, 0);
         self.mask.resize(rows.checked_mul(attention)?, 0);
         self.scores.resize(attention, 0.0);
         self.query.resize(rows.checked_mul(QUERY_WIDTH)?, 0);
         self.attended.resize(rows.checked_mul(QUERY_WIDTH)?, 0);
+        self.keys.resize(rows.checked_mul(KV_WIDTH)?, 0);
+        self.values.resize(rows.checked_mul(KV_WIDTH)?, 0);
         for hidden in &mut self.hidden { hidden.resize(rows.checked_mul(WIDTH)?, 0); }
-        self.logits.resize(rows.checked_mul(VOCAB)?, 0);
+        self.logits.resize(VOCAB, 0);
         let bytes = serving::attention_input_bytes(rows, WIDTH, QUERY_WIDTH, KV_WIDTH)
             .max(serving::mixture_bytes(rows, WIDTH, EXPERT_HIDDEN, EXPERTS))
             .max(serving::last_bytes(rows, WIDTH, EXPERT_HIDDEN, EXPERTS));
         self.workspace.resize(bytes.div_ceil(8), 0);
+        let projection = serving::attention_input_bytes(rows, WIDTH, QUERY_WIDTH, KV_WIDTH);
+        self.projection.resize(projection.div_ceil(8), 0);
         Some(())
     }
 }
@@ -236,21 +248,37 @@ impl Decode {
         }
         let buffers = &mut self.buffers;
         buffers.resize(rows, end)?;
+        // Each stage rotates by the rotary rows of this step's positions,
+        // gathered here: row `r` of the step table is position `start + r`.
+        let table = HEAD * 2;
         for (row, &token) in tokens.iter().enumerate() {
             buffers.ids[row] = token as i32;
-            buffers.positions[row] = (start + row) as i32;
+            buffers.positions[row] = row as i32;
             buffers.scatter[row] = (start + row) as i32;
+            let at = (start + row).checked_mul(table)?;
+            buffers.rope[row * table..(row + 1) * table].copy_from_slice(model.rope.get(at..at + table)?);
         }
         let (rows_word, epsilon) = (rows as u64, u64::from(RMS_EPSILON.to_bits()));
+        // A prompt from position 0 and one decoded row hand their new key and
+        // value rows to the attention stage, which writes its own caches.
+        let handed = start == 0 || rows == 1;
         let layer = model.layers.first()?;
         let cache = self.caches.first_mut()?;
+        let (scatter, keys, values) = if handed {
+            (0, output(&mut buffers.keys), output(&mut buffers.values))
+        } else {
+            (pointer(&buffers.scatter), output(&mut cache.key), output(&mut cache.value))
+        };
         let first = [model.embedding, pointer(&buffers.ids), layer.query, layer.query_bias,
-            layer.key, layer.key_bias, layer.value, layer.value_bias, pointer(&model.rope),
-            pointer(&buffers.positions), pointer(&buffers.scatter), output(&mut cache.key),
-            output(&mut cache.value), layer.input_norm, output(&mut buffers.query),
-            output(&mut buffers.hidden[0]), output(&mut buffers.workspace), rows_word,
-            WIDTH as u64, QUERY_HEADS as u64, KEY_HEADS as u64, HEAD as u64, epsilon];
-        marker::<Accelerator, arch::Npu, _>(serving::first_tokenwise)(first.as_ptr());
+            layer.key, layer.key_bias, layer.value, layer.value_bias, pointer(&buffers.rope),
+            pointer(&buffers.positions), scatter, keys, values, layer.input_norm,
+            output(&mut buffers.query), output(&mut buffers.hidden[0]), output(&mut buffers.workspace),
+            rows_word, WIDTH as u64, QUERY_HEADS as u64, KEY_HEADS as u64, HEAD as u64, epsilon];
+        if handed {
+            marker::<Accelerator, arch::Npu, _>(serving::first_tokenwise_rows)(first.as_ptr());
+        } else {
+            marker::<Accelerator, arch::Npu, _>(serving::first_tokenwise)(first.as_ptr());
+        }
         let mixture = [EXPERT_HIDDEN as u64, QUERY_HEADS as u64, KEY_HEADS as u64,
             HEAD as u64, EXPERTS as u64, ACTIVE_EXPERTS as u64, epsilon,
             u64::from(SWIGLU_ALPHA.to_bits()), u64::from(SWIGLU_LIMIT.to_bits()), GATE_UP_PITCH];
@@ -274,17 +302,44 @@ impl Decode {
                 }
             }
             let cache = self.caches.get_mut(index)?;
-            let attention = [pointer(&buffers.query), pointer(&buffers.gather),
-                pointer(&cache.key), pointer(&cache.value), pointer(&buffers.mask), layer.sinks,
-                output(&mut buffers.attended), output(&mut buffers.scores), 1, rows_word,
-                width as u64, width as u64, QUERY_HEADS as u64, KEY_HEADS as u64, HEAD as u64,
-                u64::from(SCORE_SCALE.to_bits()),
-                if sliding { SLIDING_WINDOW as u64 } else { 0 }];
-            if sliding {
-                marker::<Accelerator, arch::Npu, _>(serving::sliding_window_attention)(
-                    attention.as_ptr());
+            let operands = [pointer(&buffers.query), pointer(&buffers.gather),
+                output(&mut cache.key), output(&mut cache.value), pointer(&buffers.mask), layer.sinks,
+                output(&mut buffers.attended), output(&mut buffers.scores)];
+            // A prompt from position 0 gathers exactly its own rows, and one
+            // decoded row gathers `width` keys: either call holds one extent,
+            // and the mask carries the window.
+            let shape = [QUERY_HEADS as u64, KEY_HEADS as u64, HEAD as u64,
+                u64::from(SCORE_SCALE.to_bits())];
+            if handed {
+                let mut words = [0_u64; 17];
+                words[..8].copy_from_slice(&operands);
+                words[8..12].copy_from_slice(&shape);
+                words[12] = width as u64;
+                words[13..16].copy_from_slice(&[pointer(&buffers.keys), pointer(&buffers.values),
+                    pointer(&buffers.scatter)]);
+                words[16] = SLIDING_WINDOW as u64;
+                if rows == 1 {
+                    marker::<Accelerator, arch::Npu, _>(serving::decode_attention)(words.as_ptr());
+                } else if sliding {
+                    // The stage writes the prompt's causal mask itself.
+                    words[4] = output(&mut buffers.mask);
+                    marker::<Accelerator, arch::Npu, _>(serving::prefill_window_attention)(words.as_ptr());
+                } else {
+                    words[4] = output(&mut buffers.mask);
+                    marker::<Accelerator, arch::Npu, _>(serving::prefill_attention)(words.as_ptr());
+                }
             } else {
-                marker::<Accelerator, arch::Npu, _>(serving::full_attention)(attention.as_ptr());
+                let mut attention = [0_u64; 17];
+                attention[..8].copy_from_slice(&operands);
+                attention[8..12].copy_from_slice(&[1, rows_word, width as u64, width as u64]);
+                attention[12..16].copy_from_slice(&shape);
+                attention[16] = if sliding { SLIDING_WINDOW as u64 } else { 0 };
+                if sliding {
+                    marker::<Accelerator, arch::Npu, _>(serving::sliding_window_attention)(
+                        attention.as_ptr());
+                } else {
+                    marker::<Accelerator, arch::Npu, _>(serving::full_attention)(attention.as_ptr());
+                }
             }
             let row_bytes = (WIDTH / 2) as u64;
             let row_blocks = (WIDTH / BLOCK) as u64;
@@ -296,34 +351,50 @@ impl Decode {
             let next_hidden = hidden ^ 1;
             if let Some(next) = model.layers.get(index + 1) {
                 let cache = self.caches.get_mut(index + 1)?;
+                let (scatter, keys, values) = if handed {
+                    (output(&mut buffers.projection), output(&mut buffers.keys), output(&mut buffers.values))
+                } else {
+                    (pointer(&buffers.scatter), output(&mut cache.key), output(&mut cache.value))
+                };
                 let mut words = [0_u64; 43];
                 words[..16].copy_from_slice(&inputs);
                 words[16..31].copy_from_slice(&[next.query, next.query_bias, next.key,
-                    next.key_bias, next.value, next.value_bias, pointer(&model.rope),
-                    pointer(&buffers.positions), pointer(&buffers.scatter),
-                    output(&mut cache.key), output(&mut cache.value), next.input_norm,
+                    next.key_bias, next.value, next.value_bias, pointer(&buffers.rope),
+                    pointer(&buffers.positions), scatter, keys, values, next.input_norm,
                     output(&mut buffers.query), output(&mut buffers.hidden[next_hidden]),
                     output(&mut buffers.workspace)]);
                 words[31] = rows_word;
                 words[32] = WIDTH as u64;
                 words[33..].copy_from_slice(&mixture);
-                marker::<Accelerator, arch::Npu, _>(serving::mid_tokenwise_moe)(words.as_ptr());
+                if handed {
+                    marker::<Accelerator, arch::Npu, _>(serving::mid_tokenwise_moe_rows)(words.as_ptr());
+                } else {
+                    marker::<Accelerator, arch::Npu, _>(serving::mid_tokenwise_moe)(words.as_ptr());
+                }
                 hidden = next_hidden;
             } else {
+                // Only the last row reaches the logits: the last stage takes
+                // that row of the attended and hidden rows, whose arithmetic
+                // is the arithmetic of the whole step's row.
                 let mut words = [0_u64; 33];
                 words[..16].copy_from_slice(&inputs);
+                words[0] += ((rows - 1) * QUERY_WIDTH * 2) as u64;
+                words[1] += ((rows - 1) * WIDTH * 2) as u64;
                 words[16..20].copy_from_slice(&[model.final_norm, model.head,
                     output(&mut buffers.logits), output(&mut buffers.workspace)]);
-                words[20] = rows_word;
+                words[20] = 1;
                 words[21] = WIDTH as u64;
                 words[22..32].copy_from_slice(&mixture);
                 words[32] = VOCAB as u64;
-                marker::<Accelerator, arch::Npu, _>(
-                    serving::last_tokenwise_moe_with_lm_head)(words.as_ptr());
+                if handed {
+                    marker::<Accelerator, arch::Npu, _>(serving::last_tokenwise_rows)(words.as_ptr());
+                } else {
+                    marker::<Accelerator, arch::Npu, _>(
+                        serving::last_tokenwise_moe_with_lm_head)(words.as_ptr());
+                }
             }
         }
-        let begin = (rows - 1).checked_mul(VOCAB)?;
-        self.logits.copy_from_slice(buffers.logits.get(begin..begin + VOCAB)?);
+        self.logits.copy_from_slice(buffers.logits.get(..VOCAB)?);
         self.position = end;
         Some(())
     }

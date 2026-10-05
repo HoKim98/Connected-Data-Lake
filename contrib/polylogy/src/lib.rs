@@ -8,14 +8,19 @@
 //! - [`api`]: the gateway routes, the node API under `/polylogy/v1` and the
 //!   Kubernetes API that polylogy-kube answers.
 //! - [`agent`]: the node agent, the kubelet role over the polylogy-kube store.
+//! - [`namespace`]: the global topology namespace: [`Namespace::claim`]
+//!   answers a [`Demand`] with a [`Claim`] whose drop returns the devices,
+//!   [`Namespace::path`] the way between two vertices with the [`Line`] of
+//!   every hop, and [`Namespace::render`] the graph as Graphviz text.
 //! - the works (namespace `polylogy`): `discover`, `status`, `network`,
 //!   `graph`, `place`, `lease`, `leases`, `renew`, `release`, `act`, `vm`,
-//!   `calibrate`, `launch`, `works`, `stop`, `agent` and `control-plane`.
+//!   `calibrate`, `launch`, `works`, `stop`, `agent`, `control-plane`,
+//!   `claim`, `path` and `render`.
 //!
 //! The crate is a wasm-direct guest: it reaches the system through the
 //! wasm-direct-core host operations the libraries use, and builds for
 //! polyasm targets and for the host from the same source.
-#![feature(type_alias_impl_trait)]
+#![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
 #![no_std]
 
 extern crate alloc;
@@ -25,12 +30,20 @@ extern crate std;
 pub mod agent;
 pub mod api;
 pub mod io;
+pub mod namespace;
 pub mod node;
 pub mod peers;
 pub mod settings;
+#[cfg(feature = "works")]
 mod works;
 
-pub use polylogy_control::Fault;
+pub use polylogy_control::{Fault, Report};
+pub use polylogy_graph::{
+    AcceleratorClass, Demand, Format, Lease, LeaseMode, Line, Path, PathHop,
+    Realm, Workload,
+};
+
+pub use self::namespace::{Claim, Device, Namespace};
 
 /// The result of every polylogy call.
 pub type Result<T, E = Fault> = core::result::Result<T, E>;

@@ -126,7 +126,7 @@ pub fn contains(network: Ipv4Addr, prefix: u8, address: Ipv4Addr) -> bool {
 }
 
 async fn routes() -> Vec<Route> {
-    let text = sysfs::text("/proc/net/route").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/net/route").await.unwrap_or_default();
     text.lines()
         .skip(1)
         .filter_map(|line| {
@@ -146,7 +146,7 @@ async fn routes() -> Vec<Route> {
 }
 
 async fn neighbours() -> Vec<Neighbour> {
-    let text = sysfs::text("/proc/net/arp").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/net/arp").await.unwrap_or_default();
     text.lines()
         .skip(1)
         .filter_map(|line| {
@@ -167,7 +167,7 @@ async fn neighbours() -> Vec<Neighbour> {
 
 /// The local IPv4 addresses from `/proc/net/fib_trie`.
 async fn local_addresses() -> Vec<Ipv4Addr> {
-    let text = sysfs::text("/proc/net/fib_trie").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/net/fib_trie").await.unwrap_or_default();
     let mut out = Vec::new();
     let mut last = None;
     for line in text.lines() {

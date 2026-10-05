@@ -2,9 +2,9 @@
 //! attribute carries.
 //!
 //! The standard list starts at the pointer in byte 0x34 and the extended list
-//! at byte 0x100. A reader without `CAP_SYS_ADMIN` gets the first 64 bytes,
-//! so the extended capabilities (ACS, DPC, AER, DSN, DVSEC) appear when the
-//! walk runs with that capability and stay `None` otherwise.
+//! at byte 0x100. A reader that lacks `CAP_SYS_ADMIN` gets the first 64
+//! bytes, so the extended capabilities (ACS, DPC, AER, DSN, DVSEC) appear when
+//! the walk runs with that capability and stay `None` otherwise.
 
 use alloc::vec::Vec;
 
@@ -93,9 +93,9 @@ pub struct Pcie {
 }
 
 /// The Access Control Services capability with its capability and control
-/// words. Bit 0 source validation, 1 translation blocking, 2 P2P request
-/// redirect, 3 P2P completion redirect, 4 upstream forwarding, 5 P2P egress
-/// control, 6 direct translated P2P.
+/// words. Bit 0 source requester-ID guard (SV), 1 translation blocking,
+/// 2 P2P request redirect, 3 P2P completion redirect, 4 upstream forwarding,
+/// 5 P2P egress control, 6 direct translated P2P.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acs {
     pub offset: u16,
@@ -104,7 +104,7 @@ pub struct Acs {
 }
 
 impl Acs {
-    pub const SOURCE_VALIDATION: u16 = 1 << 0;
+    pub const SOURCE_GUARD: u16 = 1 << 0;
     pub const TRANSLATION_BLOCKING: u16 = 1 << 1;
     pub const REQUEST_REDIRECT: u16 = 1 << 2;
     pub const COMPLETION_REDIRECT: u16 = 1 << 3;

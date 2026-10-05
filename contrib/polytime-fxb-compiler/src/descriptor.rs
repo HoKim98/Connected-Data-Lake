@@ -69,7 +69,15 @@ pub struct LeafContext<'a> {
     pub workspace_offset: u64,
     /// Chip placement of a stage that spans several chips.
     pub placement: Option<ChipPlacement>,
+    /// Profiled stages: address of [`LEAF_PHASES`] `{count, ticks}` pairs the
+    /// lowering's bodies may add their phase times to.
+    pub phases: Option<u64>,
 }
+
+/// Phase pairs of a profiled stage's leaf lowerings: the stage block's pairs
+/// from [`LEAF_PHASE_SLOT`] on, past the body pairs.
+pub const LEAF_PHASES: u64 = 13;
+const LEAF_PHASE_SLOT: u64 = 16;
 
 /// One stage spread over several chips. Every chip runs the same text;
 /// each chip's linear memory carries its own placement words. Chip index `c`
@@ -118,6 +126,10 @@ pub trait LeafLowering: Send + Sync {
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String>;
     /// Stage key that enables this lowering; `None` runs it on every stage.
     fn stage_key(&self) -> Option<&str> { None }
+    /// Body the stage's second cluster runs beside the first cluster's
+    /// stage, with X20 the linear memory base (`record` names the lowered
+    /// record the two bodies share). `None` keeps the second cluster idle.
+    fn worker(&self, _context: &LeafContext<'_>) -> Result<Option<LeafBody>, String> { Ok(None) }
     /// Bytes of the shared exchange area a stage spread over `chips` chips
     /// takes for this lowering's bodies.
     fn exchange_bytes(&self, _stage: &Value, _chips: u32) -> Result<u64, String> { Ok(0) }
@@ -351,18 +363,23 @@ pub fn kernelwise_stages(template: &Value, model_directory: &Path, catalog: &Che
         // `chip_split`: `[[port, axis], ..]` ports split over the chips
         // along one axis, an input by its selector and an output as
         // `{"output": selector}` (port ordinals count the inputs first);
-        // every other port holds the whole tensor on each chip.
+        // every other port holds the whole tensor on each chip. A third
+        // entry `align` rounds each chip's extent ⌈extent/chips⌉ up to a
+        // multiple of `align`.
         let chip_split = role.get("chip_split").and_then(Value::as_array).map(|pairs| pairs.iter()
             .map(|pair| match pair.as_array().map(Vec::as_slice) {
-                Some([port, axis]) => {
+                Some([port, axis, rest @ ..]) if rest.len() <= 1 => {
                     let ordinal = match port.get("output") {
                         Some(output) => stage.inputs.len() as u64
                             + port_index(output, &stage.outputs, "chip_split")?,
                         None => port_index(port, &stage.inputs, "chip_split")?,
                     };
-                    Ok(json!([ordinal, axis.as_u64().ok_or_else(|| format!("chip_split axis {axis}"))?]))
+                    let align = rest.first().map(|align| align.as_u64().filter(|&align| align > 0)
+                        .ok_or_else(|| format!("chip_split alignment {align}"))).transpose()?.unwrap_or(1);
+                    Ok(json!([ordinal, axis.as_u64().ok_or_else(|| format!("chip_split axis {axis}"))?,
+                        align]))
                 }
-                _ => Err(format!("chip_split entry {pair} names [port, axis]")),
+                _ => Err(format!("chip_split entry {pair} names [port, axis] or [port, axis, align]")),
             }).collect::<Result<Vec<_>, String>>()).transpose()?.unwrap_or_default();
         let mut leaf_keys = serde_json::Map::new();
         for name in LEAF_KEYS {
@@ -912,6 +929,10 @@ impl DeviceLowering for DescriptorLowering {
                     (BinaryOperation::Add, BinaryFormat::F32Bf16ToBf16) =>
                         Some(Elementwise::AddF32Bf16ToBf16),
                     (BinaryOperation::Add, BinaryFormat::Bf16) => Some(Elementwise::AddBf16),
+                    (BinaryOperation::SigmoidMul, BinaryFormat::SiluRoundedF32ToBf16) =>
+                        Some(Elementwise::SiluProductRoundedF32),
+                    (BinaryOperation::SigmoidMul, BinaryFormat::SiluBf16ToBf16) =>
+                        Some(Elementwise::SiluProductBf16),
                     _ => None,
                 }
             };
@@ -1101,13 +1122,28 @@ impl DeviceLowering for DescriptorLowering {
                     tag: exchange_tag(&identity.uuid, ordinal) }, area_bytes))
             } else { None };
             let mut leaf_bodies = Vec::new();
+            let mut worker = None;
             for lowering in self.leaf_lowerings.iter().filter(enabled) {
-                let lowered = lowering.lower(&LeafContext {
+                let context = LeafContext {
                     image: input.image, polyasm_bytes: input.polyasm_bytes,
                     root_record: record, closure: &closure.reachable_records, stage,
                     invocation_offset, scratch_offset, workspace_offset: leaf_offset,
                     placement: placement.map(|(placement, _)| placement),
-                }).map_err(|error| format!("{} {}: {error}", variant.edf_path, lowering.name()))?;
+                    phases: profile_base.map(|base| base + 16 * LEAF_PHASE_SLOT),
+                };
+                let lowered = lowering.lower(&context)
+                    .map_err(|error| format!("{} {}: {error}", variant.edf_path, lowering.name()))?;
+                if clusters > 1 {
+                    if let Some(body) = lowering.worker(&context)
+                        .map_err(|error| format!("{} {}: {error}", variant.edf_path, lowering.name()))? {
+                        if worker.is_some() {
+                            return Err(format!("{}: two cluster worker bodies", variant.edf_path));
+                        }
+                        eprintln!("{}: cluster worker {} bytes, native stack {}", variant.edf_path,
+                            body.task.bytes.len(), body.native_stack_bytes);
+                        worker = Some(body);
+                    }
+                }
                 if !lowered.bodies.is_empty() {
                     eprintln!("{}: {} {} bodies", variant.edf_path, lowered.bodies.len(), lowering.name());
                 }
@@ -1219,8 +1255,9 @@ impl DeviceLowering for DescriptorLowering {
                             base + 16 * (slot as u64 + 1) - PROFILE_BASE);
                     }
                 }
-                if profile_base.is_some() && replacements.len() > 30 {
-                    return Err(format!("{}: profile holds 30 bodies", variant.edf_path));
+                if profile_base.is_some() && replacements.len() as u64 >= LEAF_PHASE_SLOT {
+                    return Err(format!("{}: profile holds {} bodies before the leaf phase pairs",
+                        variant.edf_path, LEAF_PHASE_SLOT - 1));
                 }
                 let wrapped = profile_base.map(|base| replacements.iter().enumerate()
                     .map(|(slot, replacement)| crate::native_task::profiled_body(replacement.text,
@@ -1284,7 +1321,8 @@ impl DeviceLowering for DescriptorLowering {
             let linear_memory = EdfTensorSlice { table_slot: 0, offset: 0,
                 block_bytes: memory_bytes };
             let splits = stage.get("chip_split").and_then(Value::as_array).map(|pairs| pairs.iter()
-                .filter_map(|pair| Some((pair.get(0)?.as_u64()? as usize, pair.get(1)?.as_u64()? as usize)))
+                .filter_map(|pair| Some((pair.get(0)?.as_u64()? as usize, (pair.get(1)?.as_u64()? as usize,
+                    pair.get(2).and_then(Value::as_u64).unwrap_or(1)))))
                 .collect::<BTreeMap<_, _>>()).unwrap_or_default();
             let mut io_blocks = Vec::new();
             let mut inputs = Vec::new();
@@ -1295,10 +1333,11 @@ impl DeviceLowering for DescriptorLowering {
             for (i, value) in input_values.iter().chain(output_values).enumerate() {
                 let is_output = i >= input_values.len();
                 let distribution = match splits.get(&i).filter(|_| chips > 1) {
-                    Some(&axis) => {
+                    Some(&(axis, align)) => {
                         let extent = array(value, "shape")?.get(axis).map(integer).transpose()?
                             .ok_or_else(|| format!("chip split axis {axis} of port {i}"))?;
-                        Distribution::Split { chips, axis, stride: extent.div_ceil(chips) }
+                        Distribution::Split { chips, axis,
+                            stride: extent.div_ceil(chips).next_multiple_of(align) }
                     }
                     None => Distribution::Whole { chips },
                 };
@@ -1318,7 +1357,7 @@ impl DeviceLowering for DescriptorLowering {
                 if is_output { outputs.push(tensor); }
                 else { inputs.push(InputPort { tensor, mutable }); }
             }
-            let arguments = argument_values.iter().map(|value| {
+            let arguments = argument_values.iter().enumerate().map(|(word, value)| {
                 if let Some(v) = value.as_u64() { return Ok(InvocationValue::Immediate(v)); }
                 if let Some(key) = constant_key(value) {
                     let offset = constant_offsets.get(&key)
@@ -1332,7 +1371,8 @@ impl DeviceLowering for DescriptorLowering {
                         .ok_or("argument input index")?;
                     slice.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
                     if slice.offset >= slice.block_bytes {
-                        return Err("argument offset exceeds its input allocation".into());
+                        return Err(format!("{}: argument word {word} offset {:#x} exceeds its input allocation of {} bytes",
+                            variant.edf_path, slice.offset, slice.block_bytes));
                     }
                     return Ok(InvocationValue::TensorAddress(slice));
                 }
@@ -1341,7 +1381,8 @@ impl DeviceLowering for DescriptorLowering {
                         .ok_or("argument output index")?;
                     slice.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
                     if slice.offset >= slice.block_bytes {
-                        return Err("argument offset exceeds its output allocation".into());
+                        return Err(format!("{}: argument word {word} offset {:#x} exceeds its output allocation of {} bytes",
+                            variant.edf_path, slice.offset, slice.block_bytes));
                     }
                     return Ok(InvocationValue::TensorAddress(slice));
                 }
@@ -1377,12 +1418,19 @@ impl DeviceLowering for DescriptorLowering {
                 entry_addresses: shared_exchange.map(|(placement, slice)|
                     vec![(slice, placement.words + PLACEMENT_SHARED)]).unwrap_or_default(),
             })?;
-            // Every chip runs the same text on cluster 0; the other clusters
+            // Every chip runs the same text on cluster 0; cluster 1 runs a
+            // lowering's worker body when one exists, and the other clusters
             // return at entry.
+            let worker_task = worker.as_ref().map(|body| crate::native_task::emit_worker(
+                &body.task, linear_memory, body.native_stack_bytes)).transpose()?;
             let mut tasks = Vec::new();
             for chip in 0..chips as u32 {
                 tasks.push(ClusterTask { chip, cluster: 0, task: task.clone() });
                 for cluster in 1..clusters {
+                    if let (1, Some(worker)) = (cluster, &worker_task) {
+                        tasks.push(ClusterTask { chip, cluster, task: worker.clone() });
+                        continue;
+                    }
                     let mut a = RngdAssembler::new();
                     a.exit_runtime_pointer(0)?;
                     tasks.push(ClusterTask { chip, cluster, task: NativeDeviceTask {

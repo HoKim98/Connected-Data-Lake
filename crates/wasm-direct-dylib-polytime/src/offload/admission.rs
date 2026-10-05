@@ -70,13 +70,14 @@ fn agree(port: &PortPlan, cpu: &[u8], device: &[u8]) -> Result<f64, String> {
 /// every device byte back and answer the bytes of each `(output, port)`
 /// region the comparison names.
 fn device_call(execution: &Arc<Execution>, deployed: &Deployed, callee: u32, mut replica: Replica,
-    given: Option<&[(u64, Option<(u64, u64)>)]>, inputs: usize, read: &[(bool, usize, usize)])
-    -> Result<Vec<Vec<u8>>, String>
+    given: Option<&[(u64, Option<(u64, u64)>)]>, observation: &Observation, inputs: usize,
+    read: &[(bool, usize, usize)]) -> Result<Vec<Vec<u8>>, String>
 {
     let context = CallContext { execution: execution.clone(), callee };
     let mut file = replica.words_at;
     let (base, length) = (replica.memory.base, replica.memory.length);
-    let outcome = unsafe { super::execute_with(&context, &mut file, base, length, given) };
+    let constants = live_constants(deployed, callee, observation)?;
+    let outcome = unsafe { super::execute_with(&context, &mut file, base, length, given, Some(&constants)) };
     execution.reclose()?;
     match outcome? {
         Outcome::Executed => {}
@@ -96,6 +97,18 @@ fn device_call(execution: &Arc<Execution>, deployed: &Deployed, callee: u32, mut
         resident.release(&|identity| (start..end).contains(&identity));
     }
     Ok(bytes)
+}
+
+/// The runtime identity of each file-backed constant input of the served
+/// stage for `observation`'s call: the host address of the live bytes the
+/// replica copies, so a replay keeps the device copy serving uses.
+fn live_constants(deployed: &Deployed, callee: u32, observation: &Observation) -> Result<Vec<Option<u64>>, String> {
+    let (_, plan) = deployed.select(callee, &observation.bucket.words)?
+        .ok_or("no served stage holds the captured call")?;
+    Ok(plan.inputs.iter().map(|port| (port.kind == polytime_fxb_compiler::hinted::PortKind::Constant
+        && port.words.iter().all(|&(word, _)| (word as usize) < observation.bucket.words.len()))
+        .then(|| (observation.guest as u64).wrapping_add(super::port_address(&observation.bucket.words, port) as u64)))
+        .collect())
 }
 
 /// Largest relative L2 error of one set of observable ports against the
@@ -126,8 +139,15 @@ fn replay(execution: &Arc<Execution>, deployed: &Deployed, callee: u32, observat
     let replica = classes::replica(execution.image.data().len() as u64, observation, &sizes, None)?;
     let read = observation.capture.after.iter().map(|(output, index, cpu)| (*output, *index, cpu.len()))
         .collect::<Vec<_>>();
-    let device = device_call(execution, deployed, callee, replica, None, plan.inputs.len(), &read)?;
+    let device = device_call(execution, deployed, callee, replica, None, observation, plan.inputs.len(), &read)?;
     compare(&plan, &observation.capture.after, &device)
+}
+
+/// `MemAvailable` of this machine in bytes.
+fn available_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|line| line.starts_with("MemAvailable:"))?;
+    line.split_whitespace().nth(1)?.parse::<u64>().ok()?.checked_mul(1024)
 }
 
 /// Reference calls of the admission and, per callee, whether its reference
@@ -153,7 +173,11 @@ fn reference_agreement(job: &ReferenceJob, call: &ReferenceCall) -> Result<f64, 
 /// first, over a pool of workers.
 pub(super) fn references(execution: &Execution, jobs: Vec<ReferenceJob>) -> References {
     let started = Instant::now();
-    let workers = std::thread::available_parallelism().map_or(1, |count| count.get() / 2).clamp(1, 16);
+    // Each worker holds one replica: half the available memory bounds them.
+    let widest = jobs.iter().map(|job| job.sizes.iter().sum::<u64>()).max().unwrap_or(0).max(1);
+    let memory = available_memory().map_or(usize::MAX, |bytes| usize::try_from(bytes / 2 / widest).unwrap_or(usize::MAX));
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get() / 2).clamp(1, 16)
+        .min(memory).max(1);
     let mut jobs = jobs;
     jobs.sort_by_key(|job| core::cmp::Reverse(job.value));
     let next = core::sync::atomic::AtomicUsize::new(0);
@@ -245,7 +269,7 @@ pub(super) fn admit(execution: &Arc<Execution>, captures: Vec<(u32, Observation)
             let read = call.results.iter().map(|(output, index, bytes)| (*output, *index, bytes.len()))
                 .collect::<Vec<_>>();
             let device = device_call(execution, deployed, job.callee, replica, Some(&call.extents),
-                job.observation.plan.inputs.len(), &read)?;
+                &job.observation, job.observation.plan.inputs.len(), &read)?;
             compare(&job.observation.plan, &call.results, &device).map(|error| (error, call.steps, call.seconds))
         });
         let record = verdicts.entry(key).or_default();

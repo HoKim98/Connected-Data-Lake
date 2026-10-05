@@ -7,9 +7,62 @@ set -Eeuo pipefail
 work=/mnt/build/official-gpt-oss-vm
 kernel=/boot/vmlinuz-$(uname -r)
 initramfs=$work/initramfs.cpio.gz
-cards=(0000:9d:00.0 0000:9e:00.0 0000:e3:00.0 0000:e4:00.0)
-host_driver=/sys/bus/pci/drivers/furiosa_rngd
-vfio_driver=/sys/bus/pci/drivers/vfio-pci
+
+# polylogy selects and hands over the RNGD cards: one VFIO-mode lease of free cards of the class
+# `polytime-npu-claim --class` names, through the polylogy/control work on the default eDMA; the
+# release returns every card to its previous binding, and the ledger reclaims a lease whose holder
+# process is gone once its TTL passes.
+# Environment: POLYLOGY_RUNTIME [/mnt/build/polydoom/wasm-direct-npu], POLYLOGY_CONTROL
+#   [/mnt/build/polydoom/polylogy_control.poly], POLYLOGY_CLAIM [/mnt/build/polydoom/polytime-npu-claim]
+#   (the class source).
+polylogy_runtime=${POLYLOGY_RUNTIME:-/mnt/build/polydoom/wasm-direct-npu}
+polylogy_control=${POLYLOGY_CONTROL:-/mnt/build/polydoom/polylogy_control.poly}
+polylogy_claim=${POLYLOGY_CLAIM:-/mnt/build/polydoom/polytime-npu-claim}
+lease=
+cards=()
+
+# One polylogy/control call: the JSON call on standard input, its `ok` answer on standard output; a
+# refusal prints its kind and words on standard error and fails.
+polylogy() {
+  local answer
+  answer=$(printf '%s' "$1" | "$polylogy_runtime" run --namespace polylogy --name control "$polylogy_control" | cat)
+  if jq -e 'has("ok")' <<<"$answer" >/dev/null 2>&1; then
+    jq -c '.ok' <<<"$answer"
+  else
+    printf 'polylogy: %s\n' "$(jq -r '.error | "\(.kind): \(.message)"' <<<"$answer" 2>/dev/null || printf '%s' "$answer")" >&2
+    return 1
+  fi
+}
+
+# Leases COUNT free RNGD cards in VFIO mode for HOLDER and fills `lease` and `cards` in ring order;
+# WANTED (addresses separated by spaces) narrows the grant to those cards.
+polylogy_acquire() {
+  local count=$1 holder=$2 wanted=${3:-} class exclude='[]' report
+  class=$("$polylogy_claim" --class)
+  if [[ -n $wanted ]]; then
+    exclude=$(polylogy "$(jq -cn --argjson class "$class" '{op: "survey", class: $class}')" |
+      jq -c --arg wanted "$wanted" '[.[].function.address] - ($wanted | split(" "))')
+  fi
+  report=$(polylogy "$(jq -cn --argjson class "$class" --argjson count "$count" --argjson pid $$ \
+    --arg holder "$holder" --argjson exclude "$exclude" \
+    '{op: "acquire", class: $class, holder: $holder, pid: $pid,
+      demand: {class: $class.name, request: $count, limit: $count, mode: "vfio", exclude: $exclude}}')")
+  lease=$(jq -r '.lease.id' <<<"$report")
+  mapfile -t cards < <(jq -r '.lease.devices | sort_by(.ordinal)[] | .bdf' <<<"$report")
+  printf 'POLYLOGY_LEASE %s CARDS %s\n' "$lease" "${cards[*]}"
+}
+
+# Returns the lease once the VM over its cards has ended; a repeated call returns at once.
+polylogy_release() {
+  [[ -n $lease ]] || return 0
+  if polylogy "$(jq -cn --arg lease "$lease" '{op: "release", lease: $lease}')" >/dev/null; then
+    printf 'POLYLOGY_RELEASED %s\n' "$lease"
+    lease=
+  else
+    printf 'POLYLOGY_RELEASE_FAILED %s\n' "$lease" >&2
+    return 1
+  fi
+}
 
 serving_mode() {
   [[ $1 == serve || $1 == serve-latest ]]
@@ -106,7 +159,9 @@ if grep -q official_ssh_smoke=1 /proc/cmdline; then
 fi
 if grep -q official_recover=1 /proc/cmdline; then
   chroot /hostroot /sbin/modprobe vfio-pci
-  for pci in 0000:01:00.0 0000:02:00.0 0000:03:00.0 0000:04:00.0; do
+  for device in /sys/bus/pci/devices/*; do
+    [ "$(cat "$device/vendor")" = 0x1ed2 ] && [ "$(cat "$device/device")" = 0x0001 ] || continue
+    pci=${device##*/}
     echo "RNGD_PE_RECOVERY_BEGIN pci=$pci"
     chroot /hostroot /mnt/build/rngd-retire-pe-groups "$pci"
   done
@@ -152,17 +207,8 @@ GUEST_INIT
 }
 
 check_cards() {
-  local mode=$1 card group device
+  local mode=$1
   [[ -f $initramfs ]] || prepare
-  for card in "${cards[@]}"; do
-    device=/sys/bus/pci/devices/$card
-    [[ $(<"$device/vendor") == 0x1ed2 ]]
-    [[ $(<"$device/device") == 0x0001 ]]
-    [[ $(readlink -f "$device/driver") == "$host_driver" ]]
-    [[ $(<"$device/driver_override") == '(null)' ]]
-    group=$(basename "$(readlink -f "$device/iommu_group")")
-    [[ $(find "/sys/kernel/iommu_groups/$group/devices" -mindepth 1 -maxdepth 1 -type l | wc -l) == 1 ]]
-  done
   if [[ $mode == recover ]]; then
     [[ -x /mnt/build/rngd-retire-pe-groups ]]
   fi
@@ -189,39 +235,21 @@ check_cards() {
   fi
 }
 
-bound=()
 vm_pid=
 restore() {
-  local status=$? card device
+  local status=$?
   trap - EXIT INT TERM
   set +e
   if [[ -n $vm_pid ]] && kill -0 "$vm_pid" 2>/dev/null; then
     kill -TERM "$vm_pid"
     wait "$vm_pid"
   fi
-  for card in "${bound[@]}"; do
-    device=/sys/bus/pci/devices/$card
-    if [[ -d $device ]]; then
-      if [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]; then
-        printf '%s' "$card" >"$vfio_driver/unbind"
-      fi
-      printf '\n' >"$device/driver_override"
-      if [[ ! -L $device/driver ]]; then
-        printf '%s' "$card" >"$host_driver/bind"
-      fi
-      if [[ $(readlink -f "$device/driver") == "$host_driver" ]]; then
-        printf 'HOST_DRIVER_RESTORED %s\n' "$card"
-      else
-        printf 'HOST_DRIVER_RESTORE_FAILED %s\n' "$card" >&2
-        status=1
-      fi
-    fi
-  done
+  polylogy_release || status=1
   exit "$status"
 }
 
 run_vm() {
-  local mode=$1 card index fd group device
+  local mode=$1 index
   if card_mode "$mode"; then
     check_cards "$mode"
     if serving_mode "$mode"; then
@@ -229,24 +257,8 @@ run_vm() {
         446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d \
         /mnt/build/tiktoken-rs-cache/fb374d419588a4632f3f557e76b4b70aebbca790 | sha256sum -c -
     fi
-    modprobe vfio-pci
-    for index in "${!cards[@]}"; do
-      card=${cards[$index]}
-      fd=$((9 + index))
-      eval "exec ${fd}>/run/lock/polytime-rngd-${card:5:2}-vm.lock"
-      flock -n "$fd"
-    done
     trap restore EXIT INT TERM
-    for card in "${cards[@]}"; do
-      device=/sys/bus/pci/devices/$card
-      printf 'vfio-pci' >"$device/driver_override"
-      bound+=("$card")
-      printf '%s' "$card" >"$host_driver/unbind"
-      printf '%s' "$card" >"$vfio_driver/bind"
-      group=$(basename "$(readlink -f "$device/iommu_group")")
-      [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]
-      [[ -e /dev/vfio/$group ]]
-    done
+    polylogy_acquire 4 "$(basename "$0")"
   else
     [[ -f $initramfs ]] || prepare
   fi

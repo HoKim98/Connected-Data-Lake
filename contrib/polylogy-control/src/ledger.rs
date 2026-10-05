@@ -196,6 +196,7 @@ impl<'a> Ledger<'a> {
                 lease
                     .devices
                     .into_iter()
+                    .filter(|device| device.kube.is_none())
                     .map(move |device| (device.bdf, lease.id.clone()))
             })
             .collect();
@@ -231,6 +232,14 @@ impl<'a> Ledger<'a> {
         let mut reports = Vec::new();
         for lease in self.leases().await? {
             if lease.expired(now) && !self.holder_alive(&lease).await {
+                if recorded(&lease) {
+                    self.forget(&lease.id).await?;
+                    reports.push(Report {
+                        lease,
+                        outcomes: Vec::new(),
+                    });
+                    continue;
+                }
                 let class = self.class(&lease.class).await?;
                 reports.push(self.release_locked(lease, &class).await?);
             }
@@ -313,6 +322,7 @@ impl<'a> Ledger<'a> {
                     .as_deref()
                     .and_then(|g| g.parse().ok()),
                 numa_node: survey.function.numa,
+                kube: None,
             })
             .collect();
         let mut lease = Lease {
@@ -362,6 +372,75 @@ impl<'a> Ledger<'a> {
         }
         self.store(&lease).await?;
         lock::release_all(external).await;
+        Ok(Report { lease, outcomes })
+    }
+
+    /// Records a lease on devices another system serves (a Kubernetes
+    /// cluster polylogy reads alone): the ledger holds the claim, the devices
+    /// see no hardware change, and a device another lease records stays
+    /// with that lease.
+    pub async fn hold(
+        &self,
+        request: &Request,
+        machine: &str,
+        devices: Vec<LeasedDevice>,
+    ) -> Result<Report> {
+        let held = lock::ledger(self.config).await?;
+        let result = self.hold_locked(request, machine, devices).await;
+        held.release().await?;
+        result
+    }
+
+    async fn hold_locked(
+        &self,
+        request: &Request,
+        machine: &str,
+        devices: Vec<LeasedDevice>,
+    ) -> Result<Report> {
+        let mut outcomes = Vec::new();
+        for report in self.reclaim_locked().await? {
+            outcomes.extend(report.outcomes);
+        }
+        if devices.is_empty() || devices.iter().any(|device| device.kube.is_none()) {
+            bail!(
+                InvalidInput,
+                "a recorded lease takes Kubernetes devices alone"
+            );
+        }
+        for lease in self.leases().await? {
+            if let Some(taken) = lease.devices.iter().find(|device| {
+                devices.iter().any(|wanted| {
+                    wanted.kube.is_some() && wanted.kube == device.kube
+                })
+            }) {
+                bail!(
+                    ResourceBusy,
+                    "lease {} holds {}",
+                    lease.id,
+                    taken.id
+                );
+            }
+        }
+        let now = now_unix_ms().await?;
+        let lease = Lease {
+            id: process::uuid().await?,
+            class: request.demand.class.clone(),
+            machine: String::from(machine),
+            holder: request.holder.clone(),
+            mode: request.demand.mode,
+            devices,
+            acquired_unix_ms: now,
+            renewed_unix_ms: now,
+            ttl_ms: request.ttl_ms.unwrap_or_else(|| {
+                self.config.lease_ttl_secs.saturating_mul(1000)
+            }),
+            pid: request.pid,
+            module_loaded: false,
+            vm: None,
+            placement: request.placement.clone(),
+            labels: request.labels.clone(),
+        };
+        self.store(&lease).await?;
         Ok(Report { lease, outcomes })
     }
 
@@ -522,6 +601,13 @@ impl<'a> Ledger<'a> {
         let held = lock::ledger(self.config).await?;
         let result = async {
             let lease = self.lease(lease).await?;
+            if recorded(&lease) {
+                self.forget(&lease.id).await?;
+                return Ok(Report {
+                    lease,
+                    outcomes: Vec::new(),
+                });
+            }
             let class = self.class(&lease.class).await?;
             self.release_locked(lease, &class).await
         }
@@ -690,6 +776,13 @@ impl<'a> Ledger<'a> {
         held.release().await?;
         result
     }
+}
+
+/// Whether a lease records devices another system serves, so its release
+/// forgets the record and leaves every local function alone.
+pub fn recorded(lease: &Lease) -> bool {
+    !lease.devices.is_empty()
+        && lease.devices.iter().all(|device| device.kube.is_some())
 }
 
 /// How many functions a demand gets out of `free`.

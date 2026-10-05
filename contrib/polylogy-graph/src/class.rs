@@ -1,4 +1,5 @@
-//! Accelerator classes: the vendor facts polylogy schedules by, as data.
+//! Accelerator classes: the vendor facts polylogy schedules by, as data;
+//! the DeviceClass of polylogy's claims.
 //!
 //! polylogy code names no vendor, device id, module or path of its own; a
 //! class object carries them (`<state>/classes/*.json`, written by the
@@ -8,7 +9,7 @@ use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use crate::vertex::{LinkState, PciInfo};
+use crate::vertex::{KubeDevice, LinkState, PciInfo};
 
 /// One kind of accelerator card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +66,16 @@ pub struct AcceleratorClass {
     /// Milliseconds a bound function takes to show its management device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_wait_ms: Option<u64>,
+    /// Further extended-resource names Kubernetes nodes advertise the class
+    /// under, besides `name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kube_resources: Vec<String>,
+    /// DRA drivers whose ResourceSlice devices belong to the class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dra_drivers: Vec<String>,
+    /// DRA DeviceClass names that select the class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_classes: Vec<String>,
 }
 
 impl AcceleratorClass {
@@ -78,6 +89,20 @@ impl AcceleratorClass {
         pci.vendor == self.vendor
             && (self.devices.is_empty() || self.devices.contains(&pci.device))
             && class
+    }
+
+    /// Whether one Kubernetes device belongs to this class: a unit of the
+    /// extended resource the class names, or a device a DRA driver of the
+    /// class publishes.
+    pub fn matches_kube(&self, device: &KubeDevice) -> bool {
+        let resource = device.resource.as_deref().is_some_and(|resource| {
+            resource == self.name || self.kube_resources.iter().any(|name| name == resource)
+        });
+        let driver = device
+            .driver
+            .as_deref()
+            .is_some_and(|driver| self.dra_drivers.iter().any(|name| name == driver));
+        resource || driver
     }
 
     /// The cards a footprint needs at least.
@@ -98,7 +123,7 @@ pub struct ModuleSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// A parameter only the own build of the module carries; a loaded module
-    /// without it is a foreign one.
+    /// that lacks it is a foreign one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_parameter: Option<String>,
     /// `name=value` parameters given at load.

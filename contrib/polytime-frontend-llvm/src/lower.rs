@@ -4896,6 +4896,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::evict_spread`] frees all of them at once, which is a
     /// different question from freeing the one seat this door was opened for,
     /// and the fields of one aggregate are not all of the bank.
+    ///
+    /// The operands the step under selection already holds
+    /// ([`Lowering::acquired`]) stay with that step here exactly as they do
+    /// in [`Lowering::evict`]. A spread answer is written one field at a
+    /// time, so a seat taken from a load's own address register receives the
+    /// low half before the high half is read through that address.
     fn evict_banked(&mut self) -> Result<Option<Register>> {
         let mut chosen = None;
         for (key, register) in
@@ -4917,6 +4923,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 continue;
             }
             if self.guarded.contains(register) {
+                continue;
+            }
+            if self.acquired.contains(register) {
                 continue;
             }
             let live = self.last_use.get(key).copied().unwrap_or_default();
@@ -28599,6 +28608,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the low eight or sixteen bits of a register and nothing above them,
     /// which is what a truncation into those widths *is*, so this costs the
     /// move it replaces and not one step more.
+    ///
+    /// # Thirty-two out of sixty-four
+    ///
+    /// A word truncated out of a sixty-four bit register leaves the upper
+    /// half standing in its register, and the rows that read a whole register
+    /// as an address — the counted memory rows and the atomics, whose narrow
+    /// guest pointers arrive zero-extended — read that half as part of the
+    /// pointer. LLVM loads a pair of thirty-two bit fields as one sixty-four
+    /// bit word and splits it with a truncation and a shift, so the pointer of
+    /// a slice carried its length above it into `MemoryCompare`. The
+    /// truncation answers `Zext32`, one row for the move it replaces, and the
+    /// word it writes is the whole register.
     fn convert(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -28758,6 +28779,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     );
                 };
                 row
+            }
+            (InstructionOpcode::Trunc, 64) if declared_bits(into) == Some(32) => {
+                Opcode::Zext32
             }
             (
                 InstructionOpcode::Trunc

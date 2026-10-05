@@ -82,7 +82,7 @@ npu_flock_pids() {
 npu_card_locks() {
     local answer
     answer="$("$NPU_CLAIM" --class | jq -c '{op: "survey", class: .}' |
-        sudo -n "$NPU_WASM_DIRECT" run --edma-kind blocking --namespace polylogy --name control "$NPU_CONTROL" |
+        sudo -n "$NPU_WASM_DIRECT" run --namespace polylogy --name control "$NPU_CONTROL" |
         cat)" || true
     jq -r 'if (.ok | type) != "array" then "held - polylogy: \(.error.message // "an empty answer")"
         elif any(.ok[]; .standing.state != "held") then

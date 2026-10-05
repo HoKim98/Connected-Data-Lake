@@ -67,12 +67,15 @@ const USAGE: &str = "usage: polydoom-rngd --poly GUEST.poly [--iwad WAD] [--args
   [--backend emulate|device] [--tics N] [--frames N] [--linear-mib 4096] [--fast] [--split]
   [--memory cached|device] [--png DIR] [--png-every N] [--cache DIR] [--program DIR] [--compile-only]
   [--max-instructions N] [--no-count] [--count-alias]
-  [--zero-mib N] [--devfs /dev/rngd] [--chip 0] [--pe-mask 1] [--bootloader F] [--firmware F] [--timeout-ms 60000]
+  [--zero-mib N] [--devfs /dev/rngd] [--chip N] [--pe-mask 1] [--bootloader F] [--firmware F] [--timeout-ms 60000]
 The run directory defaults to $POLYDOOM_RUN; the arguments default to RUN/polydoom.args.
 The compiled program lives in --cache DIR (default $POLYDOOM_RNGD_CACHE or /mnt/build/polydoom/rngd-cache,
 one directory per guest name and entry set, keyed by the .poly size and mtime and this runner's size and mtime).
 --program DIR runs a stored program (a --cache directory) in place of --poly.
 --zero-mib N clears N MiB of heap above the static data before boot (device default 512; the emulator starts zeroed).
+--chip N drives a card the own module serves; an absent --chip leases one free card for the device backend through
+polylogy (reset, the own furiosa_rngd.ko beside this runner, bind) and releases it at exit; --pe-mask then counts
+from the first PE of the leased cluster.
 --bootloader and --firmware are read and kept as pass-through data; the own module brings the PE up through the
 bootstrap upload.";
 
@@ -104,7 +107,7 @@ struct Options {
     count_alias: bool,
     zero_mib: Option<u64>,
     devfs: PathBuf,
-    chip: u32,
+    chip: Option<u32>,
     pe_mask: u8,
     bootloader: PathBuf,
     firmware: PathBuf,
@@ -139,7 +142,7 @@ fn parse() -> Options {
         count_alias: false,
         zero_mib: None,
         devfs: PathBuf::from("/dev/rngd"),
-        chip: 0,
+        chip: None,
         pe_mask: 1,
         bootloader: PathBuf::from(
             "/mnt/build/polytime-npu-work/marker-direct-stage/furiosa-opt-bootloader.signed",
@@ -191,7 +194,7 @@ fn parse() -> Options {
             "--count-alias" => options.count_alias = true,
             "--zero-mib" => options.zero_mib = Some(number(value(&mut args))),
             "--devfs" => options.devfs = value(&mut args).into(),
-            "--chip" => options.chip = number(value(&mut args)) as u32,
+            "--chip" => options.chip = Some(number(value(&mut args)) as u32),
             "--pe-mask" => options.pe_mask = number(value(&mut args)) as u8,
             "--bootloader" => options.bootloader = value(&mut args).into(),
             "--firmware" => options.firmware = value(&mut args).into(),

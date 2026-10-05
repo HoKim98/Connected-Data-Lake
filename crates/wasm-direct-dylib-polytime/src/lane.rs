@@ -270,6 +270,12 @@ impl PolytimeLane {
                 // the container it was handed, so its initialization routines
                 // are this crate's own emitter's output.
                 let module = unsafe { self::open_object(&object) }?;
+                #[cfg(feature = "llvm")]
+                if let Some(resident) = &offloads
+                    && matches!(self.engine.emitter(), crate::Emitter::Llvm)
+                {
+                    self::fill_offload_slots(&object, resident.bindings())?;
+                }
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
                     ::std::eprintln!("Polytime AOT opened shared object");
                 }
@@ -705,6 +711,57 @@ unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
             object.display(),
         ),
     }
+}
+
+/// Writes the resident call values of `bindings` into the slot table of
+/// the image the LLVM emitter wrote for them, before any work of it runs.
+///
+/// That image reads every resident entry, context and access gate address
+/// from the table ([`::polytime_llvm_aot::OFFLOAD_SLOTS_SYMBOL`]), so its
+/// code stays the same from run to run and the emitter's cache serves it.
+/// `RTLD_NOLOAD` answers the library [`open_object`] loaded from `object`
+/// and takes one reference, which the `dlclose` below gives back.
+#[cfg(feature = "llvm")]
+fn fill_offload_slots(object: &Path, bindings: &[crate::object::OffloadBinding]) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(path) = alloc::ffi::CString::new(object.as_os_str().as_bytes()) else {
+        refuse!(InvalidInput, "the image path {} holds a NUL byte", object.display())
+    };
+    let Ok(symbol) = alloc::ffi::CString::new(::polytime_llvm_aot::OFFLOAD_SLOTS_SYMBOL) else {
+        refuse!(InvalidInput, "the slot table symbol holds a NUL byte")
+    };
+    // SAFETY: both strings are NUL-terminated and outlive the call, and
+    // `RTLD_NOLOAD` runs no initialization routine.
+    let handle = unsafe { ::libc::dlopen(path.as_ptr(), ::libc::RTLD_NOW | ::libc::RTLD_NOLOAD) };
+    if handle.is_null() {
+        refuse!(InvalidData, "this process holds no open image at {}", object.display())
+    }
+    // SAFETY: the handle is open and the name is NUL-terminated.
+    let found = unsafe { ::libc::dlsym(handle, symbol.as_ptr()) };
+    let filled = if found.is_null() {
+        Err(refused!(
+            InvalidData,
+            "the image at {} exports no {}",
+            object.display(),
+            ::polytime_llvm_aot::OFFLOAD_SLOTS_SYMBOL,
+        ))
+    } else {
+        // SAFETY: the emitter defines the symbol as `ptr ()` with the C
+        // calling convention, answering a table of one `u64` per value of
+        // `offload_slots` for these bindings.
+        let slots: extern "C" fn() -> *mut u64 = unsafe { core::mem::transmute(found) };
+        let table = slots();
+        for (index, value) in ::polytime_llvm_aot::offload_slots(bindings).into_iter().enumerate() {
+            // SAFETY: the table holds `SLOT_FIELDS` words per binding, and
+            // no work of the image runs before this call returns.
+            unsafe { table.add(index).write(value) };
+        }
+        Ok(())
+    };
+    // SAFETY: the handle came from the `dlopen` above.
+    unsafe { ::libc::dlclose(handle) };
+    filled
 }
 
 thread_local! {

@@ -36,7 +36,7 @@ use std::{io, path::PathBuf};
 
 use polydoom_pure::{mailbox::OFF_FRAME_SEQ, protocol::FRAME_BYTES};
 use polytime_machine_npu::runtime::{
-    DeviceBuffer, DriverConfig, RngdSession,
+    ClaimRequest, DeviceBuffer, DeviceClaim, DriverConfig, RngdSession,
     driver::{HBM_BASE, PE_MEMORY_BASE},
     pe_bootstrap,
 };
@@ -64,11 +64,16 @@ fn other(message: impl Into<String>) -> io::Error {
 /// How to reach one PE and the HBM region a [`PeDevice`] owns.
 #[derive(Clone, Debug)]
 pub struct DeviceConfig {
-    /// Directory holding the own driver's character devices (`/dev/rngd`).
+    /// Directory holding the own driver's character devices (`/dev/rngd`)
+    /// of a card named by `chip`; a lease takes the directory polylogy
+    /// reports.
     pub devfs: PathBuf,
-    /// Physical chip index (0..8).
-    pub chip: u32,
-    /// PE selection mask; `0x01` drives PE0 alone.
+    /// Management index of a card the own module serves. `None`
+    /// leases one free card through polylogy, which resets it, loads the own
+    /// module, binds the card and releases both when the device closes.
+    pub chip: Option<u32>,
+    /// PE selection mask; `0x01` drives the first PE. On a leased card the
+    /// mask counts from the first PE of the leased cluster.
     pub pe_mask: u8,
     /// Signed bootloader image, read and kept as pass-through data: the own
     /// module brings the PE up through the bootstrap upload.
@@ -171,6 +176,28 @@ impl CallBlock {
     }
 }
 
+/// One session on a card a polylogy lease grants, narrowed to `pe_mask`
+/// counted from the first PE of the leased cluster. The session holds the
+/// lease and releases it when it closes.
+fn leased(pe_mask: u8) -> io::Result<RngdSession> {
+    let claim = DeviceClaim::acquire(ClaimRequest { chips: 1, clusters_per_chip: 1 })?;
+    let function = claim.functions().first().ok_or_else(|| other("polylogy lease grants zero RNGD cards"))?;
+    let cluster = function.pe_mask;
+    let mask = pe_mask.checked_shl(cluster.trailing_zeros()).unwrap_or(0) & cluster;
+    if mask == 0 {
+        return Err(other(format!("PE mask {pe_mask:#04x} lies outside the leased cluster {cluster:#04x}")));
+    }
+    let mut driver = DriverConfig::default();
+    driver.devfs = claim.devfs().to_path_buf();
+    driver.chip = function.chip;
+    driver.pe_mask = mask;
+    eprintln!("polydoom-rngd: lease {} card {} chip {} PE mask {mask:#04x}", claim.lease().id, function.address,
+        function.chip);
+    let mut session = RngdSession::open(driver)?;
+    session.retain_claim(claim);
+    Ok(session)
+}
+
 /// A brought-up PE with one GiB-aligned HBM region and the resident stub.
 pub struct PeDevice {
     session: RngdSession,
@@ -195,12 +222,16 @@ impl PeDevice {
         let firmware = std::fs::read(&config.firmware)?;
         let region_bytes = config.arena_bytes.next_multiple_of(REGION_GRANULE);
 
-        let mut driver = DriverConfig::default();
-        driver.devfs = config.devfs;
-        driver.chip = config.chip;
-        driver.pe_mask = config.pe_mask;
-
-        let mut session = RngdSession::open(driver)?;
+        let mut session = match config.chip {
+            Some(chip) => {
+                let mut driver = DriverConfig::default();
+                driver.devfs = config.devfs;
+                driver.chip = chip;
+                driver.pe_mask = config.pe_mask;
+                RngdSession::open(driver)?
+            }
+            None => leased(config.pe_mask)?,
+        };
         session.configure_window()?;
         let image = pe_bootstrap::emit_image().map_err(other)?;
         session.upload_bootstrap(&image)?;

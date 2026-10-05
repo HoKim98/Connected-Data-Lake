@@ -91,6 +91,13 @@ unloads the module when this lease loaded it and is the last host lease of the
 class (a remaining host lease of the class inherits the module), and restores
 each previous binding and `driver_override`.
 
+`Ledger::hold` records a lease on devices another system serves (every
+device carries a `kube` reference: a Kubernetes cluster polylogy reads
+alone). It takes the ledger lock, reclaims, refuses a device another lease
+records, and writes the lease with zero hardware change. The survey of local
+functions skips recorded devices, and the release or reclaim of a recorded
+lease removes its file alone.
+
 ## The `polylogy/control` work
 
 Build with the `works` feature as a cdylib:
@@ -107,8 +114,7 @@ The work reads one JSON call on standard input and answers
 
 ```sh
 echo '{"op":"survey","class":"furiosa.ai/rngd"}' |
-  sudo wasm-direct run --edma-kind blocking \
-    --namespace polylogy --name control polylogy_control.poly
+  sudo wasm-direct run --namespace polylogy --name control polylogy_control.poly
 ```
 
 | `op` | Fields | Answer |
@@ -129,15 +135,14 @@ echo '{"op":"survey","class":"furiosa.ai/rngd"}' |
 | `run` | `tool`, `args` | Exit code and output |
 | `locks` | `mkdir`, `flock` | Holder of each mkdir lock, whether each flock is free |
 
-The work runs as root on the blocking eDMA (`--edma-kind blocking`): the
-io-uring eDMA honors the open flags for an `O_CREAT` open alone and opens every
-other file read-only, while a sysfs store needs a write-only open.
+The work runs as root on the default eDMA (io-uring), which opens a sysfs
+store write-only as the open flags ask.
 
 ## Host callers
 
 The NPU runtime claims RNGD cards through the host build of this crate
 (`polytime-machine-npu` feature `linux`, `runtime/claim.rs`): one thread per
-call stands up a wasm-direct runtime on the blocking eDMA, loads
+call stands up a wasm-direct runtime on the default eDMA, loads
 `/etc/polylogy/config.json`, places the demand over the
 `polylogy-probe` graph of the machine, and runs `Ledger::acquire` with the
 class and the placement; dropping the claim runs `Ledger::release`. Node

@@ -23,6 +23,16 @@ works = [
     "wasm-direct-core/builtins-clock",
     "wasm-direct-core/builtins-time",
 ]
+# Q6 over a wasm-direct-fs table (`src/columns.rs`, `src/scan.rs`): the
+# works `lakehouse/import-fs` and `lakehouse/q6-fs`.
+fs = ["dep:wasm-direct-fs", "works"]
+# The gateway route `/q6-fs` (`src/route.rs`) in place of `/q6`: Q6 over a
+# wasm-direct-fs table whose column buffers stay resident between queries,
+# keyed by object key (`src/content.rs`).
+gateway-fs = ["dep:spin", "fs"]
+# The Q6 scan's call site names the NPU (`marker::<Accelerator, arch::Npu, _>`)
+# in place of the host: a runtime with an RNGD card serves it there.
+npu = []
 
 [dependencies]
 arrow-array = { version = "=58.1.0", default-features = false }
@@ -39,12 +49,16 @@ serde_json = { version = "=1.0.151", default-features = false, features = [
     "alloc",
 ] }
 polyasm-format = { workspace = true }
+# `marker::<Accelerator, arch::Host, _>` on the Q6 scan (`src/scan.rs`).
+polyasm = { workspace = true }
+spin = { workspace = true, optional = true, features = ["mutex", "spin_mutex"] }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-fs",
     "builtins-pipe",
     "macros",
 ] }
+wasm-direct-fs = { workspace = true, optional = true }
 wasm-direct-http = { workspace = true, features = [
     "macros",
     "serde-urlencoded",

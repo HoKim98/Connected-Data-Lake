@@ -59,16 +59,23 @@ pub enum Elementwise {
     ScaleBf16,
     /// `bf16(1 / (1 + exp(-a)) * a)` over FP32 `a`.
     SiluF32ToBf16,
+    /// `bf16(bf16(1 / (1 + exp(-a)) * a) * bf16(b))` over FP32 `a` and `b`.
+    SiluProductRoundedF32,
+    /// `bf16(bf16(1 / (1 + exp(-a)) * a) * bf16(b))` over FP32 `a` and BF16 `b`.
+    SiluProductBf16,
 }
 
 impl Elementwise {
     fn left_bytes(self) -> u64 {
-        match self { Self::MulBf16 | Self::AddBf16 | Self::ScaleBf16 => 2, _ => 4 }
+        match self {
+            Self::MulBf16 | Self::AddBf16 | Self::ScaleBf16 => 2,
+            _ => 4,
+        }
     }
     fn right_bytes(self) -> Option<u64> {
         match self {
-            Self::MulBf16 | Self::AddF32Bf16ToBf16 | Self::AddBf16 => Some(2),
-            Self::MulF32ToBf16 => Some(4),
+            Self::MulBf16 | Self::AddF32Bf16ToBf16 | Self::AddBf16 | Self::SiluProductBf16 => Some(2),
+            Self::MulF32ToBf16 | Self::SiluProductRoundedF32 => Some(4),
             Self::ScaleF32 | Self::ScaleBf16 | Self::SiluF32ToBf16 => None,
         }
     }
@@ -176,7 +183,8 @@ fn emit_elementwise_into(a: &mut RngdAssembler, operation: Elementwise,
     a.add_reg64(1, 19, 1)?;
     a.load(Width::Word, 1, 1, 0)?;
     a.store(Width::Word, 1, 31, SCALAR)?;
-    if operation == Elementwise::SiluF32ToBf16 {
+    if matches!(operation, Elementwise::SiluF32ToBf16 | Elementwise::SiluProductRoundedF32
+        | Elementwise::SiluProductBf16) {
         exp_constants(a, &ELEMENTWISE_EXP, 1)?;
     }
     // Constants: v16 = splat(1), v17 = splat(0x7fff), v18 = splat(scalar).
@@ -731,6 +739,28 @@ fn compute(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), String> 
             a.emit_word(three(0x6e20_dc00, 2, 2, 4));
             a.emit_word(three(0x6e20_dc00, 3, 3, 5));
         }
+        Elementwise::SiluProductRoundedF32 => {
+            a.emit_word(0xacc1_0c22); // ldp q2, q3, [x1], #32
+            silu8(a, [2, 3]);
+            // Both factors take their BF16 values before the product.
+            narrow8(a, 2, 3, 1, 7);
+            widen(a, 2, 3, 1);
+            a.emit_word(0xacc1_1444); // ldp q4, q5, [x2], #32
+            narrow8(a, 4, 5, 0, 7);
+            widen(a, 4, 5, 0);
+            a.emit_word(three(0x6e20_dc00, 2, 2, 4));
+            a.emit_word(three(0x6e20_dc00, 3, 3, 5));
+        }
+        Elementwise::SiluProductBf16 => {
+            a.emit_word(0xacc1_0c22); // ldp q2, q3, [x1], #32
+            silu8(a, [2, 3]);
+            narrow8(a, 2, 3, 1, 7);
+            widen(a, 2, 3, 1);
+            a.emit_word(0x3cc1_0440); // ldr q0, [x2], #16
+            widen(a, 4, 5, 0);
+            a.emit_word(three(0x6e20_dc00, 2, 2, 4));
+            a.emit_word(three(0x6e20_dc00, 3, 3, 5));
+        }
         Elementwise::ScaleF32 => {
             a.emit_word(0xacc1_0c22); // ldp q2, q3, [x1], #32
             a.emit_word(three(0x6e20_dc00, 2, 2, SPLAT));
@@ -756,6 +786,20 @@ fn compute(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), String> 
     a.b(vector)?;
     a.bind(tail)?;
     scalar_loop(a, operation)
+}
+
+/// `sN` = its nearest-even BF16 value as FP32. Uses X5..X7.
+fn round_s(a: &mut RngdAssembler, register: u8) -> Result<(), String> {
+    a.fmov_w_from_s(5, register)?;
+    a.lsr_imm64(6, 5, 16)?;
+    a.mov_imm64(7, 1)?;
+    a.and_reg64(6, 6, 7)?;
+    a.add_reg64(5, 5, 6)?;
+    a.mov_imm64(7, 0x7fff)?;
+    a.add_reg64(5, 5, 7)?;
+    a.lsr_imm64(5, 5, 16)?;
+    a.lsl_imm64(5, 5, 16)?;
+    a.fmov_s_from_w(register, 5)
 }
 
 /// `prfm pldl1keep, [xN, #offset]` for an offset of whole 8-byte units.
@@ -792,10 +836,19 @@ fn scalar_loop(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), Stri
             a.lsl_imm64(5, 5, 16)?;
             a.fmov_s_from_w(1, 5)?;
             a.add_imm64(2, 2, 2)?;
+            if operation == Elementwise::SiluProductBf16 {
+                a.emit_word(0x4ea1_1c3f); // mov v31.16b, v1.16b: the SiLU takes v0..v7
+            }
         }
         Some(_) => {
             a.load_fp32(1, 2, 0)?;
             a.add_imm64(2, 2, 4)?;
+            if operation == Elementwise::SiluProductRoundedF32 {
+                // v31 = the right value's nearest-even BF16 value: the SiLU
+                // below takes v0..v7.
+                round_s(a, 1)?;
+                a.emit_word(0x4ea1_1c3f); // mov v31.16b, v1.16b
+            }
         }
         None => a.emit_word(0x1e20_4241), // fmov s1, s18
     }
@@ -805,6 +858,13 @@ fn scalar_loop(a: &mut RngdAssembler, operation: Elementwise) -> Result<(), Stri
             a.emit_word(0x4ea0_1c02); // mov v2.16b, v0.16b
             silu8(a, [2, 3]);
             a.emit_word(0x4ea2_1c40); // mov v0.16b, v2.16b
+        }
+        Elementwise::SiluProductRoundedF32 | Elementwise::SiluProductBf16 => {
+            a.emit_word(0x4ea0_1c02); // mov v2.16b, v0.16b
+            silu8(a, [2, 3]);
+            a.emit_word(0x4ea2_1c40); // mov v0.16b, v2.16b
+            round_s(a, 0)?;
+            a.fmul_s(0, 0, 31)?;
         }
         _ => a.fmul_s(0, 0, 1)?,
     }

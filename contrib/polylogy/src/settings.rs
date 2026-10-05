@@ -25,6 +25,54 @@ pub struct Own {
     pub peers: Vec<String>,
     /// The node agent.
     pub agent: Agent,
+    /// The global namespace ([`crate::Namespace`]).
+    pub namespace: NamespaceOptions,
+}
+
+/// The container image of a holder Pod when `namespace.holderImage` is
+/// absent.
+pub const HOLDER_IMAGE: &str = "polylogy-holder";
+
+/// What the global namespace merges and how its claims hold.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NamespaceOptions {
+    /// `cluster` merges the graph of every peer gateway; `local` keeps this
+    /// machine alone.
+    pub scope: crate::node::Scope,
+    /// Adds the SNMP crawl fragment.
+    pub network: bool,
+    /// Reads VFIO groups by opening their devices.
+    pub open_probe: bool,
+    /// Graph fragment files (JSON) merged into the namespace, such as a
+    /// saved Kubernetes or route fragment.
+    pub fragments: Vec<String>,
+    /// The Kubernetes namespace of the holder objects a claim creates on a
+    /// context the `kubernetes` section marks writable (its kubeconfig and
+    /// kubectl reach that context).
+    pub kube_namespace: String,
+    /// The container image of those holder Pods.
+    pub holder_image: String,
+    /// The lease lifetime of a claim another process or machine holds;
+    /// absent takes the configured lease TTL.
+    pub ttl_ms: Option<u64>,
+    /// The holder name a claim records; absent takes `polylogy <pid>`.
+    pub holder: Option<String>,
+}
+
+impl Default for NamespaceOptions {
+    fn default() -> Self {
+        Self {
+            scope: crate::node::Scope::Cluster,
+            network: false,
+            open_probe: true,
+            fragments: Vec::new(),
+            kube_namespace: String::from("default"),
+            holder_image: String::from(HOLDER_IMAGE),
+            ttl_ms: None,
+            holder: None,
+        }
+    }
 }
 
 /// The node agent (the kubelet role).
@@ -45,7 +93,7 @@ pub struct Agent {
     /// The guest module a `polylogy-work` container names when its image is
     /// a path.
     pub modules_dir: Option<String>,
-    /// Heartbeats the agent runs before it ends; zero runs without end.
+    /// Heartbeats the agent runs before it ends; zero runs endlessly.
     pub beats: u64,
     /// Reads VFIO groups by opening their devices.
     pub open_probe: bool,

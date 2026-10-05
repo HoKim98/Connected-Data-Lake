@@ -499,6 +499,7 @@ pub(crate) fn write_with_offloads(
             ::polytime_machine_host::native::NativeOffloadStub {
                 entry: binding.entry,
                 context: binding.context,
+                record: binding.callee_record,
             },
         )?;
         #[cfg(not(target_arch = "x86_64"))]
@@ -506,6 +507,20 @@ pub(crate) fn write_with_offloads(
             refuse!(Unsupported, "resident accelerator calls require an x86_64 host")
         };
         let value = object.append_section_data(text, &stub.code, text_alignment);
+        // A declined call continues in the callee body.
+        self::patch(StubPatch {
+            base: value,
+            bodies: &bodies,
+            dispatcher,
+            file,
+            memory,
+            object: &mut object,
+            refusal,
+            relative_relocation_addend: stub_abi.relative_relocation_addend,
+            resolver,
+            section: text,
+            stub: &stub,
+        })?;
         let symbol = object.add_symbol(Symbol {
             name: format!("polytime_resident_call_{ordinal}").into_bytes(),
             value,

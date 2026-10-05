@@ -661,6 +661,64 @@ fn vector_mains() -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Bytes of one [`decode_probability_images`] block: the maximum, sum and
+/// probability Mains `MAIN_STEP` apart and their three Sub pieces.
+pub(crate) const DECODE_IMAGE_BYTES: u64 = 3 * MAIN_STEP + 3 * 64;
+/// Offsets of the Mains and the Sub pieces within that block.
+pub(crate) const DECODE_MAIN_STEP: u64 = MAIN_STEP;
+pub(crate) const DECODE_PIECES: u64 = 3 * MAIN_STEP;
+
+/// [`vector_mains`] over one slice block of `rows` head rows of `run` BF16
+/// positions at slice SRAM `base`, with the fields that [`vector_batch`]
+/// sets at run time: the maximum, exponential-sum and probability Mains and
+/// their Sub pieces, [`DECODE_IMAGE_BYTES`] bytes.
+pub(crate) fn decode_probability_images(rows: u64, run: u64, base: u32)
+    -> Result<Vec<u8>, String>
+{
+    let mut bytes = vector_mains()?;
+    let field = |value: u64| u16::try_from(value).map_err(|_| String::from("decode softmax field"));
+    let flits = field(rows * run / 8)?;
+    let accesses = field(run / 4)?;
+    let row_flits = field(run / 8)?;
+    let heads = field(rows)?;
+    let register_rows = field(rows.div_ceil(8))?;
+    let put16 = |bytes: &mut Vec<u8>, at: usize, value: u16| {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    };
+    let put32 = |bytes: &mut Vec<u8>, at: usize, value: u32| {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    for main in 0..3_usize {
+        let at = main * MAIN_STEP as usize;
+        put32(&mut bytes, at + 0x18, base);
+        put16(&mut bytes, at + 0x20, flits);
+        put32(&mut bytes, at + 0x50, u32::from(flits));
+        if main < 2 {
+            bytes[at + 0x3b3] = accesses as u8;
+            bytes[at + 0x3b4] = (accesses >> 8) as u8;
+            put16(&mut bytes, at + 0x3c0, accesses);
+            put16(&mut bytes, at + 0x3c2, heads);
+        }
+        if main > 0 {
+            for indexer in [0x468_usize, 0x488] {
+                if main == 1 && indexer == 0x488 { continue; }
+                put16(&mut bytes, at + indexer + 2, row_flits);
+                put16(&mut bytes, at + indexer + 4, heads);
+            }
+        }
+        if main == 2 {
+            put32(&mut bytes, at + 0x108, base);
+            put16(&mut bytes, at + 0x110, flits);
+            put16(&mut bytes, at + 0x45a, register_rows << 5);
+        }
+    }
+    let pieces = 3 * MAIN_STEP as usize;
+    bytes[pieces + 64 + 0x12] = register_rows as u8;
+    bytes[pieces + 128 + 0x10] = register_rows as u8;
+    bytes[pieces + 128 + 0x12] = register_rows as u8;
+    Ok(bytes)
+}
+
 /// Descriptor at X{at} between OUT-layout rows (`kv` blocks of `positions`
 /// per head row) and a slice run of the heads' own blocks back to back.
 /// `to_slice`: X{rows} at X11 → slice X3; else slices from 0 → probability
@@ -1896,8 +1954,10 @@ impl crate::descriptor::LeafLowering for TransposeLeaves {
     }
 }
 
-// Probabilities of the dense attention path on the lead PE's slices. Slice t
-// of a chunk of at most VECTOR_TOKENS tokens holds token t's head rows: the
+// Probabilities of the dense attention path on the slices of the fused PEs.
+// A chunk of at most VECTOR_TOKENS tokens per fused PE spreads over the PEs
+// in runs of ceil(n / PEs) tokens, the lead's run the longest; slice t of a
+// PE holds its run's token t's head rows: the
 // FP32 scores of the head's own KV block (`positions` each, read from rows
 // of `kv · positions` scores whose KV blocks lie back to back), and the
 // token's weight and offset rows repeated for every head. The FMA multiplies
@@ -1928,16 +1988,25 @@ const E_W2: u32 = 176;
 const E_N: u32 = 184;
 const E_REGION: u32 = 192;
 const E_OPS: u32 = 200;
+/// Per-PE DMA_W slot words of a chunk's transfers (scores, weight rows,
+/// offset rows, probabilities), 32 bytes each.
+const E_SLOTS: u32 = 288;
+/// The lead PE window and the chunk's tokens per PE.
+const E_WINDOW: u32 = 416;
+const E_SHARE: u32 = 424;
 /// Counter of the last phase mark (`POLYTIME_SOFTMAX_PHASES`).
 const E_TICKS: u32 = 480;
 const E_LOCALS: u32 = 512;
-// Region: six descriptors (two of the +0 fill, four of a chunk), two pair
-// Mains, the vector Mains and their pieces, a zero fragment.
-const ER_DESCRIPTORS: u64 = 0;
-const ER_PAIR: u64 = 1536;
+/// Fused PEs a chunk spreads over.
+const E_PES: u64 = 4;
+// Region: two pair Mains, the vector Mains and their pieces, a zero
+// fragment, then one descriptor per fused PE for each of a chunk's four
+// transfers (the +0 fill's two transfers take the first two).
+const ER_PAIR: u64 = 0;
 const ER_VECTOR: u64 = ER_PAIR + 2 * MAIN_STEP;
 const ER_ZERO: u64 = (ER_VECTOR + 3 * MAIN_STEP + 3 * 64 + 255) / 256 * 256;
-const E_FRAME: u32 = E_LOCALS + 256 + (ER_ZERO + 256) as u32;
+const ER_CHUNK: u64 = ER_ZERO + 256;
+const E_FRAME: u32 = E_LOCALS + 256 + (ER_CHUNK + 4 * E_PES * 256) as u32;
 /// Native stack of the dense probabilities body.
 pub const DENSE_STACK_BYTES: usize = E_FRAME as usize + 16;
 
@@ -2065,6 +2134,17 @@ pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
     a.add_imm64(1, 1, 255)?;
     a.align_down_256(1, 1)?;
     a.store(Width::Dword, 1, 31, E_REGION)?;
+    // The lead PE window: ((([0xfffe0] + 0x80) << 3) + ([0xfffe8] & 3)) << 29.
+    a.mov_imm64(3, 0xfffe0)?;
+    a.load(Width::Dword, 2, 3, 0)?;
+    a.load(Width::Dword, 4, 3, 8)?;
+    a.add_imm64(2, 2, 0x80)?;
+    a.lsl_imm64(2, 2, 3)?;
+    a.mov_imm64(3, 3)?;
+    a.and_reg64(4, 4, 3)?;
+    a.add_reg64(2, 2, 4)?;
+    a.lsl_imm64(2, 2, 29)?;
+    a.store(Width::Dword, 2, 31, E_WINDOW)?;
     // Main copies: the pair Mains, then the vector Mains and their pieces.
     for (data, offset, bytes) in [(pair_data, ER_PAIR, 2 * MAIN_STEP),
         (vector_data, ER_VECTOR, 3 * MAIN_STEP + 3 * 64)] {
@@ -2157,36 +2237,74 @@ pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
     }
     let imm = TucOperand::Immediate;
     let empty = [imm(0); 4];
-    let blank = imm(0xffff_ffff);
-    let lead = |register: u8| [TucOperand::Register(register), blank, blank, blank];
     let stack = |slot: u32| [TucOperand::Stack(E_OPS + 8 * slot), imm(0), imm(0), imm(0)];
     let load = C::registers(4, [0; 4], false)?;
     let dma = C::dma_w([0, 1, 2, 3])?;
     let wait_dma = C::wait(false, 1, 0);
-    // Probability rows of several KV heads: +0 over every row first, from a
-    // zero fragment that the first transfer puts in slice 0.
+    let spread = |kind: u32| -> [TucOperand; 4] {
+        std::array::from_fn(|pe| TucOperand::Stack(E_SLOTS + 32 * kind + 8 * pe as u32))
+    };
+    // Probability rows of several KV heads: +0 over every row first, each
+    // fused PE over its run of ceil(rows / PEs) rows from a zero fragment
+    // that the first transfer puts in its slice 0.
     a.load(Width::Dword, 1, 31, E_KV)?;
     a.cmp_imm64(1, 1)?;
     a.b_cond(Condition::Ls, filled)?;
-    dense_region(&mut a, 21, ER_DESCRIPTORS)?;
-    dense_region(&mut a, 22, ER_DESCRIPTORS + 256)?;
-    dense_region(&mut a, 1, ER_ZERO)?;
-    a.mov_imm64(2, SLICE_WINDOW + u64::from(DZERO))?;
-    a.mov_imm64(3, 256)?;
-    transfer_descriptor(&mut a, 21, 1, 2, 3, &[])?;
-    // X11 rows, X12 row bytes / fragment, X13 fragment, X14 row bytes.
-    a.load(Width::Dword, 11, 31, E_LEFT)?;
-    a.load(Width::Dword, 1, 31, E_HEADS)?;
-    a.load(Width::Dword, 14, 31, E_W2)?;
-    a.mul_reg64(14, 14, 1)?;
-    fragment_of(&mut a, 13, 14, 5)?;
-    a.udiv_reg64(12, 14, 13)?;
-    a.mov_imm64(1, SLICE_WINDOW + u64::from(DZERO))?;
-    a.load(Width::Dword, 2, 31, E_P)?;
-    transfer_descriptor(&mut a, 22, 1, 2, 13, &[(12, 31, 13), (11, 31, 14)])?;
+    a.load(Width::Dword, 1, 31, E_LEFT)?;
+    a.add_imm64(1, 1, (E_PES - 1) as u16)?;
+    a.lsr_imm64(1, 1, E_PES.trailing_zeros() as u8)?;
+    a.store(Width::Dword, 1, 31, E_SHARE)?;
+    for pe in 0..E_PES {
+        let (empty, described) = (a.label(), a.label());
+        // X19 = the PE's first row, X11 = its rows.
+        a.load(Width::Dword, 1, 31, E_SHARE)?;
+        a.mov_imm64(2, pe)?;
+        a.mul_reg64(19, 1, 2)?;
+        a.load(Width::Dword, 2, 31, E_LEFT)?;
+        a.cmp_reg64(2, 19)?;
+        a.b_cond(Condition::Ls, empty)?;
+        a.sub_reg64(11, 2, 19)?;
+        a.cmp_reg64(11, 1)?;
+        a.csel64(11, 11, 1, Condition::Cc)?;
+        dense_region(&mut a, 21, ER_CHUNK + 256 * pe)?;
+        dense_region(&mut a, 22, ER_CHUNK + 256 * (E_PES + pe))?;
+        dense_region(&mut a, 1, ER_ZERO)?;
+        if pe > 0 {
+            a.load(Width::Dword, 10, 31, E_WINDOW)?;
+            a.add_reg64(1, 1, 10)?;
+        }
+        a.mov_imm64(2, SLICE_WINDOW + u64::from(DZERO))?;
+        a.mov_imm64(3, 256)?;
+        transfer_descriptor(&mut a, 21, 1, 2, 3, &[])?;
+        // X12 row bytes / fragment, X13 fragment, X14 row bytes.
+        a.load(Width::Dword, 1, 31, E_HEADS)?;
+        a.load(Width::Dword, 14, 31, E_W2)?;
+        a.mul_reg64(14, 14, 1)?;
+        fragment_of(&mut a, 13, 14, 5)?;
+        a.udiv_reg64(12, 14, 13)?;
+        a.mov_imm64(1, SLICE_WINDOW + u64::from(DZERO))?;
+        a.load(Width::Dword, 2, 31, E_P)?;
+        a.mul_reg64(3, 19, 14)?;
+        a.add_reg64(2, 2, 3)?;
+        transfer_descriptor(&mut a, 22, 1, 2, 13, &[(12, 31, 13), (11, 31, 14)])?;
+        for (kind, register) in [21_u8, 22].into_iter().enumerate() {
+            if pe > 0 {
+                a.load(Width::Dword, 10, 31, E_WINDOW)?;
+                a.add_reg64(register, register, 10)?;
+            }
+            a.store(Width::Dword, register, 31, E_SLOTS + 32 * kind as u32 + 8 * pe as u32)?;
+        }
+        a.b(described)?;
+        a.bind(empty)?;
+        a.mov_imm64(1, 0xffff_ffff)?;
+        for kind in 0..2_u32 {
+            a.store(Width::Dword, 1, 31, E_SLOTS + 32 * kind + 8 * pe as u32)?;
+        }
+        a.bind(described)?;
+    }
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&[(dma, lead(21)), (wait_dma, empty), (dma, lead(22)),
+    a.submit_tuc_batch_with_completion(&[(dma, spread(0)), (wait_dma, empty), (dma, spread(1)),
         (wait_dma, empty)], 11, [12, 13, 14, 15], Some(stalled))?;
     a.bind(filled)?;
     dense_phase_mark(&mut a, 20)?;
@@ -2195,60 +2313,98 @@ pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
     a.load(Width::Dword, 1, 31, E_LEFT)?;
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Eq, finished)?;
-    a.mov_imm64(2, VECTOR_TOKENS)?;
+    a.mov_imm64(2, VECTOR_TOKENS * E_PES)?;
     a.cmp_reg64(1, 2)?;
     a.csel64(1, 1, 2, Condition::Cc)?;
     a.store(Width::Dword, 1, 31, E_N)?;
-    // Descriptors X21 scores, X22 weights, X24 offsets, X26 probabilities.
-    // X11 n, X12 positions·4, X13 fragment, X14 count, X15 group, X16 kv,
-    // X17 heads, X18 row bytes FP32 (kv·positions·4).
-    for (register, offset) in [(21_u8, 0_u64), (22, 256), (24, 512), (26, 768)] {
-        dense_region(&mut a, register, ER_DESCRIPTORS + 512 + offset)?;
+    // Tokens per PE: ceil(n / PEs).
+    a.add_imm64(1, 1, (E_PES - 1) as u16)?;
+    a.lsr_imm64(1, 1, E_PES.trailing_zeros() as u8)?;
+    a.store(Width::Dword, 1, 31, E_SHARE)?;
+    for pe in 0..E_PES {
+        let (empty, filled) = (a.label(), a.label());
+        // X19 = the PE's first token, X11 = its tokens.
+        a.load(Width::Dword, 1, 31, E_SHARE)?;
+        a.mov_imm64(2, pe)?;
+        a.mul_reg64(19, 1, 2)?;
+        a.load(Width::Dword, 2, 31, E_N)?;
+        a.cmp_reg64(2, 19)?;
+        a.b_cond(Condition::Ls, empty)?;
+        a.sub_reg64(11, 2, 19)?;
+        a.cmp_reg64(11, 1)?;
+        a.csel64(11, 11, 1, Condition::Cc)?;
+        // Descriptors X21 scores, X22 weights, X24 offsets, X26
+        // probabilities. X12 positions·4, X13 fragment, X14 count, X15
+        // group, X16 kv, X17 heads, X18 row bytes FP32 (kv·positions·4).
+        for (register, kind) in [(21_u8, 0_u64), (22, 1), (24, 2), (26, 3)] {
+            dense_region(&mut a, register, ER_CHUNK + 256 * (E_PES * kind + pe))?;
+        }
+        a.load(Width::Dword, 12, 31, E_POS)?;
+        a.lsl_imm64(12, 12, 2)?;
+        fragment_of(&mut a, 13, 12, 5)?;
+        a.udiv_reg64(14, 12, 13)?;
+        a.load(Width::Dword, 15, 31, E_GROUP)?;
+        a.load(Width::Dword, 16, 31, E_KV)?;
+        a.load(Width::Dword, 17, 31, E_HEADS)?;
+        a.load(Width::Dword, 18, 31, E_W2)?;
+        a.lsl_imm64(18, 18, 1)?;
+        // Scores: [fragments, group head, kv block, token] → slices.
+        // X1 source, X2 destination; X3 group·row + positions·4, X4 group ·
+        // positions·4, X5 heads·row, X6 slice stride.
+        a.mul_reg64(3, 15, 18)?;
+        a.add_reg64(3, 3, 12)?;
+        a.mul_reg64(4, 15, 12)?;
+        a.mul_reg64(5, 17, 18)?;
+        a.mov_imm64(6, SLICE_STRIDE)?;
+        a.load(Width::Dword, 1, 31, E_S)?;
+        a.mul_reg64(2, 19, 5)?;
+        a.add_reg64(1, 1, 2)?;
+        a.mov_imm64(2, SLICE_WINDOW + u64::from(DS))?;
+        transfer_descriptor(&mut a, 21, 1, 2, 13, &[(14, 13, 13), (15, 18, 12), (16, 3, 4),
+            (11, 5, 6)])?;
+        // Weight and offset rows: one per token, repeated for every head.
+        for (register, local, sram) in [(22_u8, E_MW, DMW), (24, E_MC, DMC)] {
+            a.load(Width::Dword, 1, 31, local)?;
+            a.mul_reg64(2, 19, 12)?;
+            a.add_reg64(1, 1, 2)?;
+            a.mov_imm64(2, SLICE_WINDOW + u64::from(sram))?;
+            transfer_descriptor(&mut a, register, 1, 2, 13, &[(14, 13, 13), (17, 31, 12),
+                (11, 12, 6)])?;
+        }
+        // Probabilities: slices → each head's KV block. X12 positions·2, X13
+        // fragment, X14 count, X18 row bytes BF16, X3 group·positions·2, X4
+        // group·row + positions·2, X5 heads·row.
+        a.load(Width::Dword, 12, 31, E_POS)?;
+        a.lsl_imm64(12, 12, 1)?;
+        fragment_of(&mut a, 13, 12, 5)?;
+        a.udiv_reg64(14, 12, 13)?;
+        a.load(Width::Dword, 18, 31, E_W2)?;
+        a.mul_reg64(3, 15, 12)?;
+        a.mul_reg64(4, 15, 18)?;
+        a.add_reg64(4, 4, 12)?;
+        a.mul_reg64(5, 17, 18)?;
+        a.mov_imm64(1, SLICE_WINDOW)?;
+        a.load(Width::Dword, 2, 31, E_P)?;
+        a.mul_reg64(7, 19, 5)?;
+        a.add_reg64(2, 2, 7)?;
+        transfer_descriptor(&mut a, 26, 1, 2, 13, &[(14, 13, 13), (15, 12, 18), (16, 3, 4),
+            (11, 6, 5)])?;
+        // Slots: the descriptor through the lead window for PE p > 0.
+        for (kind, register) in [21_u8, 22, 24, 26].into_iter().enumerate() {
+            if pe > 0 {
+                a.load(Width::Dword, 10, 31, E_WINDOW)?;
+                a.add_reg64(register, register, 10)?;
+            }
+            a.store(Width::Dword, register, 31, E_SLOTS + 32 * kind as u32 + 8 * pe as u32)?;
+        }
+        a.b(filled)?;
+        a.bind(empty)?;
+        a.mov_imm64(1, 0xffff_ffff)?;
+        for kind in 0..4_u32 {
+            a.store(Width::Dword, 1, 31, E_SLOTS + 32 * kind + 8 * pe as u32)?;
+        }
+        a.bind(filled)?;
     }
-    a.load(Width::Dword, 11, 31, E_N)?;
-    a.load(Width::Dword, 12, 31, E_POS)?;
-    a.lsl_imm64(12, 12, 2)?;
-    fragment_of(&mut a, 13, 12, 5)?;
-    a.udiv_reg64(14, 12, 13)?;
-    a.load(Width::Dword, 15, 31, E_GROUP)?;
-    a.load(Width::Dword, 16, 31, E_KV)?;
-    a.load(Width::Dword, 17, 31, E_HEADS)?;
-    a.load(Width::Dword, 18, 31, E_W2)?;
-    a.lsl_imm64(18, 18, 1)?;
-    // Scores: [fragments, group head, kv block, token] → slices.
-    // X1 source, X2 destination; X3 group·row + positions·4, X4 group ·
-    // positions·4, X5 heads·row, X6 slice stride.
-    a.load(Width::Dword, 1, 31, E_S)?;
-    a.mov_imm64(2, SLICE_WINDOW + u64::from(DS))?;
-    a.mul_reg64(3, 15, 18)?;
-    a.add_reg64(3, 3, 12)?;
-    a.mul_reg64(4, 15, 12)?;
-    a.mul_reg64(5, 17, 18)?;
-    a.mov_imm64(6, SLICE_STRIDE)?;
-    transfer_descriptor(&mut a, 21, 1, 2, 13, &[(14, 13, 13), (15, 18, 12), (16, 3, 4),
-        (11, 5, 6)])?;
-    // Weight and offset rows: one per token, repeated for every head.
-    for (register, local, sram) in [(22_u8, E_MW, DMW), (24, E_MC, DMC)] {
-        a.load(Width::Dword, 1, 31, local)?;
-        a.mov_imm64(2, SLICE_WINDOW + u64::from(sram))?;
-        transfer_descriptor(&mut a, register, 1, 2, 13, &[(14, 13, 13), (17, 31, 12), (11, 12, 6)])?;
-    }
-    // Probabilities: slices → each head's KV block. X12 positions·2, X13
-    // fragment, X14 count, X18 row bytes BF16, X3 group·positions·2, X4
-    // group·row + positions·2, X5 heads·row.
-    a.load(Width::Dword, 12, 31, E_POS)?;
-    a.lsl_imm64(12, 12, 1)?;
-    fragment_of(&mut a, 13, 12, 5)?;
-    a.udiv_reg64(14, 12, 13)?;
-    a.load(Width::Dword, 18, 31, E_W2)?;
-    a.mul_reg64(3, 15, 12)?;
-    a.mul_reg64(4, 15, 18)?;
-    a.add_reg64(4, 4, 12)?;
-    a.mul_reg64(5, 17, 18)?;
-    a.mov_imm64(1, SLICE_WINDOW)?;
-    a.load(Width::Dword, 2, 31, E_P)?;
-    transfer_descriptor(&mut a, 26, 1, 2, 13, &[(14, 13, 13), (15, 12, 18), (16, 3, 4),
-        (11, 6, 5)])?;
     let branch = (C::registers(2, [0, 1, 0, 0], false)?,
         [imm(BRANCH_COUNT16), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]);
     let mut commands = vec![
@@ -2256,8 +2412,8 @@ pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
         (load, stack(0)),
         (C::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
     ];
-    for register in [21_u8, 22, 24] {
-        commands.extend([(dma, lead(register)), (wait_dma, empty)]);
+    for kind in 0..3_u32 {
+        commands.extend([(dma, spread(kind)), (wait_dma, empty)]);
     }
     for main in [6_u32, 7] {
         commands.extend([(load, stack(main)), branch, (C::execute(false, 0, 0x2b), empty),
@@ -2269,7 +2425,7 @@ pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
             (C::wait(false, 0, 0), empty)]);
     }
     commands.extend([(load, stack(10)), (C::execute(false, 0, 0x2b), empty),
-        (C::wait(false, 0, 0), empty), (dma, lead(26)), (wait_dma, empty)]);
+        (C::wait(false, 0, 0), empty), (dma, spread(3)), (wait_dma, empty)]);
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
     a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;

@@ -60,6 +60,7 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::ClockFillRandomRaw,
     Id::ProcessSpawnRaw,
     Id::ProcessStatus,
+    Id::ProcessWait,
     Id::ProcessTerminate,
     Id::ProcessRelease,
 ];

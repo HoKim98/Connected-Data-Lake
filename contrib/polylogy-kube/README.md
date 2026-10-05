@@ -54,13 +54,13 @@ Every write runs the controllers under the store lock before its commit; the `co
 - Volumes: claims bind to the smallest fitting volume; a claim of a class whose provisioner is `kube.localProvisioner` gets a `local` volume under `kube.localRoot` on the node of its first consumer (`volume.kubernetes.io/selected-node`), or a `hostPath` volume for an `Immediate` class.
 - Services: cluster IPs from `kube.serviceCidr`, node ports from `kube.nodePorts`, and one Endpoints object and one EndpointSlice per selector.
 - Scheduler: Ready nodes with a live heartbeat, `unschedulable`, taints and tolerations, `nodeSelector`, required node affinity, claims and the node affinity of their volumes, and requests within allocatable.
-- Admission: a pod created with `spec.nodeName` that asks for an accelerator class takes its grant on that node, or fails with reason `OutOf<resource>`.
+- Admission: a pod created with `spec.nodeName` that asks for an accelerator class takes its grant on that node, or ends in phase `Failed` with reason `OutOf<resource>`.
 
 ### Accelerator grants
 
 An extended resource an AcceleratorClass names is an elastic grant: the pod's request is the fewest cards, its limit the most.
 On a node with a Topology the scheduler calls `polylogy_graph::place` with the free cards minus the cards every DeviceLease of the node holds, and grants `k = min(limit, free)` when `k ≥ request`, with the ring-ordered card set the model ranks fastest.
-A node without a Topology grants by `status.allocatable[resource]` minus its DeviceLease counts.
+A node outside the Topology registry grants by `status.allocatable[resource]` minus its DeviceLease counts.
 Among nodes the larger grant wins, then the faster modelled step, then the node with the most room; among pods of equal priority and creation second the smaller minimum goes first.
 
 The binding writes `spec.nodeName`, one DeviceLease per class and the pod annotation `polylogy.io/grants` (`{resource: {lease, count, devices}}`).

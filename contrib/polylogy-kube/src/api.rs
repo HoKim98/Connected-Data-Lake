@@ -439,7 +439,7 @@ async fn resource_request(
             if dry_run {
                 store.release().await?;
             } else {
-                // what the controllers could not do waits for the next pass
+                // what the controllers left undone waits for the next pass
                 let _problems = control::reconcile(&mut store, ctx).await;
                 store.commit().await?;
             }

@@ -26,8 +26,8 @@ use crate::{
     class::AcceleratorClass,
     edge::EdgeBody,
     graph::{Graph, View, redirects},
-    lease::{Demand, PlacedDevice, Placement},
-    vertex::{Body, Kind, LinkState, PortRole},
+    lease::{Demand, KubeRef, PlacedDevice, Placement},
+    vertex::{Body, Kind, LinkState, PortRole, Vertex},
 };
 
 /// Subsets enumerated whole up to this many; larger choices grow greedily.
@@ -697,11 +697,86 @@ fn evaluate<'g>(
     }
 }
 
+/// The NUMA identity a device's locality names: its NUMA vertex, or the
+/// node a Kubernetes device's attributes give on its node.
+fn numa_key(view: &View<'_>, vertex: &Vertex) -> Option<String> {
+    if let Body::KubeDevice(device) = &vertex.body {
+        return device
+            .numa_node
+            .map(|node| format!("{}/{}/{node}", device.cluster, device.node));
+    }
+    view.numa_of(&vertex.id).map(|numa| numa.id.clone())
+}
+
+/// Whether a device passes the demand's selectors: the machine, the vertex
+/// above it, the labels.
+fn selected(view: &View<'_>, vertex: &Vertex, demand: &Demand) -> bool {
+    if demand.exclude.contains(&vertex.id) {
+        return false;
+    }
+    if let Some(wanted) = &demand.machine {
+        let named = view
+            .machine_of(&vertex.id)
+            .is_some_and(|machine| machine.answers(wanted));
+        if !named {
+            return false;
+        }
+    }
+    if let Some(selector) = &demand.on
+        && !view.below(&vertex.id, selector)
+    {
+        return false;
+    }
+    demand
+        .labels
+        .iter()
+        .all(|(key, value)| view.label_value(&vertex.id, key) == Some(value.as_str()))
+}
+
+/// Whether a ranked ring keeps every hop inside one PCIe switch.
+fn direct(candidate: &Candidate) -> bool {
+    candidate.devices.len() < 2 || candidate.turns.keys().all(|turn| turn == "switch")
+}
+
+/// One card of a placement with what the graph names about it.
+fn placed_device(view: &View<'_>, machine: &str, id: &str, ordinal: usize) -> PlacedDevice {
+    let vertex = view.vertex(id);
+    let pci = vertex.and_then(Vertex::pci);
+    let kube = vertex.and_then(|vertex| match &vertex.body {
+        Body::KubeDevice(device) => Some(device),
+        _ => None,
+    });
+    PlacedDevice {
+        id: String::from(id),
+        machine: String::from(machine),
+        bdf: pci
+            .map(|pci| pci.bdf.clone())
+            .or_else(|| kube.and_then(|device| device.bdf.clone()))
+            .unwrap_or_default(),
+        ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+        numa_node: pci
+            .and_then(|pci| pci.numa_node)
+            .or_else(|| kube.and_then(|device| device.numa_node)),
+        iommu_group: pci.and_then(|pci| pci.iommu_group),
+        kube: kube.map(|device| KubeRef {
+            cluster: device.cluster.clone(),
+            node: device.node.clone(),
+            device: device.name.clone(),
+            driver: device.driver.clone(),
+            pool: device.pool.clone(),
+            resource: device.resource.clone(),
+        }),
+    }
+}
+
 /// The placement of one demand: the machine and the ring-ordered cards.
 ///
-/// Free cards of the class group by machine; each machine grants
-/// `k = min(limit, free)` within the demand's permitted counts, the larger
-/// grant wins, and among equal grants the faster modelled step.
+/// Free cards of the class that pass the demand's selectors (machine,
+/// `on`, labels, exclusions) group by machine, and by NUMA node for a
+/// NUMA-local demand. Each group grants `k = min(limit, free)` within the
+/// demand's permitted counts, a peer-direct demand stepping down to the
+/// largest count with a ring that turns inside one switch at every hop;
+/// the larger grant wins, and among equal grants the faster modelled step.
 pub fn place(
     graph: &Graph,
     class: &AcceleratorClass,
@@ -709,48 +784,70 @@ pub fn place(
     calibration: &Calibration,
 ) -> Result<Placement> {
     let view = View::new(graph);
-    let mut machines: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, String), Vec<&str>> = BTreeMap::new();
+    let mut unlocated = 0_u32;
     for (vertex, free) in view.accelerators(class) {
-        if !free || demand.exclude.contains(&vertex.id) {
+        if !free || !selected(&view, vertex, demand) {
             continue;
         }
-        let machine = view.machine_of(&vertex.id);
-        let machine_id = machine.map_or("", |machine| machine.id.as_str());
-        if let Some(wanted) = &demand.machine {
-            let named = machine.is_some_and(|machine| {
-                machine.id == *wanted
-                    || matches!(&machine.body, Body::Machine(body)
-                        if body.machine_id == *wanted || body.hostname == *wanted)
-            });
-            if !named {
+        let machine = view
+            .machine_of(&vertex.id)
+            .map_or("", |machine| machine.id.as_str());
+        let numa = if demand.numa_local {
+            let Some(numa) = numa_key(&view, vertex) else {
+                unlocated += 1;
                 continue;
-            }
-        }
-        machines.entry(machine_id).or_default().push(&vertex.id);
+            };
+            numa
+        } else {
+            String::new()
+        };
+        groups.entry((machine, numa)).or_default().push(&vertex.id);
     }
 
     let mut best: Option<Placement> = None;
     let mut refused = Vec::new();
-    for (machine, devices) in machines {
+    if unlocated > 0 {
+        refused.push(format!("{unlocated} free cards with an unnamed NUMA node"));
+    }
+    for ((machine, numa), devices) in groups {
         let free = u32::try_from(devices.len()).unwrap_or(u32::MAX);
         let range = k_range(demand, class, free);
+        let group = if numa.is_empty() {
+            String::from(machine)
+        } else {
+            format!("{machine} {numa}")
+        };
         let Some(k) = range.k else {
             refused.push(format!(
-                "{machine}: {free} free, k in {}..={}",
+                "{group}: {free} free, k in {}..={}",
                 range.k_min, range.k_max
             ));
             continue;
         };
-        let mut ranked = rank(
-            &view,
-            &devices,
-            usize::try_from(k).unwrap_or(usize::MAX),
-            demand,
-            calibration,
-        );
-        if ranked.is_empty() {
+        let granted = (range.k_min..=k).rev().find_map(|k| {
+            if !(demand.counts.is_empty() || demand.counts.contains(&k)) {
+                return None;
+            }
+            let mut ranked = rank(
+                &view,
+                &devices,
+                usize::try_from(k).unwrap_or(usize::MAX),
+                demand,
+                calibration,
+            );
+            if demand.peer_direct {
+                ranked.retain(direct);
+            }
+            (!ranked.is_empty()).then_some((k, ranked))
+        });
+        let Some((k, mut ranked)) = granted else {
+            refused.push(format!(
+                "{group}: {free} free, every ring of {}..={k} cards leaves its switch at some hop",
+                range.k_min
+            ));
             continue;
-        }
+        };
         let score = ranked.remove(0);
         let keep = demand
             .candidates
@@ -760,16 +857,7 @@ pub fn place(
             .devices
             .iter()
             .enumerate()
-            .map(|(ordinal, id)| {
-                let pci = view.vertex(id).and_then(|vertex| vertex.pci());
-                PlacedDevice {
-                    id: id.clone(),
-                    bdf: pci.map(|pci| pci.bdf.clone()).unwrap_or_default(),
-                    ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
-                    numa_node: pci.and_then(|pci| pci.numa_node),
-                    iommu_group: pci.and_then(|pci| pci.iommu_group),
-                }
-            })
+            .map(|(ordinal, id)| placed_device(&view, machine, id, ordinal))
             .collect();
         let placement = Placement {
             class: class.name.clone(),
@@ -810,6 +898,13 @@ pub fn place(
 }
 
 /// One offload candidate: what the host and the device take for a call.
+///
+/// `bytes_in` is the upload this call starts: bytes the device lacks. Its
+/// transfer and `refill_seconds` (the host time the device copy adds when
+/// the host later rewrites those pages, such as write faults on protected
+/// pages) form one charge that the `reuse` calls reading the uploaded bytes
+/// share. `reuse` at or below 1 charges the whole upload to this call: the
+/// exact cost of one-shot data.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offload {
     pub host_seconds: f64,
@@ -820,10 +915,15 @@ pub struct Offload {
     pub bytes_out: u64,
     #[serde(default)]
     pub launch_seconds: f64,
+    #[serde(default)]
+    pub reuse: f64,
+    #[serde(default)]
+    pub refill_seconds: f64,
 }
 
 /// The offload efficiency `E = host / (device + transfer + launch)`; a call
-/// is admitted to the device when `E > 1`.
+/// is admitted to the device when `E > 1`. The transfer is
+/// `(upload + refill) / reuse + download + latency`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OffloadEstimate {
     pub device: String,
@@ -875,9 +975,9 @@ pub fn offload_efficiency(
         .and_then(|class| class.latency_us)
         .unwrap_or(0.0)
         * 1e-6;
-    let transfer_seconds = seconds(offload.bytes_in, rate(&down))
-        + seconds(offload.bytes_out, rate(&up))
-        + latency;
+    let shared = (seconds(offload.bytes_in, rate(&down)) + offload.refill_seconds.max(0.0))
+        / offload.reuse.max(1.0);
+    let transfer_seconds = shared + seconds(offload.bytes_out, rate(&up)) + latency;
     let offload_seconds =
         offload.device_seconds + transfer_seconds + offload.launch_seconds;
     let efficiency = if offload_seconds > 0.0 {

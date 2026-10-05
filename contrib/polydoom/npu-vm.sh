@@ -67,7 +67,7 @@ mkdir_locks=${POLYDOOM_NPU_MKDIR_LOCKS:-}
 # prints its kind and words on standard error and fails.
 polylogy() {
   local answer
-  answer=$(printf '%s' "$1" | "$runtime" run --edma-kind blocking --namespace polylogy --name control "$control" | cat)
+  answer=$(printf '%s' "$1" | "$runtime" run --namespace polylogy --name control "$control" | cat)
   if jq -e 'has("ok")' <<<"$answer" >/dev/null 2>&1; then
     jq -c '.ok' <<<"$answer"
   else

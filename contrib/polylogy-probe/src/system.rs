@@ -82,12 +82,12 @@ async fn identity() -> Identity {
     let dmi = |name: &str| sysfs::join(DMI, name);
     Identity {
         machine_id: sysfs::text("/etc/machine-id").await.unwrap_or_default(),
-        hostname: sysfs::text("/proc/sys/kernel/hostname").await.unwrap_or_default(),
+        hostname: sysfs::proc_text("/proc/sys/kernel/hostname").await.unwrap_or_default(),
         product_uuid: sysfs::text(&dmi("product_uuid")).await,
         sys_vendor: sysfs::text(&dmi("sys_vendor")).await,
         product_name: sysfs::text(&dmi("product_name")).await,
         board_name: sysfs::text(&dmi("board_name")).await,
-        kernel: sysfs::text("/proc/sys/kernel/osrelease").await,
+        kernel: sysfs::proc_text("/proc/sys/kernel/osrelease").await,
     }
 }
 
@@ -168,7 +168,7 @@ pub async fn discover() -> System {
         }
         memory_tiers.insert(tier, members);
     }
-    let cpu_model = sysfs::text("/proc/cpuinfo").await.and_then(|text| {
+    let cpu_model = sysfs::proc_text("/proc/cpuinfo").await.and_then(|text| {
         text.lines().find_map(|line| {
             let (key, value) = line.split_once(':')?;
             (key.trim() == "model name").then(|| value.trim().to_string())

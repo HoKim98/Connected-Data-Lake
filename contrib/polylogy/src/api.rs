@@ -17,12 +17,16 @@
 //! | GET, POST | `/polylogy/v1/works` | the launches; a new launch |
 //! | DELETE | `/polylogy/v1/works/<name>` | the stop of a launch |
 //! | GET, POST | `/polylogy/v1/calibration` | the calibration; new samples |
+//! | GET | `/polylogy/v1/namespace?format=` | the namespace as `dot`, `json` or `text` |
+//! | GET | `/polylogy/v1/path?from=&to=` | the way between two vertices, hop by hop with its line |
+//! | POST | `/polylogy/v1/claims` | a claim on the namespace; its lease releases through `leases/<id>` |
 //! | GET | `/polylogy/v1/agent/view?node=` | the objects a node agent acts on |
 //! | POST | `/polylogy/v1/agent/sync` | what a node agent reports |
 
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
 use polylogy_control::Action;
+use polylogy_graph::{Demand, Format};
 use polylogy_kube::api::Query;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -30,7 +34,7 @@ use wasm_direct_core::{error::ErrorKind, result::Result as CoreResult};
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
 use crate::{
-    Fault, Result, agent,
+    Fault, Namespace, Result, agent,
     node::{
         CalibrateRequest, GraphQuery, LeaseRequest, Node, PlaceRequest, Scope,
         VmRequest, WorkRequest,
@@ -39,6 +43,15 @@ use crate::{
 
 /// The prefix of the node API.
 pub const PREFIX: &str = "/polylogy/v1";
+
+/// A claim through the node API: the demand and the holder name; the lease
+/// holds for its TTL between renewals.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct ClaimRequest {
+    demand: Demand,
+    holder: Option<String>,
+}
 
 fn status_of(fault: &Fault) -> u16 {
     match fault.kind() {
@@ -178,8 +191,34 @@ pub async fn node_api(
             (HttpMethod::GET, ["calibration"]) => {
                 to(node.calibration().await?)
             }
+            (HttpMethod::GET, ["classes"]) => to(node.classes().await),
             (HttpMethod::POST, ["calibration"]) => {
                 node.calibrate(&parse::<CalibrateRequest>(body)?).await
+            }
+            (HttpMethod::GET, ["namespace"]) => {
+                let format = match query.get("format") {
+                    Some("json") => Format::Json,
+                    Some("text") => Format::Text,
+                    _ => Format::Dot,
+                };
+                let namespace = Namespace::over(node).await?;
+                Ok(json!({ "format": format, "text": namespace.render(format) }))
+            }
+            (HttpMethod::GET, ["path"]) => {
+                let namespace = Namespace::over(node).await?;
+                let path = namespace.path(
+                    query.get("from").unwrap_or_default(),
+                    query.get("to").unwrap_or_default(),
+                )?;
+                Ok(json!({ "solid": path.solid(), "dotted": path.dotted(), "text": path.text(), "path": path }))
+            }
+            (HttpMethod::POST, ["claims"]) => {
+                let request = parse::<ClaimRequest>(body)?;
+                let holder = request.holder.unwrap_or_else(|| "polylogy gateway client".to_owned());
+                let namespace = Namespace::over(node).await?;
+                let claim = namespace.claim_for(request.demand, holder, None).await?;
+                let devices = claim.devices().to_vec();
+                Ok(json!({ "devices": devices, "lease": claim.into_lease() }))
             }
             (HttpMethod::GET, ["agent", "view"]) => {
                 let name = query.get("node").unwrap_or_default();

@@ -321,10 +321,63 @@ impl Node {
         Ok(graph)
     }
 
+    /// This machine's graph joined with everything the configuration's
+    /// reach names (`kubernetes` contexts, `paths` traces, and the SNMP crawl
+    /// when asked), with the availability of every function.
+    pub async fn reach_graph(
+        &self,
+        network: bool,
+        open_probe: bool,
+    ) -> Result<(Graph, discover::Report)> {
+        let raw = &self.settings.raw;
+        let section = |name: &str| -> Option<Value> {
+            raw.get(name).filter(|value| !value.is_null()).cloned()
+        };
+        let control = &self.settings.control;
+        let reach = discover::Reach {
+            tools: polylogy_probe::tool::Tools {
+                dirs: control.tool_dirs.clone(),
+                scratch: self.settings.state_path("proc"),
+                poll_ms: control.poll_ms,
+            },
+            kubernetes: section("kubernetes")
+                .map(::serde_json::from_value)
+                .transpose()?,
+            paths: section("paths").map(::serde_json::from_value).transpose()?,
+            network: if network {
+                Some(match section("snmp") {
+                    Some(snmp) => ::serde_json::from_value(snmp)?,
+                    None => crawl::Config::default(),
+                })
+            } else {
+                None
+            },
+        };
+        let classes = self.classes().await;
+        let leases = status::leases(self.settings.state()).await;
+        let observation = discover::observe().await?;
+        let (mut graph, report) = discover::reach(&observation, &reach).await;
+        graph.classify(&classes);
+        status::status(&observation, &classes, &leases, open_probe, &mut graph)
+            .await;
+        graph.join_vms();
+        graph.normalize();
+        Ok((graph, report))
+    }
+
     /// The graph a query names, with the peer serving each machine.
     pub async fn cluster(&self, query: &GraphQuery) -> Result<Cluster> {
-        let mut graph =
-            self.local_graph(query.network, query.open_probe).await?;
+        let graph = self.local_graph(query.network, query.open_probe).await?;
+        self.join_peers(graph, query).await
+    }
+
+    /// One local graph joined with the graph of every peer when the query's
+    /// scope is `cluster`, with the peer serving each machine.
+    pub async fn join_peers(
+        &self,
+        mut graph: Graph,
+        query: &GraphQuery,
+    ) -> Result<Cluster> {
         let mut machines = BTreeMap::new();
         for vertex in &graph.vertices {
             if matches!(vertex.body, Body::Machine(_)) {
@@ -368,6 +421,7 @@ impl Node {
                     }),
                 }
             }
+            graph.resolve_routers();
             graph.join_vms();
             graph.normalize();
         }

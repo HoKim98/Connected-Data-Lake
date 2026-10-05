@@ -89,7 +89,10 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
             let entry = opcode::OpenAt2::new(dirfd, pathname, &how).build();
             super::try_block_on(entry).await
         } else {
-            let entry = opcode::OpenAt::new(dirfd, pathname).build();
+            // `O_NOATIME` belongs to the file owner
+            let flags = flags & !::libc::O_NOATIME;
+            let entry =
+                opcode::OpenAt::new(dirfd, pathname).flags(flags).build();
             super::try_block_on(entry).await
         }
     }

@@ -118,7 +118,7 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
         }
     }
 
-    // pods on lost nodes and pods whose agent never confirms the delete
+    // pods on lost nodes and pods whose agent leaves the delete unconfirmed
     let registry = Registry::builtin();
     let pods = super::resource(&registry, "", "pods");
     let candidates: Vec<(String, Value)> = store

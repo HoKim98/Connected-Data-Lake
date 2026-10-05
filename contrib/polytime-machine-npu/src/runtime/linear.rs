@@ -29,6 +29,8 @@ const SCATTER_BATCH: usize = 512;
 /// A claimed PE with one HBM region and the resident launcher.
 pub struct LinearResident {
     session: RngdSession,
+    /// The polylogy graph vertex of the leased card.
+    vertex: Option<String>,
     _reserve: DeviceBuffer,
     region_base: u64,
     region_bytes: u64,
@@ -46,7 +48,9 @@ impl LinearResident {
         let function = claim.functions().first()
             .ok_or_else(|| io::Error::other("the claim needs one RNGD function"))?;
         let mask = function.pe_mask & function.pe_mask.wrapping_neg();
-        let config = DriverConfig { chip: function.chip, pe_mask: mask, ..DriverConfig::default() };
+        let config = DriverConfig { devfs: claim.devfs().to_path_buf(), chip: function.chip, pe_mask: mask,
+            ..DriverConfig::default() };
+        let vertex = claim.lease().devices.iter().min_by_key(|device| device.ordinal).map(|device| device.id.clone());
         let mut session = RngdSession::open(config)?;
         session.retain_claim(Arc::clone(&claim));
         session.configure_window()?;
@@ -56,8 +60,11 @@ impl LinearResident {
         session.init_runtime(GROUP, timeout_ms)?;
         let reserve = session.allocate(region_bytes + REGION_ALIGNMENT, REGION_ALIGNMENT)?;
         let region_base = reserve.address.next_multiple_of(REGION_ALIGNMENT);
-        Ok(Self { session, _reserve: reserve, region_base, region_bytes, launcher: None })
+        Ok(Self { session, vertex, _reserve: reserve, region_base, region_bytes, launcher: None })
     }
+
+    /// The polylogy graph vertex of the leased card.
+    pub fn vertex(&self) -> Option<&str> { self.vertex.as_deref() }
 
     /// PE physical address of region byte 0.
     pub fn region_base(&self) -> u64 { self.region_base }

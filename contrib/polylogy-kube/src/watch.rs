@@ -1,7 +1,7 @@
 //! Watches: the journal read from a resource version on, as a stream of
 //! `{"type": …, "object": …}` frames.
 //!
-//! A watch reads `journal.jsonl` without the store lock. It keeps its byte
+//! A watch reads `journal.jsonl` outside the store lock. It keeps its byte
 //! offset and the journal's `base`; a compaction replaces the file and
 //! changes the base, and the watch then reads the new file from its start,
 //! skipping the records it already sent. A resource version older than the

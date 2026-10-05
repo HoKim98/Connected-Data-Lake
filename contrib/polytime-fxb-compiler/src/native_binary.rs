@@ -120,7 +120,8 @@ fn emit_binary(operation: BinaryOperation, lhs: u32, rhs: RightInput,
     let (output_width, output_element_bytes) = match format {
         BinaryFormat::F32 => (Width::Word, 4_u64),
         BinaryFormat::Bf16 | BinaryFormat::F32ToBf16
-            | BinaryFormat::F32Bf16ToBf16 => (Width::Half, 2),
+            | BinaryFormat::F32Bf16ToBf16 | BinaryFormat::SiluRoundedF32ToBf16
+            | BinaryFormat::SiluBf16ToBf16 => (Width::Half, 2),
     };
     // One packet's live result bytes.
     let lane_group = output_element_bytes * device_vector::FP32_LANES_PER_PACKET;

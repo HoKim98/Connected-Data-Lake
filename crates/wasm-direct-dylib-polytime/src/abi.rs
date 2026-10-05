@@ -130,6 +130,7 @@ linked_calls! {
     ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw",
         p p w p w p w p w p w;
     ProcessStatus, "wasm-direct::interface::process::status", p w;
+    ProcessWait, "wasm-direct::interface::process::wait", p w u;
     ProcessTerminate, "wasm-direct::interface::process::terminate", p w;
     ProcessRelease, "wasm-direct::interface::process::release", p w;
 }

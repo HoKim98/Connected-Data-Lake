@@ -442,13 +442,18 @@ pub struct KernelwiseOptions {
     /// Cache blocks beyond `B * A / cache_block_size`.
     pub cache_margin_blocks: u64,
     pub cache_block_size: u64,
+    /// Extend buckets `(A, q)`: `q` new rows over `A − q` cached positions at
+    /// `prefill_batch`. A table with extend buckets lets the serving
+    /// scheduler continue a cached prefix and split long prompts into chunks.
+    pub extend_sizes: Vec<(u64, u64)>,
 }
 
 impl Default for KernelwiseOptions {
     fn default() -> Self {
         Self { tokenwise_sizes: vec![128, 1024, 2048, 3072, 4096],
             attention_sizes: vec![1024, 2048, 3072, 4096], prefill_batch: 1,
-            decode_batch: 128, cache_margin_blocks: 100, cache_block_size: 1 }
+            decode_batch: 128, cache_margin_blocks: 100, cache_block_size: 1,
+            extend_sizes: Vec::new() }
     }
 }
 
@@ -467,12 +472,15 @@ impl KernelwiseOptions {
     }
 
     /// Attention buckets `(role, B, A, K)`: prefill at `prefill_batch`
-    /// with K = 0 per attention size, then decode per decode batch with
+    /// with K = 0 per attention size, the extend buckets at `prefill_batch`
+    /// with K = A − q (prefill role), then decode per decode batch with
     /// K = A - 1.
     pub fn attention_buckets(&self) -> Vec<(KernelRole, u64, u64, u64)> {
         let mut buckets = self.attention_sizes.iter()
             .map(|&attention| (KernelRole::Prefill, self.prefill_batch, attention, 0))
             .collect::<Vec<_>>();
+        buckets.extend(self.extend_sizes.iter()
+            .map(|&(attention, rows)| (KernelRole::Prefill, self.prefill_batch, attention, attention - rows)));
         for batch in self.decode_batches() {
             buckets.extend(self.attention_sizes.iter()
                 .map(|&attention| (KernelRole::Decode, batch, attention, attention - 1)));
@@ -492,6 +500,20 @@ impl KernelwiseOptions {
         };
         list("tokenwise_sizes", &mut options.tokenwise_sizes)?;
         list("attention_sizes", &mut options.attention_sizes)?;
+        if let Some(pairs) = value.get("extend_sizes") {
+            options.extend_sizes = pairs.as_array().ok_or("kernelwise extend_sizes requires an array")?
+                .iter().map(|pair| {
+                    let pair = pair.as_array().filter(|pair| pair.len() == 2)
+                        .ok_or("kernelwise extend_sizes entries are [attention, rows] pairs")?;
+                    let (attention, rows) = (pair[0].as_u64(), pair[1].as_u64());
+                    match (attention, rows) {
+                        (Some(attention), Some(rows)) if rows > 1 && rows < attention
+                            && options.tokenwise_sizes.contains(&rows) => Ok((attention, rows)),
+                        _ => Err(String::from("kernelwise extend_sizes pair needs 1 < rows < attention \
+                            with rows among the tokenwise sizes")),
+                    }
+                }).collect::<Result<_, String>>()?;
+        }
         for (key, target) in [("prefill_batch", &mut options.prefill_batch),
             ("decode_batch", &mut options.decode_batch),
             ("cache_margin_blocks", &mut options.cache_margin_blocks),

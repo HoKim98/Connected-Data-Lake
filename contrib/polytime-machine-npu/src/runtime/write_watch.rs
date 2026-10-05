@@ -159,6 +159,31 @@ impl WriteWatch {
         Ok(())
     }
 
+    /// Register the page range `start..end` as it stands, with no page
+    /// protected: a write reaches a page silently until
+    /// [`Self::protect_range`] protects it.
+    pub fn register_range(&self, start: u64, end: u64) -> io::Result<()> {
+        let Ok(mut state) = self.state.lock() else { return Err(io::Error::other("write watch lock")); };
+        if covering(&state.registered, start, end).is_some() { return Ok(()); }
+        let mut register = RegisterArgument { start, length: end - start, mode: UFFDIO_REGISTER_MODE_WP, ioctls: 0 };
+        if unsafe { libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        state.registered.insert(start, end);
+        Ok(())
+    }
+
+    /// Protect the pages of `start..end` inside a registered range: the next
+    /// write to each reports.
+    pub fn protect_range(&self, start: u64, end: u64) -> io::Result<()> {
+        let _held = self.state.lock().map_err(|_| io::Error::other("write watch lock"))?;
+        let mut protect = ProtectArgument { start, length: end - start, mode: UFFDIO_WRITEPROTECT_MODE_WP };
+        if unsafe { libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_WRITEPROTECT, &mut protect) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Page runs of the watched range `start..end` that any write (the
     /// guest's, the host's, the kernel's) reached since the previous take
     /// over them, in address order; each run is protected again.
@@ -170,6 +195,34 @@ impl WriteWatch {
         while cursor < end {
             let mut scan = ScanArgument { size: std::mem::size_of::<ScanArgument>() as u64,
                 flags: PM_SCAN_WP_MATCHING | PM_SCAN_CHECK_WPASYNC, start: cursor, end, walk_end: 0,
+                vec: regions.as_mut_ptr() as u64, vec_len: REGIONS as u64, max_pages: 0,
+                category_inverted: 0, category_mask: PAGE_IS_WRITTEN, category_anyof_mask: 0,
+                return_mask: PAGE_IS_WRITTEN };
+            let count = unsafe { libc::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan) };
+            if count < 0 { return Err(io::Error::last_os_error()); }
+            for region in &regions[..count as usize] {
+                match runs.last_mut() {
+                    Some(last) if last.1 == region.start => last.1 = region.end,
+                    _ => runs.push((region.start, region.end)),
+                }
+            }
+            if scan.walk_end <= cursor { break; }
+            cursor = scan.walk_end;
+        }
+        Ok(runs)
+    }
+
+    /// Page runs of the watched range `start..end` that writes reached since
+    /// the previous take over them; the pages keep their state, so the next
+    /// [`Self::take_written_runs`] still answers them.
+    pub fn written_runs(&self, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
+        let _held = self.state.lock().map_err(|_| io::Error::other("write watch lock"))?;
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        let mut regions = [PageRegion::default(); REGIONS];
+        let mut cursor = start;
+        while cursor < end {
+            let mut scan = ScanArgument { size: std::mem::size_of::<ScanArgument>() as u64,
+                flags: PM_SCAN_CHECK_WPASYNC, start: cursor, end, walk_end: 0,
                 vec: regions.as_mut_ptr() as u64, vec_len: REGIONS as u64, max_pages: 0,
                 category_inverted: 0, category_mask: PAGE_IS_WRITTEN, category_anyof_mask: 0,
                 return_mask: PAGE_IS_WRITTEN };

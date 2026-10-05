@@ -48,6 +48,7 @@ pub type RawSocketAddr = u64;
 #[repr(C, align(8))]
 pub struct SocketAddr {
     pub(crate) version: IpVersion,
+    pub(crate) reserved: u8,
     pub(crate) addr: SocketAddrIn,
 }
 
@@ -62,6 +63,7 @@ const impl From<::core::net::SocketAddr> for SocketAddr {
         match addr {
             ::core::net::SocketAddr::V4(sa) => Self {
                 version: IpVersion::V4,
+                reserved: 0,
                 addr: SocketAddrIn {
                     v4: SocketAddrV4 {
                         addr: (*sa.ip()).into(),

@@ -82,7 +82,7 @@ impl HexBuffer {
         }
 
         // traverse
-        self.offset = size_of::<usize>();
+        self.offset = self.buf.len();
         while value > 0 {
             self.offset -= 1;
             self.buf[self.offset] = HEX[value & 0xf];

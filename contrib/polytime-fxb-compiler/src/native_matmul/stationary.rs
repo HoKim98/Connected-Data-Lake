@@ -111,6 +111,9 @@ const PART_COMMIT: u32 = 1064;
 const MAIN_PART_OP: u32 = 1096;
 const MAIN_LAST_OP: u32 = 1104;
 const SL_PART: u32 = 1112;
+/// The call's input group G and the row bytes each slice holds (2K / G).
+const GROUP: u32 = 1248;
+const ROW_CHUNK: u32 = 1256;
 /// 1 while a panel's Y rows are in flight: the next panel's DPE step waits
 /// for them (tag FINAL_TAG) before its Commit rewrites the packets.
 const FINAL_PENDING: u32 = 1240;
@@ -160,6 +163,11 @@ const B_TRF_ALT: u64 = 2048;
 const B_BYTES: usize = 2304;
 /// Scalar 5: 1 when a panel's weights fit one buffer of the pair.
 const B_PAIRED: u32 = B_SCALARS as u32 + 40;
+/// Scalars 6..8: the input group G, its fetch network geometry and words
+/// per packet ([`input_group`]).
+const B_GROUP: u32 = B_SCALARS as u32 + 48;
+const B_NETWORK: u32 = B_SCALARS as u32 + 56;
+const B_WORDS: u32 = B_SCALARS as u32 + 64;
 const MAIN_BYTES: u64 = 1320;
 
 /// Main image patch offsets for the block row count.
@@ -279,6 +287,36 @@ pub(super) fn main_template(shape: Shape, output: MatrixOutput)
     Ok(sfr)
 }
 
+/// Largest input group: G consecutive slices hold one copy of a row block.
+const MAX_GROUP: u64 = 8;
+/// Smallest row chunk of a group member, in bytes.
+const MIN_CHUNK: u64 = 128;
+/// Words per packet of the gathering network: four per flit of the
+/// member's chunk make each member's packet its whole chunk of a row, so
+/// every slice's DPE stream is the row in K order; fewer words interleave
+/// the members in smaller pieces (eight words: two flits per turn).
+pub(super) fn group_words(shape: Shape, group: u64) -> u64 { NETWORK_WORDS * shape.flits() / group }
+const NETWORK_WORDS: u64 = 4;
+
+/// The input group of a shape and its fetch network geometry: slice
+/// `G·q + i` holds bytes `[i·2K/G, (i+1)·2K/G)` of every row of the block and
+/// the Dim0 network (`01 08 00 log2 G 02`) streams the G chunks of a row to
+/// every slice of the group in member order, the whole row in K order
+/// (`benchmarks/rngd-dpe-network-*`). The input DMA moves one row copy per
+/// group. Shapes with one feed pair per row (`[2, F, 1, rows]` fetch) group
+/// up to [`MAX_GROUP`] slices whose chunks hold whole flits and at least
+/// [`MIN_CHUNK`] bytes; the rest keep G = 1.
+pub(super) fn input_group(shape: Shape) -> (u64, u64, u64) {
+    let flits = shape.flits();
+    let mut group = 1;
+    while shape.parts == 1 && shape.slots() == 2 && group < MAX_GROUP
+        && flits % (2 * group) == 0 && shape.columns * 2 / (2 * group) >= MIN_CHUNK {
+        group *= 2;
+    }
+    let network = 0x0000_0002_0000_0801_u64 | u64::from(group.trailing_zeros()) << 24;
+    (group, network, group_words(shape, group))
+}
+
 /// The slice's channel rows into the MAC rows: MAC row m receives channel
 /// rows m, mac_rows + m, …, K/16 flits each.
 pub(super) fn trf_image(shape: Shape) -> Result<[u8; 256], String> {
@@ -352,8 +390,9 @@ fn shaped_block(a: &mut RngdAssembler, shape: Shape, output: MatrixOutput)
     data[B_TRF as usize..][..256].copy_from_slice(&trf_image(shape)?);
     data[B_TRF_ALT as usize..][..256].copy_from_slice(&trf_image_at(shape, WEIGHTS_B)?);
     let paired = u64::from(shape.weight_bytes() <= u64::from(WEIGHTS_B - WEIGHTS));
+    let (group, network, words) = input_group(shape);
     for (index, value) in [row_bytes, shape.feed_flits(), rows, channels,
-        u64::from(channels.trailing_zeros()), paired].into_iter().enumerate() {
+        u64::from(channels.trailing_zeros()), paired, group, network, words].into_iter().enumerate() {
         data[B_SCALARS as usize + 8 * index..][..8].copy_from_slice(&value.to_le_bytes());
     }
     let entry = a.label();
@@ -435,10 +474,13 @@ pub(super) fn runtime_block(a: &mut RngdAssembler, templates: (Label, Label), k:
         a.store(Width::Half, 9, 22, trf + 0x44)?;
         a.store(Width::Dword, 10, 22, trf + 0x80)?;
     }
-    // Scalars: row bytes and flits per input row (two slots of K/16).
+    // Scalars: row bytes, flits per input row (two slots of K/16) and the
+    // input group of one slice.
     a.store(Width::Dword, 6, 22, B_SCALARS as u32)?;
     a.lsr_imm64(8, 1, 3)?;
     a.store(Width::Dword, 8, 22, B_SCALARS as u32 + 8)?;
+    a.mov_imm64(8, 1)?;
+    a.store(Width::Dword, 8, 22, B_GROUP)?;
     a.mov_imm64(9, B_BYTES as u64)?;
     cache_lines(a, 22, CacheOperation::Clean)
 }
@@ -1238,12 +1280,28 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.store(Width::Dword, 1, 31, Y_ROW)?;
     region_address(a, 23, D_MAIN)?;
     a.store(Width::Dword, 23, 31, MAIN_COPY)?;
-    // Fragment widths: 256 bytes for whole-fragment rows on 256-byte bases.
+    // Input group G: each slice holds 2K/G bytes of every row.
+    a.load(Width::Dword, 22, 31, BLOCK)?;
+    a.load(Width::Dword, 1, 22, B_GROUP)?;
+    a.store(Width::Dword, 1, 31, GROUP)?;
+    a.load(Width::Dword, 2, 31, ROW_BYTES)?;
+    a.udiv_reg64(2, 2, 1)?;
+    a.store(Width::Dword, 2, 31, ROW_CHUNK)?;
+    // Fragment widths: 256 bytes for whole-fragment rows on 256-byte bases;
+    // a group member's chunk moves as one run.
+    let (whole_rows, input_fragment) = (a.label(), a.label());
     a.load(Width::Dword, 2, 31, X_BASE)?;
     a.load(Width::Dword, 3, 31, X_STRIDE)?;
     a.orr_reg64(2, 2, 3)?;
-    a.load(Width::Dword, 3, 31, ROW_BYTES)?;
+    a.load(Width::Dword, 3, 31, ROW_CHUNK)?;
+    a.load(Width::Dword, 1, 31, GROUP)?;
+    a.cmp_imm64(1, 1)?;
+    a.b_cond(Condition::Eq, whole_rows)?;
+    run_fragment(a)?;
+    a.b(input_fragment)?;
+    a.bind(whole_rows)?;
     fragment(a)?;
+    a.bind(input_fragment)?;
     a.store(Width::Dword, 1, 31, FRAG_X)?;
     a.load(Width::Dword, 2, 31, W_BASE)?;
     a.load(Width::Dword, 3, 31, W_STRIDE)?;
@@ -1324,6 +1382,23 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.mov_imm64(3, MAIN_BYTES.div_ceil(8))?;
     // X4..X9 take their LOADSFR operands at each submission.
     crate::native_core::copy_words(a, 1, 2, 3, 8, [4, 5, 6, 7])?;
+    // A grouped input: the fetch reads the member's chunk of each row and
+    // the network gathers the group's chunks into the DPE stream.
+    let ungrouped = a.label();
+    a.load(Width::Dword, 1, 31, GROUP)?;
+    a.cmp_imm64(1, 1)?;
+    a.b_cond(Condition::Eq, ungrouped)?;
+    a.load(Width::Dword, 22, 31, BLOCK)?;
+    a.load(Width::Dword, 23, 31, MAIN_COPY)?;
+    a.load(Width::Dword, 2, 31, ROW_CHUNK)?;
+    a.lsr_imm64(3, 2, 5)?;
+    a.store(Width::Half, 3, 23, 0x22)?;
+    a.store(Width::Word, 2, 23, 0x3c)?;
+    a.load(Width::Dword, 3, 22, B_WORDS)?;
+    a.store(Width::Half, 3, 23, 0x54)?;
+    a.load(Width::Dword, 3, 22, B_NETWORK)?;
+    a.store(Width::Dword, 3, 23, 0x58)?;
+    a.bind(ungrouped)?;
     let wait_dma = TucCommand::wait(false, 1, 0);
     let wait_weights = TucCommand::wait(false, 1, 1);
     // The block's input rows: the first panel's DPE step waits for them, so
@@ -1425,8 +1500,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.mul_reg64(3, 3, 2)?;
     a.store(Width::Word, 3, 23, FETCH_FLITS)?;
     publish_span(a, 23, MAIN_BYTES)?;
-    // The block's rows reach every slice straight from X: each slice reads
-    // its copy with the row's fragments.
+    // The block's rows reach the slices straight from X: member i of each
+    // group of G slices reads chunk i (ROW_CHUNK bytes) of every row with
+    // the chunk's fragments; G = 1 gives every slice whole rows.
     for pe in 0..pes {
         region_address(a, 22, D_STAGE + 256 * pe as u64)?;
         clear_descriptor(a)?;
@@ -1440,13 +1516,14 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         a.mov_imm64(1, SLICE_WINDOW + u64::from(INPUT))?;
         a.store(Width::Dword, 1, 22, 0x18)?;
         a.load(Width::Dword, 1, 31, FRAG_X)?;
-        a.load(Width::Dword, 2, 31, ROW_BYTES)?;
+        a.load(Width::Dword, 2, 31, ROW_CHUNK)?;
         a.udiv_reg64(3, 2, 1)?;
         limit(a, 1, 3)?;
         a.load(Width::Dword, 4, 31, BLOCK_ROWS)?;
         limit(a, 2, 4)?;
         // Slices that hold channels: the widest panel's share of
-        // N / (pes · channels per slice), a partial share rounded up.
+        // N / (pes · channels per slice), a partial share rounded up, in
+        // whole groups.
         a.load(Width::Dword, 2, 31, OUTPUTS)?;
         a.load(Width::Dword, 5, 31, CHANNELS)?;
         a.mov_imm64(3, pes as u64)?;
@@ -1455,8 +1532,13 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         a.sub_imm64(2, 2, 1)?;
         a.udiv_reg64(2, 2, 5)?;
         balanced_slices(a)?;
-        limit(a, 3, 2)?;
-        a.load(Width::Dword, 2, 31, ROW_BYTES)?;
+        a.load(Width::Dword, 6, 31, GROUP)?;
+        a.add_reg64(2, 2, 6)?;
+        a.sub_imm64(2, 2, 1)?;
+        a.udiv_reg64(2, 2, 6)?;
+        limit(a, 3, 6)?;
+        limit(a, 4, 2)?;
+        a.load(Width::Dword, 2, 31, ROW_CHUNK)?;
         source_stride(a, 0, 1)?;
         source_stride(a, 1, 1)?;
         destination_stride(a, 0, 1)?;
@@ -1464,8 +1546,11 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         a.load(Width::Dword, 5, 31, X_STRIDE)?;
         source_stride(a, 2, 5)?;
         destination_stride(a, 2, 2)?;
+        source_stride(a, 3, 2)?;
         a.mov_imm64(5, SLICE_STRIDE as u64)?;
         destination_stride(a, 3, 5)?;
+        a.mul_reg64(5, 5, 6)?;
+        destination_stride(a, 4, 5)?;
     }
     region_address(a, 22, D_STAGE)?;
     publish_span(a, 22, D_STAGE_END)?;
@@ -1491,7 +1576,7 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
             a.mov_imm64(1, u64::from(part))?;
             a.mul_reg64(14, 12, 1)?;
             a.mov_imm64(3, u64::from(INPUT))?;
-            a.load(Width::Dword, 1, 31, ROW_BYTES)?;
+            a.load(Width::Dword, 1, 31, ROW_CHUNK)?;
             a.mul_reg64(1, 14, 1)?;
             a.add_reg64(1, 1, 3)?;
             a.store(Width::Dword, 1, 31, PART_FETCH + 8 * part)?;
@@ -1514,7 +1599,7 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
                 a.load(Width::Dword, 3, 22, 0x10)?;
                 a.add_reg64(3, 3, 2)?;
                 a.store(Width::Dword, 3, 22, 0x10)?;
-                a.load(Width::Dword, 2, 31, ROW_BYTES)?;
+                a.load(Width::Dword, 2, 31, ROW_CHUNK)?;
                 a.mul_reg64(2, 14, 2)?;
                 a.load(Width::Dword, 3, 22, 0x18)?;
                 a.add_reg64(3, 3, 2)?;

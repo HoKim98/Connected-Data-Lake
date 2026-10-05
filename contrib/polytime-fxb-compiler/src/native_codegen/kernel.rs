@@ -47,8 +47,10 @@ pub enum Kernel {
         floats: u8 },
 }
 
+/// Element type of an array term; `RoundedF32` reads an FP32 element and
+/// rounds it to the nearest-even BF16 value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Elem { Bf16, F32 }
+enum Elem { Bf16, F32, RoundedF32 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Term { Array(u8, Elem), Scalar(u8), Constant(u32), Apply(Op, Vec<Term>) }
@@ -217,6 +219,21 @@ fn term(summary: &Summary, id: Id) -> Option<Term> {
         && let Node::Input(register, _) = graph.node(value) {
         return Some(Term::Array(*register, Elem::Bf16));
     }
+    if let Some(bits) = rounded_input(summary, id) {
+        let register = match graph.node(bits) {
+            Node::Input(register, Mem::WORD) => Some(*register),
+            Node::Unary(Op::ToBits, 32, value) => match term(summary, *value) {
+                Some(Term::Array(register, Elem::F32)) => Some(register),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(register) = register { return Some(Term::Array(register, Elem::RoundedF32)); }
+        // A rounded expression: `FromBits` marks its BF16 rounding.
+        if let Node::Unary(Op::ToBits, 32, value) = graph.node(bits) {
+            return Some(Term::Apply(Op::FromBits, vec![term(summary, *value)?]));
+        }
+    }
     Some(match graph.node(id) {
         Node::Input(register, Mem::FLOAT) => Term::Array(*register, Elem::F32),
         Node::Unary(Op::FromBits, 32, value) => match graph.node(*value) {
@@ -238,7 +255,43 @@ fn rounded_bf16(summary: &Summary, id: Id) -> Option<Id> {
     let graph = &summary.graph;
     let Node::Binary(Op::ShrU, 32, sum, shift) = graph.node(id) else { return None };
     if graph.constant(*shift) != Some(16) { return None; }
-    let Node::Binary(Op::Add, 32, a, b) = graph.node(*sum) else { return None };
+    match graph.node(rounded_sum(summary, *sum)?) {
+        Node::Unary(Op::ToBits, 32, value) => Some(*value),
+        _ => None,
+    }
+}
+
+/// The bit pattern of the FP32 value `x` of `from_bits(rne_bf16_bits(x) << 16)`:
+/// its BF16 rounding as an FP32 value, the high half kept by a shift pair
+/// or a mask.
+fn rounded_input(summary: &Summary, id: Id) -> Option<Id> {
+    let graph = &summary.graph;
+    let Node::Unary(Op::FromBits, 32, bits) = graph.node(id) else { return None };
+    match graph.node(*bits) {
+        Node::Binary(Op::Shl, 32, value, shift) if graph.constant(*shift) == Some(16) => {
+            let value = match graph.node(*value) {
+                Node::Unary(Op::Zext, 2, inner) => *inner,
+                Node::Binary(Op::And, 32, inner, mask) if graph.constant(*mask) == Some(0xffff)
+                    => *inner,
+                _ => *value,
+            };
+            match graph.node(value) {
+                Node::Binary(Op::ShrU, 32, sum, shift) if graph.constant(*shift) == Some(16) =>
+                    rounded_sum(summary, *sum),
+                _ => None,
+            }
+        }
+        Node::Binary(Op::And, 32, sum, mask)
+            if matches!(graph.constant(*mask), Some(0xffff_0000 | -0x1_0000)) =>
+            rounded_sum(summary, *sum),
+        _ => None,
+    }
+}
+
+/// The bit pattern `x` of `x + 0x7fff + ((x >> 16) & 1)`.
+fn rounded_sum(summary: &Summary, sum: Id) -> Option<Id> {
+    let graph = &summary.graph;
+    let Node::Binary(Op::Add, 32, a, b) = graph.node(sum) else { return None };
     let biased = |id: Id| match graph.node(id) {
         Node::Binary(Op::Add, 32, bits, bias) if graph.constant(*bias) == Some(0x7fff) => Some(*bits),
         _ => None,
@@ -252,12 +305,8 @@ fn rounded_bf16(summary: &Summary, id: Id) -> Option<Id> {
             },
         _ => None,
     };
-    let bits = match (biased(*a), parity(*b), biased(*b), parity(*a)) {
-        (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) if x == y => x,
-        _ => return None,
-    };
-    match graph.node(bits) {
-        Node::Unary(Op::ToBits, 32, value) => Some(*value),
+    match (biased(*a), parity(*b), biased(*b), parity(*a)) {
+        (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) if x == y => Some(x),
         _ => None,
     }
 }
@@ -394,6 +443,33 @@ fn elementwise(summary: &mut Summary) -> Option<Kernel> {
     let value = term(summary, value)?;
     let Term::Apply(op, operands) = &value else { return None };
     let kernel = |length| -> Option<Kernel> {
+        // `bf16(bf16(silu(g)) · u)` of an FP32 array g and a BF16 array u or
+        // the BF16 rounding of an FP32 array u.
+        if *op == Op::FMul && out == Elem::Bf16 && let [a, b] = operands.as_slice() {
+            let silu = |term: &Term| -> Option<u8> {
+                let Term::Apply(Op::FromBits, rounded) = term else { return None };
+                let [Term::Apply(Op::FMul, product)] = rounded.as_slice() else { return None };
+                let [x, y] = product.as_slice() else { return None };
+                let (argument, other) = sigmoid_argument(x).map(|argument| (argument, y))
+                    .or_else(|| sigmoid_argument(y).map(|argument| (argument, x)))?;
+                match (argument, other) {
+                    (Term::Array(g, Elem::F32), Term::Array(h, Elem::F32)) if g == h => Some(*g),
+                    _ => None,
+                }
+            };
+            let found = match (a, b) {
+                (other, Term::Array(up, element @ (Elem::RoundedF32 | Elem::Bf16)))
+                | (Term::Array(up, element @ (Elem::RoundedF32 | Elem::Bf16)), other) =>
+                    silu(other).map(|gate| (gate, *up, *element)),
+                _ => None,
+            };
+            if let Some((lhs, rhs, element)) = found {
+                let format = if element == Elem::Bf16 { BinaryFormat::SiluBf16ToBf16 }
+                    else { BinaryFormat::SiluRoundedF32ToBf16 };
+                return Some(Kernel::Binary { operation: BinaryOperation::SigmoidMul,
+                    format, lhs, rhs, output, length });
+            }
+        }
         if *op == Op::FMul && let [a, b] = operands.as_slice() {
             let pair = sigmoid_argument(a).map(|argument| (argument, b))
                 .or_else(|| sigmoid_argument(b).map(|argument| (argument, a)));

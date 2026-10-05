@@ -166,7 +166,7 @@ wasm-direct는 기본 eDMA인 io-uring으로 실행하고 명령은 `wasm-direct
 guest의 파일과 소켓은 io-uring 규칙을 따른다. 오래 쓰는 디스크립터(`RUN/input`, `RUN/frame`, watch의 `DIR/frame`·`DIR/input`, X11 소켓)는
 `File::forget()`·`into_raw_fd()`로 원시 디스크립터로 들고, 성공·오류 모든 경로에서 `close().await`로 닫은 뒤 결과를 돌려준다.
 짧게 쓰는 파일(인자, WAD, DOOM 저장 파일, Xauthority, `/etc/hosts`, `/proc/self/stat`)은 열기 → 작업 → `close().await` → 작업 결과 순서를 지킨다.
-io-uring eDMA는 `O_CREAT`가 붙은 열기에만 열기 플래그를 커널로 전달하므로, 쓰기용 열기는 `create()`를 함께 붙인다.
+io-uring eDMA는 `O_CREAT` 열기의 플래그를 그대로, 그 밖의 열기는 파일 소유자 전용인 `O_NOATIME`을 뺀 플래그를 커널로 전달한다.
 watch의 `DIR/frame`은 `read_only()`로, `DIR/input`은 `read_write().create()`로 연다. 링을 만드는 쪽은 모두 호출한 계정의 uid로 `DIR/input`을 만든다(device play의 serve는 `npu-vm.sh`의 `reset_run_dir`가 `SUDO_UID:SUDO_GID`로 넘긴다).
 
 ## 실행: GPU 뷰어
@@ -370,14 +370,15 @@ R=/mnt/build/polydoom/target/release/polydoom-rngd
 POLY=/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly
 $R --poly $POLY --iwad /mnt/build/polydoom/wad/doom1.wad --args '-warp 1 1' --run-dir RUN \
    --tics 105 --fast --no-count --png shots --png-every 25      # RUN/input 링 → mailbox, 프레임 → RUN/frame
-$R --poly $POLY --iwad doom.wad --backend device --devfs /dev/rngd --chip N \
-   --bootloader bootloader.signed --firmware firmware.bin        # 실제 PE, N = lease 카드의 관리 index
+$R --poly $POLY --iwad doom.wad --backend device \
+   --bootloader bootloader.signed --firmware firmware.bin        # 실제 PE, polylogy lease 카드 1장
 /mnt/build/polydoom/target/release/polydoom-viewer snap RUN/frame out.png
 ```
 
 - 옵션: `--backend emulate|device`, `--tics N`(tic_limit), `--frames N`, `--fast`(가상 35 Hz 시계로 연속 호출, 기본은 35 Hz 벽시계 페이싱), `--split`(tic + render),
   `--linear-mib N`(기본 4096), `--memory cached|device`, `--no-count`, `--count-alias`, `--max-instructions N`, `--zero-mib N`(device 기본 512),
   `--png DIR --png-every N`(기본 35), `--cache DIR`, `--program DIR`(저장한 프로그램을 `--poly` 대신 실행), `--compile-only`, `--devfs`, `--chip`, `--pe-mask`, `--bootloader`, `--firmware`, `--timeout-ms`(기본 60000). run 디렉터리 기본값은 `$POLYDOOM_RUN`이다.
+- device 카드: `--chip N`은 자체 모듈이 serve 중인 관리 index N을 쓴다. `--chip`을 생략하면 `PeDevice::open`이 `DeviceClaim`으로 free 카드 1장을 polylogy lease로 받고(reset → 러너 옆 `furiosa_rngd.ko` insmod → bind), lease cluster의 첫 PE부터 `--pe-mask`를 세며, 러너 종료가 lease를 반납한다(unbind → rmmod).
 - 프로그램 캐시: `--cache DIR`, 기본은 `$POLYDOOM_RNGD_CACHE` 또는 `/mnt/build/polydoom/rngd-cache` 아래 `<guest>.<frame|split>/`(`program.txt`, `data.bin`, `<entry>.text`). 키는 `.poly` 정규 경로·크기·mtime(ns), 러너 실행 파일의 크기·mtime(ns), 선형 메모리 크기, 진입점 목록이다. 저장은 형제 디렉터리를 채운 뒤 이름을 바꾸므로 읽는 쪽은 온전한 프로그램 하나를 본다. play-build guest의 boot + frame 컴파일은 66 s이고, 키가 맞는 실행은 캐시를 곧바로 쓴다.
 - 선형 메모리는 기본 4 GiB이고 힙 끝은 그 꼭대기에서 16 MiB 아래(0xff000000)다. 실제 사용량은 정적 데이터 236,508 B, 힙 최고점 약 6 MiB, WAD 4.2 MB, guest 프레임이다.
 - 아레나(HBM): `[0, 4 GiB)` 선형 메모리(host area에 호출 블록 64 B, mailbox, 인자, WAD), `[4 GiB, +2 MiB)` 레지스터 파일과 네이티브 스택, 그 위에 64 KiB 정렬 진입점 텍스트.
@@ -431,11 +432,11 @@ ssh furiosa-npu-sandbox sudo env POLYDOOM_RNGD_TICS=0 /mnt/build/polydoom-rngd-v
 ```
 
 - stage 입력(워크스테이션): `POLYDOOM_RNGD_LOCAL_BINARY`(`/mnt/build/polydoom/target/release/polydoom-rngd`), `POLY`(play-build `.poly`), `POLYDOOM_VIEWER`, `WASM_DIRECT`(`wasm-direct-production`, stage에서 `wasm-direct`로 링크), `POLYDOOM_WAD_DIR`, `RNGD_FIRMWARE_DIR`, `RNGD_MODULE`, `RNGD_KERNEL_STAGE`, `POLYLOGY_CONTROL`(`/mnt/build/polydoom/bin/polylogy_control.poly`), `POLYTIME_NPU_CLAIM`(`/mnt/build/polydoom/bin/polytime-npu-claim`). 워크스테이션 미러 `/mnt/build/polydoom-rngd-vm/stage`가 노드와 같은 경로와 초 단위 mtime을 가지므로 미러에서 만든 `program/`의 키가 노드의 키와 같다.
-- serve 전제: polylogy가 RNGD class(`$stage/polytime-npu-claim --class`, `POLYDOOM_RNGD_MKDIR_LOCKS`의 mkdir lock 포함)의 free 카드 한 장을 VFIO-mode lease로 내주고, MemAvailable이 VM 메모리 + `POLYDOOM_RNGD_MEM_MARGIN_MIB`(2048)보다 크다. stage의 `polylogy_control.poly`를 `$stage/wasm-direct run --edma-kind blocking`이 실행한다.
-- serve 순서: prepare(initramfs) → polylogy `acquire`(vfio-pci 인계) → polylogy `vm`(4 vCPU, `POLYDOOM_RNGD_GUEST_MEM` 기본 2 GiB, 카드 NUMA node, 직렬 출력 `/run/polylogy/vm/<lease>.log`) → VM 안 `insmod furiosa_rngd.ko` → 모듈이 만든 `/dev/rngd/npu<N>mgmt`의 N →
-  `polydoom-rngd --backend device --memory cached --devfs /dev/rngd --chip N --pe-mask 1 --bootloader $stage/bootloader.signed --firmware $stage/firmware.bin --timeout-ms 60000 --poly $stage/polydoom_guest.poly --program $stage/program --iwad $stage/doom.wad --args '-warp 1 1' --tics 350 --run-dir /trace/run --png /trace/shots --png-every 70`
-  → `POLYDOOM_RNGD_EXIT rc=N` → polylogy `release`(VM 종료, lease 전 binding 복원) → `work/trace/rngd-last.png`(`polydoom-viewer snap`).
+- serve 전제: polylogy가 RNGD class(`$stage/polytime-npu-claim --class`, `POLYDOOM_RNGD_MKDIR_LOCKS`의 mkdir lock 포함)의 free 카드 한 장을 VFIO-mode lease로 내주고, MemAvailable이 VM 메모리 + `POLYDOOM_RNGD_MEM_MARGIN_MIB`(2048)보다 크다. stage의 `polylogy_control.poly`를 `$stage/wasm-direct run`이 기본 eDMA(io-uring)로 실행한다.
+- serve 순서: prepare(initramfs) → polylogy `acquire`(vfio-pci 인계) → polylogy `vm`(`POLYDOOM_RNGD_CPUS` 기본 4 vCPU, `POLYDOOM_RNGD_GUEST_MEM` 기본 2 GiB, 카드 NUMA node, 직렬 출력 `/run/polylogy/vm/<lease>.log`) → VM 안 러너의 polylogy lease(reset → `/usr/bin/furiosa_rngd.ko` busybox insmod → bind) →
+  `polydoom-rngd --backend device --memory cached --pe-mask 1 --bootloader $stage/bootloader.signed --firmware $stage/firmware.bin --timeout-ms 60000 --poly $stage/polydoom_guest.poly --program $stage/program --iwad $stage/doom.wad --args '-warp 1 1' --tics 350 --run-dir /trace/run --png /trace/shots --png-every 70`
+  → 러너 lease 반납(unbind → rmmod) → `POLYDOOM_RNGD_EXIT rc=N` → polylogy `release`(VM 종료, lease 전 binding 복원) → `work/trace/rngd-last.png`(`polydoom-viewer snap`).
 - 공유: stage를 노드와 같은 경로에 읽기 전용 9p로, `work/trace`를 `/trace`에 읽기·쓰기 9p로 붙인다. stage가 읽기 전용이므로 VM 안 러너는 `--program $stage/program`으로 저장한 프로그램을 그대로 실행하고, `program.txt`의 키 줄이 그 출처를 적는다. prepare가 stage `.poly`와 러너의 키를 맞춰 보고, 키가 어긋나면 `program key differs ...`를 출력한다(`rngd-stage`를 다시 돌리면 맞는 프로그램이 들어간다).
 - watch: `$stage/wasm-direct run`이 stage `.poly`를 guest의 `-polydoom-watch DIR -polydoom-scale N` 모드로 실행한다(`POLYDOOM_WATCH_SCALE` 기본 2, `POLYDOOM_WATCH_ARGS`로 `-polydoom-fps N`, `-polydoom-aspect`, `-polydoom-mouse`를 더한다). `DIR/frame`에서 seq가 본문 앞뒤로 같은 새 프레임을 X11 창에 그리고 창의 키·마우스를 `DIR/input` 링에 쓴다. 러너가 매 프레임 이 링을 mailbox로 옮기므로 PC에서 NPU 위 DOOM을 직접 조작한다.
-- 환경 변수: `POLYDOOM_RNGD_TICS`(350), `_ARGS`(-warp 1 1), `_WAD`(`$stage/doom.wad`), `_CHIP`(모듈이 만든 관리 index), `_PE_MASK`(1), `_TIMEOUT_MS`(60000), `_MEMORY`(cached), `_PNG_EVERY`(70), `_GUEST_MEM`(2G), `_RUN_SECONDS`(900), `_MEM_MARGIN_MIB`(2048), `_OWNER_PID`, `_EXTRA`(러너 추가 옵션), `_ROOT`(`/mnt/build/polydoom-rngd-vm`), `_REMOTE`(`furiosa-npu-sandbox`).
+- 환경 변수: `POLYDOOM_RNGD_TICS`(350), `_ARGS`(-warp 1 1), `_WAD`(`$stage/doom.wad`), `_CHIP`(자체 모듈이 serve하는 관리 index, 비우면 VM 안 polylogy lease), `_CPUS`(4), `_PE_MASK`(1), `_TIMEOUT_MS`(60000), `_MEMORY`(cached), `_PNG_EVERY`(70), `_GUEST_MEM`(2G), `_RUN_SECONDS`(900), `_MEM_MARGIN_MIB`(2048), `_OWNER_PID`, `_EXTRA`(러너 추가 옵션), `_ROOT`(`/mnt/build/polydoom-rngd-vm`), `_REMOTE`(`furiosa-npu-sandbox`).
 - 워크스테이션 측정(에뮬레이트 PE + watch, Xvfb): 195 프레임 전부 창에 표시, X11 키 7건이 입력 링을 지나 전진·발사(탄약 50→49)·회전으로 반영, 2.2–3.6 frames/s(에뮬레이터 속도).

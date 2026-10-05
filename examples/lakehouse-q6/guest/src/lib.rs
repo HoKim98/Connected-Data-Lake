@@ -27,16 +27,27 @@ use parquet::{
     },
 };
 use serde::{Deserialize, Serialize};
+#[cfg(not(feature = "gateway-fs"))]
+use wasm_direct_core::export;
 use wasm_direct_core::{
     error::Error,
-    export,
     fs::{File, FileOptions},
     futures::{StreamExt, TryStreamExt, stream},
     path::PathBuf,
     result::Result,
 };
-use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
+use wasm_direct_http::{HttpHandle, HttpResponse};
+#[cfg(not(feature = "gateway-fs"))]
+use wasm_direct_http::{LazyHttpHandle, offload};
 
+#[cfg(feature = "fs")]
+mod columns;
+#[cfg(feature = "gateway-fs")]
+mod content;
+#[cfg(feature = "gateway-fs")]
+mod route;
+#[cfg(feature = "fs")]
+mod scan;
 #[cfg(feature = "works")]
 mod works;
 
@@ -451,11 +462,11 @@ struct Query {
     depth: u32,
 }
 
-#[offload(
-    route = r"^/q6$",
-    method = "POST",
-    arch = "CPU",
-    protocol = "L7/http"
+// The `gateway-fs` artifact publishes `/q6-fs` (`src/route.rs`) as its one
+// route.
+#[cfg_attr(
+    not(feature = "gateway-fs"),
+    offload(route = r"^/q6$", method = "POST", arch = "CPU", protocol = "L7/http")
 )]
 pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let Query { depth } = handle.query()?;

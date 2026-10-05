@@ -8,9 +8,13 @@
 //! SNMP agent in scope over the core's UDP operations and joins switches,
 //! cables and forwarding tables into the graph.
 //!
+//! [`kube`] reads every Kubernetes context the config names through
+//! `kubectl` get and list calls, and [`route`] traces the network path from
+//! this machine to every cluster endpoint and node.
+//!
 //! Every read goes through the host operations of `wasm-direct-core`
-//! (`fs`, `fs_stream`, `pipe`, `socket`, `clock`, `time`); the same source
-//! builds for PolyASM guests and, with `std`, for the host.
+//! (`fs`, `fs_stream`, `pipe`, `process`, `socket`, `clock`, `time`); the
+//! same source builds for PolyASM guests and, with `std`, for the host.
 #![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
 #![no_std]
 
@@ -22,13 +26,16 @@ pub mod config;
 pub mod discover;
 pub mod fragment;
 pub mod kernel;
+pub mod kube;
 pub mod net;
 pub mod pci;
+pub mod route;
 #[cfg(feature = "snmp")]
 pub mod snmp;
 pub mod status;
 pub mod sysfs;
 pub mod system;
+pub mod tool;
 #[cfg(feature = "works")]
 mod works;
 

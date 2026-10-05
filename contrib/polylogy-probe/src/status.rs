@@ -32,7 +32,7 @@ use crate::{
     sysfs,
 };
 
-/// The state of one lock a class names without a per-card placeholder.
+/// The state of one lock a class names free of per-card placeholders.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineLock {
     pub class: String,
@@ -359,7 +359,7 @@ impl Context<'_> {
 /// Reports the availability of every function and annotates the graph.
 ///
 /// With `open_probe`, a VFIO group reads open when its character device
-/// answers `EBUSY`; without it, the walk stays on `/proc` and `/sys` and a
+/// answers `EBUSY`; otherwise the walk stays on `/proc` and `/sys` and a
 /// group reads open when a process command line names one of its functions.
 pub async fn status(
     observation: &Observation,

@@ -362,11 +362,28 @@ pub(super) fn derive(execution: &Execution, snapshot: &[CalleeSnapshot]) -> Resu
             .push(((values, callee.addresses), plans.first().map_or(0, |plan| plan.word_count)));
         planned.extend(plans.into_iter().zip(observed).map(|(plan, bucket)| (plan, bucket.words)));
     }
+    let family = tracer.carries_mxfp4();
     for (plan, _) in planned {
-        derived.stages.push(plan.stage.clone());
+        let mut stage = plan.stage.clone();
+        if family { mixture_family(&mut stage, plan.runtime.as_ref().map(|runtime| runtime.high)); }
+        derived.stages.push(stage);
         derived.plans.push(Arc::new(plan));
     }
     Ok(derived)
+}
+
+/// Stage keys of the expert-mixture family of device lowerings — the
+/// mixture, MXFP4 projection, row and sink-attention bodies — which an
+/// image holding an MXFP4 projection takes on every stage; each lowering
+/// replaces only the records of a stage's closure its cases select. A class
+/// stage's attention body sizes its score rows by the class's high value.
+fn mixture_family(stage: &mut Value, high: Option<u64>) {
+    let Some(object) = stage.as_object_mut() else { return };
+    for key in ["moe", "mxfp4", "rows"] { object.insert(key.into(), serde_json::json!({})); }
+    object.insert("attention".into(), match high {
+        Some(high) => serde_json::json!({"max_columns": high}),
+        None => serde_json::json!({}),
+    });
 }
 
 /// Class plans of one callee and the reference calls that admit them.

@@ -318,6 +318,32 @@ unsafe fn attention_input(hidden: *const u16, gamma: *const u16, q_weight: *cons
     }
 }
 
+/// Input normalization, biased Q/K/V projections and RoPE, with the new key
+/// and value rows written to `key` and `value` [tokens, KV heads · head
+/// width]: the arithmetic of [`attention_input`] before its cache writes.
+#[allow(clippy::too_many_arguments)]
+unsafe fn attention_rows(hidden: *const u16, gamma: *const u16, q_weight: *const u16,
+    q_bias: *const u16, k_weight: *const u16, k_bias: *const u16, v_weight: *const u16,
+    v_bias: *const u16, rope: *const u16, positions: *const i32, key: *mut u16, value: *mut u16,
+    query: *mut u16, workspace: *mut u8, tokens: usize, hidden_width: usize, query_heads: usize,
+    kv_heads: usize, head_width: usize, epsilon: f32) {
+    unsafe {
+        let query_width = query_heads * head_width;
+        let kv_width = kv_heads * head_width;
+        let normalized = workspace.cast::<u16>();
+        let projected = workspace.add(align(2 * tokens * hidden_width)).cast::<f32>();
+        rms_norm_rows(hidden, gamma, normalized, tokens, hidden_width, epsilon);
+        matmul_f32(normalized, q_weight, projected, tokens, query_width, hidden_width);
+        bias_rows(projected, q_bias, query, tokens, query_width);
+        matmul_f32(normalized, k_weight, projected, tokens, kv_width, hidden_width);
+        bias_rows(projected, k_bias, key, tokens, kv_width);
+        matmul_f32(normalized, v_weight, projected, tokens, kv_width, hidden_width);
+        bias_rows(projected, v_bias, value, tokens, kv_width);
+        rotate_rows(query, rope, positions, tokens, query_heads, head_width);
+        rotate_rows(key, rope, positions, tokens, kv_heads, head_width);
+    }
+}
+
 /// Embedding, input normalization, biased Q/K/V projections, RoPE and cache
 /// writes of decoder layer 0.
 ///
@@ -369,6 +395,7 @@ struct Mixture {
 }
 
 impl Mixture {
+    #[inline(never)]
     unsafe fn read(words: *const u64, first: usize) -> Self {
         unsafe {
             Self {
@@ -515,6 +542,46 @@ pub fn mid_tokenwise_moe(words: *const u64) {
     }
 }
 
+/// [`first_tokenwise`] with the new key and value rows as outputs: words 11
+/// and 12 receive the rows [T, KV heads · head width] the attention stage
+/// writes into its caches; word 10 stays unread.
+pub fn first_tokenwise_rows(words: *const u64) {
+    unsafe {
+        let tokens = word(words, 17) as usize;
+        let hidden_width = word(words, 18) as usize;
+        let embedding = address::<u16>(words, 0);
+        let ids = address::<i32>(words, 1);
+        let hidden = address::<u16>(words, 15);
+        for token in 0..tokens {
+            core::ptr::copy_nonoverlapping(
+                embedding.add(*ids.add(token) as usize * hidden_width),
+                hidden.add(token * hidden_width), hidden_width);
+        }
+        attention_rows(hidden, address(words, 13), address(words, 2), address(words, 3),
+            address(words, 4), address(words, 5), address(words, 6), address(words, 7),
+            address(words, 8), address(words, 9), address(words, 11), address(words, 12),
+            address(words, 14), address(words, 16), tokens, hidden_width, word(words, 19) as usize,
+            word(words, 20) as usize, word(words, 21) as usize, scalar(words, 22));
+    }
+}
+
+/// [`mid_tokenwise_moe`] with the next layer's new key and value rows as
+/// outputs: words 25 and 26 receive the rows the attention stage writes into
+/// its caches. Word 30 is the workspace of [`mixture_bytes`] and word 24 the
+/// workspace of [`attention_input_bytes`].
+pub fn mid_tokenwise_moe_rows(words: *const u64) {
+    unsafe {
+        let shape = Mixture::read(words, 31);
+        let hidden = address::<u16>(words, 29);
+        mixture(words, hidden, address(words, 30), shape);
+        attention_rows(hidden, address(words, 27), address(words, 16), address(words, 17),
+            address(words, 18), address(words, 19), address(words, 20), address(words, 21),
+            address(words, 22), address(words, 23), address(words, 25), address(words, 26),
+            address(words, 28), address(words, 24), shape.tokens, shape.hidden, shape.query_heads,
+            shape.kv_heads, shape.head_width, shape.epsilon);
+    }
+}
+
 /// Workspace bytes of [`last_tokenwise_moe_with_lm_head`].
 pub const fn last_bytes(tokens: usize, hidden: usize, intermediate: usize,
     experts: usize) -> usize {
@@ -545,6 +612,35 @@ pub fn last_tokenwise_moe_with_lm_head(words: *const u64) {
     }
 }
 
+/// Vocabulary rows one contraction call of [`last_tokenwise_rows`] takes.
+pub const HEAD_ROWS: usize = 1 << 15;
+
+/// [`last_tokenwise_moe_with_lm_head`] with the vocabulary projection of each
+/// token row in contraction calls of at most [`HEAD_ROWS`] vocabulary rows.
+pub fn last_tokenwise_rows(words: *const u64) {
+    unsafe {
+        let shape = Mixture::read(words, 20);
+        let vocabulary = word(words, 32) as usize;
+        let workspace = address::<u8>(words, 19);
+        let hidden = workspace.cast::<u16>();
+        let normalized = workspace.add(align(2 * shape.tokens * shape.hidden)).cast::<u16>();
+        mixture(words, hidden, workspace.add(2 * align(2 * shape.tokens * shape.hidden)), shape);
+        rms_norm_rows(hidden, address(words, 16), normalized, shape.tokens, shape.hidden,
+            shape.epsilon);
+        let head = address::<u16>(words, 17);
+        let logits = address::<u16>(words, 18);
+        for token in 0..shape.tokens {
+            let mut first = 0;
+            while first < vocabulary {
+                let rows = (vocabulary - first).min(HEAD_ROWS);
+                matmul_bf16(normalized.add(token * shape.hidden), head.add(first * shape.hidden),
+                    logits.add(token * vocabulary + first), 1, rows, shape.hidden);
+                first += rows;
+            }
+        }
+    }
+}
+
 /// Grouped-query attention with per-head sinks over gathered cache slots.
 ///
 /// Inputs 0..5 follow the attention operand order: 0 query [B·q, Qh·D], 1
@@ -561,6 +657,7 @@ pub fn last_tokenwise_moe_with_lm_head(words: *const u64) {
 /// Each head scores `bf16(Σ q·k · scale)` and normalizes over the selected
 /// keys plus its sink logit; the sink takes probability mass and adds no
 /// value row. Probabilities round to BF16 before the value sum.
+#[inline(never)]
 unsafe fn attend(words: *const u64) {
     unsafe {
         let batch = word(words, 8) as usize;
@@ -591,12 +688,13 @@ unsafe fn attend(words: *const u64) {
                         .min(gather_width - mask_width)
                 };
                 let line = sequence * queries + row;
+                // Every column within the gather list reads its entry, so a
+                // call's reads follow its extents and the mask selects.
                 let selected = |column: usize| -> Option<usize> {
                     let entry = origin + column;
-                    if entry >= gather_width || *mask.add(line * mask_width + column) == 0 {
-                        return None;
-                    }
+                    if entry >= gather_width { return None; }
                     let slot = *gather.add(sequence * gather_width + entry);
+                    if *mask.add(line * mask_width + column) == 0 { return None; }
                     (slot >= 0).then_some(slot as usize)
                 };
                 for head in 0..query_heads {
@@ -655,6 +753,79 @@ pub fn full_attention(words: *const u64) {
 /// word 16 holds the window.
 pub fn sliding_window_attention(words: *const u64) {
     unsafe { attend(words) }
+}
+
+/// [`attend`] over one sequence of `queries` rows against `columns` gathered
+/// keys, the whole gather list under the mask, which carries any window:
+/// words 0..7 of [`attend`], then 8 query heads, 9 KV heads, 10 head width,
+/// 11 score scale bits.
+unsafe fn attend_rows(words: *const u64, queries: u64, columns: u64) {
+    unsafe {
+        let mut operands = [0_u64; 17];
+        for (index, operand) in operands.iter_mut().enumerate().take(8) { *operand = word(words, index); }
+        operands[8] = 1;
+        operands[9] = queries;
+        operands[10] = columns;
+        operands[11] = columns;
+        for index in 0..4 { operands[12 + index] = word(words, 8 + index); }
+        attend(operands.as_ptr());
+    }
+}
+
+/// Writes the new key and value rows (words 13 and 14, [rows, KV heads ·
+/// head width]) into the caches (words 2 and 3) at the slots of word 15,
+/// then attends.
+unsafe fn cache_and_attend(words: *const u64, queries: u64, columns: u64) {
+    unsafe {
+        let width = (word(words, 9) * word(words, 10)) as usize;
+        scatter_rows(address(words, 13), address(words, 15), address(words, 2), queries as usize, width);
+        scatter_rows(address(words, 14), address(words, 15), address(words, 3), queries as usize, width);
+        attend_rows(words, queries, columns)
+    }
+}
+
+/// Writes the causal mask of `rows` rows over `rows` keys into `mask`
+/// [rows, rows]: column `j` of row `i` selects `j ≤ i`, and with a nonzero
+/// `window` also `i − j < window`.
+unsafe fn causal_mask(mask: *mut u8, rows: usize, window: usize) {
+    unsafe {
+        for row in 0..rows {
+            for column in 0..rows {
+                *mask.add(row * rows + column) = (column <= row && (window == 0 || row - column < window)) as u8;
+            }
+        }
+    }
+}
+
+/// Attention of a prompt that starts at position 0: word 12 holds its `T`
+/// rows, which are also its gathered keys and mask columns (gather `[T]`);
+/// the stage writes the causal mask `[T, T]` into word 4. Words 0..11 follow
+/// [`attend_rows`]; words 13..15 hold the prompt's key rows, value rows and
+/// cache slots, written into the caches first.
+pub fn prefill_attention(words: *const u64) {
+    unsafe {
+        let rows = word(words, 12);
+        causal_mask(address(words, 4), rows as usize, 0);
+        cache_and_attend(words, rows, rows)
+    }
+}
+
+/// [`prefill_attention`] of a sliding-window layer: word 16 holds the window
+/// the causal mask keeps.
+pub fn prefill_window_attention(words: *const u64) {
+    unsafe {
+        let rows = word(words, 12);
+        causal_mask(address(words, 4), rows as usize, word(words, 16) as usize);
+        cache_and_attend(words, rows, rows)
+    }
+}
+
+/// Attention of one decoded row against `A` gathered keys, full or windowed
+/// by its gather list: word 12 holds `A` (mask `[1, A]`, gather `[A]`).
+/// Words 0..11 follow [`attend_rows`]; words 13..15 hold the row's key,
+/// value and cache slot, written into the caches first.
+pub fn decode_attention(words: *const u64) {
+    unsafe { cache_and_attend(words, 1, word(words, 12)) }
 }
 
 fn sampler_bf16(value: f32) -> f32 {
@@ -862,9 +1033,11 @@ pub fn greedy_sample(words: *const u64) {
             let allowed = mask.add(sample * vocabulary);
             let mut best = -1_i32;
             let mut maximum = f32::NEG_INFINITY;
+            // Every token's score is read, so a call's reads follow its
+            // extents and the mask selects.
             for token in 0..vocabulary {
-                if *allowed.add(token) == 0 { continue; }
                 let score = bf16_read(row, token);
+                if *allowed.add(token) == 0 { continue; }
                 if best < 0 || score > maximum {
                     maximum = score;
                     best = token as i32;

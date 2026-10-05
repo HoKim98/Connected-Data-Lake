@@ -153,10 +153,16 @@ impl EdfStage {
                     let public_index = host.tensor_index;
                     placeholders.insert(public_index, host.placeholder);
                     node_order.push(EdfNodePosition::Copy(copy_nodes.len()));
+                    // A device-to-host copy pairs each chip's device range
+                    // (source) with its host range (destination).
+                    let fragments = host.fragments_by_chip.iter().map(|chip| chip.iter()
+                        .map(|fragment| CopyFragment { source: fragment.destination.clone(),
+                            destination: fragment.source.clone() })
+                        .collect::<Vec<_>>()).collect::<Vec<_>>();
                     copy_nodes.push(EdfCopyNode {
                         input: device_index,
                         output: public_index,
-                        srcs_and_dsts: copy_fragments_by_chip(&host.fragments_by_chip),
+                        srcs_and_dsts: copy_fragments_by_chip(&fragments),
                         is_htod: false,
                     });
                     public_index

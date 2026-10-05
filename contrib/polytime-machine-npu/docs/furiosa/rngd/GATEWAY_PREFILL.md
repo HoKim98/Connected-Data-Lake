@@ -4,11 +4,9 @@ Gateway prefill attention은 attention leaf의 tensor unit 경로([ATTENTION_TEN
 
 | 항목 (`benchmarks/rngd-qwen-gateway-*`) | gateway | own-fxb | 공식 |
 |---|---|---|---|
-| 입력 48·출력 16 token 요청 | 134.68 ms | 182.49 ms | 161.39 ms |
-| gateway/공식, gateway/own-fxb | 0.835 [0.820, 0.850] | 0.738 [0.727, 0.750] | |
-| 입력 85·출력 16 token(warm-up 밖 길이) | 159.33 ms | 212.60 ms | 160.60 ms |
-| gateway/공식, gateway/own-fxb | 0.993 [0.965, 1.021] | 0.750 [0.724, 0.777] | |
-| 공식과 같은 token id, 48 / 85 | 40/40, 20/20 | 40/40, 20/20 | |
+| 입력 48 / 80 / 110·출력 16 token 요청 | 123.62 / 138.73 / 150.93 ms | | 158.73 / 160.14 / 159.51 ms |
+| gateway/공식 48 / 80 / 110 | 0.779 [0.766, 0.794] / 0.867 [0.851, 0.883] / 0.947 [0.932, 0.963] | | |
+| 공식과 같은 token id, 길이마다 | 92/92 | | |
 | prefill stage 85 token: mid / attention | 1246 / 223 µs | | |
 | decode attention A 49..64 / 86..101 | 72.0 / 105.1 µs | | |
 

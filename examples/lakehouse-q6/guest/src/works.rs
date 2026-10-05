@@ -27,9 +27,9 @@ use wasm_direct_core::{
 use crate::{InputFile, invalid_data, q6_files};
 
 /// The data files of one materialization.
-const FILE_COUNT: u32 = 50;
+pub(crate) const FILE_COUNT: u32 = 50;
 /// The rows of one data file: TPC-H scale factor 1 over [`FILE_COUNT`] files.
-const FILE_ROWS: u32 = 120_000;
+pub(crate) const FILE_ROWS: u32 = 120_000;
 /// TPC-H scale factor 1 parts, the domain of `l_partkey`.
 const PARTS: u64 = 200_000;
 /// 1992-01-01 and 1998-08-02 as days since the epoch, the `o_orderdate`
@@ -376,19 +376,24 @@ async fn prepare_volume() -> Result<()> {
 
 #[export(namespace = "lakehouse", name = "generate")]
 async fn generate() -> Result<()> {
+    write_lineitem(FILE_COUNT, FILE_ROWS).await
+}
+
+/// Writes `count` lineitem files of `rows` rows each under `lakehouse/` and
+/// `control/generated.json`; file `n` draws its values from seed `n + 1`.
+pub(crate) async fn write_lineitem(count: u32, rows: u32) -> Result<()> {
     let started = now_ms().await?;
     mkdir(DATA_DIR).await?;
     mkdir("control").await?;
-    let mut files = Vec::with_capacity(FILE_COUNT as usize);
-    for index in 0..FILE_COUNT {
-        let bytes =
-            parquet(&lineitem(u64::from(index) + 1, FILE_ROWS), FILE_ROWS);
+    let mut files = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let bytes = parquet(&lineitem(u64::from(index) + 1, rows), rows);
         let name = format!("lineitem-{index:03}.parquet");
         let size = bytes.len() as u64;
         replace(&format!("{DATA_DIR}/{name}"), bytes).await?;
         files.push(DataFile {
             path: name,
-            rows: u64::from(FILE_ROWS),
+            rows: u64::from(rows),
             bytes: size,
         });
     }

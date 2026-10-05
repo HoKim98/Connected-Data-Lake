@@ -278,6 +278,12 @@ impl RngdSession {
     pub fn upload_bootstrap(&mut self, image: &[u8]) -> io::Result<()> {
         if image.is_empty() || !self.groups.is_empty() { return Err(invalid("PE bootstrap upload geometry")); }
         let window = PeWindow::open(self)?;
+        if std::env::var_os("POLYTIME_ATU_DUMP").is_some() {
+            match super::management_atu::dump_atu(self, self.config.pe_mask) {
+                Ok(text) => eprint!("Polytime ATU dump npu{} virtual={} baseline\n{text}", self.config.chip, self.virtual_id),
+                Err(error) => eprintln!("Polytime ATU dump npu{} baseline error {error}", self.config.chip),
+            }
+        }
         for (mask, _) in group_names(self.config.pe_mask)? {
             super::management_atu::prepare(self, mask, self.virtual_id)
                 .map_err(|error| io::Error::new(error.kind(), format!("PE ATU setup mask={mask:#x}: {error}")))?;
@@ -286,11 +292,22 @@ impl RngdSession {
             preparation[..4].copy_from_slice(&(u32::from(mask) | 0xc000_0000).to_le_bytes());
             preparation[4..8].copy_from_slice(&32u32.to_le_bytes());
             preparation[8..].copy_from_slice(&(reserved.as_mut_ptr() as u64).to_le_bytes());
+            // The firmware's PE initialization releases the NEC and PEC
+            // clocks and resets under a 500 MHz PE frequency limit and then
+            // restores the operating limit (commands 211 and 210).
+            let operating = frequency_limit(self, None)?;
+            frequency_limit(self, Some(PE_RELEASE_FREQUENCY))?;
             let copied = control(&self.channels[0], 4, 16, preparation.as_mut_ptr().cast())
-                .map_err(|error| io::Error::new(error.kind(), format!("PE core preparation mask={mask:#x}: {error}")))?;
+                .map_err(|error| io::Error::new(error.kind(), format!("PE core preparation mask={mask:#x}: {error}")));
+            frequency_limit(self, Some(operating))?;
+            let copied = copied?;
             if copied != 32 { return Err(invalid("PE bootstrap SFR geometry extent")); }
             let controls = super::sfr::group_controls(self, mask, &reserved)
                 .map_err(|error| io::Error::new(error.kind(), format!("PE group controls mask={mask:#x}: {error}")))?;
+            eprintln!("Polytime PE group npu{} mask={mask:#x} virtual={} reserved slices {:?} controls {:?} {}",
+                self.config.chip, self.virtual_id, reserved, controls.iter().flatten()
+                    .map(|control| (control.reserved_slice, control.dma_base, control.dma_enable)).collect::<Vec<_>>(),
+                super::sfr::ManagementBus::new(self).describe(mask).unwrap_or_else(|error| error.to_string()));
             for pe in 0..8u8 {
                 if mask & (1 << pe) == 0 { continue; }
                 let bound = pe_bootstrap::bind_image(image, self.config.chip, pe,
@@ -330,6 +347,12 @@ impl RngdSession {
             groups.push(PeGroup { mask, files });
         }
         self.groups = groups;
+        if std::env::var_os("POLYTIME_ATU_DUMP").is_some() {
+            match super::management_atu::dump_atu(self, self.config.pe_mask) {
+                Ok(text) => eprint!("Polytime ATU dump npu{} virtual={} configured\n{text}", self.config.chip, self.virtual_id),
+                Err(error) => eprintln!("Polytime ATU dump npu{} configured error {error}", self.config.chip),
+            }
+        }
         for group in 0..self.groups.len() {
             if let Err(error) = self.init_runtime(group, 60_000) {
                 let mask = self.groups[group].mask;
@@ -343,8 +366,13 @@ impl RngdSession {
     /// Boot stage, exception words and SQ indices each PE of `mask` published.
     pub fn boot_report(&self, mask: u8) -> io::Result<Vec<String>> {
         let window = PeWindow::open(self)?;
-        (0..8u8).filter(|pe| mask & (1 << pe) != 0)
-            .map(|pe| window.boot_report(self, pe, self.virtual_id * 8 + u32::from(pe))).collect()
+        let mut rows = (0..8u8).filter(|pe| mask & (1 << pe) != 0)
+            .map(|pe| window.boot_report(self, pe, self.virtual_id * 8 + u32::from(pe))).collect::<io::Result<Vec<_>>>()?;
+        if std::env::var_os("POLYTIME_ATU_DUMP").is_some() {
+            rows.push(format!("engines{}", super::sfr::ManagementBus::new(self).engines(mask, true)
+                .unwrap_or_else(|error| error.to_string())));
+        }
+        Ok(rows)
     }
 
     pub fn stop_pe(&mut self) {
@@ -969,6 +997,24 @@ impl Drop for RngdSession {
         if let Some(file) = self.peers.as_ref() {
             let _ = control(file, 6, 0, core::ptr::null_mut());
         }
+    }
+}
+
+/// PE frequency limit while the core's clocks and resets are released.
+const PE_RELEASE_FREQUENCY: u32 = 500_000_000;
+
+/// Reads (`None`, command 211) or sets (command 210) the all-PE frequency
+/// limit in Hz.
+fn frequency_limit(session: &RngdSession, value: Option<u32>) -> io::Result<u32> {
+    let reply = match value {
+        Some(hz) => session.admin(210, &[hz])?,
+        None => session.admin(211, &[])?,
+    };
+    let status = (reply.raw >> 16) as u16 as i16;
+    if status != 0 { return Err(io::Error::from_raw_os_error(-i32::from(status))); }
+    match value {
+        Some(hz) => Ok(hz),
+        None => reply.data.first().copied().ok_or_else(|| invalid("PE frequency limit reply")),
     }
 }
 

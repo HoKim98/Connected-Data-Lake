@@ -116,6 +116,28 @@ pub fn prepare(session: &RngdSession, mask: u8, virtual_id: u32) -> io::Result<(
     execute_image(session, &image, &format!("/tmp/polytime-atu-{mask}-{virtual_id}"), "PTATU 0 00000000")
 }
 
+/// Read the secure ATU state through the management CPU's `sdevmem` TEE tool.
+/// The dump covers the OATU NPU device lookup, per-PE self windows and default
+/// slave, the PE ATU and the IATU, in the management firmware's register order.
+pub fn dump_atu(session: &RngdSession, mask: u8) -> io::Result<String> {
+    let mut mailbox = Mailbox::open(session)?;
+    let mut text = String::new();
+    let mut spans = vec![("oatu", 0x0u32, 0x40u32), ("oatu", 0x1000, 0x40), ("oatu", 0x2000, 0x80),
+        ("oatu", 0x3000, 0x20), ("iatu", 0x0, 0x40)];
+    for pe in (0..8u32).filter(|pe| mask >> pe & 1 == 1) {
+        for (offset, count) in [(0x0u32, 0x40u32), (0x1000, 0x8), (0x1100, 0x4), (0x1200, 0x4),
+            (0x2000, 0x40), (0x3000, 0x4)] {
+            spans.push(("peatu", (pe << 16) + offset, count));
+        }
+    }
+    for (space, offset, count) in spans {
+        let line = mailbox.execute(&format!("sdevmem {space} {offset:#x} {count} 2>&1"))
+            .unwrap_or_else(|error| error.to_string());
+        text.push_str(&format!("{space}+{offset:#x}:{count} {}\n", line.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+    Ok(text)
+}
+
 /// Publish secure run state after the own driver releases the selected cores.
 pub fn set_run(session: &RngdSession, mask: u8, enabled: bool) -> io::Result<()> {
     let image = pe_bootstrap::emit_management_run(mask, enabled)

@@ -10,6 +10,8 @@ use crate::{
     class::AcceleratorClass,
     graph::{DomainNode, Graph, Summary, View},
     lease::{Demand, Placement},
+    path::Path,
+    render::Format,
     model::{
         Calibration, Candidate, KRange, Offload, OffloadEstimate, k_range,
         offload_efficiency, place, rank,
@@ -51,7 +53,9 @@ pub async fn graph_merge() -> Result<()> {
     for fragment in fragments {
         graph.merge(fragment);
     }
+    graph.resolve_routers();
     graph.join_vms();
+    graph.confirm_routes();
     graph.normalize();
     write_stdout(&graph).await
 }
@@ -195,4 +199,44 @@ pub async fn graph_domain() -> Result<()> {
         }
     }
     write_stdout(&text).await
+}
+
+#[derive(Deserialize)]
+struct PathRequest {
+    graph: Graph,
+    from: String,
+    to: String,
+}
+
+#[derive(Serialize)]
+struct PathAnswer {
+    path: Option<Path>,
+    text: String,
+}
+
+/// `graph-path`: `{graph, from, to}` in (ids or selectors); the hops with
+/// their lines out, plus the path as text.
+#[export(namespace = "polylogy", name = "graph-path")]
+pub async fn graph_path() -> Result<()> {
+    let request: PathRequest = ::serde_json::from_slice(&read_stdin().await?)?;
+    let view = View::new(&request.graph);
+    let path = view.path(&request.from, &request.to);
+    let text = path.as_ref().map(Path::text).unwrap_or_default();
+    write_stdout(&PathAnswer { path, text }).await
+}
+
+#[derive(Deserialize)]
+struct RenderRequest {
+    graph: Graph,
+    #[serde(default)]
+    format: Format,
+}
+
+/// `graph-render`: `{graph, format?}` in; the graph as Graphviz text
+/// (`dot`, the default), JSON or the domain trees out, as one JSON string.
+#[export(namespace = "polylogy", name = "graph-render")]
+pub async fn graph_render() -> Result<()> {
+    let mut request: RenderRequest = ::serde_json::from_slice(&read_stdin().await?)?;
+    request.graph.confirm_routes();
+    write_stdout(&request.graph.render(request.format)).await
 }

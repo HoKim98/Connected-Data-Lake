@@ -14,7 +14,7 @@
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use std::{collections::BTreeMap, path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64,
+    sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64,
         AtomicUsize, Ordering}}};
 use polytime_fxb_compiler::{compile::PreparedOffloads,
     hinted::{FileBacking, FileRegion, FileTensor, ObservedBucket, PortKind,
@@ -27,7 +27,12 @@ mod admission;
 mod cache;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod linear;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod placed;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod placement;
 mod classes;
+mod native;
 mod protect;
 
 use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
@@ -56,25 +61,57 @@ const DEPLOYING: u8 = 1;
 const SERVING: u8 = 2;
 const CPU_ONLY: u8 = 3;
 
-/// Guest bytes the guest read from files through host calls.
-static FILE_READS: Mutex<Vec<FileRegion>> = Mutex::new(Vec::new());
+/// Executions whose port callees observe warm-up: guest file reads name the
+/// files a deployment maps address words to, and matter to them alone.
+static OBSERVERS: AtomicUsize = AtomicUsize::new(0);
 
-/// Record the file range one guest `pread` places in guest memory: the
-/// guest's own reads name the files a deployment maps address words to.
+/// Executions alive in this process: host operations gate device bytes only
+/// while one holds them.
+static DEVICES: AtomicUsize = AtomicUsize::new(0);
+
+/// Guest file reads of the observed warm-up: disjoint guest ranges by start,
+/// and the path of each descriptor they read, resolved at its first read and
+/// dropped at its close.
+#[derive(Default)]
+struct FileReads {
+    regions: BTreeMap<u64, FileRegion>,
+    paths: BTreeMap<i32, Option<PathBuf>>,
+}
+
+static FILE_READS: Mutex<FileReads> = Mutex::new(FileReads { regions: BTreeMap::new(), paths: BTreeMap::new() });
+
+/// Record the file range one guest `pread` places in guest memory while an
+/// execution observes warm-up; every other guest pays one atomic load.
 pub(crate) fn observe_host_call(id: polyasm_format::syscall::Id, args: &[u64]) {
-    if id != polyasm_format::syscall::Id::PipePreadRaw { return; }
+    use polyasm_format::syscall::Id;
+    if OBSERVERS.load(Ordering::Acquire) == 0 { return; }
+    match id {
+        Id::PipePreadRaw => {}
+        Id::PipeClose => {
+            if let (Some(&fd), Ok(mut reads)) = (args.get(1), FILE_READS.lock()) {
+                reads.paths.remove(&(fd as u32 as i32));
+            }
+            return;
+        }
+        _ => return,
+    }
     let (Some(&fd), Some(&offset), Some(&guest), Some(&bytes)) =
         (args.get(1), args.get(2), args.get(3), args.get(4)) else { return };
     if bytes == 0 { return; }
-    let Ok(path) = std::fs::read_link(format!("/proc/self/fd/{}", fd as u32 as i32)) else { return };
-    if let Ok(mut reads) = FILE_READS.lock() {
-        reads.retain(|region| region.guest + region.bytes <= guest || guest + bytes <= region.guest);
-        if bytes >= 1 << 20 {
-            std::eprintln!("Polytime guest reads {bytes} bytes of {} at file offset {offset} into guest {guest:#x}",
-                path.display());
-        }
-        reads.push(FileRegion { guest, bytes, path, offset });
+    let Ok(mut reads) = FILE_READS.lock() else { return };
+    let fd = fd as u32 as i32;
+    let Some(path) = reads.paths.entry(fd)
+        .or_insert_with(|| std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()).clone() else { return };
+    // Regions stay disjoint, so their ends ascend with their starts: the
+    // overlapped ones are the last that start below `guest + bytes`.
+    let overlapped = reads.regions.range(..guest + bytes).rev()
+        .take_while(|(_, region)| region.guest + region.bytes > guest).map(|(&start, _)| start).collect::<Vec<_>>();
+    for start in overlapped { reads.regions.remove(&start); }
+    if bytes >= 1 << 20 {
+        std::eprintln!("Polytime guest reads {bytes} bytes of {} at file offset {offset} into guest {guest:#x}",
+            path.display());
     }
+    reads.regions.insert(guest, FileRegion { guest, bytes, path, offset });
 }
 
 /// Bytes the host-call gate brings back around one operation's result slot:
@@ -104,7 +141,8 @@ fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec
             | Id::SocketAcceptMultishotRaw | Id::SocketBindTcpRaw | Id::SocketConnectTcpRaw
             | Id::SocketBindUdpRaw | Id::SocketConnectUdpRaw
             | Id::SocketListen | Id::FilesystemFsync | Id::FilesystemFlock | Id::ClockWallClockNowRaw
-            | Id::TimeSleepRaw | Id::ProcessStatus | Id::ProcessTerminate | Id::ProcessRelease => vec![ret],
+            | Id::TimeSleepRaw | Id::ProcessStatus | Id::ProcessWait | Id::ProcessTerminate
+            | Id::ProcessRelease => vec![ret],
         _ => return None,
     })
 }
@@ -117,6 +155,7 @@ fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec
 pub(crate) fn gate_host_call(id: polyasm_format::syscall::Id, args: &[u64], memory: *mut u8)
     -> Result<(), String>
 {
+    if DEVICES.load(Ordering::Acquire) == 0 { return Ok(()); }
     #[cfg(all(feature = "npu", target_os = "linux"))]
     linear::note_host_call(id, args, memory);
     let mut ranges = None;
@@ -170,20 +209,47 @@ fn merge_range(ranges: &mut Vec<(u64, u64)>, (mut start, mut end): (u64, u64)) {
     ranges.splice(first..last, [(start, end)]);
 }
 
-/// Bind the hinted calls of one image. No hinted call answers nothing.
-#[cfg(not(all(feature = "npu", target_os = "linux")))]
-pub(crate) fn open(bytes: &[u8], _output: &Path, _lazy: bool, _linear: bool)
+/// Bind the hinted calls of one image: host-hinted callees a native kernel
+/// agrees with ([`native`]) and NPU-hinted callees; an image whose calls
+/// carry hints answers a module.
+pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
     -> Result<Option<OffloadModule>, String> {
-    if !polytime_fxb_compiler::hinted::carries_npu_hint(bytes)? { return Ok(None); }
+    let image = polytime_fxb_compiler::decode_image(bytes)?;
+    let native = native::open(bytes, &image);
+    let device = if polytime_fxb_compiler::hinted::carries_hint(&image, polyasm_format::ir::Architecture::Npu) {
+        match open_device(bytes, image, output, lazy, linear) {
+            Ok(device) => device,
+            Err(error) if native.is_some() => {
+                std::eprintln!("Polytime NPU offload: {error}; NPU-hinted calls use their source bodies");
+                None
+            }
+            Err(error) => return Err(error),
+        }
+    } else { None };
+    Ok(match (device, native) {
+        (device, None) => device,
+        (Some(mut device), Some(native)) => {
+            // Port bindings stay first: the emitted access gates read the
+            // first binding.
+            device.bindings.extend_from_slice(native.bindings());
+            device.native = Some(native);
+            Some(device)
+        }
+        (None, Some(native)) => Some(OffloadModule { _contexts: Vec::new(), bindings: native.bindings().to_vec(),
+            execution: None, #[cfg(all(feature = "npu", target_os = "linux"))] linear: None, native: Some(native) }),
+    })
+}
+
+#[cfg(not(all(feature = "npu", target_os = "linux")))]
+fn open_device(_bytes: &[u8], _image: polytime::RuntimeImage, _output: &Path, _lazy: bool, _linear: bool)
+    -> Result<Option<OffloadModule>, String> {
     Err("resident NPU deployment requires Linux and the npu build feature".into())
 }
 
-/// Bind the hinted calls of one image. No hinted call answers nothing.
+/// Bind the NPU-hinted calls of one image.
 #[cfg(all(feature = "npu", target_os = "linux"))]
-pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
+fn open_device(bytes: &[u8], image: polytime::RuntimeImage, output: &Path, lazy: bool, linear: bool)
     -> Result<Option<OffloadModule>, String> {
-    if !polytime_fxb_compiler::hinted::carries_npu_hint(bytes)? { return Ok(None); }
-    let image = polytime_fxb_compiler::decode_image(bytes)?;
     let source = polytime_fxb_compiler::source::SourcePlan::discover(&image)?;
     let (callees, refused) = polytime_fxb_compiler::hinted::hinted_callees(&image, &source)?;
     for (record, reason) in &refused {
@@ -221,8 +287,14 @@ pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
         hot: Mutex::new(Vec::new()), rides: Mutex::new(BTreeMap::new()),
         seal_epoch: AtomicU64::new(0), calls: AtomicU64::new(0), answers: AtomicU64::new(0),
         reported: Mutex::new([0; 7]),
-        heap_end, lazy,
+        heap_end, lazy, observing: AtomicBool::new(!callees.is_empty()),
     });
+    DEVICES.fetch_add(1, Ordering::AcqRel);
+    if !callees.is_empty() && OBSERVERS.fetch_add(1, Ordering::AcqRel) == 0 {
+        // Descriptors closed while the count stood at zero may name other
+        // files now.
+        if let Ok(mut reads) = FILE_READS.lock() { reads.paths.clear(); }
+    }
     if lazy && !protect::register(Arc::as_ptr(&execution)) {
         return Err("every host visibility slot holds another image".into());
     }
@@ -250,26 +322,31 @@ pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
     // Port bindings lead: the emitted access gates read the first binding.
     #[cfg(all(feature = "npu", target_os = "linux"))]
     if let Some(linear) = &linear { bindings.extend_from_slice(linear.bindings()); }
-    Ok(Some(OffloadModule { _contexts: contexts, bindings, execution,
-        #[cfg(all(feature = "npu", target_os = "linux"))] linear }))
+    Ok(Some(OffloadModule { _contexts: contexts, bindings, execution: Some(execution),
+        #[cfg(all(feature = "npu", target_os = "linux"))] linear, native: None }))
 }
 
 /// Lease RNGD cards for the compiled EDF placement through polylogy and open
 /// one session per card in the ring order of the placement. The smallest EDF
 /// member supplies the chip count and PE clusters per chip that every stage
 /// shares; the port traffic of every stage is the workload the graph places
-/// the cards for, so the placement with the best modelled step serves.
+/// the cards for, so the placement with the best modelled step serves. Stages
+/// of one chip whose file-backed constants (`footprint` bytes) exceed one
+/// card take every free card, at least as many as the footprint needs.
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn claim_sessions(archive: &polytime_machine_npu::runtime::edf::FxbArchive, members: &[String])
+fn claim_sessions(archive: &polytime_machine_npu::runtime::edf::FxbArchive, members: &[String], footprint: u64)
     -> Result<Vec<polytime_machine_npu::runtime::RngdSession>, String> {
     use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig, claim::program_workload};
     let smallest = members.iter().min_by_key(|member| archive.member(member).map_or(u64::MAX, |span| span.length))
         .ok_or("NPU placement requires an EDF stage")?;
     let program = archive.read_stage(smallest)?;
     let programs = members.iter().map(|member| archive.read_stage(member)).collect::<Result<Vec<_>, _>>()?;
-    let claim = DeviceClaim::acquire_for(ClaimRequest { chips: program.chip_count,
-        clusters_per_chip: program.clusters_per_chip }, program_workload(&programs))
-        .map_err(|error| format!("device claim: {error}"))?;
+    let request = ClaimRequest { chips: program.chip_count, clusters_per_chip: program.clusters_per_chip };
+    let claim = if program.chip_count == 1 {
+        DeviceClaim::acquire_spread(request.clusters_per_chip, footprint, program_workload(&programs))
+    } else {
+        DeviceClaim::acquire_for(request, program_workload(&programs))
+    }.map_err(|error| format!("device claim: {error}"))?;
     let template = DriverConfig { cache_programs: true, batch_runs: true, ..DriverConfig::default() };
     let mut sessions = claim.open_sessions(&template).map_err(|error| format!("device open: {error}"))?;
     for session in &mut sessions {
@@ -278,17 +355,23 @@ fn claim_sessions(archive: &polytime_machine_npu::runtime::edf::FxbArchive, memb
     Ok(sessions)
 }
 
-/// Bring up the claimed NPU and load every compiled EDF once.
+/// Bring up the claimed NPU and load every compiled EDF once: over the
+/// chips of each stage, or, for stages of one chip on several cards, on
+/// every card with the constants placed over them ([`placed`]).
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn load_resident(prepared: &PreparedOffloads) -> Result<Box<dyn ResidentExecution>, String> {
+fn load_resident(prepared: &PreparedOffloads, constants: &[(u64, u64, u64)])
+    -> Result<Box<dyn ResidentExecution>, String> {
     use polytime_machine_npu::runtime::{edf::FxbArchive, resident::ResidentProgram};
     let bootstrap = polytime_machine_npu::runtime::pe_bootstrap::emit_image()?;
     let archive = FxbArchive::open(&prepared.output)?;
     let members = prepared.stages.iter().map(|stage| stage.edf_path.clone()).collect::<Vec<_>>();
-    let mut sessions = claim_sessions(&archive, &members)?;
+    let footprint = constants.iter().map(|&(_, bytes, _)| bytes).fold(0u64, u64::saturating_add);
+    let mut sessions = claim_sessions(&archive, &members, footprint)?;
+    let spread = sessions.len() > 1 && members.iter().all(|member|
+        archive.read_stage(member).is_ok_and(|edf| edf.chip_count == 1));
     // Peer-group ordinals, and with them the EDF chip indices, follow the
     // ring order of the lease.
-    if sessions.len() > 1 {
+    if sessions.len() > 1 && !spread {
         let ids = sessions.iter().enumerate().map(|(ordinal, session)| (ordinal as u32, session.config().chip))
             .collect::<Vec<_>>();
         for (ordinal, session) in sessions.iter_mut().enumerate() {
@@ -313,7 +396,22 @@ fn load_resident(prepared: &PreparedOffloads) -> Result<Box<dyn ResidentExecutio
         }
         Ok::<_, String>(())
     })?;
-    Ok(Box::new(ResidentProgram::load(archive, &members, sessions)?))
+    if !spread { return Ok(Box::new(ResidentProgram::load(archive, &members, sessions)?)); }
+    let cards = sessions.len();
+    let programs = std::thread::scope(|scope| {
+        let loading = sessions.into_iter().map(|session| {
+            let (output, members) = (&prepared.output, &members);
+            scope.spawn(move || ResidentProgram::load(FxbArchive::open(output)?, members, vec![session]))
+        }).collect::<Vec<_>>();
+        loading.into_iter().map(|load| load.join().map_err(|_| String::from("card load thread completed with a panic"))?)
+            .collect::<Result<Vec<_>, String>>()
+    })?;
+    let homes = placed::homes(constants, cards);
+    let mut shares = vec![0u64; cards];
+    for &(identity, bytes, _) in constants { if let Some(&card) = homes.get(&identity) { shares[card] += bytes; } }
+    std::eprintln!("Polytime NPU deployment places {} constants ({footprint} bytes) over {cards} cards: {shares:?} bytes",
+        constants.len());
+    Ok(Box::new(placed::PlacedResident::new(programs, homes)))
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
@@ -455,6 +553,7 @@ pub(crate) struct InputTensor<'a> {
 pub(crate) enum InputResidency { HostUpdated, ReadOnly, Mutable, DeviceResident, DeviceResidentMutable }
 
 /// One device-held byte range of a tensor (`DirtyOutput`) to bring back.
+#[derive(Clone, Copy)]
 pub(crate) struct Piece {
     pub stage: usize,
     pub port: usize,
@@ -474,6 +573,11 @@ pub(crate) struct OutputTensor<'a> {
 }
 
 pub(crate) trait ResidentExecution: Send {
+    /// The call about to run on `stage` names these input ports:
+    /// `(identity, bytes, file-backed constant)`. An executor over several
+    /// cards picks the card of the call here, before any other question
+    /// about it.
+    fn place(&mut self, _stage: usize, _ports: &[(u64, u64, bool)]) {}
     fn invoke_and_download(&mut self, stage: usize, inputs: &[InputTensor<'_>],
         outputs: &mut [OutputTensor<'_>], targets: &mut [(usize, &mut [u8])],
         ranges: &BTreeMap<usize, Vec<(u64, u64)>>) -> Result<(), String>
@@ -589,6 +693,10 @@ struct Pending {
 struct Observed {
     callees: BTreeMap<u32, CalleeObserved>,
     pending: Option<Pending>,
+    /// File-backed constants of the warm-up's hinted calls, in the order
+    /// the calls first name them: (host address, bytes, call).
+    constants: Vec<(u64, u64, u64)>,
+    named: std::collections::BTreeSet<u64>,
     /// Hinted calls observed so far.
     calls: u64,
     /// Hinted calls ran since the guest last answered a work.
@@ -659,10 +767,23 @@ struct Execution {
     /// bytes below it reach the guest through closed pages only.
     heap_end: u64,
     lazy: bool,
+    /// Port callees observe warm-up: guest file reads are recorded.
+    observing: AtomicBool,
+}
+
+impl Execution {
+    /// Warm-up ends: guest file reads leave this execution's concern.
+    fn stop_observing(&self) {
+        if self.observing.swap(false, Ordering::AcqRel) { OBSERVERS.fetch_sub(1, Ordering::AcqRel); }
+    }
 }
 
 impl Drop for Execution {
-    fn drop(&mut self) { protect::unregister(self); }
+    fn drop(&mut self) {
+        self.stop_observing();
+        DEVICES.fetch_sub(1, Ordering::AcqRel);
+        protect::unregister(self);
+    }
 }
 
 /// Guest bytes a device call wrote and the guest has not read back yet: an
@@ -707,9 +828,10 @@ struct CallContext {
 pub(crate) struct OffloadModule {
     _contexts: Vec<Box<CallContext>>,
     bindings: Vec<OffloadBinding>,
-    execution: Arc<Execution>,
+    execution: Option<Arc<Execution>>,
     #[cfg(all(feature = "npu", target_os = "linux"))]
     linear: Option<linear::LinearModule>,
+    native: Option<native::NativeModule>,
 }
 
 impl OffloadModule {
@@ -721,7 +843,7 @@ impl OffloadModule {
     pub fn answered(&self) {
         #[cfg(all(feature = "npu", target_os = "linux"))]
         if let Some(linear) = &self.linear { linear.answered(); }
-        let execution = &self.execution;
+        let Some(execution) = &self.execution else { return };
         // Host operations of the answered work have finished with its memory.
         if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
         // Device calls the answered work queued finish before the next work.
@@ -768,6 +890,7 @@ impl OffloadModule {
         drop(observed);
         if ended && execution.phase.compare_exchange(OBSERVING, DEPLOYING, Ordering::AcqRel,
             Ordering::Acquire).is_ok() {
+            execution.stop_observing();
             std::eprintln!("Polytime warm-up ends with the first answered work that made hinted calls; \
                 the deployment starts");
             let execution = execution.clone();
@@ -782,7 +905,7 @@ impl OffloadModule {
     pub fn release_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
         #[cfg(all(feature = "npu", target_os = "linux"))]
         if let Some(linear) = &self.linear { linear.release_guest_memory(); }
-        let execution = &self.execution;
+        let Some(execution) = &self.execution else { return Ok(()) };
         if let Ok(mut observed) = execution.observed.lock() { observed.pending = None; }
         if !execution.lazy { return Ok(()); }
         if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
@@ -798,7 +921,7 @@ impl OffloadModule {
 
 impl Execution {
     fn tracer(&self) -> Result<&Tracer, String> {
-        self.tracer.get_or_init(|| Tracer::new(&self.image)).as_ref().map_err(Clone::clone)
+        self.tracer.get_or_init(|| Tracer::new(&self.image, &self.bytes)).as_ref().map_err(Clone::clone)
     }
 
     fn establish_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
@@ -1455,13 +1578,16 @@ fn observe(context: &CallContext, file: *mut u64, memory: *mut u8, capacity: usi
     }
     let words_at = unsafe { *file };
     let words = read_words(memory, capacity, words_at, polytime_fxb_compiler::hinted::MAX_WORDS)?;
-    let callee = observed.callees.entry(context.callee).or_default();
+    let Observed { callees, constants, named, .. } = &mut *observed;
+    let callee = callees.entry(context.callee).or_default();
     if callee.failure.is_some() { return Ok(()); }
     // A call whose values under one known word set equal a traced call's
     // follows that call's control flow, and so its word set.
     let known = callee.masks.iter().map(|&mask| variant_key(&words, mask)).collect::<Vec<_>>();
     if known.iter().any(|key| callee.refused.contains_key(key)) { return Ok(()); }
-    if known.iter().any(|key| callee.buckets.get(key).is_some_and(|bucket| bucket.capture.complete)) {
+    if let Some(bucket) = known.iter().filter_map(|key| callee.buckets.get(key))
+        .find(|bucket| bucket.capture.complete) {
+        note_constants(constants, named, &bucket.plan, &words, memory as u64, sequence);
         return Ok(());
     }
     let key = match known.iter().find(|key| callee.buckets.contains_key(*key)).cloned() {
@@ -1517,6 +1643,7 @@ fn observe(context: &CallContext, file: *mut u64, memory: *mut u8, capacity: usi
         }
     };
     let bucket = callee.buckets.get_mut(&key).ok_or("observed bucket")?;
+    note_constants(constants, named, &bucket.plan, &words, memory as u64, sequence);
     let words = read_words(memory, capacity, words_at, bucket.plan.word_count)?;
     let mut before = Vec::with_capacity(bucket.plan.inputs.len());
     for port in &bucket.plan.inputs {
@@ -1537,12 +1664,25 @@ fn observe(context: &CallContext, file: *mut u64, memory: *mut u8, capacity: usi
     Ok(())
 }
 
+/// Record the file-backed constants one warm-up call names that no earlier
+/// call named, at their host addresses.
+fn note_constants(constants: &mut Vec<(u64, u64, u64)>, named: &mut std::collections::BTreeSet<u64>,
+    plan: &StagePlan, words: &[u64], memory: u64, sequence: u64)
+{
+    for port in plan.inputs.iter().filter(|port| port.kind == PortKind::Constant) {
+        if port.words.iter().any(|&(word, _)| word as usize >= words.len()) { continue; }
+        let address = memory.wrapping_add(port_address(words, port) as u64);
+        if named.insert(address) { constants.push((address, port.bytes, sequence)); }
+    }
+}
+
 /// File tensors or regions holding the bytes of each read-only address word.
 fn file_backings(words: &[u64], trace: &polytime_fxb_compiler::hinted::CallTrace)
     -> BTreeMap<u32, FileBacking>
 {
     static TENSORS: Mutex<BTreeMap<PathBuf, Option<Vec<FileTensor>>>> = Mutex::new(BTreeMap::new());
-    let Ok(regions) = FILE_READS.lock().map(|reads| reads.clone()) else { return BTreeMap::new() };
+    let Ok(regions) = FILE_READS.lock().map(|reads| reads.regions.values().cloned().collect::<Vec<_>>())
+        else { return BTreeMap::new() };
     let Ok(mut tensors) = TENSORS.lock() else { return BTreeMap::new() };
     for region in &regions {
         tensors.entry(region.path.clone())
@@ -1599,7 +1739,8 @@ fn deployment(execution: &Arc<Execution>) -> Result<(), String> {
     std::eprintln!("Polytime NPU deployment compiled {} EDF stages for {} callees in {:.1} s",
         prepared.stages.len(), shapes.len(), compiled.elapsed().as_secs_f64());
     let loaded = std::time::Instant::now();
-    let resident = load_resident(&prepared)?;
+    let constants = execution.observed.lock().map(|observed| observed.constants.clone()).unwrap_or_default();
+    let resident = load_resident(&prepared, &constants)?;
     std::eprintln!("Polytime NPU deployment loaded the EDFs on its own driver in {:.1} s",
         loaded.elapsed().as_secs_f64());
     let table = plans.iter().enumerate().map(|(ordinal, plan)|
@@ -1618,6 +1759,9 @@ fn deployment(execution: &Arc<Execution>) -> Result<(), String> {
 /// Port of one served call: the plan's port at this call's guest address.
 struct CallPort {
     address: u64,
+    /// The tensor the runtime keeps for this port: its host address, or for
+    /// a file-backed constant the host address of the live bytes it copies.
+    identity: u64,
     bytes: usize,
     capacity: usize,
     residency: InputResidency,
@@ -1632,13 +1776,15 @@ pub(crate) enum Outcome { Executed, Declined(String) }
 unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
     capacity: usize) -> Result<Outcome, String>
 {
-    unsafe { execute_with(context, file, memory, capacity, None) }
+    unsafe { execute_with(context, file, memory, capacity, None, None) }
 }
 
 /// [`execute`] with the bytes and written range of every port given, inputs
-/// then outputs, in place of the plan's.
+/// then outputs, in place of the plan's, and with the runtime identity of
+/// each file-backed constant input given where it names one.
 unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
-    capacity: usize, given: Option<&[(u64, Option<(u64, u64)>)]>) -> Result<Outcome, String>
+    capacity: usize, given: Option<&[(u64, Option<(u64, u64)>)]>, constants: Option<&[Option<u64>]>)
+    -> Result<Outcome, String>
 {
     let execution = &context.execution;
     let _busy = Busy::enter();
@@ -1692,11 +1838,14 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
             PortKind::Mutable => (InputResidency::Mutable, true),
             PortKind::Output => (InputResidency::HostUpdated, false),
         };
-        Ok(CallPort { address: memory as u64 + address as u64, bytes,
+        Ok(CallPort { address: memory as u64 + address as u64, identity: memory as u64 + address as u64, bytes,
             capacity: usize::try_from(port.capacity).map_err(|_| "port capacity exceeds host width")?,
             residency, device_writable, written })
     };
-    let inputs = plan.inputs.iter().zip(&extents).map(place).collect::<Result<Vec<_>, _>>()?;
+    let mut inputs = plan.inputs.iter().zip(&extents).map(place).collect::<Result<Vec<_>, _>>()?;
+    for (port, identity) in inputs.iter_mut().zip(constants.unwrap_or_default()) {
+        if let (InputResidency::ReadOnly, Some(identity)) = (port.residency, identity) { port.identity = *identity; }
+    }
     let outputs = plan.outputs.iter().zip(&extents[plan.inputs.len()..]).map(place)
         .collect::<Result<Vec<_>, _>>()?;
     // A class stage reads its runtime word from its own port.
@@ -1704,6 +1853,8 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
     let stage = &deployed.prepared.stages[ordinal];
     let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
     let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+    resident.place(ordinal, &inputs.iter().map(|port| (port.identity, port.bytes as u64,
+        matches!(port.residency, InputResidency::ReadOnly))).collect::<Vec<_>>());
     let mut device_inputs = vec![false; inputs.len()];
     let mut unwritten = vec![false; inputs.len()];
     // The open sequence once this call's inputs are read: later openings
@@ -1809,7 +1960,7 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
     }
     for (storage, port) in output_storage.iter_mut().zip(&outputs) { storage.resize(port.bytes, 0); }
     let mut input_spans = inputs.iter().zip(&device_inputs).zip(&unwritten).map(|((port, &device), &unwritten)| InputTensor {
-        identity: port.address, bytes: host(port),
+        identity: port.identity, bytes: host(port),
         residency: if device && port.device_writable { InputResidency::DeviceResidentMutable }
             else if device { InputResidency::DeviceResident } else { port.residency },
         zero_padded_prefix: port.bytes < port.capacity, unwritten,

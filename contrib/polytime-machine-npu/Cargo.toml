@@ -19,23 +19,23 @@ workspace = true
 default = []
 std = ["dep:serde-json"]
 # The host runtime: sessions over the own module, and the claim of cards
-# through polylogy (the graph places them, the lease ledger performs every
-# hardware change) on a wasm-direct runtime with the blocking eDMA.
+# through a polylogy claim (the namespace places them, the lease ledger
+# performs every hardware change) on a wasm-direct runtime with the default
+# eDMA (io-uring).
 linux = [
     "std",
     "dep:io-uring",
     "dep:libc",
+    "dep:polylogy",
     "dep:polylogy-control",
     "dep:polylogy-graph",
-    "dep:polylogy-probe",
     "dep:rayon",
-    "dep:wasm-direct-core",
+    "polylogy?/runtime",
     "polylogy-control?/std",
     "polylogy-graph?/std",
-    "polylogy-probe?/std",
-    "wasm-direct-core?/edma-blocking",
-    "wasm-direct-core?/runtime",
-    "wasm-direct-core?/std",
+    "wasm-direct-core/edma-io-uring",
+    "wasm-direct-core/runtime",
+    "wasm-direct-core/std",
 ]
 polyasm = []
 tracing = ["std", "dep:tracing"]
@@ -46,10 +46,10 @@ serde-json = { workspace = true, optional = true, features = ["std"] }
 io-uring = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 rayon = { version = "=1.12.0", optional = true }
+polylogy = { workspace = true, optional = true }
 polylogy-control = { workspace = true, optional = true }
 polylogy-graph = { workspace = true, optional = true }
-polylogy-probe = { workspace = true, optional = true }
-wasm-direct-core = { workspace = true, optional = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true }
 
 [[example]]
 name = "discover"

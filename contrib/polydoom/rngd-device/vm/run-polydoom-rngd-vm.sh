@@ -25,6 +25,9 @@ set -Eeuo pipefail
 # directory read-write at /trace. The runner command line inside the VM:
 #   polydoom-rngd --backend device --poly $stage/polydoom_guest.poly --program $stage/program
 #     --iwad $stage/doom.wad --args '-warp 1 1' --tics 350 --run-dir /trace/run
+# Inside the guest the runner leases the passed-through card through its own
+# polylogy lease (reset, the own furiosa_rngd.ko beside /usr/bin/polydoom-rngd
+# through busybox insmod, bind) and releases it (unbind, rmmod) at exit.
 # The program cache key (path, size, mtime of the .poly; size, mtime of
 # polydoom-rngd) matches on the node because the stage keeps the same path and
 # whole-second mtimes on every host.
@@ -70,8 +73,8 @@ kernel_release=${POLYDOOM_RNGD_KERNEL_RELEASE:-7.0.0-30-generic}
 kernel=${POLYDOOM_RNGD_KERNEL:-$stage/vmlinuz-$kernel_release}
 initramfs=$work/initramfs.cpio.gz
 
-# The management index the runner drives; empty takes the one the own module
-# publishes for the passed-through card.
+# The management index of a card the own module serves; empty leases
+# the passed-through card through polylogy inside the guest.
 chip=${POLYDOOM_RNGD_CHIP:-}
 pe_mask=${POLYDOOM_RNGD_PE_MASK:-1}
 timeout_ms=${POLYDOOM_RNGD_TIMEOUT_MS:-60000}
@@ -81,6 +84,7 @@ memory=${POLYDOOM_RNGD_MEMORY:-cached}
 png_every=${POLYDOOM_RNGD_PNG_EVERY:-70}
 extra=${POLYDOOM_RNGD_EXTRA:-}
 guest_mem=${POLYDOOM_RNGD_GUEST_MEM:-2G}
+cpus=${POLYDOOM_RNGD_CPUS:-4}
 run_seconds=${POLYDOOM_RNGD_RUN_SECONDS:-900}
 # serve keeps this much MemAvailable free beside the VM (the node also runs
 # another session's large VM), in MiB.
@@ -93,7 +97,7 @@ owner_pid=${POLYDOOM_RNGD_OWNER_PID:-}
 # on standard output; a refusal prints its kind and words and fails.
 polylogy() {
   local answer
-  answer=$(printf '%s' "$1" | "$wasm_direct" run --edma-kind blocking --namespace polylogy --name control "$control" | cat)
+  answer=$(printf '%s' "$1" | "$wasm_direct" run --namespace polylogy --name control "$control" | cat)
   if jq -e 'has("ok")' <<<"$answer" >/dev/null 2>&1; then
     jq -c '.ok' <<<"$answer"
   else
@@ -200,15 +204,17 @@ prepare() {
   mkdir -p "$work" "$trace"
   rm -rf "$root"
   mkdir -p "$root/bin" "$root/usr/bin" "$root/modules" "$root/proc" "$root/sys" \
-    "$root/dev" "$root/tmp" "$root/trace" "$root$stage"
+    "$root/dev" "$root/tmp" "$root/run" "$root/trace" "$root$stage"
   cp /usr/bin/busybox "$root/bin/busybox"
-  for applet in sh mount insmod cat basename sleep poweroff seq tee mkdir ls sed head; do
+  # insmod and rmmod serve the guest's polylogy lease of the card.
+  for applet in sh mount insmod rmmod cat basename sleep poweroff seq tee mkdir ls sed head; do
     ln -sfn busybox "$root/bin/$applet"
   done
   cp "$binary" "$root/usr/bin/polydoom-rngd"
   chmod 755 "$root/usr/bin/polydoom-rngd"
   copy_dynamic_libraries "$binary" "$root"
-  cp "$module" "$root/modules/furiosa_rngd.ko"
+  # The runner's polylogy lease loads the own module from beside the runner.
+  cp "$module" "$root/usr/bin/furiosa_rngd.ko"
   : >"$root/modules.list"
   for module_name in netfs 9pnet 9pnet_virtio 9p; do
     source=$module_source/$module_name.ko
@@ -232,18 +238,9 @@ set -u
   while read -r module; do insmod "\$module"; done </modules.list
   mount -t 9p -o trans=virtio,version=9p2000.L,cache=none,msize=262144 trace /trace
   mount -t 9p -o trans=virtio,version=9p2000.L,cache=none,msize=262144,ro stage $stage
-  insmod /modules/furiosa_rngd.ko
-  chip=${chip}
-  for i in \$(seq 1 50); do
-    [ -n "\$chip" ] || chip=\$(ls /dev/rngd 2>/dev/null | sed -n 's/^npu\([0-9][0-9]*\)mgmt\$/\1/p' | head -n 1)
-    [ -n "\$chip" ] && [ -c /dev/rngd/npu\${chip}mgmt ] && break
-    sleep 1
-  done
-  [ -c /dev/rngd/npu\${chip}mgmt ]
-  echo "POLYDOOM_RNGD_DRIVER_READY chip=\$chip"
   mkdir -p /trace/run /trace/shots
   /usr/bin/polydoom-rngd --backend device --memory ${memory} \\
-    --devfs /dev/rngd --chip \$chip --pe-mask ${pe_mask} \\
+    ${chip:+--devfs /dev/rngd --chip $chip} --pe-mask ${pe_mask} \\
     --bootloader $bootloader --firmware $firmware --timeout-ms ${timeout_ms} \\
     ${source_args} \\
     --iwad $wad --args '${doom_args}' --tics ${tics} --run-dir /trace/run \\
@@ -389,7 +386,8 @@ serve() {
   printf 'POLYDOOM_RNGD_LEASE=%s CARD=%s KERNEL=%s GUEST_MEM=%s\n' "$lease" "$card" "$kernel_release" "$guest_mem"
   spec=$(jq -cn --arg kernel "$kernel" --arg initrd "$initramfs" --argjson mib "$(guest_mem_mib)" \
     --arg trace "$trace" --arg stage "$stage" \
-    '{memoryMib: $mib, vcpus: 4, iommu: true, kernel: $kernel, initrd: $initrd,
+    --argjson cpus "$cpus" \
+    '{memoryMib: $mib, vcpus: $cpus, iommu: true, kernel: $kernel, initrd: $initrd,
       append: "console=ttyS0 panic=-1 rdinit=/init intel_iommu=on pci=realloc",
       extra: ["-no-reboot", "-nic", "none",
         "-virtfs", ("local,path=" + $trace + ",mount_tag=trace,security_model=none,id=trace"),

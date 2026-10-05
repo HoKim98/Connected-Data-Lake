@@ -12,11 +12,75 @@ local_image=${GPTOSS_POLYASM_IMAGE:-/mnt/build/polytime-npu-work/gptoss-http-dir
 local_firmware=/mnt/build/polytime-npu-work/gptoss-guest-marker-direct-stage
 local_module=${GPTOSS_OWN_MODULE:-/mnt/build/polytime-npu-work/furiosa_rngd-own-v16.ko}
 model_disk=/mnt/build/custom-gpt-oss-vm/model.ext4
-cards=(0000:9d:00.0 0000:9e:00.0 0000:e3:00.0 0000:e4:00.0)
-host_driver=/sys/bus/pci/drivers/furiosa_rngd
-vfio_driver=/sys/bus/pci/drivers/vfio-pci
 kernel=${GPTOSS_OWN_KERNEL:-/mnt/build/vm/vmlinuz-7.0.0-30-generic}
 initramfs=$work/initramfs.cpio.gz
+
+# polylogy selects and hands over the RNGD cards: one VFIO-mode lease of free cards of the class
+# `polytime-npu-claim --class` names, through the polylogy/control work on the default eDMA; the
+# release returns every card to its previous binding, and the ledger reclaims a lease whose holder
+# process is gone once its TTL passes.
+# Environment: POLYLOGY_RUNTIME [/mnt/build/polydoom/wasm-direct-npu], POLYLOGY_CONTROL
+#   [/mnt/build/polydoom/polylogy_control.poly], POLYLOGY_CLAIM [/mnt/build/polydoom/polytime-npu-claim]
+#   (the class source).
+polylogy_runtime=${POLYLOGY_RUNTIME:-/mnt/build/polydoom/wasm-direct-npu}
+polylogy_control=${POLYLOGY_CONTROL:-/mnt/build/polydoom/polylogy_control.poly}
+polylogy_claim=${POLYLOGY_CLAIM:-/mnt/build/polydoom/polytime-npu-claim}
+lease=
+cards=()
+
+# One polylogy/control call: the JSON call on standard input, its `ok` answer on standard output; a
+# refusal prints its kind and words on standard error and fails.
+polylogy() {
+  local answer
+  answer=$(printf '%s' "$1" | "$polylogy_runtime" run --namespace polylogy --name control "$polylogy_control" | cat)
+  if jq -e 'has("ok")' <<<"$answer" >/dev/null 2>&1; then
+    jq -c '.ok' <<<"$answer"
+  else
+    printf 'polylogy: %s\n' "$(jq -r '.error | "\(.kind): \(.message)"' <<<"$answer" 2>/dev/null || printf '%s' "$answer")" >&2
+    return 1
+  fi
+}
+
+# Leases COUNT free RNGD cards in VFIO mode for HOLDER and fills `lease` and `cards` in ring order;
+# WANTED (addresses separated by spaces) narrows the grant to those cards.
+polylogy_acquire() {
+  local count=$1 holder=$2 wanted=${3:-} class exclude='[]' report
+  class=$("$polylogy_claim" --class)
+  if [[ -n $wanted ]]; then
+    exclude=$(polylogy "$(jq -cn --argjson class "$class" '{op: "survey", class: $class}')" |
+      jq -c --arg wanted "$wanted" '[.[].function.address] - ($wanted | split(" "))')
+  fi
+  report=$(polylogy "$(jq -cn --argjson class "$class" --argjson count "$count" --argjson pid $$ \
+    --arg holder "$holder" --argjson exclude "$exclude" \
+    '{op: "acquire", class: $class, holder: $holder, pid: $pid,
+      demand: {class: $class.name, request: $count, limit: $count, mode: "vfio", exclude: $exclude}}')")
+  lease=$(jq -r '.lease.id' <<<"$report")
+  mapfile -t cards < <(jq -r '.lease.devices | sort_by(.ordinal)[] | .bdf' <<<"$report")
+  printf 'POLYLOGY_LEASE %s CARDS %s\n' "$lease" "${cards[*]}"
+}
+
+# Returns the lease once the VM over its cards has ended; a repeated call returns at once.
+polylogy_release() {
+  [[ -n $lease ]] || return 0
+  if polylogy "$(jq -cn --arg lease "$lease" '{op: "release", lease: $lease}')" >/dev/null; then
+    printf 'POLYLOGY_RELEASED %s\n' "$lease"
+    lease=
+  else
+    printf 'POLYLOGY_RELEASE_FAILED %s\n' "$lease" >&2
+    return 1
+  fi
+}
+
+# Resets one leased card through polylogy: unbind, the reset its method names, and vfio-pci again.
+polylogy_reset() {
+  local outcomes
+  outcomes=$(polylogy "$(jq -cn --arg card "$1" '{op: "act", actions: [{op: "unbind", function: $card},
+    {op: "reset", function: $card}, {op: "bind", function: $card, driver: "vfio-pci"}]}')")
+  if ! jq -e 'all(.[]; has("error") | not)' <<<"$outcomes" >/dev/null; then
+    printf 'polylogy reset %s: %s\n' "$1" "$(jq -c '[.[] | select(has("error"))]' <<<"$outcomes")" >&2
+    return 1
+  fi
+}
 
 stage_remote() {
   test -r "$local_binary"
@@ -155,35 +219,16 @@ GUEST_INIT
   printf 'GPTOSS_AOT_OWN_PREPARED initramfs=%s kernel=%s\n' "$initramfs" "$kernel"
 }
 
-bound=()
 vm_pid=
 restore_cards() {
-  local status=$? card device group
+  local status=$?
   trap - EXIT INT TERM
   set +e
   if [[ -n $vm_pid ]] && kill -0 "$vm_pid" 2>/dev/null; then
     kill -TERM "$vm_pid"
     wait "$vm_pid"
   fi
-  for card in "${bound[@]}"; do
-    device=/sys/bus/pci/devices/$card
-    group=$(basename "$(readlink -f "$device/iommu_group")")
-    for _ in {1..50}; do
-      [[ ! -e /dev/vfio/$group ]] || ! fuser "/dev/vfio/$group" >/dev/null 2>&1 && break
-      sleep 0.1
-    done
-    if [[ $(readlink -f "$device/driver") == "$vfio_driver" ]]; then
-      printf '%s' "$card" >"$vfio_driver/unbind"
-    fi
-    printf '\n' >"$device/driver_override"
-    if [[ ! -L $device/driver ]]; then
-      printf '%s' "$card" >"$host_driver/bind"
-    fi
-    if [[ $(readlink -f "$device/driver") != "$host_driver" ]]; then
-      printf 'GPTOSS_AOT_OWN_RESTORE_FAILED %s\n' "$card" >&2
-      status=1
-    fi
-  done
+  polylogy_release || status=1
   exit "$status"
 }
 
@@ -192,30 +237,13 @@ serve_remote() {
   (cd "$stage" && sha256sum --check SHA256SUMS)
   test -r "$initramfs"
   test -r "$model_disk"
-  local card device group index
+  local card index
   local forward_port=${GPTOSS_OWN_FORWARD_PORT:-18053}
   local guest_log=${GPTOSS_OWN_LOG:-gateway.log}
-  for card in "${cards[@]}"; do
-    device=/sys/bus/pci/devices/$card
-    test "$(<"$device/vendor")" = 0x1ed2
-    test "$(<"$device/device")" = 0x0001
-    test "$(readlink -f "$device/driver")" = "$host_driver"
-    group=$(basename "$(readlink -f "$device/iommu_group")")
-    test "$(find "/sys/kernel/iommu_groups/$group/devices" -mindepth 1 -maxdepth 1 -type l | wc -l)" = 1
-  done
-  exec 9>/run/lock/polytime-gptoss-aot-direct-4card.lock
-  flock -n 9
-  modprobe vfio-pci
   trap restore_cards EXIT INT TERM
+  polylogy_acquire 4 "$(basename "$0")"
   for card in "${cards[@]}"; do
-    device=/sys/bus/pci/devices/$card
-    printf 'vfio-pci' >"$device/driver_override"
-    bound+=("$card")
-    printf '%s' "$card" >"$host_driver/unbind"
-    printf '%s' "$card" >"$vfio_driver/bind"
-    test "$(readlink -f "$device/driver")" = "$vfio_driver"
-    printf 'flr' >"$device/reset_method"
-    printf '1' >"$device/reset"
+    polylogy_reset "$card"
   done
   local -a pci_args=()
   local trace_flag=

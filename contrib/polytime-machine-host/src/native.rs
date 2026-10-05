@@ -159,10 +159,14 @@ pub struct NativeStub {
 pub struct NativeRefusalStub {}
 
 /// A resident accelerator call reached through the ordinary record ABI.
+///
+/// An entry that answers [`crate::library::OFFLOAD_DECLINED`] leaves the
+/// call to `record`, the callee body, which the stub then enters in place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeOffloadStub {
     pub entry: u64,
     pub context: u64,
+    pub record: u32,
 }
 
 /// The command that emits the indirect-call dispatcher.

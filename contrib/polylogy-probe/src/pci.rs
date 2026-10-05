@@ -3,7 +3,8 @@
 //! Every host bridge directory `pciDDDD:BB` is one root complex. A function
 //! directory named `DDDD:BB:DD.F` sits inside the bridge that forwards to it,
 //! so the parent of every function is the directory it was found in. The
-//! bound driver comes from `DRIVER=` in `uevent`, and IOMMU groups come from
+//! bound driver and the vendor, device, subsystem and class codes come from
+//! `uevent`, the revision from configuration space, and IOMMU groups from
 //! the member lists under `/sys/kernel/iommu_groups`.
 
 use alloc::{
@@ -15,7 +16,7 @@ use alloc::{
 use core::{future::Future, pin::Pin};
 
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::result::Result;
+use wasm_direct_core::{futures::join, result::Result};
 
 use crate::{
     config::Capabilities,
@@ -188,6 +189,18 @@ fn class_device(class: String, name: String, pairs: &BTreeMap<String, String>) -
     }
 }
 
+/// One `VVVV:DDDD` pair of `uevent` (`PCI_ID`, `PCI_SUBSYS_ID`).
+fn id_pair(pairs: &BTreeMap<String, String>, key: &str) -> (Option<u32>, Option<u32>) {
+    let Some((first, second)) = pairs.get(key).and_then(|text| text.split_once(':')) else {
+        return (None, None);
+    };
+    (u32::from_str_radix(first, 16).ok(), u32::from_str_radix(second, 16).ok())
+}
+
+/// Reads one function. `uevent` carries the vendor, device, subsystem and
+/// class codes and the driver, configuration space byte 8 the revision, and
+/// the directory listing names the attributes the function publishes; the
+/// reads of one function run concurrently.
 async fn function(
     dir: &str,
     bdf: &str,
@@ -195,41 +208,81 @@ async fn function(
     parent: Option<&str>,
     classes: &BTreeSet<String>,
 ) -> Function {
-    let attr = |name: &str| sysfs::join(dir, name);
-    let uevent = sysfs::pairs(&sysfs::text(&attr("uevent")).await.unwrap_or_default());
-    let config = sysfs::read_bytes(&attr("config")).await.unwrap_or_default();
     let entries = sysfs::list(dir).await.unwrap_or_default();
-    let class_devices = class_devices(dir, &entries, classes).await;
+    let published: BTreeSet<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    let read = |name: &str| {
+        let path = published.contains(name).then(|| sysfs::join(dir, name));
+        async move {
+            match path {
+                Some(path) => sysfs::text(&path).await,
+                None => None,
+            }
+        }
+    };
+    let (
+        (uevent, config, numa_node, local_cpus, driver_override, enabled),
+        (current_link_speed, current_link_width, max_link_speed, max_link_width),
+        (reset_methods, sriov_totalvfs, sriov_numvfs, resource, class_devices),
+    ) = join!(
+        async {
+            join!(
+                read("uevent"),
+                async { sysfs::read_attr(&sysfs::join(dir, "config")).await.unwrap_or_default() },
+                read("numa_node"),
+                read("local_cpulist"),
+                read("driver_override"),
+                read("enable"),
+            )
+        },
+        async {
+            join!(
+                read("current_link_speed"),
+                read("current_link_width"),
+                read("max_link_speed"),
+                read("max_link_width"),
+            )
+        },
+        async {
+            join!(
+                read("reset_method"),
+                read("sriov_totalvfs"),
+                read("sriov_numvfs"),
+                read("resource"),
+                class_devices(dir, &entries, classes),
+            )
+        },
+    );
+    let uevent = sysfs::pairs(&uevent.unwrap_or_default());
+    let (vendor, device) = id_pair(&uevent, "PCI_ID");
+    let (subsystem_vendor, subsystem_device) = id_pair(&uevent, "PCI_SUBSYS_ID");
     Function {
         bdf: bdf.to_string(),
         root: root.to_string(),
         parent: parent.map(ToString::to_string),
-        vendor: sysfs::hex(&attr("vendor")).await.unwrap_or(0),
-        device: sysfs::hex(&attr("device")).await.unwrap_or(0),
-        subsystem_vendor: sysfs::hex(&attr("subsystem_vendor")).await,
-        subsystem_device: sysfs::hex(&attr("subsystem_device")).await,
-        class: sysfs::hex(&attr("class")).await.unwrap_or(0),
-        revision: sysfs::hex(&attr("revision")).await,
-        numa_node: sysfs::number::<i32>(&attr("numa_node"))
-            .await
-            .filter(|node| *node >= 0),
-        local_cpus: sysfs::ranges(&sysfs::text(&attr("local_cpulist")).await.unwrap_or_default()),
+        vendor: vendor.unwrap_or(0),
+        device: device.unwrap_or(0),
+        subsystem_vendor,
+        subsystem_device,
+        class: uevent
+            .get("PCI_CLASS")
+            .and_then(|text| u32::from_str_radix(text, 16).ok())
+            .unwrap_or(0),
+        revision: config.get(8).map(|byte| u32::from(*byte)),
+        numa_node: sysfs::parse::<i32>(numa_node).filter(|node| *node >= 0),
+        local_cpus: sysfs::ranges(&local_cpus.unwrap_or_default()),
         driver: uevent.get("DRIVER").cloned(),
-        driver_override: sysfs::text(&attr("driver_override"))
-            .await
-            .filter(|text| text != "(null)" && !text.is_empty()),
-        enabled: sysfs::number::<u32>(&attr("enable")).await.map(|value| value != 0),
-        current_link_speed: sysfs::text(&attr("current_link_speed")).await,
-        current_link_width: sysfs::number(&attr("current_link_width")).await,
-        max_link_speed: sysfs::text(&attr("max_link_speed")).await,
-        max_link_width: sysfs::number(&attr("max_link_width")).await,
-        reset_methods: sysfs::text(&attr("reset_method"))
-            .await
+        driver_override: driver_override.filter(|text| text != "(null)" && !text.is_empty()),
+        enabled: sysfs::parse::<u32>(enabled).map(|value| value != 0),
+        current_link_speed,
+        current_link_width: sysfs::parse(current_link_width),
+        max_link_speed,
+        max_link_width: sysfs::parse(max_link_width),
+        reset_methods: reset_methods
             .map(|text| text.split_whitespace().map(ToString::to_string).collect())
             .unwrap_or_default(),
-        sriov_totalvfs: sysfs::number(&attr("sriov_totalvfs")).await,
-        sriov_numvfs: sysfs::number(&attr("sriov_numvfs")).await,
-        bar_bytes: bar_bytes(&sysfs::text(&attr("resource")).await.unwrap_or_default()),
+        sriov_totalvfs: sysfs::parse(sriov_totalvfs),
+        sriov_numvfs: sysfs::parse(sriov_numvfs),
+        bar_bytes: bar_bytes(&resource.unwrap_or_default()),
         iommu_group: None,
         secondary_bus: config.get(0x19).copied().filter(|_| config.len() > 0x1a),
         subordinate_bus: config.get(0x1a).copied(),
@@ -269,11 +322,9 @@ pub async fn iommu_groups() -> BTreeMap<u32, IommuGroup> {
     for name in sysfs::names(IOMMU_GROUPS).await {
         let Ok(number) = name.parse::<u32>() else { continue };
         let dir = sysfs::join(IOMMU_GROUPS, &name);
-        let group = IommuGroup {
-            kind: sysfs::text(&sysfs::join(&dir, "type")).await,
-            members: sysfs::names(&sysfs::join(&dir, "devices")).await,
-        };
-        groups.insert(number, group);
+        let (kind, devices) = (sysfs::join(&dir, "type"), sysfs::join(&dir, "devices"));
+        let (kind, members) = join!(sysfs::text(&kind), sysfs::names(&devices));
+        groups.insert(number, IommuGroup { kind, members });
     }
     groups
 }

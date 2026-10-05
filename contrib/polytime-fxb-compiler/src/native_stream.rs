@@ -33,6 +33,10 @@ pub enum Stream {
     AddF32Bf16ToBf16,
     /// `bf16(a + b)` of BF16 `a` and `b`.
     AddBf16,
+    /// `bf16(bf16(silu(a)) · bf16(b))` of FP32 `a` and `b`.
+    SiluProductRoundedF32,
+    /// `bf16(bf16(silu(a)) · b)` of FP32 `a` and BF16 `b`.
+    SiluProductBf16,
 }
 
 /// Integer argument slots: inputs in call order, output, length.
@@ -57,6 +61,8 @@ impl Stream {
             Elementwise::MulBf16 => Some(Self::MulBf16),
             Elementwise::AddF32Bf16ToBf16 => Some(Self::AddF32Bf16ToBf16),
             Elementwise::AddBf16 => Some(Self::AddBf16),
+            Elementwise::SiluProductRoundedF32 => Some(Self::SiluProductRoundedF32),
+            Elementwise::SiluProductBf16 => Some(Self::SiluProductBf16),
             _ => None,
         }
     }
@@ -67,7 +73,8 @@ impl Stream {
     /// Element bytes of input `input`.
     fn element(self, input: usize) -> u64 {
         match (self, input) {
-            (Self::SiluF32ToBf16, _) | (Self::AddF32Bf16ToBf16, 0) => 4,
+            (Self::SiluF32ToBf16, _) | (Self::AddF32Bf16ToBf16, 0)
+            | (Self::SiluProductRoundedF32, _) | (Self::SiluProductBf16, 0) => 4,
             _ => 2,
         }
     }
@@ -77,16 +84,32 @@ impl Stream {
             Self::SiluF32ToBf16 => 0,
             Self::MulBf16 | Self::AddBf16 => input as u32 * 0x2_0000,
             Self::AddF32Bf16ToBf16 => input as u32 * 0x4_0000,
+            Self::SiluProductRoundedF32 | Self::SiluProductBf16 => input as u32 * 0x2_0000,
         }
     }
-    /// FP32 copy of the BF16 run of the sum.
-    fn widened_sram(self) -> u32 { 0x2_0000 }
+    /// FP32 copy of the BF16 run of the sum; BF16 SiLU run of the product.
+    fn widened_sram(self) -> u32 {
+        match self {
+            Self::SiluProductRoundedF32 | Self::SiluProductBf16 => 0x4_0000,
+            _ => 0x2_0000,
+        }
+    }
+    /// BF16 copy of the product's right FP32 run.
+    fn rounded_sram(self) -> u32 { 0x5_0000 }
+    /// The product's results take the left run the SiLU Main has read.
     fn output_sram(self) -> u32 {
-        match self { Self::AddF32Bf16ToBf16 => 0x5_0000, _ => 0x4_0000 }
+        match self {
+            Self::AddF32Bf16ToBf16 | Self::SiluProductBf16 => 0x5_0000,
+            Self::SiluProductRoundedF32 => 0,
+            _ => 0x4_0000,
+        }
     }
     /// Units per slice and pass: every run fits its SRAM area.
     fn max_units(self) -> u64 {
-        match self { Self::AddF32Bf16ToBf16 => 256, _ => 512 }
+        match self {
+            Self::AddF32Bf16ToBf16 | Self::SiluProductRoundedF32 | Self::SiluProductBf16 => 256,
+            _ => 512,
+        }
     }
     fn core(self) -> crate::native_core::Elementwise {
         match self {
@@ -94,16 +117,23 @@ impl Stream {
             Self::MulBf16 => crate::native_core::Elementwise::MulBf16,
             Self::AddBf16 => crate::native_core::Elementwise::AddBf16,
             Self::AddF32Bf16ToBf16 => crate::native_core::Elementwise::AddF32Bf16ToBf16,
+            Self::SiluProductRoundedF32 => crate::native_core::Elementwise::SiluProductRoundedF32,
+            Self::SiluProductBf16 => crate::native_core::Elementwise::SiluProductBf16,
         }
     }
     /// Main images of one pass, executed in order.
     fn main_count(self) -> usize {
-        match self { Self::AddF32Bf16ToBf16 => 2, _ => 1 }
+        match self {
+            Self::AddF32Bf16ToBf16 | Self::SiluProductBf16 => 2,
+            Self::SiluProductRoundedF32 => 3,
+            _ => 1,
+        }
     }
     /// Main `+0x230` branch word the batch writes after the image of Main `main`.
     fn branch(self, main: usize) -> Option<u64> {
         match (self, main) {
-            (Self::MulBf16 | Self::AddBf16, 0) | (Self::AddF32Bf16ToBf16, 1) => Some(BRANCH_COUNT16),
+            (Self::MulBf16 | Self::AddBf16, 0) | (Self::AddF32Bf16ToBf16, 1)
+            | (Self::SiluProductRoundedF32, 2) | (Self::SiluProductBf16, 1) => Some(BRANCH_COUNT16),
             _ => None,
         }
     }
@@ -136,8 +166,8 @@ const R_OUT: u64 = 2048;
 const R_MAIN: u64 = 3072;
 /// Byte step between the Main copies of one pass.
 const MAIN_STEP: u64 = 1344;
-const R_ARGS: u64 = 5888;
-const REGION_BYTES: u32 = 6400;
+const R_ARGS: u64 = 7168;
+const REGION_BYTES: u32 = 7680;
 const MAIN_BYTES: u64 = 1320;
 /// The core body reads its FP32 scalar word at byte 256 of the table.
 const ARG_SCALAR: u32 = 256;
@@ -201,6 +231,27 @@ fn widen_main(source: u32, target: u32) -> Result<MainSfrImage, String> {
     main.set_i32(0x120, 32)?;
     main.set_u32(0x338, 0x0060_0000)?;
     // No register-file operand.
+    main.set_u8(0x454, 0)?;
+    main.set_u8(0x455, 0)?;
+    Ok(main)
+}
+
+/// Pass-through Main: the FP32 run at `source` enters as 32-byte flits and
+/// Commit rounds each to a 16-byte BF16 packet at `target`.
+fn narrow_main(source: u32, target: u32) -> Result<MainSfrImage, String> {
+    let mut main = MainSfrImage::zeroed();
+    common_main(&mut main)?;
+    main.set_u32(0x18, source)?;
+    main.set_u8(0x1c, 32)?;
+    main.set_i32(0x30, 32)?;
+    main.set_i32(0x34, 32)?;
+    main.set_u16(0x54, 8)?;
+    main.set_u8(0x100, 1)?;
+    main.set_u32(0x108, target)?;
+    main.set_u8(0x10c, 32)?;
+    main.set_u8(0x10d, 16)?;
+    main.set_u32(0x338, 0x0060_0000)?;
+    // Operands come from the fetched run alone.
     main.set_u8(0x454, 0)?;
     main.set_u8(0x455, 0)?;
     Ok(main)
@@ -281,6 +332,11 @@ pub(crate) fn pair_main_f32(pair: Pair, first: u32, second: u32, target: u32)
 
 /// The SiLU Main: FP32 flits through the FPU sigmoid and the Mul0 ring.
 fn silu_main(stream: Stream) -> Result<MainSfrImage, String> {
+    silu_main_at(stream.input_sram(0), stream.output_sram())
+}
+
+/// [`silu_main`] from the FP32 run at `source` into BF16 packets at `target`.
+fn silu_main_at(source: u32, target: u32) -> Result<MainSfrImage, String> {
     let mut main = MainSfrImage::zeroed();
     common_main(&mut main)?;
     main.set_u16(0x24e, 0xf001)?;
@@ -289,13 +345,13 @@ fn silu_main(stream: Stream) -> Result<MainSfrImage, String> {
     main.set_u8(0x44c, 0x0d)?; // reader 4: FpMul0
     main.set_u8(0x44d, 0x13)?; // writer 5: SplitLayer
     // 32-byte FP32 flits; Commit rounds each to a 16-byte BF16 packet.
-    main.set_u32(0x18, stream.input_sram(0))?;
+    main.set_u32(0x18, source)?;
     main.set_u8(0x1c, 32)?;
     main.set_i32(0x30, 32)?;
     main.set_i32(0x34, 32)?;
     main.set_u16(0x54, 8)?;
     main.set_u8(0x100, 1)?;
-    main.set_u32(0x108, stream.output_sram())?;
+    main.set_u32(0x108, target)?;
     main.set_u8(0x10c, 32)?;
     main.set_u8(0x10d, 16)?;
     // IO → FPU (sigmoid, mode 6) → Mul0 (× ring operand) → IO.
@@ -315,6 +371,16 @@ fn main_template(stream: Stream, index: usize) -> Result<MainSfrImage, String> {
             stream.input_sram(1), stream.output_sram()),
         (Stream::AddF32Bf16ToBf16, 0) => widen_main(stream.input_sram(1), stream.widened_sram()),
         (Stream::AddF32Bf16ToBf16, _) => pair_main(Pair::Add, true, stream.input_sram(0),
+            stream.widened_sram(), stream.output_sram()),
+        (Stream::SiluProductRoundedF32, 0) => silu_main_at(stream.input_sram(0),
+            stream.widened_sram()),
+        (Stream::SiluProductRoundedF32, 1) => narrow_main(stream.input_sram(1),
+            stream.rounded_sram()),
+        (Stream::SiluProductRoundedF32, _) => pair_main(Pair::Mul, false, stream.widened_sram(),
+            stream.rounded_sram(), stream.output_sram()),
+        (Stream::SiluProductBf16, 0) => silu_main_at(stream.input_sram(0), stream.widened_sram()),
+        // The BF16 run leads: the alternating fetch steps forward to the SiLU run.
+        (Stream::SiluProductBf16, _) => pair_main(Pair::Mul, false, stream.input_sram(1),
             stream.widened_sram(), stream.output_sram()),
     }
 }
@@ -343,7 +409,7 @@ pub(crate) fn pair_patch(a: &mut RngdAssembler) -> Result<(), String> {
 /// Patch Main copy `index` at X23 for X3 units per slice. Uses X5, X6.
 fn patch(a: &mut RngdAssembler, stream: Stream, index: usize) -> Result<(), String> {
     match (stream, index) {
-        (Stream::SiluF32ToBf16, _) => {
+        (Stream::SiluF32ToBf16, _) | (Stream::SiluProductRoundedF32 | Stream::SiluProductBf16, 0) => {
             // F = 16·units flits; F commits; ring turns ceil(2F / 64).
             a.lsl_imm64(5, 3, 4)?;
             a.store(Width::Half, 5, 23, 0x22)?;
@@ -355,7 +421,8 @@ fn patch(a: &mut RngdAssembler, stream: Stream, index: usize) -> Result<(), Stri
             for offset in [0x4ea_u32, 0x50a] { a.store(Width::Half, 6, 23, offset)?; }
             Ok(())
         }
-        (Stream::AddF32Bf16ToBf16, 0) => widen_patch(a),
+        // The narrowing Main moves the same 16 flits and packets a unit.
+        (Stream::AddF32Bf16ToBf16, 0) | (Stream::SiluProductRoundedF32, 1) => widen_patch(a),
         _ => pair_patch(a),
     }
 }
@@ -503,7 +570,7 @@ fn pass_batch(stream: Stream) -> Result<Vec<(TucCommand, [TucOperand; 4])>, Stri
         commands.push((dma, table(input)));
     }
     for index in 0..stream.main_count() {
-        let image = TucOperand::Register(if index == 0 { 9 } else { 25 });
+        let image = TucOperand::Register(match index { 0 => 9, 1 => 25, _ => 26 });
         commands.push((op4, [image, imm(0), imm(0), imm(0)]));
         if let Some(branch) = stream.branch(index) {
             // The branch word goes in by SETSFR after the image, as the
@@ -787,7 +854,8 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
     }
     region(&mut a, 22, R_IN[0])?;
     clean(&mut a, 22, R_OUT + 256 * pes as u64 - R_IN[0])?;
-    // LOADSFR operands: X4 SRAM page table, X9 Main copy, X25 the second Main.
+    // LOADSFR operands: X4 SRAM page table, X9 Main copy, X25 and X26 the
+    // second and third Mains.
     a.adr(4, page_table)?;
     a.mov_imm64(24, 0xff_0200_1000_0000)?;
     a.orr_reg64(4, 4, 24)?;
@@ -796,6 +864,8 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
     a.orr_reg64(9, 9, 24)?;
     a.mov_imm64(25, MAIN_STEP)?;
     a.add_reg64(25, 9, 25)?;
+    a.mov_imm64(26, MAIN_STEP)?;
+    a.add_reg64(26, 25, 26)?;
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
     for (index, &stream) in streams.iter().enumerate() {
@@ -1380,6 +1450,16 @@ const V_ROW_STRIDE: u32 = 192;
 const V_PART_STRIDE: u32 = 200;
 /// CNTVCT of the last phase mark (`POLYTIME_NORM_PHASES`).
 const V_TICKS: u32 = 208;
+/// The lead PE window and the spread scale pass's rows per PE.
+const V_WINDOW: u32 = 216;
+const V_SHARE: u32 = 224;
+/// The square-sum batch's queue tail while the scale descriptors take shape.
+const V_TAIL: u32 = 232;
+/// Per-PE DMA_W slot words of the spread scale pass, 32 bytes each.
+const V_SL_X: u32 = 272;
+const V_SL_R: u32 = 304;
+const V_SL_G: u32 = 336;
+const V_SL_O: u32 = 368;
 // Region: eight descriptors, seven Main images, a zero block, the partials
 // of a batch (16 slices of at most 1 KiB) and its inverse runs.
 const VR_DESC: u64 = 0;
@@ -1388,8 +1468,13 @@ const VR_MAINS: u64 = 2048;
 const VR_ZERO: u64 = (VR_MAINS + V_MAINS as u64 * MAIN_STEP).next_multiple_of(256);
 const VR_PARTIALS: u64 = VR_ZERO + 256;
 const VR_RUNS: u64 = VR_PARTIALS + V_BATCH / V_SLICE_ROWS * 1024;
-const VR_BYTES: u32 = (VR_RUNS + V_BATCH * 256) as u32;
-const V_FRAME: u32 = LOCALS + 256 + VR_BYTES;
+/// The spread scale pass's descriptors: x rows, inverse runs, gamma and
+/// results, one per fused PE each.
+const VR_SPREAD: u64 = VR_RUNS + V_BATCH * 256;
+const VR_BYTES: u32 = (VR_SPREAD + 4 * MAX_PES as u64 * 256) as u32;
+/// Scalar words of the partials path below its region.
+const V_LOCALS: u32 = 512;
+const V_FRAME: u32 = V_LOCALS + 256 + VR_BYTES;
 
 /// The partial path's Main images, MAIN_STEP apart: mirrored square sums,
 /// transpose, sequential square sums, widen x, x · inverse, widen gamma,
@@ -1568,9 +1653,20 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::native_core::RangedNor
     a.add_reg64(6, 19, 6)?;
     a.load(Width::Word, 6, 6, 0)?;
     a.store(Width::Dword, 6, 31, V_EPS)?;
-    a.add_imm64(1, 31, (LOCALS + 255) as u16)?;
+    a.add_imm64(1, 31, (V_LOCALS + 255) as u16)?;
     a.align_down_256(1, 1)?;
     a.store(Width::Dword, 1, 31, V_REGION)?;
+    // The lead PE window of the fused PEs.
+    a.mov_imm64(3, 0xfffe0)?;
+    a.load(Width::Dword, 2, 3, 0)?;
+    a.load(Width::Dword, 4, 3, 8)?;
+    a.add_imm64(2, 2, 0x80)?;
+    a.lsl_imm64(2, 2, 3)?;
+    a.mov_imm64(3, 3)?;
+    a.and_reg64(4, 4, 3)?;
+    a.add_reg64(2, 2, 4)?;
+    a.lsl_imm64(2, 2, 29)?;
+    a.store(Width::Dword, 2, 31, V_WINDOW)?;
     // The zero block that the odd slices' rows take.
     a.mov_imm64(2, VR_ZERO)?;
     a.add_reg64(2, 1, 2)?;
@@ -1638,10 +1734,10 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::native_core::RangedNor
     a.store(Width::Half, 22, 23, 0x3c4)?;
     a.store(Width::Half, 22, 23, 0x110)?;
     a.store(Width::Word, 27, 23, 0x3e0)?;
-    // Scale Mains over eight rows: W/16 units of 128 elements.
+    // Scale Mains over one row a slice: W/128 units of 128 elements.
     for index in 3..7_u64 {
         main_at(a, index)?;
-        a.lsr_imm64(3, 21, 4)?;
+        a.lsr_imm64(3, 21, 7)?;
         if index % 2 == 1 { widen_patch(a)?; } else { pair_patch(a)?; }
     }
     a.load(Width::Dword, 23, 31, V_REGION)?;
@@ -1794,11 +1890,94 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::native_core::RangedNor
     a.load(Width::Dword, 1, 31, V_MIRROR)?;
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Eq, sequential_sums)?;
-    a.submit_tuc_batch_with_completion(&mirrored_batch, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_timeout(&mirrored_batch, 11, [12, 13, 14, 15], Some(stalled))?;
     a.b(summed)?;
     a.bind(sequential_sums)?;
-    a.submit_tuc_batch_with_completion(&sequential_batch, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_timeout(&sequential_batch, 11, [12, 13, 14, 15], Some(stalled))?;
     a.bind(summed)?;
+    // The scale pass's descriptors take shape while the square sums run;
+    // the queue tail waits in the frame.
+    a.store(Width::Dword, 11, 31, V_TAIL)?;
+    // Spread scale pass: PE p takes rows p·Q .. min(rows, (p + 1)·Q),
+    // Q = ceil(rows / PEs), one row per slice: the x rows, each row's
+    // inverse run W/64 times, gamma and the results. A PE without rows
+    // keeps empty slots.
+    a.load(Width::Dword, 25, 31, V_ROWS)?;
+    a.add_imm64(1, 25, (MAX_PES - 1) as u16)?;
+    a.lsr_imm64(1, 1, MAX_PES.trailing_zeros() as u8)?;
+    a.store(Width::Dword, 1, 31, V_SHARE)?;
+    for pe in 0..MAX_PES {
+        let (empty, filled) = (a.label(), a.label());
+        // X13 = the PE's first row, X11 = its rows.
+        a.load(Width::Dword, 12, 31, V_SHARE)?;
+        a.mov_imm64(13, pe as u64)?;
+        a.mul_reg64(13, 12, 13)?;
+        a.load(Width::Dword, 25, 31, V_ROWS)?;
+        a.cmp_reg64(25, 13)?;
+        a.b_cond(Condition::Ls, empty)?;
+        a.sub_reg64(11, 25, 13)?;
+        a.cmp_reg64(11, 12)?;
+        a.csel64(11, 11, 12, Condition::Cc)?;
+        a.load(Width::Dword, 6, 31, V_ROWB)?;
+        a.lsr_imm64(14, 6, 8)?;
+        a.mov_imm64(15, FRAGMENT)?;
+        a.mov_imm64(16, SLICE_STRIDE)?;
+        a.load(Width::Dword, 5, 31, V_WIDTH)?;
+        a.lsr_imm64(17, 5, 6)?;
+        let at = |a: &mut RngdAssembler, register: u8, kind: u64| -> Result<(), String> {
+            a.load(Width::Dword, register, 31, V_REGION)?;
+            a.mov_imm64(10, VR_SPREAD + 256 * (MAX_PES as u64 * kind + pe as u64))?;
+            a.add_reg64(register, register, 10)
+        };
+        // x rows: row bytes of fragments, one row a slice.
+        at(a, 21, 0)?;
+        a.mul_reg64(1, 13, 6)?;
+        a.load(Width::Dword, 2, 31, V_IN)?;
+        a.add_reg64(1, 1, 2)?;
+        spread_global(a, 1, pe)?;
+        a.mov_imm64(2, SLICE_WINDOW + u64::from(VX))?;
+        axes_list_descriptor(a, 21, 1, 2, 15, &[(14, 15, 15), (11, 6, 16)])?;
+        // Inverse runs: each row's run W/64 times (source stride 0).
+        at(a, 22, 1)?;
+        a.lsl_imm64(1, 13, INVERSE_RUN_BYTES.trailing_zeros() as u8)?;
+        a.load(Width::Dword, 2, 31, V_REGION)?;
+        a.add_reg64(1, 1, 2)?;
+        a.mov_imm64(2, VR_RUNS)?;
+        a.add_reg64(1, 1, 2)?;
+        spread_global(a, 1, pe)?;
+        a.mov_imm64(2, SLICE_WINDOW + u64::from(VI))?;
+        axes_list_descriptor(a, 22, 1, 2, 15, &[(17, 31, 15), (11, 15, 16)])?;
+        // Gamma: the row in every slice.
+        at(a, 23, 2)?;
+        a.load(Width::Dword, 1, 31, V_GAMMA)?;
+        spread_global(a, 1, pe)?;
+        a.mov_imm64(2, SLICE_WINDOW + u64::from(VG))?;
+        axes_list_descriptor(a, 23, 1, 2, 15, &[(14, 15, 15), (11, 31, 16)])?;
+        // Results: one row a slice into the output rows.
+        at(a, 24, 3)?;
+        a.mov_imm64(1, SLICE_WINDOW + u64::from(VZ))?;
+        a.mul_reg64(2, 13, 6)?;
+        a.load(Width::Dword, 3, 31, V_OUT)?;
+        a.add_reg64(2, 2, 3)?;
+        spread_global(a, 2, pe)?;
+        axes_list_descriptor(a, 24, 1, 2, 15, &[(14, 15, 15), (11, 16, 6)])?;
+        for (register, slots, tag) in [(21_u8, V_SL_X, 1_u64), (22, V_SL_R, 2), (23, V_SL_G, 3),
+            (24, V_SL_O, 4)] {
+            spread_global(a, register, pe)?;
+            a.mov_imm64(10, tag << 40)?;
+            a.orr_reg64(register, register, 10)?;
+            a.store(Width::Dword, register, 31, slots + 8 * pe as u32)?;
+        }
+        a.b(filled)?;
+        a.bind(empty)?;
+        a.mov_imm64(1, EMPTY_SLOT)?;
+        for slots in [V_SL_X, V_SL_R, V_SL_G, V_SL_O] {
+            a.store(Width::Dword, 1, 31, slots + 8 * pe as u32)?;
+        }
+        a.bind(filled)?;
+    }
+    a.load(Width::Dword, 11, 31, V_TAIL)?;
+    a.drain_tuc_queue_with_timeout(11, 12, 13, 14, Some(stalled))?;
     partial_phase(a, Some(1))?;
     // Inverse runs: per row, total = Σ_p fp32(partial_p + epsilon / G) in
     // range order and the run of 1 / sqrt(total).
@@ -1940,59 +2119,6 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::native_core::RangedNor
     a.mul_reg64(26, 25, 6)?;
     a.load(Width::Dword, 1, 31, V_OUT)?;
     lines(a, DC_CIVAC, 1, 26)?;
-    // Descriptors X21 runs, X22 gamma, X23 outputs (full slices), X24
-    // outputs (last slice).
-    a.lsr_imm64(27, 25, 3)?;
-    a.mov_imm64(1, 7)?;
-    a.and_reg64(28, 25, 1)?;
-    a.add_imm64(29, 25, 7)?;
-    a.lsr_imm64(29, 29, 3)?;
-    a.load(Width::Dword, 1, 31, V_REGION)?;
-    for (index, register) in [21_u8, 22, 23, 24].into_iter().enumerate() {
-        a.add_imm64(register, 1, (VR_DESC + 256 * (3 + index as u64)) as u16)?;
-    }
-    a.mov_imm64(11, FRAGMENT)?;
-    a.mov_imm64(14, 2 * SLICE_STRIDE)?;
-    // Runs: per row its run W/64 times (source stride 0), rows 4W apart in
-    // the slice, eight rows an even slice.
-    a.load(Width::Dword, 5, 31, V_WIDTH)?;
-    a.lsr_imm64(13, 5, 6)?;
-    a.lsl_imm64(15, 5, 2)?;
-    a.mov_imm64(16, V_SLICE_ROWS)?;
-    a.mov_imm64(17, V_SLICE_ROWS * INVERSE_RUN_BYTES)?;
-    a.load(Width::Dword, 1, 31, V_REGION)?;
-    a.mov_imm64(2, VR_RUNS)?;
-    a.add_reg64(1, 1, 2)?;
-    a.mov_imm64(2, SLICE_WINDOW + u64::from(VI))?;
-    axes_list_descriptor(a, 21, 1, 2, 11, &[(13, 31, 11), (16, 11, 15), (29, 17, 14)])?;
-    // Gamma: the row eight times in every slice.
-    a.lsr_imm64(13, 6, 8)?;
-    a.load(Width::Dword, 1, 31, V_GAMMA)?;
-    a.mov_imm64(2, SLICE_WINDOW + u64::from(VG))?;
-    axes_list_descriptor(a, 22, 1, 2, 11, &[(13, 11, 11), (16, 31, 6), (29, 31, 14)])?;
-    // Outputs: eight rows a slice, then the last slice's rows.
-    a.lsl_imm64(12, 6, 3)?;
-    a.lsr_imm64(13, 12, 8)?;
-    a.mov_imm64(1, SLICE_WINDOW + u64::from(VZ))?;
-    a.load(Width::Dword, 2, 31, V_OUT)?;
-    axes_list_descriptor(a, 23, 1, 2, 11, &[(13, 11, 11), (27, 14, 12)])?;
-    a.mul_reg64(15, 27, 14)?;
-    a.add_reg64(1, 1, 15)?;
-    a.mul_reg64(15, 27, 12)?;
-    a.add_reg64(2, 2, 15)?;
-    a.mul_reg64(13, 28, 6)?;
-    a.lsr_imm64(13, 13, 8)?;
-    a.mov_imm64(15, 1)?;
-    axes_list_descriptor(a, 24, 1, 2, 11, &[(13, 11, 11), (15, 31, 31)])?;
-    for (register, tag) in [(21_u8, 1_u64), (22, 2), (23, 3), (24, 4)] {
-        a.mov_imm64(10, tag << 40)?;
-        a.orr_reg64(register, register, 10)?;
-    }
-    a.mov_imm64(10, EMPTY_SLOT)?;
-    a.cmp_imm64(27, 0)?;
-    a.csel64(23, 10, 23, Condition::Eq)?;
-    a.cmp_imm64(28, 0)?;
-    a.csel64(24, 10, 24, Condition::Eq)?;
     a.adr(4, page_table)?;
     a.mov_imm64(10, 0xff_0200_1000_0000)?;
     a.orr_reg64(4, 4, 10)?;
@@ -2004,16 +2130,19 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::native_core::RangedNor
         a.orr_reg64(register, register, 10)?;
     }
     partial_phase(a, Some(3))?;
+    let spread = |slots: u32| -> [TucOperand; 4] {
+        std::array::from_fn(|pe| TucOperand::Stack(slots + 8 * pe as u32))
+    };
     let mut scale_batch = prologue.to_vec();
-    scale_batch.extend([(dma, lead(21)), (dma, lead(22)), (TucCommand::wait(false, 1, 1), empty),
-        (TucCommand::wait(false, 1, 2), empty)]);
+    scale_batch.extend([(dma, spread(V_SL_X)), (dma, spread(V_SL_R)), (dma, spread(V_SL_G)),
+        (TucCommand::wait(false, 1, 1), empty), (TucCommand::wait(false, 1, 2), empty),
+        (TucCommand::wait(false, 1, 3), empty)]);
     for (index, register) in [9_u8, 26, 28, 29].into_iter().enumerate() {
         scale_batch.push(load_main(register));
         if index % 2 == 1 { scale_batch.push(branch); }
         scale_batch.extend(exec(0x2b));
     }
-    scale_batch.extend([(dma, lead(23)), (dma, lead(24)), (TucCommand::wait(false, 1, 3), empty),
-        (TucCommand::wait(false, 1, 4), empty)]);
+    scale_batch.extend([(dma, spread(V_SL_O)), (TucCommand::wait(false, 1, 4), empty)]);
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
     a.submit_tuc_batch_with_completion(&scale_batch, 11, [12, 13, 14, 15], Some(stalled))?;
@@ -2056,6 +2185,20 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::native_core::RangedNor
     }
     a.release_stack(V_FRAME)?;
     a.ret(30)
+}
+
+/// Rebase a lead SCM address in X{register} into the lead PE window for
+/// fused PE `pe` (frame word V_WINDOW); other addresses keep their value.
+/// Uses X10.
+fn spread_global(a: &mut RngdAssembler, register: u8, pe: usize) -> Result<(), String> {
+    if pe == 0 { return Ok(()); }
+    let far = a.label();
+    a.mov_imm64(10, LOCAL_WINDOW)?;
+    a.cmp_reg64(register, 10)?;
+    a.b_cond(Condition::Cs, far)?;
+    a.load(Width::Dword, 10, 31, V_WINDOW)?;
+    a.add_reg64(register, register, 10)?;
+    a.bind(far)
 }
 
 /// Apply the cache operation `word` to the 64-byte lines of

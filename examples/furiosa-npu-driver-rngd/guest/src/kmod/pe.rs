@@ -84,6 +84,10 @@ const PROFILE_BASE: usize = 0x40_8000;
 const PROFILE_BYTES: usize = 0x8000;
 static PROFILE_BARS: [AtomicPtr<c_void>; FUNCTIONS] =
     [const { AtomicPtr::new(ptr::null_mut()) }; FUNCTIONS];
+/// Lead PE of the group whose BAR [`PROFILE_BARS`] holds: a chip's stage
+/// tasks lead from its lowest open group, so a lower lead takes the slot
+/// whichever group opens first.
+static PROFILE_LEADS: [AtomicU32; FUNCTIONS] = [const { AtomicU32::new(u32::MAX) }; FUNCTIONS];
 static TRACE_REQUESTS: RequestTimeout = RequestTimeout(UnsafeCell::new(0));
 
 unsafe extern "C" fn read_profile(
@@ -593,7 +597,12 @@ pub(crate) unsafe fn start(
         return Err(DEVICE);
     }
     running.pe_bar = pe_bar;
-    if let Some(slot) = PROFILE_BARS.get(chip as usize) { slot.store(pe_bar, Ordering::Release); }
+    if let (Some(slot), Some(lead)) = (PROFILE_BARS.get(chip as usize), PROFILE_LEADS.get(chip as usize)) {
+        if slot.load(Ordering::Acquire).is_null() || pe as u32 <= lead.load(Ordering::Acquire) {
+            lead.store(pe as u32, Ordering::Release);
+            slot.store(pe_bar, Ordering::Release);
+        }
+    }
     // Command ID 1 registers PE physical ID, host IOVA and PF function ID.
     if let Err(code) = crate::admin::exchange(
         chip,
@@ -787,13 +796,22 @@ unsafe fn try_peer_reply(state: &Running, id: u32, result: i64) -> Result<bool, 
     let cached = state.sq_ready.load(Ordering::Acquire);
     let tail = if cached { state.sq_tail.load(Ordering::Relaxed) }
         else { unsafe { mmio_read32(state, tail_reg) } };
-    let head = unsafe { mmio_read32(state, head_reg) };
-    if head >= SQ_ENTRIES || tail >= SQ_ENTRIES {
-        guard.0.uncertain.fetch_or(state.mask, Ordering::AcqRel);
-        return Err(IO);
-    }
-    if cached { state.sq_head.store(head, Ordering::Relaxed); }
-    if (head + SQ_ENTRIES - tail - 1) % SQ_ENTRIES < 2 { return Ok(false); }
+    // A cached head lags the PE's and so understates the free entries; the
+    // register is read when the cached view lacks two.
+    let free = |head: u32| (head + SQ_ENTRIES - tail - 1) % SQ_ENTRIES;
+    let head = match cached.then(|| state.sq_head.load(Ordering::Relaxed)) {
+        Some(head) if head < SQ_ENTRIES && tail < SQ_ENTRIES && free(head) >= 2 => head,
+        _ => {
+            let head = unsafe { mmio_read32(state, head_reg) };
+            if head >= SQ_ENTRIES || tail >= SQ_ENTRIES {
+                guard.0.uncertain.fetch_or(state.mask, Ordering::AcqRel);
+                return Err(IO);
+            }
+            if cached { state.sq_head.store(head, Ordering::Relaxed); }
+            head
+        }
+    };
+    if free(head) < 2 { return Ok(false); }
     let sq = 0x400000 + state.queue * 1024;
     let header = u64::from(id) | (1u64 << 48) | (0x80u64 << 56);
     unsafe { mmio_write64(state, sq + tail as usize * 8, header) };
@@ -1183,7 +1201,11 @@ pub(crate) unsafe fn stop(running: *mut Running) -> Result<(), i32> {
     let state = unsafe { &*running };
     let worker = state.worker;
     if let Some(slot) = PROFILE_BARS.get(state.chip as usize) {
-        let _ = slot.compare_exchange(state.pe_bar, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
+        if slot.compare_exchange(state.pe_bar, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            if let Some(lead) = PROFILE_LEADS.get(state.chip as usize) {
+                lead.store(u32::MAX, Ordering::Release);
+            }
+        }
     }
     if !worker.is_null() {
         unsafe { kthread_stop(worker) };

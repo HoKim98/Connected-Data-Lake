@@ -31,8 +31,11 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Condvar, Mutex, Weak,
     atomic::{AtomicU8, AtomicU64, Ordering}}};
 
 use polytime_fxb_compiler::linear::{self as program, LinearProgram, LinearReference, word};
-use polytime_machine_npu::runtime::write_watch::WriteWatch;
+use polytime_machine_npu::runtime::{efficiency::OffloadRoute, write_watch::WriteWatch};
 
+use polytime_fxb_compiler::native_scan::q6;
+
+use super::{native::Standby, placement::{Choice, DeviceCall, Pending, Placement, Reuse}};
 use crate::object::OffloadBinding;
 
 const DEPLOYING: u8 = 0;
@@ -43,6 +46,8 @@ const PAGE: u64 = 4096;
 const GRANULE: u64 = 1 << program::PAGE_LOG_GRANULE_SHIFT;
 /// The 32-bit guest address space.
 const GUEST_BLOCK: u64 = 1 << 32;
+/// A 32-bit guest's addresses and counts fill the low half of a register.
+const GUEST_MASK: u64 = GUEST_BLOCK - 1;
 /// Register file and native stack.
 const LOCAL_BYTES: u64 = 8 << 20;
 /// Region bytes between the guest block and the local area: a store through
@@ -53,8 +58,9 @@ const LOCAL_GAP: u64 = 2 << 30;
 const REGISTER_FILE_LIMIT: u64 = 64 << 10;
 /// (start, bytes) pairs the launcher discards from the PE caches.
 const UPLOAD_ENTRIES: u64 = 1 << 16;
-/// Argument registers one call hands the device.
-const ARGUMENTS: usize = 8;
+/// Argument registers one call hands the device: every register the linear
+/// call protocol stores into the host file.
+const ARGUMENTS: usize = polytime_machine_host::consts::HOST_CALL_WIDTH;
 
 /// Offsets of one device region.
 #[derive(Clone, Copy, Debug)]
@@ -125,6 +131,8 @@ pub(crate) trait LinearDevice: Send {
     fn load_launcher(&mut self, launcher: &[u8]) -> Result<(), String>;
     /// Runs the launcher with `words` to its exit.
     fn launch(&mut self, words: &[u64]) -> Result<(), String>;
+    /// The polylogy graph vertex of the card.
+    fn vertex(&self) -> Option<String> { None }
 }
 
 impl LinearDevice for polytime_machine_npu::runtime::linear::LinearResident {
@@ -159,6 +167,9 @@ impl LinearDevice for polytime_machine_npu::runtime::linear::LinearResident {
     }
     fn launch(&mut self, words: &[u64]) -> Result<(), String> {
         self.call(words).map_err(|error| format!("launcher run: {error}"))
+    }
+    fn vertex(&self) -> Option<String> {
+        polytime_machine_npu::runtime::linear::LinearResident::vertex(self).map(String::from)
     }
 }
 
@@ -336,13 +347,38 @@ struct State {
     /// Region ranges (offset, bytes) the host wrote outside a sync: the next
     /// launch discards them from the PE caches.
     stale: Vec<(u64, u64)>,
+    /// Sorted page ranges of guest offsets whose host bytes the device block
+    /// holds for the leaf calls: each reached the card on a leaf call's read
+    /// and stays until a write reaches it.
+    valid: Vec<(u64, u64)>,
+    /// The objects leaf calls read, by page range of guest offsets: the
+    /// reads of each since its bytes last changed.
+    objects: BTreeMap<(u64, u64), Object>,
+    /// Completed object generations, for the reuse an upload expects.
+    reuse: Reuse,
+    /// Host seconds one write fault on a write-protected page costs,
+    /// measured when the leaf calls' write watch opens.
+    fault_seconds: Option<f64>,
+    /// Leaf calls counted, the clock of [`Object::last`].
+    leaf_reads: u64,
     counters: Counters,
 }
+
+/// One object leaf calls read: reads since its bytes last changed, and the
+/// leaf call that read it last.
+#[derive(Clone, Copy, Debug, Default)]
+struct Object { reads: u64, last: u64 }
+
+/// Objects a mirror tracks at most; the least recently read leave first.
+const OBJECT_LIMIT: usize = 1 << 16;
 
 pub(crate) struct LinearExecution {
     poly: Vec<u8>,
     callees: Vec<u32>,
     names: BTreeMap<u32, String>,
+    /// Callees whose signature answers a value in R0; the R0 every other
+    /// callee leaves stays unread.
+    answering: BTreeSet<u32>,
     heap_end: u64,
     phase: AtomicU8,
     wait: bool,
@@ -351,9 +387,15 @@ pub(crate) struct LinearExecution {
     /// Page-aligned guest host ranges the host operations of the current
     /// work read or write in place.
     host_ranges: Mutex<Vec<(u64, u64)>>,
+    /// Page ranges of guest offsets host operations reached since the
+    /// previous leaf call settled them: their objects' bytes change.
+    host_writes: Mutex<Vec<(u64, u64)>>,
     /// Host address of the guest window the device block mirrors.
     base: AtomicU64,
     started: AtomicU64,
+    /// The host kernels that agree with the callees.
+    standby: Arc<Standby>,
+    placement: Mutex<Placement>,
 }
 
 struct LinearContext {
@@ -379,9 +421,15 @@ pub(crate) fn open(poly: &[u8], image: &polytime::RuntimeImage,
     let execution = Arc::new(LinearExecution {
         poly: poly.to_vec(), callees: callees.iter().map(|callee| callee.record).collect(),
         names: callees.iter().map(|callee| (callee.record, callee.entry.clone())).collect(), heap_end,
+        answering: callees.iter().map(|callee| callee.record).filter(|&record| image.program()
+            .function_by_record(record).is_none_or(|function| !function.returns.is_empty())).collect(),
         phase: AtomicU8::new(DEPLOYING), wait: std::env::var_os("POLYTIME_NPU_WAIT").is_some_and(|value| value != "0"),
         deployed: (Mutex::new(false), Condvar::new()), state: Mutex::new(State::default()),
-        host_ranges: Mutex::new(Vec::new()), base: AtomicU64::new(0), started: AtomicU64::new(0),
+        host_ranges: Mutex::new(Vec::new()), host_writes: Mutex::new(Vec::new()), base: AtomicU64::new(0),
+        started: AtomicU64::new(0),
+        standby: super::native::standby(poly, image, &callees.iter()
+            .map(|callee| (callee.record, callee.entry.clone())).collect::<Vec<_>>()),
+        placement: Mutex::new(Placement::from_environment()),
     });
     if let Ok(mut registered) = REGISTERED.lock() {
         registered.retain(|held| held.strong_count() > 0);
@@ -419,10 +467,13 @@ pub(crate) fn note_host_call(id: polyasm_format::syscall::Id, args: &[u64], memo
         if execution.base.load(Ordering::Acquire) != memory as u64 { continue; }
         let Some(ranges) = super::host_call_ranges(id, args) else { continue };
         let Ok(mut held) = execution.host_ranges.lock() else { continue };
+        let Ok(mut writes) = execution.host_writes.lock() else { continue };
         for (offset, bytes) in ranges.into_iter().filter(|&(_, bytes)| bytes != 0) {
             let start = (memory as u64).wrapping_add(offset);
             super::merge_range(&mut held, (start & !(PAGE - 1),
                 start.saturating_add(bytes).saturating_add(PAGE - 1) & !(PAGE - 1)));
+            super::merge_range(&mut writes, (offset & !(PAGE - 1),
+                offset.saturating_add(bytes).saturating_add(PAGE - 1) & !(PAGE - 1)));
         }
     }
 }
@@ -435,15 +486,73 @@ impl LinearModule {
         if let Ok(mut ranges) = self.execution.host_ranges.lock() { ranges.clear(); }
     }
 
-    /// A guest work ends: the next call mirrors its memory whole again.
+    /// A guest work ends: the next call mirrors its memory whole again, and
+    /// the objects its leaf calls read end their generations.
     pub fn release_guest_memory(&self) {
         self.execution.base.store(0, Ordering::Release);
         if let Ok(mut state) = self.execution.state.lock() {
             state.base = 0;
             state.bytes = 0;
             state.watch = None;
+            end_objects(&mut state);
         }
     }
+}
+
+/// The page ranges of guest offsets one leaf call reads: its objects.
+fn objects_of(arguments: &[u64], capacity: u64) -> Vec<(u64, u64)> {
+    let Some((reads, _)) = q6::ranges(arguments, GUEST_MASK) else { return Vec::new() };
+    reads.iter().filter_map(|&(start, length)| {
+        let (from, to) = (start & !(PAGE - 1), start.saturating_add(length).next_multiple_of(PAGE).min(capacity));
+        (from < to).then_some((from, to))
+    }).collect()
+}
+
+/// The tracked objects overlapping `[from, to)`: the objects are disjoint,
+/// so they are the run of keys ending at the last start below `to`.
+fn overlapping(objects: &BTreeMap<(u64, u64), Object>, from: u64, to: u64) -> Vec<(u64, u64)> {
+    objects.range(..(to, 0)).rev().take_while(|&(&(_, end), _)| end > from).map(|(&key, _)| key).collect()
+}
+
+/// The objects overlapping `[from, to)` changed: their generations end and
+/// new ones start.
+fn restart_overlapping(state: &mut State, from: u64, to: u64) {
+    for key in overlapping(&state.objects, from, to) {
+        let Some(object) = state.objects.get_mut(&key) else { continue };
+        let reads = core::mem::take(&mut object.reads);
+        state.reuse.completed(reads, (key.1 - key.0) / PAGE);
+    }
+}
+
+/// Every tracked object ends its generation and leaves.
+fn end_objects(state: &mut State) {
+    for ((from, to), object) in core::mem::take(&mut state.objects) {
+        state.reuse.completed(object.reads, (to - from) / PAGE);
+    }
+}
+
+/// Host seconds of one write fault on a write-protected page, the mean over
+/// a scratch mapping of present anonymous pages.
+fn fault_seconds() -> Option<f64> {
+    const PAGES: u64 = 256;
+    let bytes = (PAGES * PAGE) as usize;
+    let map = unsafe { libc::mmap(core::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE,
+        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
+    if map == libc::MAP_FAILED { return None; }
+    let start = map as u64;
+    let touch = |value: u8| for page in 0..PAGES {
+        unsafe { core::ptr::write_volatile((start + page * PAGE) as *mut u8, value) };
+    };
+    touch(1);
+    let measured = WriteWatch::open().ok().and_then(|watch| {
+        watch.register_range(start, start + PAGES * PAGE).ok()?;
+        watch.protect_range(start, start + PAGES * PAGE).ok()?;
+        let began = std::time::Instant::now();
+        touch(2);
+        Some(began.elapsed().as_secs_f64() / PAGES as f64)
+    });
+    unsafe { libc::munmap(map, bytes) };
+    measured
 }
 
 /// Runs of the pages of `[base, base + bytes)` that hold bytes: present or
@@ -485,6 +594,30 @@ fn without(start: u64, end: u64, (cut_start, cut_end): (u64, u64)) -> impl Itera
     let below = (start, end.min(cut_start));
     let above = (start.max(cut_end), end);
     [below, above].into_iter().filter(|(from, to)| from < to)
+}
+
+/// The parts of `[from, to)` the sorted ranges leave out.
+fn gaps(ranges: &[(u64, u64)], from: u64, to: u64) -> Vec<(u64, u64)> {
+    let mut missing = Vec::new();
+    let mut cursor = from;
+    for &(start, end) in ranges.iter().skip(ranges.partition_point(|&(_, end)| end <= from)) {
+        if start >= to { break; }
+        if start > cursor { missing.push((cursor, start)); }
+        cursor = cursor.max(end);
+    }
+    if cursor < to { missing.push((cursor, to)); }
+    missing
+}
+
+/// The parts of `[from, to)` the sorted ranges hold.
+fn overlaps(ranges: &[(u64, u64)], from: u64, to: u64) -> Vec<(u64, u64)> {
+    ranges.iter().skip(ranges.partition_point(|&(_, end)| end <= from)).take_while(|&&(start, _)| start < to)
+        .map(|&(start, end)| (start.max(from), end.min(to))).filter(|(start, end)| start < end).collect()
+}
+
+/// The sorted ranges minus `[cut_start, cut_end)`.
+fn without_range(ranges: &[(u64, u64)], cut: (u64, u64)) -> Vec<(u64, u64)> {
+    ranges.iter().flat_map(|&(start, end)| without(start, end, cut)).collect()
 }
 
 impl LinearExecution {
@@ -530,6 +663,12 @@ impl LinearExecution {
         let name = device.name();
         std::eprintln!("Polytime linear {name} PE holds a region of {} bytes after {:.1} s", layout.total,
             opened.elapsed().as_secs_f64());
+        if let Some(vertex) = device.vertex() {
+            match OffloadRoute::open(&vertex) {
+                Ok(route) => if let Ok(mut placement) = self.placement.lock() { placement.attach(route); },
+                Err(error) => std::eprintln!("Polytime placement: {error}; the efficiency leaves the transfer out"),
+            }
+        }
         let mut state = self.state.lock().map_err(|_| "linear state lock")?;
         state.loaded = Some(Loaded { device, layout, program, fresh_text: true });
         state.reference = Some(reference);
@@ -608,24 +747,32 @@ impl LinearExecution {
         Ok(())
     }
 
-    /// One served or admitted call of `callee`: `Ok(true)` when the device
-    /// answered it, `Ok(false)` when its CPU body runs.
+    /// One served or admitted call of `callee`: what the device call cost
+    /// when the device answered it, `Ok(None)` when its CPU body runs.
     unsafe fn call(&self, callee: u32, file: *mut u64, memory: *mut u8, capacity: u64, stack: u64)
-        -> Result<bool, String>
+        -> Result<Option<DeviceCall>, String>
     {
+        let called = std::time::Instant::now();
         let mut guard = self.state.lock().map_err(|_| "linear state lock")?;
         let state = &mut *guard;
         let memory = memory as u64;
         let admission = state.admitted.get(&callee).copied();
-        if admission == Some(Admission::Refused) { return Ok(false); }
+        if admission == Some(Admission::Refused) { return Ok(None); }
         let Some(frame_bytes) = state.loaded.as_ref().map(|loaded| loaded.program.frame_bytes) else {
-            return Ok(false);
+            return Ok(None);
         };
         if stack > capacity || stack < self.heap_end.saturating_add(frame_bytes) {
             state.counters.declined += 1;
-            return Ok(false);
+            return Ok(None);
         }
+        if state.loaded.as_ref().is_some_and(|loaded| loaded.program.leaves.contains(&callee)) {
+            let arguments = unsafe { core::slice::from_raw_parts(file, ARGUMENTS) }.to_vec();
+            return unsafe { self.leaf_call(state, callee, &arguments, memory, capacity, stack, called) };
+        }
+        let synced = std::time::Instant::now();
         let mut uploaded = self.sync(state, memory, capacity)?;
+        let upload_seconds = synced.elapsed().as_secs_f64();
+        let uploaded_bytes = uploaded.iter().map(|(start, end)| end - start).sum::<u64>();
         if admission.is_none() {
             // The reference reads the host's dead frames: the device holds
             // the same bytes there.
@@ -653,6 +800,7 @@ impl LinearExecution {
         discards.append(&mut state.stale);
         let loaded = state.loaded.as_mut().ok_or("linear program")?;
         let ran = loaded.run(&mut first, &discards, capacity)?;
+        let run_seconds = started.elapsed().as_secs_f64();
         loaded.fresh_text = false;
         let (status, answer, granules) = match ran {
             Ok(ran) => ran,
@@ -663,7 +811,7 @@ impl LinearExecution {
                 state.base = 0;
                 std::eprintln!("Polytime linear callee {callee} ({}): {error}; it keeps its CPU body",
                     self.names.get(&callee).map_or("", String::as_str));
-                return Ok(false);
+                return Ok(None);
             }
         };
         state.counters.device_nanos += started.elapsed().as_nanos() as u64;
@@ -676,10 +824,10 @@ impl LinearExecution {
                 std::eprintln!("Polytime linear callee {callee} traps on the device (status {status}, R0 {answer:#x}); \
                     {} traps, the CPU body answers", state.counters.traps);
             }
-            return Ok(false);
+            return Ok(None);
         }
         if admission.is_none() && !self.admit(state, callee, &arguments, (answer, &granules), memory, capacity, stack)? {
-            return Ok(false);
+            return Ok(None);
         }
         // Served: the written bytes outside the dead frames come back.
         let dead = (self.heap_end, stack);
@@ -738,7 +886,243 @@ impl LinearExecution {
                 down, {} traps, {} declined", counters.served, counters.device_nanos as f64 / 1e9, counters.uploaded,
                 counters.downloaded, counters.traps, counters.declined);
         }
-        Ok(true)
+        let rest_seconds = (called.elapsed().as_secs_f64() - upload_seconds - run_seconds).max(0.0);
+        Ok(Some(DeviceCall { run_seconds, uploaded: uploaded_bytes, upload_seconds, downloaded: total, rest_seconds,
+            admission: admission.is_none() }))
+    }
+
+    /// Whether the device serves `callee`'s calls.
+    fn serves(&self, callee: u32) -> bool {
+        self.phase.load(Ordering::Acquire) == SERVING && self.state.lock()
+            .is_ok_and(|state| state.admitted.get(&callee) != Some(&Admission::Refused))
+    }
+
+    /// What the next device call of `callee` moves to the card: for a leaf,
+    /// the pages of its objects the device block lacks, the calls expected
+    /// to share their upload (each object's remaining reads by
+    /// [`Reuse::remaining`], weighed by its pending bytes) and the write
+    /// faults those pages cost when the host refills them; for every other
+    /// callee, every present page of a window the device block does not
+    /// mirror yet, or the pages writes reached since the last sync.
+    fn pending(&self, callee: u32, arguments: &[u64], memory: u64, capacity: u64) -> Option<Pending> {
+        let state = self.state.lock().ok()?;
+        let fresh = state.base == memory && state.bytes == capacity && state.watch.is_some();
+        if state.loaded.as_ref().is_some_and(|loaded| loaded.program.leaves.contains(&callee)) {
+            let (mut bytes, mut shared) = (0_u64, 0.0_f64);
+            for (from, to) in objects_of(arguments, capacity) {
+                let moved = if fresh { gaps(&state.valid, from, to).iter().map(|(start, end)| end - start).sum() }
+                    else { to - from };
+                let seen = state.objects.get(&(from, to)).map_or(0, |object| object.reads);
+                bytes += moved;
+                shared += moved as f64 / state.reuse.remaining(seen);
+            }
+            let reuse = if shared > 0.0 { bytes as f64 / shared } else { 1.0 };
+            let refill_seconds = state.fault_seconds.unwrap_or(0.0) * (bytes / PAGE) as f64;
+            return Some(Pending { bytes, reuse, refill_seconds });
+        }
+        let bytes = if !fresh {
+            present_runs(memory, capacity).ok()?.iter().map(|(start, end)| end - start).sum()
+        } else {
+            state.watch.as_ref()?.written_runs(memory, memory + capacity).ok()?.iter()
+                .map(|(start, end)| end - start).sum()
+        };
+        Some(Pending { bytes, reuse: 1.0, refill_seconds: 0.0 })
+    }
+
+    /// Before one call of the leaf `callee` reads its objects: the host
+    /// operations since the previous leaf call and the writes that reached
+    /// pages of the call's objects the device block holds end those objects'
+    /// generations, and those pages leave the valid set, so the next device
+    /// read uploads them again.
+    fn settle(&self, callee: u32, arguments: &[u64], memory: u64, capacity: u64) {
+        let writes = self.host_writes.lock().map(|mut held| core::mem::take(&mut *held)).unwrap_or_default();
+        let Ok(mut guard) = self.state.lock() else { return };
+        let state = &mut *guard;
+        if !state.loaded.as_ref().is_some_and(|loaded| loaded.program.leaves.contains(&callee)) { return; }
+        for (from, to) in writes { restart_overlapping(state, from, to); }
+        if state.base != memory || state.bytes != capacity { return; }
+        let Some(watch) = state.watch.as_ref() else { return };
+        let mut written = Vec::new();
+        for (from, to) in objects_of(arguments, capacity) {
+            for (held, stop) in overlaps(&state.valid, from, to) {
+                let Ok(runs) = watch.take_written_runs(memory + held, memory + stop) else { return };
+                written.extend(runs.into_iter().map(|(begin, end)|
+                    (begin.max(memory + held) - memory, end.min(memory + stop) - memory)));
+            }
+        }
+        for range in written {
+            state.valid = without_range(&state.valid, range);
+            restart_overlapping(state, range.0, range.1);
+        }
+    }
+
+    /// After one call of the leaf `callee`: each object it read counts the
+    /// read. A new object first ends the generations of the objects it
+    /// overlaps, and past [`OBJECT_LIMIT`] the least recently read leaves.
+    fn count_reads(&self, callee: u32, arguments: &[u64], capacity: u64) {
+        let Ok(mut guard) = self.state.lock() else { return };
+        let state = &mut *guard;
+        if !state.loaded.as_ref().is_some_and(|loaded| loaded.program.leaves.contains(&callee)) { return; }
+        state.leaf_reads += 1;
+        let clock = state.leaf_reads;
+        for key in objects_of(arguments, capacity) {
+            if !state.objects.contains_key(&key) {
+                let mut leaving = overlapping(&state.objects, key.0, key.1);
+                if state.objects.len() >= OBJECT_LIMIT {
+                    leaving.extend(state.objects.iter().min_by_key(|(_, object)| object.last).map(|(&key, _)| key));
+                }
+                for other in leaving {
+                    if let Some(object) = state.objects.remove(&other) {
+                        state.reuse.completed(object.reads, (other.1 - other.0) / PAGE);
+                    }
+                }
+            }
+            let object = state.objects.entry(key).or_default();
+            object.reads += 1;
+            object.last = clock;
+        }
+    }
+
+    /// One call of a leaf callee: the card reads the guest ranges the
+    /// argument words name and writes the total. The pages of those ranges
+    /// reach the card on their first read and again after a write reaches
+    /// them; the call's written range comes back alone. The first call runs
+    /// the PolyASM interpreter over a copy of the pre-call guest memory: equal
+    /// written bytes and no interpreter write outside them and the dead
+    /// frames admit the callee.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn leaf_call(&self, state: &mut State, callee: u32, arguments: &[u64], memory: u64, capacity: u64,
+        stack: u64, called: std::time::Instant) -> Result<Option<DeviceCall>, String>
+    {
+        let Some((reads, (total, total_bytes))) = q6::ranges(arguments, GUEST_MASK) else { return Ok(None) };
+        if reads.iter().chain([&(total, total_bytes)]).any(|&(start, length)|
+            start.checked_add(length).is_none_or(|end| end > capacity)) {
+            state.counters.declined += 1;
+            return Ok(None);
+        }
+        let synced = std::time::Instant::now();
+        if state.base != memory || state.bytes != capacity || state.watch.is_none() {
+            state.watch = None;
+            // Registered with no page protected: a write costs a fault only
+            // on the pages the device block holds.
+            let watch = WriteWatch::open().map_err(|error| format!("write watch: {error}"))?;
+            watch.register_range(memory, memory + capacity).map_err(|error| format!("write watch range: {error}"))?;
+            state.watch = Some(watch);
+            state.base = memory;
+            state.bytes = capacity;
+            state.valid.clear();
+            end_objects(state);
+            if state.fault_seconds.is_none() {
+                state.fault_seconds = fault_seconds();
+                std::eprintln!("Polytime linear leaf write fault: {:.3} us per protected page",
+                    state.fault_seconds.unwrap_or(0.0) * 1e6);
+            }
+            self.base.store(memory, Ordering::Release);
+        }
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for (start, length) in reads {
+            let (from, to) = (start & !(PAGE - 1), (start + length).next_multiple_of(PAGE).min(capacity));
+            if from >= to { continue; }
+            let watch = state.watch.as_ref().ok_or("write watch")?;
+            for (held, stop) in overlaps(&state.valid, from, to) {
+                for (begin, end) in watch.take_written_runs(memory + held, memory + stop)
+                    .map_err(|error| format!("write scan: {error}"))? {
+                    super::merge_range(&mut runs, (begin.max(memory + held) - memory, end.min(memory + stop) - memory));
+                }
+            }
+            // Pages protected ahead of their upload: a write past the
+            // protection reports, so the upload never outruns it.
+            for (gap, stop) in gaps(&state.valid, from, to) {
+                watch.protect_range(memory + gap, memory + stop).map_err(|error| format!("write protect: {error}"))?;
+                super::merge_range(&mut runs, (gap, stop));
+            }
+            super::merge_range(&mut state.valid, (from, to));
+        }
+        let uploaded = runs.iter().map(|(start, end)| end - start).sum::<u64>();
+        let loaded = state.loaded.as_mut().ok_or("linear program")?;
+        let transfers = runs.iter().map(|&(start, end)| ((memory + start) as *const u8, start, end - start))
+            .collect::<Vec<_>>();
+        unsafe { loaded.device.upload_runs(&transfers) }?;
+        for &(start, end) in &runs { state.touched.extend(granules(start, end)); }
+        state.counters.uploaded += uploaded;
+        let upload_seconds = synced.elapsed().as_secs_f64();
+        let started = std::time::Instant::now();
+        let loaded = state.loaded.as_mut().ok_or("linear program")?;
+        let entry = loaded.program.entry(callee).ok_or("linear callee entry")?;
+        let mut words = loaded.words(entry, stack, arguments);
+        if loaded.fresh_text { words[word::FLAGS] |= program::FLAG_IC_IALLU; }
+        let mut discards = runs.iter().map(|&(start, end)| (start, end - start)).collect::<Vec<_>>();
+        discards.append(&mut state.stale);
+        let loaded = state.loaded.as_mut().ok_or("linear program")?;
+        let ran = loaded.run(&mut words, &discards, capacity)?;
+        let run_seconds = started.elapsed().as_secs_f64();
+        loaded.fresh_text = false;
+        let (status, granules) = match ran {
+            Ok((status, _, granules)) => (status, granules),
+            Err(error) => {
+                state.admitted.insert(callee, Admission::Refused);
+                state.base = 0;
+                std::eprintln!("Polytime linear callee {callee} ({}): {error}; it keeps its CPU body",
+                    self.names.get(&callee).map_or("", String::as_str));
+                return Ok(None);
+            }
+        };
+        state.counters.device_nanos += (run_seconds * 1e9) as u64;
+        state.touched.extend(granules.iter().copied());
+        // The card holds the call's bytes of the total's pages and stale
+        // bytes around them: those pages read anew on their next leaf read.
+        let written_pages = (total & !(PAGE - 1), (total + total_bytes).next_multiple_of(PAGE));
+        state.valid = without_range(&state.valid, written_pages);
+        if status != 0 {
+            state.counters.traps += 1;
+            return Ok(None);
+        }
+        let mut result = vec![0_u8; total_bytes as usize];
+        state.loaded.as_mut().ok_or("linear program")?.device.download(total, &mut result)?;
+        let admission = !state.admitted.contains_key(&callee);
+        if admission {
+            let name = self.names.get(&callee).map_or("", String::as_str);
+            let mut replica = super::classes::GuestMemory::new(capacity as usize)?;
+            let reference = state.reference.as_ref().ok_or("linear reference")?;
+            let checked = unsafe { reference.call(callee, replica.base, memory as *const u8, capacity, arguments,
+                stack) }.and_then(|call| {
+                let dead = (self.heap_end, stack);
+                if let Some(page) = call.pages.iter().map(|&page| page * PAGE).find(|&page|
+                    (page >= written_pages.1 || page + PAGE <= written_pages.0) && (page < dead.0 || page >= dead.1)) {
+                    return Err(format!("the interpreter writes guest page {page:#x} outside the total"));
+                }
+                let expected = replica.bytes(total, total_bytes as usize).to_vec();
+                if expected != result {
+                    return Err(format!("total {result:02x?} on the device, {expected:02x?} in the interpreter"));
+                }
+                Ok(())
+            });
+            match checked {
+                Ok(()) => {
+                    state.admitted.insert(callee, Admission::Admitted);
+                    std::eprintln!("Polytime linear leaf callee {callee} ({name}) is admitted: the device and the \
+                        PolyASM interpreter write equal totals");
+                }
+                Err(reason) => {
+                    state.admitted.insert(callee, Admission::Refused);
+                    std::eprintln!("Polytime linear leaf callee {callee} ({name}) keeps its CPU body: {reason}");
+                    return Ok(None);
+                }
+            }
+        }
+        unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), (memory + total) as *mut u8, result.len()) };
+        state.counters.downloaded += total_bytes;
+        state.counters.served += 1;
+        let counters = &mut state.counters;
+        if counters.served.is_power_of_two() && counters.served != counters.reported {
+            counters.reported = counters.served;
+            std::eprintln!("Polytime linear: {} device calls in {:.3} s on the device side, {} bytes up, {} bytes \
+                down, {} traps, {} declined", counters.served, counters.device_nanos as f64 / 1e9, counters.uploaded,
+                counters.downloaded, counters.traps, counters.declined);
+        }
+        let rest_seconds = (called.elapsed().as_secs_f64() - upload_seconds - run_seconds).max(0.0);
+        Ok(Some(DeviceCall { run_seconds, uploaded, upload_seconds, downloaded: total_bytes, rest_seconds,
+            admission }))
     }
 
     /// The first call of `callee` ran on the device with `answer` and
@@ -793,7 +1177,9 @@ impl LinearExecution {
                 }
             }
         }
-        if reference_answer == Some(answer) && differing.is_empty() {
+        let answered = reference_answer.is_some_and(|expected|
+            expected == answer || !self.answering.contains(&callee));
+        if answered && differing.is_empty() {
             state.admitted.insert(callee, Admission::Admitted);
             std::eprintln!("Polytime linear callee {callee} ({name}) is admitted: the device and the PolyASM \
                 interpreter leave equal bytes over {} written granules and {} written pages, answer {answer:#x}, \
@@ -822,9 +1208,9 @@ impl LinearExecution {
         match (reference_answer, differing.first()) {
             (_, Some(&(offset, device, expected))) => std::eprintln!("Polytime linear callee {callee} ({name}) keeps \
                 its CPU body: guest byte {offset:#x} differs (device {device:#x}, interpreter {expected:#x})"),
-            (Some(expected), None) => std::eprintln!("Polytime linear callee {callee} ({name}) keeps its CPU body: \
+            (Some(expected), None) if !answered => std::eprintln!("Polytime linear callee {callee} ({name}) keeps its CPU body: \
                 answer {answer:#x} on the device, {expected:#x} in the interpreter"),
-            (None, None) => std::eprintln!("Polytime linear callee {callee} ({name}) keeps its CPU body"),
+            _ => std::eprintln!("Polytime linear callee {callee} ({name}) keeps its CPU body"),
         }
         self.restore(state, written, memory, capacity)?;
         Ok(false)
@@ -832,37 +1218,81 @@ impl LinearExecution {
 }
 
 /// The call-site entry of a linear callee. `stack` is the caller's guest
-/// stack pointer.
+/// stack pointer. The placement serves the call on the lane body, the host
+/// kernel that agrees with the callee or the NPU.
 unsafe extern "C" fn linear_call(file: *mut u64, memory: *mut u8, context: *const LinearContext, stack: u64)
     -> u64
 {
-    let options = crate::global::machine_options();
     let declined = polytime_machine_host::library::OFFLOAD_DECLINED;
     let Some(capacity) = crate::global::guest_memory_bytes() else { return declined };
     if file.is_null() || memory.is_null() || context.is_null() { return declined; }
     let context = unsafe { &*context };
     let execution = &context.execution;
+    let callee = context.callee;
     if execution.started.fetch_add(1, Ordering::Relaxed) == 0 && execution.wait {
         std::eprintln!("Polytime linear calls wait for the deployment (POLYTIME_NPU_WAIT)");
     }
     if execution.wait { execution.await_deployment(); }
-    if execution.phase.load(Ordering::Acquire) != SERVING { return declined; }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        execution.call(context.callee, file, memory, capacity as u64, stack) }));
-    match result {
-        Ok(Ok(true)) => u64::from(options.status_returned),
-        Ok(Ok(false)) => declined,
-        Ok(Err(error)) => {
-            execution.phase.store(CPU_ONLY, Ordering::Release);
-            std::eprintln!("Polytime linear call of callee {}: {error}; linear callees keep their CPU bodies",
-                context.callee);
-            declined
+    let operand = unsafe { execution.standby.operand_bytes(callee, file) };
+    let host = execution.standby.admitted(callee);
+    let npu = execution.serves(callee);
+    let arguments = unsafe { core::slice::from_raw_parts(file, ARGUMENTS) }.to_vec();
+    execution.settle(callee, &arguments, memory as u64, capacity as u64);
+    let choice = match execution.placement.lock() {
+        Ok(mut placement) => placement.choose(callee, operand, host, npu, || execution.pending(callee,
+            &arguments, memory as u64, capacity as u64)),
+        Err(_) if npu => Choice::Npu,
+        Err(_) => Choice::Lane,
+    };
+    let answer = serve(execution, choice, callee, operand, file, memory, capacity, stack);
+    execution.count_reads(callee, &arguments, capacity as u64);
+    answer
+}
+
+/// Serve one placed call of `callee`: the lane body (`OFFLOAD_DECLINED`),
+/// the host kernel or the NPU.
+#[allow(clippy::too_many_arguments)]
+fn serve(execution: &LinearExecution, choice: Choice, callee: u32, operand: Option<u64>, file: *mut u64,
+    memory: *mut u8, capacity: usize, stack: u64) -> u64
+{
+    let options = crate::global::machine_options();
+    let declined = polytime_machine_host::library::OFFLOAD_DECLINED;
+    match choice {
+        Choice::Lane => declined,
+        Choice::Host => {
+            let started = std::time::Instant::now();
+            match unsafe { execution.standby.serve(callee, file, memory, capacity as u64) } {
+                Some(Ok(())) => {
+                    let seconds = started.elapsed().as_secs_f64();
+                    if let Ok(mut placement) = execution.placement.lock() { placement.host_ran(callee, operand, seconds); }
+                    u64::from(options.status_returned)
+                }
+                Some(Err(_)) => u64::from(options.status_trapped),
+                None => declined,
+            }
         }
-        Err(_) => {
-            execution.phase.store(CPU_ONLY, Ordering::Release);
-            std::eprintln!("Polytime linear call of callee {} panicked; linear callees keep their CPU bodies",
-                context.callee);
-            declined
+        Choice::Npu => {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                execution.call(callee, file, memory, capacity as u64, stack) }));
+            match result {
+                Ok(Ok(Some(call))) => {
+                    if let Ok(mut placement) = execution.placement.lock() { placement.device_ran(callee, operand, call); }
+                    u64::from(options.status_returned)
+                }
+                Ok(Ok(None)) => declined,
+                Ok(Err(error)) => {
+                    execution.phase.store(CPU_ONLY, Ordering::Release);
+                    std::eprintln!("Polytime linear call of callee {callee}: {error}; linear callees keep their CPU \
+                        bodies");
+                    declined
+                }
+                Err(_) => {
+                    execution.phase.store(CPU_ONLY, Ordering::Release);
+                    std::eprintln!("Polytime linear call of callee {callee} panicked; linear callees keep their CPU \
+                        bodies");
+                    declined
+                }
+            }
         }
     }
 }

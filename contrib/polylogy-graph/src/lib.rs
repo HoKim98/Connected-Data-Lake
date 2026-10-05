@@ -1,8 +1,15 @@
 //! The polylogy topology graph: machines, NUMA nodes and memory tiers, the
 //! PCI tree with its ACS state, IOMMU groups, modules, class devices,
-//! network interfaces, InfiniBand ports, switches and VMs, merged from
+//! network interfaces, InfiniBand ports, switches, VMs, Kubernetes clusters
+//! with their nodes and devices, routers and internet regions, merged from
 //! fragments by discovered identity, with the placement model polylogy
 //! leases accelerators by.
+//!
+//! Every edge carries a [`Line`]: solid where a physical link is observed,
+//! dotted elsewhere. Every vertex carries a [`Realm`]: owned where polylogy
+//! controls or observes it directly, foreign elsewhere. [`View::path`]
+//! answers the way between two vertices hop by hop with its line, and
+//! [`Graph::render`] draws the graph with dotted edges and dotted outlines.
 //!
 //! The crate holds the model alone and calls no host operation; the probe
 //! fills it, the control plane acts on it, and a host build answers
@@ -20,22 +27,29 @@ pub mod graph;
 pub mod id;
 pub mod lease;
 pub mod model;
+pub mod path;
+pub mod render;
 pub mod vertex;
 #[cfg(feature = "works")]
 mod works;
 
 pub use self::{
     class::{AcceleratorClass, ExternalLock, LockProtocol, ModuleSpec},
-    edge::{Edge, EdgeBody, EdgeKind},
+    edge::{Edge, EdgeBody, EdgeKind, Line},
     graph::{DomainNode, Graph, Summary, View},
     lease::{
-        Availability, Demand, Holder, Lease, LeaseMode, LeasedDevice,
-        PlacedDevice, Placement, PreviousBinding, VmHandle,
+        Availability, Cards, Demand, Holder, KubeRef, Lease, LeaseMode,
+        LeasedDevice, PlacedDevice, Placement, PreviousBinding, VmHandle,
     },
     model::{
         Calibration, Candidate, Hop, KRange, Offload, OffloadEstimate,
         PathClass, Route, Workload, k_range, link_gbps, offload_efficiency,
         place, rank,
     },
-    vertex::{Body, Kind, Vertex},
+    path::{Path, PathHop},
+    render::Format,
+    vertex::{
+        Body, Cluster, Internet, Kind, KubeDevice, NodeAddress, Origin, Realm,
+        Router, Vertex, quantity_count,
+    },
 };

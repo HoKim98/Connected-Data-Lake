@@ -1,5 +1,7 @@
 //! One read-only observation of this machine: PCI, NUMA, memory, network,
-//! modules and the drivers they serve.
+//! modules and the drivers they serve; and the reach past it: the switches
+//! an SNMP crawl finds, the Kubernetes clusters the config names and the
+//! network paths to them.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -7,15 +9,20 @@ use alloc::{
     vec::Vec,
 };
 
+use polylogy_graph::Graph;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::result::Result;
 
 use crate::{
+    fragment,
     kernel::{self, Module},
+    kube::{self, Reading},
     net::{self, Network},
     pci::{self, Pci},
+    route::{self, Trace},
     sysfs,
     system::{self, System},
+    tool::Tools,
 };
 
 const MODULES: &str = "/sys/module";
@@ -88,7 +95,7 @@ pub async fn observe() -> Result<Observation> {
         module_parameters.insert(module.clone(), sysfs::names(&dir).await);
     }
     Ok(Observation {
-        arch: sysfs::text("/proc/sys/kernel/arch").await,
+        arch: sysfs::proc_text("/proc/sys/kernel/arch").await,
         system,
         pci,
         network,
@@ -96,4 +103,53 @@ pub async fn observe() -> Result<Observation> {
         module_parameters,
         driver_modules,
     })
+}
+
+/// What a discovery adds to the walk of this machine; each part present
+/// joins it.
+#[derive(Clone, Debug)]
+pub struct Reach {
+    pub tools: Tools,
+    pub kubernetes: Option<kube::Config>,
+    pub paths: Option<route::Config>,
+    #[cfg(feature = "snmp")]
+    pub network: Option<crate::snmp::crawl::Config>,
+}
+
+/// What the parts past the walk answer besides the graph.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Report {
+    pub clusters: Vec<Reading>,
+    pub traces: Vec<Trace>,
+}
+
+/// The fragment of this machine joined with every part of the reach: the
+/// SNMP crawl, the Kubernetes clusters and the paths to them, the egress
+/// interfaces tied to the switch ports that learned them and every route
+/// hop the physical walk confirms drawn solid.
+pub async fn reach(observation: &Observation, reach: &Reach) -> (Graph, Report) {
+    let machine = observation.system.identity.machine_id.as_str();
+    let mut graph = fragment::build(observation);
+    let mut report = Report::default();
+    #[cfg(feature = "snmp")]
+    if let Some(config) = &reach.network {
+        let crawl = crate::snmp::crawl::crawl(config, &observation.network).await;
+        graph.merge(crate::snmp::join::build(&crawl, machine, &observation.network));
+    }
+    if let Some(config) = &reach.kubernetes {
+        let (clusters, readings) = kube::read(config, &reach.tools).await;
+        graph.merge(clusters);
+        report.clusters = readings;
+    }
+    if let Some(config) = &reach.paths {
+        let (paths, traces, devices) =
+            route::trace(config, &reach.tools, machine, &observation.network, &report.clusters, &graph)
+                .await;
+        graph.merge(paths);
+        route::tie(&mut graph, machine, &observation.network, &devices);
+        report.traces = traces;
+    }
+    graph.confirm_routes();
+    graph.normalize();
+    (graph, report)
 }

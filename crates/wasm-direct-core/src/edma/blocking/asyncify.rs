@@ -179,10 +179,11 @@ where
                     // bad file descriptor
                     Poll::Ready(Some(Ok(FR::ZERO)))
                 }
-                11 | 115 => {
+                11 | 114 | 115 => {
                     const {
                         assert!(11 == ::libc::EAGAIN);
                         assert!(11 == ::libc::EWOULDBLOCK);
+                        assert!(114 == ::libc::EALREADY);
                         assert!(115 == ::libc::EINPROGRESS);
                     }
 

@@ -187,7 +187,16 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
                 .to_i32_unchecked()
             } else {
                 // SAFETY: Valid parameters
-                ::libc::openat(dirfd, pathname, flags)
+                let fd = ::libc::openat(dirfd, pathname, flags);
+                if fd == -1 && *::libc::__errno_location() == ::libc::EPERM {
+                    // `O_NOATIME` belongs to the file owner
+                    let flags = flags & !::libc::O_NOATIME;
+
+                    // SAFETY: Valid parameters
+                    ::libc::openat(dirfd, pathname, flags)
+                } else {
+                    fd
+                }
             }
         };
         super::asyncify::AsyncifyBuilder::default()

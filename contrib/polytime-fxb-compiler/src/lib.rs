@@ -32,6 +32,8 @@ pub mod native_compare;
 pub mod device_compare;
 pub mod native_reduce;
 pub mod native_rows;
+pub mod native_scan;
+pub mod native_scan_vector;
 pub mod native_task;
 pub mod native_vector;
 pub mod native_mxfp4;

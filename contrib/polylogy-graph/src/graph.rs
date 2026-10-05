@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     class::AcceleratorClass,
-    edge::{Edge, EdgeBody, EdgeKind},
+    edge::{Edge, EdgeBody, EdgeKind, Line},
     vertex::{Body, Kind, PortRole, Vertex},
 };
 
@@ -48,10 +48,11 @@ impl Graph {
         }
     }
 
-    /// Adds one edge once per (from, to, kind); a later one replaces the data.
+    /// Adds one edge once per (from, to, kind); a later one replaces the
+    /// data and a solid observation keeps the line solid.
     pub fn connect(&mut self, edge: Edge) {
         match self.edges.iter_mut().find(|known| known.key() == edge.key()) {
-            Some(known) => *known = edge,
+            Some(known) => replace_edge(known, edge),
             None => self.edges.push(edge),
         }
     }
@@ -61,10 +62,12 @@ impl Graph {
     /// A vertex joins the known vertex of the same id, or else a vertex of
     /// the same kind this graph held before the call and that carries one of
     /// its aliases; its body replaces the known body (the later observation
-    /// wins), the aliases unite and an absent availability keeps the known
-    /// one. Two vertices of one fragment stay apart whatever aliases they
-    /// carry in common (a bond and its members carry one MAC). Edges follow
-    /// the joined ids and merge by (from, to, kind).
+    /// wins; a machine keeps what only the earlier observation names), the
+    /// aliases unite, an absent availability keeps the known one and a
+    /// direct observation makes the vertex owned. Two vertices of one
+    /// fragment stay apart whatever aliases they carry in common (a bond and
+    /// its members carry one MAC). Edges follow the joined ids and merge by
+    /// (from, to, kind), a solid observation keeping the line solid.
     pub fn merge(&mut self, other: Self) {
         let mut by_id: BTreeMap<String, usize> = BTreeMap::new();
         let mut by_alias: BTreeMap<(Kind, String), usize> = BTreeMap::new();
@@ -117,7 +120,7 @@ impl Graph {
             }
             let key = (edge.from.clone(), edge.to.clone(), edge.body.kind());
             match by_key.get(&key) {
-                Some(&index) => self.edges[index] = edge,
+                Some(&index) => replace_edge(&mut self.edges[index], edge),
                 None => {
                     by_key.insert(key, self.edges.len());
                     self.edges.push(edge);
@@ -144,6 +147,85 @@ impl Graph {
         }
         for (vm, machine) in joins {
             self.connect(Edge::new(vm, machine, EdgeBody::Contains));
+        }
+    }
+
+    /// Joins every router whose address an interface of a machine in the
+    /// graph carries to that machine. A trace names each hop by the address
+    /// it answers on; once the graph of the machine behind that address
+    /// merges (a peer gateway's walk), the route ends at the machine, the
+    /// router's aliases join it, the interface the router exposed stays
+    /// with the machine's own walk, and the router vertex leaves.
+    pub fn resolve_routers(&mut self) {
+        let view = View::new(self);
+        let mut owners: BTreeMap<&str, String> = BTreeMap::new();
+        for vertex in &self.vertices {
+            let Body::NetInterface(interface) = &vertex.body else {
+                continue;
+            };
+            let machine = view.machine_of(&vertex.id).or_else(|| {
+                view.incoming(&vertex.id)
+                    .filter(|edge| {
+                        matches!(
+                            edge.body.kind(),
+                            EdgeKind::Exposes | EdgeKind::Contains | EdgeKind::Lower
+                        )
+                    })
+                    .find_map(|edge| view.machine_of(&edge.from))
+            });
+            let Some(machine) = machine else { continue };
+            for address in &interface.addresses {
+                let bare = address.split('/').next().unwrap_or(address);
+                owners.entry(bare).or_insert_with(|| machine.id.clone());
+            }
+        }
+        let resolved: BTreeMap<String, String> = self
+            .vertices
+            .iter()
+            .filter_map(|vertex| match &vertex.body {
+                Body::Router(router) => owners
+                    .get(router.address.as_str())
+                    .map(|machine| (vertex.id.clone(), machine.clone())),
+                _ => None,
+            })
+            .collect();
+        if resolved.is_empty() {
+            return;
+        }
+        let mut aliases: Vec<(String, Vec<String>)> = Vec::new();
+        self.vertices.retain_mut(|vertex| match resolved.get(&vertex.id) {
+            Some(machine) => {
+                let mut moved = core::mem::take(&mut vertex.aliases);
+                moved.push(core::mem::take(&mut vertex.id));
+                aliases.push((machine.clone(), moved));
+                false
+            }
+            None => true,
+        });
+        for (machine, moved) in aliases {
+            if let Some(known) = self.vertices.iter_mut().find(|vertex| vertex.id == machine) {
+                for alias in moved {
+                    if alias != known.id && !known.aliases.contains(&alias) {
+                        known.aliases.push(alias);
+                    }
+                }
+            }
+        }
+        let edges = core::mem::take(&mut self.edges);
+        for mut edge in edges {
+            let exposed = edge.body.kind() == EdgeKind::Exposes;
+            if let Some(machine) = resolved.get(&edge.from) {
+                if exposed {
+                    continue;
+                }
+                edge.from.clone_from(machine);
+            }
+            if let Some(machine) = resolved.get(&edge.to) {
+                edge.to.clone_from(machine);
+            }
+            if edge.from != edge.to {
+                self.connect(edge);
+            }
         }
     }
 
@@ -216,27 +298,123 @@ impl Graph {
         summary
     }
 
-    /// Sets `accelerator` on every function a class matches.
+    /// Sets `accelerator` on every function and Kubernetes device a class
+    /// matches.
     pub fn classify(&mut self, classes: &[AcceleratorClass]) {
         for vertex in &mut self.vertices {
-            if let Body::PciFunction(function) = &mut vertex.body
-                && let Some(class) =
-                    classes.iter().find(|class| class.matches(&function.pci))
-            {
-                function.accelerator = Some(class.name.clone());
+            match &mut vertex.body {
+                Body::PciFunction(function) => {
+                    if let Some(class) =
+                        classes.iter().find(|class| class.matches(&function.pci))
+                    {
+                        function.accelerator = Some(class.name.clone());
+                    }
+                }
+                Body::KubeDevice(device) => {
+                    if let Some(class) =
+                        classes.iter().find(|class| class.matches_kube(device))
+                    {
+                        device.accelerator = Some(class.name.clone());
+                    }
+                }
+                _ => {}
             }
         }
     }
+
+    /// Draws a route segment solid where solid edges join both of its ends
+    /// (a cable or a forwarding entry between the two machines or routers),
+    /// so an L3 hop the physical walk also shows reads as observed. A join
+    /// crosses a switch from the port that learned one end to another port
+    /// (`cross`).
+    pub fn confirm_routes(&mut self) {
+        let mut adjacent: BTreeMap<&str, Vec<(&str, EdgeKind)>> = BTreeMap::new();
+        for edge in &self.edges {
+            let kind = edge.body.kind();
+            if edge.line.is_solid() && kind.carries() {
+                adjacent.entry(&edge.from).or_default().push((&edge.to, kind));
+                adjacent.entry(&edge.to).or_default().push((&edge.from, kind));
+            }
+        }
+        let joined = |from: &str, to: &str| {
+            let start = (from, false, None);
+            let mut seen = BTreeSet::from([start]);
+            let mut frontier = alloc::vec![start];
+            while let Some((at, learned_in, forbidden)) = frontier.pop() {
+                for &(next, kind) in adjacent.get(at).into_iter().flatten() {
+                    let Some((learned, forbid)) = cross(learned_in, forbidden, next, kind) else {
+                        continue;
+                    };
+                    if next == to {
+                        return true;
+                    }
+                    if seen.insert((next, learned, forbid)) {
+                        frontier.push((next, learned, forbid));
+                    }
+                }
+            }
+            false
+        };
+        let confirmed: Vec<usize> = self
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, edge)| {
+                edge.body.kind() == EdgeKind::Route
+                    && !edge.line.is_solid()
+                    && joined(&edge.from, &edge.to)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in confirmed {
+            self.edges[index].line = Line::Solid;
+        }
+    }
+}
+
+/// One step of a walk across the relations that carry traffic, to `next`
+/// over an edge of `kind`, from a vertex reached over a forwarding entry
+/// when `learned_in`, with `forbidden` the port the walk entered its switch
+/// by: the state at `next`, or `None` for a step that turns back. A
+/// forwarding entry places a MAC behind a port, so a walk crosses a switch
+/// from the port that learned one end to another port: two entries in a
+/// row, or a return into the entry port while the walk stays inside the
+/// switch, end the step.
+pub(crate) fn cross<'a>(
+    learned_in: bool,
+    forbidden: Option<&'a str>,
+    next: &'a str,
+    kind: EdgeKind,
+) -> Option<(bool, Option<&'a str>)> {
+    let learned = kind == EdgeKind::Learned;
+    if (learned && learned_in) || forbidden == Some(next) {
+        return None;
+    }
+    let forbid = match kind {
+        EdgeKind::Learned => Some(next),
+        EdgeKind::Contains => forbidden,
+        _ => None,
+    };
+    Some((learned, forbid))
+}
+
+/// Takes a later observation of one edge, keeping a solid line solid.
+fn replace_edge(known: &mut Edge, later: Edge) {
+    let line = known.line.firmer(later.line);
+    *known = later;
+    known.line = line;
 }
 
 /// Folds a later observation of one vertex into the known one.
 fn absorb(known: &mut Vertex, later: Vertex) {
     let Vertex {
         id: _,
+        realm,
         aliases,
         availability,
         body,
     } = later;
+    known.realm = known.realm.nearer(realm);
     for alias in aliases {
         if alias != known.id && !known.aliases.contains(&alias) {
             known.aliases.push(alias);
@@ -245,7 +423,7 @@ fn absorb(known: &mut Vertex, later: Vertex) {
     if availability.is_some() {
         known.availability = availability;
     }
-    known.body = body;
+    known.body.absorb(body);
 }
 
 /// Whether a downstream port sends peer requests up to the root complex.
@@ -268,6 +446,7 @@ const fn parent_rank(kind: Kind) -> Option<u8> {
         Kind::Numa => Some(2),
         Kind::NetSwitch => Some(3),
         Kind::Machine => Some(4),
+        Kind::Cluster => Some(5),
         _ => None,
     }
 }
@@ -310,7 +489,7 @@ impl<'g> View<'g> {
             incoming.entry(&edge.to).or_default().push(position);
             let tree = matches!(
                 edge.body.kind(),
-                EdgeKind::Contains | EdgeKind::PciLink
+                EdgeKind::Contains | EdgeKind::PciLink | EdgeKind::Member
             );
             let Some(&from) = index.get(edge.from.as_str()) else { continue };
             if !tree || !index.contains_key(edge.to.as_str()) {
@@ -369,6 +548,16 @@ impl<'g> View<'g> {
     #[inline]
     pub fn children(&self, id: &str) -> &[&'g str] {
         self.children.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Positions of the edges leaving a vertex.
+    pub fn outgoing_positions(&self, id: &str) -> impl Iterator<Item = usize> + '_ {
+        self.outgoing.get(id).into_iter().flatten().copied()
+    }
+
+    /// Positions of the edges reaching a vertex.
+    pub fn incoming_positions(&self, id: &str) -> impl Iterator<Item = usize> + '_ {
+        self.incoming.get(id).into_iter().flatten().copied()
     }
 
     /// Edges leaving a vertex.
@@ -457,7 +646,40 @@ impl<'g> View<'g> {
         })
     }
 
-    /// The vertices without a parent, in id order.
+    /// The vertices a selector names ([`Vertex::answers`]), in id order.
+    pub fn select(&self, selector: &str) -> Vec<&'g Vertex> {
+        if let Some(vertex) = self.vertex(selector) {
+            return alloc::vec![vertex];
+        }
+        let mut found: Vec<&'g Vertex> = self
+            .graph
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.answers(selector))
+            .collect();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found
+    }
+
+    /// Whether a vertex sits below (or is) a vertex the selector names.
+    pub fn below(&self, id: &str, selector: &str) -> bool {
+        self.ancestors(id)
+            .into_iter()
+            .filter_map(|ancestor| self.vertex(ancestor))
+            .any(|vertex| vertex.answers(selector))
+    }
+
+    /// The value a label key carries on a vertex or on the nearest enclosure
+    /// that names it (a device's attributes, then its machine's labels, then
+    /// its cluster's).
+    pub fn label_value(&self, id: &str, key: &str) -> Option<&'g str> {
+        self.ancestors(id)
+            .into_iter()
+            .filter_map(|ancestor| self.vertex(ancestor))
+            .find_map(|vertex| vertex.label_value(key))
+    }
+
+    /// The parentless vertices, in id order.
     pub fn roots(&self) -> Vec<&'g str> {
         self.graph
             .vertices
@@ -501,8 +723,8 @@ impl<'g> View<'g> {
         }
     }
 
-    /// Functions of a class with what availability reports for them; a
-    /// vertex without an observation counts as free.
+    /// Functions and Kubernetes devices of a class with what availability
+    /// reports for them; an unobserved vertex counts as free.
     pub fn accelerators(
         &self,
         class: &AcceleratorClass,
@@ -510,11 +732,17 @@ impl<'g> View<'g> {
         self.graph
             .vertices
             .iter()
-            .filter(|vertex| {
-                matches!(&vertex.body, Body::PciFunction(function)
-                    if class.matches(&function.pci)
+            .filter(|vertex| match &vertex.body {
+                Body::PciFunction(function) => {
+                    class.matches(&function.pci)
                         || function.accelerator.as_deref()
-                            == Some(class.name.as_str()))
+                            == Some(class.name.as_str())
+                }
+                Body::KubeDevice(device) => {
+                    class.matches_kube(device)
+                        || device.accelerator.as_deref() == Some(class.name.as_str())
+                }
+                _ => false,
             })
             .map(|vertex| {
                 let free = vertex

@@ -37,7 +37,7 @@ impl Default for Settings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Kube {
-    /// Seconds a node stays Ready without a heartbeat.
+    /// Seconds a node stays Ready after its last heartbeat.
     pub node_grace_secs: i64,
     /// Seconds pods stay on a node that lost its heartbeat before eviction.
     pub eviction_secs: i64,
@@ -49,7 +49,7 @@ pub struct Kube {
     pub keep_records: usize,
     /// Milliseconds between two journal polls of a watch.
     pub watch_poll_ms: u64,
-    /// Seconds a watch without `timeoutSeconds` runs.
+    /// Seconds a watch runs when its request omits `timeoutSeconds`.
     pub watch_secs: i64,
     /// Seconds between two keep-alive frames of a watch.
     pub heartbeat_secs: i64,

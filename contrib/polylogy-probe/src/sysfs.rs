@@ -1,10 +1,16 @@
 //! Reading the kernel's attribute trees through the core file operations.
 //!
 //! A sysfs attribute reports a size of 4096 and a procfs file a size of
-//! zero, so every read here is a `pread` loop from offset zero that ends on
-//! the first read answering zero bytes. Directories come from `listdir`; the
-//! walk names every entry by the directory it sits in and reads links only
-//! through the files behind them.
+//! zero, so every read here is a `pread` loop from offset zero. The kernel
+//! answers a sysfs attribute whole in its first read (a text attribute up to
+//! its page, a binary one up to its size), as a regular file answers up to
+//! its end, so an attribute read ends on the first read shorter than the
+//! bytes asked: one open, one `pread` and one close. A procfs sequence file
+//! answers in pieces, so its reads ([`read_bytes`], [`proc_text`]) end on
+//! the first read answering zero bytes. Every `pread` returns after its
+//! first transfer. Directories come from `listdir`; the walk names every
+//! entry by the directory it sits in and reads links only through the files
+//! behind them.
 
 use alloc::{
     collections::BTreeMap,
@@ -41,41 +47,67 @@ pub struct Entry {
     pub kind: EntryKind,
 }
 
-/// Reads one descriptor to its end: each `pread` starts where the bytes
-/// read so far end, so a regular file, a pipe and an attribute file all end
-/// on the first read answering zero bytes.
-pub async fn read_fd(fd: RawFd) -> Result<Vec<u8>> {
+/// Reads one descriptor from `offset` zero: each `pread` starts where the
+/// bytes read so far end and returns after its first transfer; the read ends
+/// on a zero-byte answer, and with `short` on an answer below [`CHUNK`].
+async fn read_until(fd: RawFd, short: bool) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     loop {
         let offset = buf.len().to_u64().to_i64();
-        if builtins::pipe::pread(fd, offset, &mut buf, CHUNK, false).await? == 0 {
+        let read = builtins::pipe::pread(fd, offset, &mut buf, CHUNK, true).await?;
+        if read == 0 || (short && read < CHUNK) {
             return Ok(buf);
         }
     }
 }
 
-/// Reads a whole file, whatever size its metadata reports.
-pub async fn read_bytes(path: &str) -> Result<Vec<u8>> {
+async fn read_path(path: &str, short: bool) -> Result<Vec<u8>> {
     let path = PathBuf::try_from(path)?;
     let options = FileOptions::default().read_only();
     let fd = builtins::fs::open_file(&path, options).await?.into_raw_fd();
-    let read = read_fd(fd).await;
+    let read = read_until(fd, short).await;
     let closed = builtins::pipe::close(fd).await;
     let buf = read?;
     closed?;
     Ok(buf)
 }
 
-/// Reads a text attribute with its trailing newline removed.
-pub async fn read_text(path: &str) -> Result<String> {
-    let bytes = read_bytes(path).await?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text.trim_end_matches(['\n', '\0']).to_string())
+/// Reads a whole file to its first zero-byte read, whatever size its
+/// metadata reports: procfs sequence files and pipes.
+pub async fn read_bytes(path: &str) -> Result<Vec<u8>> {
+    read_path(path, false).await
 }
 
-/// Reads a text attribute, answering `None` when the kernel refuses it.
-pub async fn text(path: &str) -> Option<String> {
+/// Reads a sysfs attribute or a regular file: the read ends on the first
+/// answer shorter than the bytes asked.
+pub async fn read_attr(path: &str) -> Result<Vec<u8>> {
+    read_path(path, true).await
+}
+
+fn trimmed(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.trim_end_matches(['\n', '\0']).to_string()
+}
+
+/// Reads a whole procfs file with its trailing newline removed.
+pub async fn read_text(path: &str) -> Result<String> {
+    Ok(trimmed(&read_bytes(path).await?))
+}
+
+/// Reads a whole procfs file, answering `None` when the kernel refuses it.
+pub async fn proc_text(path: &str) -> Option<String> {
     read_text(path).await.ok()
+}
+
+/// Reads a text attribute with its trailing newline removed, answering
+/// `None` when the kernel refuses it.
+pub async fn text(path: &str) -> Option<String> {
+    read_attr(path).await.ok().map(|bytes| trimmed(&bytes))
+}
+
+/// Parses a decimal attribute text.
+pub fn parse<T: core::str::FromStr>(text: Option<String>) -> Option<T> {
+    text.and_then(|text| text.trim().parse().ok())
 }
 
 /// Reads a hexadecimal attribute such as `0x1ed2`.

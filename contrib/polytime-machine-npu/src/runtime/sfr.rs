@@ -14,16 +14,21 @@ struct FirmwareFields {
     nec: u64,
     state: u64,
     spm: u64,
+    /// Per-PE PEC base pointers.
+    pec: u64,
+    /// Per-PE TUC and tensor-DMA register mappings.
+    tuc: u64,
+    tdma: u64,
 }
 
 const FIELDS_2026_2: FirmwareFields = FirmwareFields {
     mailbox: 0x834260, silicon: 0x834250, pe_config: 0x834210, nec: 0x834268, state: 0x838178,
-    spm: 0x836e00,
+    spm: 0x836e00, pec: 0x836d70, tuc: 0x8380d8, tdma: 0x838120,
 };
 
 const FIELDS_2026_3: FirmwareFields = FirmwareFields {
     mailbox: 0x833260, silicon: 0x833250, pe_config: 0x833210, nec: 0x833268, state: 0x8370d0,
-    spm: 0x835d58,
+    spm: 0x835d58, pec: 0x835cb8, tuc: 0x837030, tdma: 0x837078,
 };
 
 fn input(message: &'static str) -> io::Error {
@@ -100,6 +105,60 @@ impl<'a> ManagementBus<'a> {
         if bytes.starts_with(b"2026.2.2") { Ok(FIELDS_2026_2) }
         else if bytes.starts_with(b"2026.3.0") { Ok(FIELDS_2026_3) }
         else { Err(io::Error::new(io::ErrorKind::Unsupported, "RNGD management field layout")) }
+    }
+
+    /// The firmware release, silicon bank, and per selected PE the endpoint
+    /// mode word and the state entry `{local, cluster}`, as one line.
+    pub fn describe(&self, mask: u8) -> io::Result<String> {
+        let reply = self.session.admin(113, &[])?;
+        let release = reply.data.iter().flat_map(|word| word.to_le_bytes())
+            .take_while(|&byte| byte != 0).map(char::from).collect::<String>();
+        let fields = self.firmware_fields()?;
+        let bank = self.read32(ManagementAddress::new(IMAGE_BASE + fields.silicon)?)?;
+        let mut line = format!("release {release} bank {bank}");
+        for pe in (0..8u64).filter(|pe| mask >> pe & 1 == 1) {
+            let endpoint = pe + u64::from(bank) * 4;
+            let low = self.read32(ManagementAddress::new(IMAGE_BASE + fields.pe_config + endpoint * 8)?)?;
+            let high = self.read32(ManagementAddress::new(IMAGE_BASE + fields.pe_config + endpoint * 8 + 4)?)?;
+            let mut entry = None;
+            for index in 0..8 {
+                let state = ManagementAddress::new(IMAGE_BASE + fields.state + index * 48)?;
+                if self.read32(state)? != pe as u32 { continue; }
+                entry = Some((self.read32(state.offset(4)?)?, self.read32(state.offset(8)?)?));
+                break;
+            }
+            let pec = self.pointer(ManagementAddress::new(IMAGE_BASE + fields.pec + pe * 8)?)?;
+            let words = [0xc00u64, 0xc04, 0xc08, 0xc10, 0xc28, 0xc30, 0xc34, 0xc38, 0xc90, 0xcb8, 0xd24, 0xd28]
+                .iter().map(|&offset| pec.offset(offset).and_then(|at| self.read32(at)))
+                .collect::<io::Result<Vec<_>>>()?;
+            line.push_str(&format!(" pe{pe} config {high:#010x}{low:08x} state {entry:?} pec {words:x?}"));
+        }
+        let nec = self.pointer(ManagementAddress::new(IMAGE_BASE + fields.nec)?)?;
+        let necs = [0x10u64, 0x14, 0x2000, 0x2004, 0x2008, 0x2040, 0x2400, 0x2404, 0x2408, 0x2440]
+            .iter().map(|&offset| nec.offset(offset).and_then(|at| self.read32(at)))
+            .collect::<io::Result<Vec<_>>>()?;
+        let clocks = self.session.admin(120, &[]).map(|reply| reply.data).unwrap_or_default();
+        line.push_str(&format!(" nec {necs:x?} clocks {clocks:x?}"));
+        Ok(line)
+    }
+
+    /// The nonzero words of each selected PE's TUC and tensor-DMA register
+    /// blocks (0x400 B each), read through the management mappings.
+    pub fn engines(&self, mask: u8, tuc: bool) -> io::Result<String> {
+        let fields = self.firmware_fields()?;
+        let mut line = String::new();
+        for pe in (0..8u64).filter(|pe| mask >> pe & 1 == 1) {
+            for (name, table) in [("tdma", fields.tdma), ("tuc", fields.tuc)] {
+                if name == "tuc" && !tuc { continue; }
+                let base = self.pointer(ManagementAddress::new(IMAGE_BASE + table + pe * 8)?)?;
+                line.push_str(&format!(" pe{pe} {name}"));
+                for offset in (0..0x400u64).step_by(4) {
+                    let word = self.read32(base.offset(offset)?)?;
+                    if word != 0 { line.push_str(&format!(" {offset:x}={word:x}")); }
+                }
+            }
+        }
+        Ok(line)
     }
 
     /// The management shared-region base is a pointer in the loaded Image.

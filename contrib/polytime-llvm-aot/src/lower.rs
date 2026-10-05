@@ -1519,6 +1519,11 @@ impl Lowering<'_> {
             || self.image.bodies.name(body).ends_with(RUST_HEAP_RELEASE.as_bytes())
     }
 
+    /// 칸 표에서 묶음 `binding` 의 `field` 칸 값을 포인터로 읽는다 ([`crate::offload_slots`]).
+    fn slot(&self, fx: &mut Fx<'_>, binding: usize, field: usize) -> String {
+        fx.op(format_args!("load ptr, ptr {}, align 8", crate::slot_address(self.offloads, binding, field)))
+    }
+
     /// The host access gate for `bytes` at `pointer`. Page protection of the
     /// device-held bytes answers every scalar, vector and narrow access with
     /// no emitted check (`GATEWAY_HOST_VISIBILITY.md`); the gate stays where
@@ -1534,15 +1539,15 @@ impl Lowering<'_> {
     /// bulk gate (bit 60) leaves its range open for the copy or fill, and the
     /// [`Gate::Done`] gate after it closes what still holds device bytes.
     fn observe_guest_range(&self, fx: &mut Fx<'_>, pointer: &str, bytes: &str, mode: Gate) {
-        let Some(binding) = self.offloads.first().filter(|binding| binding.host_access_entry != 0) else {
+        if self.offloads.first().is_none_or(|binding| binding.host_access_entry == 0) {
             return;
-        };
+        }
         if fx.recording { return; }
         let bulk = matches!(mode, Gate::Read | Gate::WholeWrite | Gate::Done);
         let constant = bytes.parse::<u64>().ok();
         if bulk && constant.is_some_and(|width| width < BULK_GATE_BYTES) { return; }
         let address = fx.op(format_args!("ptrtoint ptr {pointer} to i64"));
-        let pages_at = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_pages));
+        let pages_at = self.slot(fx, 0, 3);
         let pages = fx.op(format_args!("load atomic ptr, ptr {pages_at} acquire, align 8"));
         let mut available = fx.op(format_args!("icmp ne ptr {pages}, null"));
         if bulk && constant.is_none() {
@@ -1557,9 +1562,9 @@ impl Lowering<'_> {
         fx.label = probe;
         if mode == Gate::Released {
             // The released pointer's page counter decides.
-            let base_at = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_base));
+            let base_at = self.slot(fx, 0, 4);
             let base = fx.op(format_args!("load atomic i64, ptr {base_at} acquire, align 8"));
-            let count_at = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_page_count));
+            let count_at = self.slot(fx, 0, 5);
             let count = fx.op(format_args!("load atomic i64, ptr {count_at} acquire, align 8"));
             let relative = fx.op(format_args!("sub i64 {address}, {base}"));
             let page = fx.op(format_args!("lshr i64 {relative}, 12"));
@@ -1577,8 +1582,8 @@ impl Lowering<'_> {
         }
         fx.line(format_args!("{call}:"));
         fx.label = call;
-        let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.host_access_entry));
-        let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
+        let entry = self.slot(fx, 0, 2);
+        let context = self.slot(fx, 0, 1);
         // Bit 60 keeps a bulk range open for the copy or fill that follows
         // until the done gate (bit 61) after it.
         let extent = match mode {
@@ -2948,10 +2953,11 @@ impl Lowering<'_> {
         let mut joined = None;
         if let Callee::Body(index) = callee
             && !fx.recording
-            && let Some(binding) = self.offloads.iter().find(|binding|
+            && let Some(at) = self.offloads.iter().position(|binding|
                 (binding.caller_record, binding.call_pc) == fx.site
                     && binding.callee_record == self.image.bodies.bodies()[index].record)
         {
+            let binding = &self.offloads[at];
             let linear = binding.linear.then(|| fx.rx(STACK_REGISTER));
             let status = match &linear {
                 // Linear protocol: every argument register the callee reads,
@@ -2965,16 +2971,16 @@ impl Lowering<'_> {
                             self.host_call_width));
                         fx.line(format_args!("  store i64 {value}, ptr {at}, align 8"));
                     }
-                    let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.entry));
-                    let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
+                    let entry = self.slot(fx, at, 0);
+                    let context = self.slot(fx, at, 1);
                     fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context}, i64 {stack})"))
                 }
                 None => {
                     let argument = fx.rx(0);
                     fx.host_file = true;
                     fx.line(format_args!("  store i64 {argument}, ptr %hf, align 8"));
-                    let entry = fx.op(format_args!("inttoptr i64 {} to ptr", binding.entry));
-                    let context = fx.op(format_args!("inttoptr i64 {} to ptr", binding.context));
+                    let entry = self.slot(fx, at, 0);
+                    let context = self.slot(fx, at, 1);
                     fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context})"))
                 }
             };

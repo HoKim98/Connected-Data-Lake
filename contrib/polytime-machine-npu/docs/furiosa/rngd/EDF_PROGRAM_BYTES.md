@@ -15,14 +15,14 @@
 | `bucket_entries`가 T=1을 `first/mid/last_tokenwise_row`에, decode attention B=1을 `cached_attention_row`에, 여러 row bucket을 `*_tokenwise_rows`에 묶는다 | `serving.rs`, `kernelwise_stages` |
 | prefill attention entry `sequence_attention`은 attention leaf만 부른다 | `serving.rs` |
 
-EDF text(KB): first T=64 163.5, mid T=64 266.9, last T=64 202.7, mid T=1 117.0, last T=1 85.4, decode attention 23.5, prefill attention 138.2. Weight 흐름 형식([STREAMED_MATMUL.md](STREAMED_MATMUL.md))은 공유 행렬 본문에 14.3 KB를 더한다.
+EDF text(KB): first T=48 195.5, mid T=48 273.5, last T=48 230.1, mid T=1 124.8, last T=1 89.9, decode attention 53.4, prefill attention 157.4. Weight 흐름 형식([STREAMED_MATMUL.md](STREAMED_MATMUL.md))은 공유 행렬 본문에 14.3 KB를 더한다.
 
 decode attention role의 `dense_attention`은 text 138.9 KB로 launch당 적재 약 19 µs를 더하고, 이 값은 A=96 호출의 tensor unit 이득 약 12 µs보다 크다. serving `opt-level` `s`·`z`의 text 감소는 1–4 %다(text 대부분이 device 본문).
 
 ## 같은 경로의 lowering
 
 - table row 이동: `gather_table_rows`·`scatter_table_rows`는 `native_rows.rs`의 묶음 DMA(slot run 하나에 transfer 하나).
-- `fill_rows`(source stride 0)·`copy_rows`는 엔진 4개가 row run을 나눠 옮긴다. `replicate_rows`, bias row 복제, Q·K·V 합본 열 분리가 이 leaf를 쓴다.
+- `fill_rows`(source stride 0)·`copy_rows`: 엔진 4개가 row run을 나눠 옮긴다. `replicate_rows`, bias row 복제, Q·K·V 합본 열 분리가 쓴다.
 - `project_row`: 붙은 weight(로더 배치 V·K·Q·down·up·gate·post_ln·O)를 행렬 하나로 곱하고 bias·RoPE를 SCM window에서 한다. `post_attention_row`: O·down 출력, 잔차 합, RMSNorm row가 SCM window에 머문다.
-- RoPE `transform_rows`는 4 pair chunk 계수를 한 번 펼쳐 head 둘씩 쓴다(`emit_pairwise_rows`).
+- RoPE: core는 4 pair 계수를 펼쳐 head 둘씩, 여러 row 단계는 K·Q 열을 `transform_rows` 하나로 돈다.
 - layout `profile: "stages"`: stage tick, launch tick(pair 30), tensor 인자 주소(pair 16..29).

@@ -648,8 +648,11 @@ impl ResidentProgram {
             let layout = &plan.layout;
             let reusable = input.identity != 0 && plan.reusable;
             // A read-only input whose host bytes were written since its last
-            // call joins the host-updated comparison.
-            let residency = if written.get(&input.ordinal).copied().unwrap_or(false) {
+            // call joins the host-updated comparison. Its first call uploads
+            // it whole and keeps no host copy.
+            let residency = if written.get(&input.ordinal).copied().unwrap_or(false)
+                && self.tensors.get(&input.identity).is_some_and(|layouts|
+                    layouts.iter().any(|allocation| allocation.initialized)) {
                 InputResidency::HostUpdated
             } else { input.residency };
             let (buffers, upload, clear_padding, initialize, previous_prefix) = if reusable {

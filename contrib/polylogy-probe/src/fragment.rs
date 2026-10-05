@@ -277,6 +277,7 @@ pub fn build(observation: &Observation) -> Graph {
             kernel: system.identity.kernel.clone().unwrap_or_default(),
             cpus: u32::try_from(system.online_cpus.len()).unwrap_or(u32::MAX),
             product_uuid: system.identity.product_uuid.clone(),
+            ..Machine::default()
         }),
     );
     if let Some(uuid) = &system.identity.product_uuid {

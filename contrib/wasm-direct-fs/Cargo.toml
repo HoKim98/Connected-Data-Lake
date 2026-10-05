@@ -1,0 +1,62 @@
+[package]
+name = "wasm-direct-fs"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+bench = false
+test = false
+
+[features]
+default = []
+# Host builds: `std` links `std`, and `wasm-direct-core` hands `panic_impl`
+# and the allocator to it. The polyasm32 guest build leaves it off.
+std = [
+    "base64?/std",
+    "polyasm/std",
+    "serde-json/std",
+    "sha2/std",
+    "wasm-direct-core/std",
+]
+# The works (`put`, `read`, `read-range`, `list`, `metadata`, `columns`,
+# `rename`, `remove`, `import`, `collect`) read one JSON request from standard input and answer
+# on standard output; a cdylib build of the library carries them
+# (`cargo rustc --crate-type cdylib --features works`).
+works = [
+    "dep:base64",
+    "wasm-direct-core/builtins-pipe",
+    "wasm-direct-core/macros",
+]
+
+[dependencies]
+base64 = { workspace = true, optional = true, features = ["alloc"] }
+# `marker::<Accelerator, arch::Host, _>` on the SHA-256 compression function.
+polyasm = { workspace = true }
+serde-json = { workspace = true, features = ["alloc"] }
+# `compress` exposes `compress256`, the function the host placement hint names.
+sha2 = { workspace = true, features = ["compress"] }
+spin = { workspace = true, features = ["mutex", "spin_mutex"] }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-pipe",
+    "builtins-time",
+    "serde-json",
+] }

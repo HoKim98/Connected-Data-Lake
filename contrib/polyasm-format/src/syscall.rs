@@ -3,8 +3,8 @@
 use crate::{
     consts::{
         EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, RET, RET_ADDR, RET_FD,
-        RET_FD_BACKLOG, RET_FD_OPERATION, RET_HANDLE, RET_PATH,
-        RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PATH_PAIR,
+        RET_FD_BACKLOG, RET_FD_OPERATION, RET_HANDLE, RET_HANDLE_DEADLINE,
+        RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PATH_PAIR,
         RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE,
         RET_PROCESS_SPAWN, RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ,
         RET_SOCKET_WRITE, THREE_I64,
@@ -68,6 +68,7 @@ crate::stable_enum! {
         EpipeHostSubmit = 113,
         ProcessSpawnRaw = 128,
         ProcessStatus = 129,
+        ProcessWait = 130,
         ProcessTerminate = 131,
         ProcessRelease = 132,
     }
@@ -273,6 +274,7 @@ descriptors! {
     EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
     ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw", RET_PROCESS_SPAWN, I32_RESULT;
     ProcessStatus, "wasm-direct::interface::process::status", RET_HANDLE, I32_RESULT;
+    ProcessWait, "wasm-direct::interface::process::wait", RET_HANDLE_DEADLINE, I32_RESULT;
     ProcessTerminate, "wasm-direct::interface::process::terminate", RET_HANDLE, I32_RESULT;
     ProcessRelease, "wasm-direct::interface::process::release", RET_HANDLE, I32_RESULT;
 }

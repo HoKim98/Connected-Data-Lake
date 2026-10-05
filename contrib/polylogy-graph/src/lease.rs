@@ -1,6 +1,11 @@
 //! Availability, demands, placements and leases.
+//!
+//! The pieces follow Kubernetes dynamic resource allocation: a [`Demand`]
+//! is the ResourceClaim, an [`crate::AcceleratorClass`] the DeviceClass, a
+//! [`Placement`] and its [`Lease`] the allocation result.
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use core::ops::{Range, RangeFrom, RangeInclusive, RangeToInclusive};
 
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +65,10 @@ pub enum Holder {
     Driver { name: String },
     /// Processing elements of the function are busy.
     Engines { busy: u32 },
+    /// A Kubernetes pod requests the unit (an extended resource).
+    Pod { namespace: String, name: String },
+    /// An allocated Kubernetes ResourceClaim holds the device.
+    ResourceClaim { namespace: String, name: String },
 }
 
 /// How a lease hands the devices over.
@@ -110,16 +119,222 @@ pub struct Demand {
     /// How many ranked candidates the answer lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<u32>,
+    /// Only devices below a vertex this selector names (a machine, a
+    /// cluster, a switch, a NUMA node; see [`crate::Vertex::answers`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// Labels every device or its machine carries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// Every device on one NUMA node.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub numa_local: bool,
+    /// Every ring hop turns inside a PCIe switch.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub peer_direct: bool,
 }
 
 const fn one() -> u32 {
     1
 }
 
+/// A card count or a range of counts a demand takes.
+pub trait Cards {
+    /// The fewest cards and the most.
+    fn bounds(self) -> (u32, Option<u32>);
+}
+
+impl Cards for u32 {
+    #[inline]
+    fn bounds(self) -> (u32, Option<u32>) {
+        (self, Some(self))
+    }
+}
+
+impl Cards for RangeInclusive<u32> {
+    #[inline]
+    fn bounds(self) -> (u32, Option<u32>) {
+        let (start, end) = self.into_inner();
+        (start, Some(end.max(start)))
+    }
+}
+
+impl Cards for Range<u32> {
+    #[inline]
+    fn bounds(self) -> (u32, Option<u32>) {
+        (self.start, Some(self.end.saturating_sub(1).max(self.start)))
+    }
+}
+
+impl Cards for RangeFrom<u32> {
+    #[inline]
+    fn bounds(self) -> (u32, Option<u32>) {
+        (self.start, Some(u32::MAX))
+    }
+}
+
+impl Cards for RangeToInclusive<u32> {
+    #[inline]
+    fn bounds(self) -> (u32, Option<u32>) {
+        (1, Some(self.end.max(1)))
+    }
+}
+
+impl Demand {
+    /// A demand for one card of an accelerator class.
+    #[inline]
+    #[must_use]
+    pub fn class(name: impl Into<String>) -> Self {
+        Self {
+            class: name.into(),
+            request: 1,
+            ..Self::default()
+        }
+    }
+
+    /// The card count: `3`, `3..=4`, `2..`, `..=4`. The grant takes the
+    /// largest count the free cards allow.
+    #[inline]
+    #[must_use]
+    pub fn count(mut self, cards: impl Cards) -> Self {
+        let (request, limit) = cards.bounds();
+        self.request = request.max(1);
+        self.limit = limit.map(|limit| limit.max(self.request));
+        self
+    }
+
+    /// Only these card counts inside the range.
+    #[inline]
+    #[must_use]
+    pub fn counts(mut self, counts: impl IntoIterator<Item = u32>) -> Self {
+        self.counts = counts.into_iter().collect();
+        self
+    }
+
+    /// Every device on one NUMA node.
+    #[inline]
+    #[must_use]
+    pub const fn numa_local(mut self) -> Self {
+        self.numa_local = true;
+        self
+    }
+
+    /// Every ring hop turns inside a PCIe switch.
+    #[inline]
+    #[must_use]
+    pub const fn peer_direct(mut self) -> Self {
+        self.peer_direct = true;
+        self
+    }
+
+    /// Only devices below the vertex the selector names.
+    #[inline]
+    #[must_use]
+    pub fn on(mut self, selector: impl Into<String>) -> Self {
+        self.on = Some(selector.into());
+        self
+    }
+
+    /// One label every device or its machine carries.
+    #[inline]
+    #[must_use]
+    pub fn label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.insert(key.into(), value.into());
+        self
+    }
+
+    /// Only one machine (vertex id, machine id, hostname or node name).
+    #[inline]
+    #[must_use]
+    pub fn machine(mut self, machine: impl Into<String>) -> Self {
+        self.machine = Some(machine.into());
+        self
+    }
+
+    /// Bytes the work keeps on the cards.
+    #[inline]
+    #[must_use]
+    pub const fn footprint(mut self, bytes: u64) -> Self {
+        self.footprint_bytes = bytes;
+        self
+    }
+
+    /// How the lease hands the devices over.
+    #[inline]
+    #[must_use]
+    pub const fn mode(mut self, mode: LeaseMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// The NUMA node host memory sits on.
+    #[inline]
+    #[must_use]
+    pub const fn host_numa(mut self, node: u32) -> Self {
+        self.host_numa = Some(node);
+        self
+    }
+
+    /// One vertex the placement leaves out.
+    #[inline]
+    #[must_use]
+    pub fn exclude(mut self, id: impl Into<String>) -> Self {
+        self.exclude.push(id.into());
+        self
+    }
+
+    /// Peer traffic uses ATS-translated addresses.
+    #[inline]
+    #[must_use]
+    pub const fn translated(mut self) -> Self {
+        self.translated = true;
+        self
+    }
+
+    /// What one step of the work moves and computes.
+    #[inline]
+    #[must_use]
+    pub fn workload(mut self, workload: Workload) -> Self {
+        self.workload = workload;
+        self
+    }
+
+    /// How many ranked alternatives the placement lists.
+    #[inline]
+    #[must_use]
+    pub const fn candidates(mut self, count: u32) -> Self {
+        self.candidates = Some(count);
+        self
+    }
+}
+
+/// Where a Kubernetes-backed device sits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubeRef {
+    /// The cluster vertex id.
+    pub cluster: String,
+    /// The node name.
+    pub node: String,
+    /// The ResourceSlice device name or the extended-resource unit.
+    pub device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+}
+
 /// One card of a placement, in ring order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlacedDevice {
     pub id: String,
+    /// The machine vertex id the card sits in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    /// The PCI address, or the one a Kubernetes device's attributes name
+    /// (empty when they leave it out).
+    #[serde(default)]
     pub bdf: String,
     /// Position in the ring; peer-group ordinals follow it.
     pub ordinal: u32,
@@ -127,6 +342,9 @@ pub struct PlacedDevice {
     pub numa_node: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iommu_group: Option<u32>,
+    /// The cluster, node and device name of a Kubernetes-backed card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kube: Option<KubeRef>,
 }
 
 /// The answer to a demand.
@@ -157,9 +375,10 @@ pub struct PreviousBinding {
 }
 
 /// One device a lease holds.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LeasedDevice {
     pub id: String,
+    #[serde(default)]
     pub bdf: String,
     pub ordinal: u32,
     #[serde(default)]
@@ -168,6 +387,9 @@ pub struct LeasedDevice {
     pub iommu_group: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numa_node: Option<u32>,
+    /// The cluster, node and device name of a Kubernetes-backed card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kube: Option<KubeRef>,
 }
 
 impl From<&PlacedDevice> for LeasedDevice {
@@ -179,6 +401,7 @@ impl From<&PlacedDevice> for LeasedDevice {
             previous: PreviousBinding::default(),
             iommu_group: device.iommu_group,
             numa_node: device.numa_node,
+            kube: device.kube.clone(),
         }
     }
 }

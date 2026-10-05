@@ -27,7 +27,7 @@ pub const NO_SUCH_INSTANCE: u8 = 0x81;
 pub const END_OF_MIB_VIEW: u8 = 0x82;
 
 /// An object identifier.
-#[derive(Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Oid(pub Vec<u32>);
 
@@ -76,7 +76,7 @@ impl TryFrom<String> for Oid {
 }
 
 impl Oid {
-    /// Parses dotted text, with or without a leading dot.
+    /// Parses dotted text; a leading dot is optional.
     pub fn parse(text: &str) -> Result<Self> {
         let mut arcs = Vec::new();
         for arc in text.trim_start_matches('.').split('.') {

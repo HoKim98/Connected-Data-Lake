@@ -4,14 +4,18 @@
 //! its LLDP neighbours become cables from this machine's interfaces. An
 //! agent with a bridge address or a forwarding table is a switch: it becomes
 //! a `NetSwitch` with one `SwitchPort` per interface, its LLDP neighbours
-//! become cables and its learned MACs become `Learned` edges. Any other
+//! become cables and its learned MACs become `Learned` edges. A `Learned`
+//! edge is solid on an edge port, one whose table holds that single station
+//! and whose LLDP neighbour is a host or absent; a port holding several
+//! stations or cabled to another switch (an uplink, a shared segment) places
+//! the MAC somewhere behind it, and its edges are dotted. Any other
 //! agent is a remote host whose LLDP neighbours become cables from its
 //! interfaces. Interfaces seen only from the far end of a cable or a
 //! forwarding table carry the MAC and `chassis/port` aliases that join them
 //! with the fragment their own machine reports.
 
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -19,7 +23,7 @@ use alloc::{
 use core::net::Ipv4Addr;
 
 use polylogy_graph::{
-    Edge, EdgeBody, Graph, Vertex, id,
+    Edge, EdgeBody, Graph, Line, Vertex, id,
     vertex::{Body, NetInterface, NetSwitch, SwitchPort},
 };
 
@@ -253,11 +257,14 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                 );
                 edge(&mut graph, &switch, &vertex, EdgeBody::Contains);
             }
+            // Ports cabled to another switch.
+            let mut uplinks: BTreeSet<u32> = BTreeSet::new();
             for remote in &agent.neighbours_lldp {
                 let Some(interface) = local_interface(agent, remote.local_port) else { continue };
                 let Some(from) = port_of.get(&interface.index).cloned() else { continue };
                 let speed_mbps = interface.speed_mbps;
                 if remote_is_switch(remote, &switches) {
+                    uplinks.insert(interface.index);
                     if let Some(to) = far_port(&mut graph, remote) {
                         edge(&mut graph, &from, &to, EdgeBody::NetLink { speed_mbps });
                     }
@@ -267,9 +274,21 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                     edge(&mut graph, &from, &to, EdgeBody::NetLink { speed_mbps });
                 }
             }
-            for entry in agent.fdb.iter().filter(|entry| entry.status.is_none_or(|status| status == 3)) {
-                let Some(from) = entry.if_index.and_then(|index| port_of.get(&index)).cloned() else {
-                    continue;
+            let learned = || agent.fdb.iter().filter(|entry| entry.status.is_none_or(|status| status == 3));
+            // The distinct stations each port's forwarding table holds.
+            let mut stations: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+            for entry in learned() {
+                if let Some(index) = entry.if_index {
+                    stations.entry(index).or_default().insert(id::normalize_mac(&entry.mac));
+                }
+            }
+            for entry in learned() {
+                let Some(index) = entry.if_index else { continue };
+                let Some(from) = port_of.get(&index).cloned() else { continue };
+                let line = if !uplinks.contains(&index) && stations.get(&index).is_some_and(|macs| macs.len() == 1) {
+                    Line::Solid
+                } else {
+                    Line::Dotted
                 };
                 let to = format!("if:mac:{}", id::normalize_mac(&entry.mac));
                 stub(
@@ -284,7 +303,7 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                     )
                     .alias(id::mac_alias(&entry.mac)),
                 );
-                edge(&mut graph, &from, &to, EdgeBody::Learned { vlan: entry.fdb });
+                graph.connect(Edge::with_line(from, to, line, EdgeBody::Learned { vlan: entry.fdb }));
             }
             continue;
         }

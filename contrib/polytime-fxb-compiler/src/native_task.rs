@@ -231,6 +231,49 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
     Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
 }
 
+/// Task of a stage's second cluster: `body` runs with X20 = the linear
+/// memory base (`linear_memory`'s X0 table slot) on the firmware's incoming
+/// SCM stack, FPCR round-to-nearest, and its X0 status ends the task. The
+/// body's static stack stays inside the Normal WB task window.
+pub fn emit_worker(body: &NativeDeviceTask, linear_memory: EdfTensorSlice, stack_bytes: usize)
+    -> Result<NativeDeviceTask, String>
+{
+    if stack_bytes as u64 + u64::from(SAVED_CONTEXT_BYTES) + 4096 > 0x36_0000 - SCM_STACK_FLOOR {
+        return Err(format!("cluster worker stack {stack_bytes} bytes exceeds the SCM task window"));
+    }
+    let mut a = RngdAssembler::new();
+    let entry = a.label();
+    a.sub_imm64(31, 31, SAVED_CONTEXT_BYTES)?;
+    for register in 19..=30_u8 {
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.mov_reg64(19, 0)?;
+    a.mrs_fpcr(21)?;
+    a.fpcr_ieee_nearest();
+    a.dsb_sy();
+    tensor_address(&mut a, 20, linear_memory)?;
+    a.bl(entry)?;
+    a.mov_reg64(22, 0)?;
+    a.dsb_sy();
+    a.msr_fpcr(21)?;
+    a.mov_reg64(0, 22)?;
+    for register in 19..=30_u8 {
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.add_imm64(31, 31, SAVED_CONTEXT_BYTES)?;
+    a.mov_imm64(1, 0)?;
+    a.mov_imm64(2, 0)?;
+    a.mov_imm64(9, 0xfb000)?;
+    a.load(Width::Dword, 10, 9, 0x4fc0)?;
+    a.br(10)?;
+    while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+    a.bind(entry)?;
+    for word in body.bytes.chunks(4) {
+        a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+    }
+    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+}
+
 fn tensor_address(a: &mut RngdAssembler, register: u8, tensor: EdfTensorSlice)
     -> Result<(), String>
 {

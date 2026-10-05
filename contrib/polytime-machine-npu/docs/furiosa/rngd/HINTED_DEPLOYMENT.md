@@ -4,6 +4,8 @@ Gateway는 PolyASM의 NPU 힌트와 warm-up에서 guest가 하는 일만으로 E
 
 ## 인자 word 분류 (`hinted.rs::Tracer::trace`)
 
+port 클래스 콜리는 매개변수 하나로 인자 word 배열의 guest 주소를 받는다. 인자를 레지스터로 받는 콜리는 linear 클래스로 간다(`hinted_callees`).
+
 bucket의 첫 호출에서 callee를 PolyASM interpreter로 실제 guest memory 위에 실행한다. guest memory를 가리키는 값의 word `i`는 lane 주소 `(i+1)<<40 + 값`으로 들어가므로 각 접근이 출처 word를 스스로 밝힌다.
 
 | 분류 | 기준 |
@@ -17,6 +19,24 @@ bucket의 첫 호출에서 callee를 PolyASM interpreter로 실제 guest memory 
 ## 파일 (`FileRegion`, `file_backing`)
 
 `dispatch.rs::host_call`이 guest `pread`(fd, offset, guest 주소, 길이)를 `offload.rs::observe_host_call`로 넘긴다. 읽기 전용 주소 word의 범위가 파일 영역 안이면 safetensors header의 tensor 전체 범위와 dtype을 port에 준다.
+
+| 항목 | 내용 |
+|---|---|
+| 기록 조건 | port 콜리를 가진 execution이 warm-up을 관측하는 동안(`OBSERVERS` > 0), 그 밖의 host 호출은 atomic load 1회 |
+| 경로 | descriptor마다 첫 `pread`에서 `/proc/self/fd/N`을 한 번 읽고 `PipeClose`에서 지운다 |
+| 영역 | guest 시작 주소 순 `BTreeMap`, 새 영역과 겹치는 영역을 지운다 |
+| host 호출 gate | NPU execution이 살아 있는 동안(`DEVICES` > 0) |
+
+## Host 힌트 (`offload/native.rs`)
+
+`marker::<Accelerator, arch::Host, _>(f)` 호출 지점은 `native::open`이 binding으로 연결한다(linear 호출 규약, 인자 레지스터 전체). 별도 thread가 콜리를 PolyASM interpreter(`CpuReference`)와 host native kernel에서 의사난수 probe로 실행하고, 결과 byte가 모두 같은 kernel이 그 콜리를 서빙한다. admission이 끝나기 전의 호출과 모든 kernel과 결과가 다른 콜리의 호출은 `OFFLOAD_DECLINED`로 콜리 본문을 실행한다(machine-host stub은 declined 상태에서 콜리 record로 이어지고, LLVM lane은 원래 호출로 합류한다).
+
+| kernel | 인자 word | probe | host 구현 |
+|---|---|---|---|
+| `Sha256` | state(`u32` 8개), blocks, block 수 | block 0·1·2·3·7개 | `sha2::compress256`(SHA 확장) |
+| `Q6Scan` | ship date·discount·quantity·price 열(주소·행 수 쌍 4개), bounds(C layout 32 B: `i32` 2개, `i64` 3개), total(C layout: `i128` revenue, offset 16의 overflow byte) | 0·1·64·1024행, 열 길이가 다른 257~300행, 전 범위 bounds의 ±`i64` 끝값 7·9행, `i128` overflow 3행 | 64행 block의 ship date bit → 그 행의 나머지 열, 할인·수량 범위가 곱을 mask(AVX2) |
+
+kernel의 인자 word 수는 binding이 넘기는 register file 폭 `HOST_CALL_WIDTH` 이내이고, 그 폭 안의 kernel이 admission에 오른다. 콜리 하나에 kernel을 `Kernel::ALL` 순서로 맞추고 처음 일치한 kernel이 서빙한다. NPU 힌트의 linear 콜리도 `native::standby`로 같은 admission을 거치고, 승인된 kernel이 호출 배치의 host 쪽이 된다([LINEAR_OFFLOAD.md](LINEAR_OFFLOAD.md)).
 
 ## Stage (`StagePlan::derive`)
 

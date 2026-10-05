@@ -740,17 +740,22 @@ impl Bridge {
         Ok(())
     }
 
-    /// Reads one linear completion while its channel lease remains owned.
+    /// Reads one linear completion while its channel lease remains owned:
+    /// the HOST latch first, and the channel status once its end bit is up,
+    /// so a running transfer costs one register read a poll.
     pub(crate) unsafe fn poll_peer_linear(&self, channel: usize) -> Result<bool, i32> {
         let host = unsafe { self.read(rngd_transfer_host_status_offset())? };
         if host & (1u32 << (channel + 8)) != 0 { return Err(-5); }
+        if host & (1u32 << channel) == 0 { return Ok(false); }
         let status = unsafe { self.status(channel)? };
         let completed = unsafe { rngd_transfer_complete(channel, status, 1) };
         if completed < 0 { return Err(completed); }
-        Ok(host & (1u32 << channel) != 0 && completed == 1)
+        Ok(completed == 1)
     }
 
     /// Stops the command and consumes only its channel's HOST latch bits.
+    /// The next command on the channel reads its control register before
+    /// it starts, and that read follows the acknowledging write.
     pub(crate) unsafe fn finish_peer_linear(&self, channel: usize) -> Result<(), i32> {
         unsafe { self.quiesce(channel)? };
         let observed = unsafe { self.read(rngd_transfer_host_status_offset())? };
@@ -758,7 +763,6 @@ impl Bridge {
         let acknowledged = observed & owned;
         if acknowledged != 0 {
             unsafe { self.write(rngd_transfer_host_status_offset(), acknowledged)? };
-            unsafe { self.read(rngd_transfer_host_status_offset())? };
         }
         Ok(())
     }

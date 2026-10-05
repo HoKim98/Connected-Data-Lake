@@ -45,24 +45,32 @@ const STACK_BYTES: u64 = 64 << 20;
 pub const MAX_WORDS: usize = 48;
 const PAGE: u64 = 4096;
 const TRACE_STEPS: u64 = 4_000_000_000;
+/// Values one MXFP4 block carries, and the FP32 table of 256 exponents × 16
+/// codes a projection leaf reads.
+const MXFP4_BLOCK: u64 = 32;
+const MXFP4_TABLE_BYTES: u64 = 256 * 16 * 4;
 
 /// True when some direct call of the image carries an NPU placement hint.
 pub fn carries_npu_hint(polyasm_bytes: &[u8]) -> Result<bool, String> {
-    use polyasm_format::ir::Architecture;
-    let image = crate::decode_image(polyasm_bytes)?;
+    Ok(carries_hint(&crate::decode_image(polyasm_bytes)?, polyasm_format::ir::Architecture::Npu))
+}
+
+/// True when some direct call of the image carries a placement hint naming
+/// `architecture`.
+pub fn carries_hint(image: &RuntimeImage, architecture: polyasm_format::ir::Architecture) -> bool {
     let program = image.program();
     for record in program.records() {
         let Some(function) = program.function_by_record(record) else { continue };
         for index in 0..function.count {
             let Some(step) = function.first.checked_add(index).and_then(|at| program.at(at)) else { continue };
-            if step.requested.architecture() == Some(Architecture::Npu)
+            if step.requested.architecture() == Some(architecture)
                 && matches!(step.opcode, Opcode::Call | Opcode::Call1 | Opcode::Call2
                     | Opcode::Call3 | Opcode::Call4) {
-                return Ok(true);
+                return true;
             }
         }
     }
-    Ok(false)
+    false
 }
 
 /// How a hinted callee reaches the device.
@@ -96,8 +104,20 @@ pub fn hinted_callees(image: &RuntimeImage, source: &SourcePlan)
     let mut refused = Vec::new();
     for admission in source.admissions(image)? {
         let record = admission.root_record;
+        // The port class reads a callee's argument words through its one
+        // parameter; a callee with its arguments in registers runs over the
+        // guest block the CPU sees.
+        let words_parameter = image.program().function_by_record(record)
+            .is_some_and(|function| function.params.len() == 1);
         let class = match admission.issues.first() {
-            None => CalleeClass::Port,
+            None if words_parameter => CalleeClass::Port,
+            None => match SourcePlan::linear_admission(image, &admission) {
+                Ok(()) => CalleeClass::Linear,
+                Err(linear) => {
+                    refused.push((record, format!("register arguments; linear class: {linear}")));
+                    continue;
+                }
+            },
             Some(issue) => match SourcePlan::linear_admission(image, &admission) {
                 Ok(()) => CalleeClass::Linear,
                 Err(linear) => {
@@ -185,13 +205,16 @@ impl Guard for Budget {
 }
 
 /// The PolyASM interpreter over one image, with the image's tensor-unit
-/// contraction leaves.
+/// contraction leaves and MXFP4 projection leaves.
 pub struct Tracer {
     prepared: Prepared,
     leaves: BTreeMap<u32, MatmulCallable>,
     vectors: BTreeMap<u32, MatrixVectorMatch>,
     /// Attention leaves of the image, selected by structure.
     attention: BTreeSet<u32>,
+    /// MXFP4 projection records (`y[r] = Σ_c table[e]·x[c]` over packed
+    /// codes), selected by [`crate::native_mxfp4::find_projects`].
+    projects: BTreeSet<u32>,
     data_end: u64,
 }
 
@@ -200,7 +223,9 @@ unsafe impl Send for Tracer {}
 unsafe impl Sync for Tracer {}
 
 impl Tracer {
-    pub fn new(image: &RuntimeImage) -> Result<Self, String> {
+    /// The tracer of `image`, whose encoded bytes `polyasm` select its
+    /// leaves by their cases.
+    pub fn new(image: &RuntimeImage, polyasm: &[u8]) -> Result<Self, String> {
         let prepared = polytime_backend_interpret::InterpretBackend::default()
             .prepare(image.program()).map_err(|error| format!("PolyASM interpreter: {error:?}"))?;
         let leaves = crate::native_matmul::find_leaves(image).into_iter()
@@ -210,8 +235,25 @@ impl Tracer {
         let attention = image.program().records().filter(|&record|
             crate::native_codegen::composite(image, record) == Some(crate::native_codegen::Composite::Attention))
             .collect();
-        Ok(Self { prepared, leaves, vectors, attention, data_end: image.data().len() as u64 })
+        let records = image.program().records().collect::<Vec<_>>();
+        let projects: BTreeSet<u32> = crate::native_mxfp4::find_projects(image, polyasm, &records).into_iter().collect();
+        let mut leaves: BTreeMap<u32, MatmulCallable> = leaves;
+        // The expert-mixture family's BF16-output contraction (the
+        // vocabulary projection) stands in for its loops beside the
+        // dataflow-selected leaves.
+        if !projects.is_empty() {
+            for record in crate::native_gpt_rows::find_matmul_bf16(image, polyasm) {
+                leaves.entry(record).or_insert(MatmulCallable { record, output: MatrixOutput::Bf16,
+                    arguments: crate::native_matmul::MatmulArguments { input: 0, weights: 1, output: 2, rows: 3,
+                        outputs: 4, columns: 5, input_stride: None, weight_stride: None } });
+            }
+        }
+        Ok(Self { prepared, leaves, vectors, attention, projects, data_end: image.data().len() as u64 })
     }
+
+    /// Whether the image holds an MXFP4 projection record: its stages take
+    /// the expert-mixture family of device lowerings.
+    pub fn carries_mxfp4(&self) -> bool { !self.projects.is_empty() }
 
     /// Step `record` over the guest memory `[guest, guest + guest_bytes)` with
     /// the argument array at guest address `words_at` holding `words`.
@@ -251,7 +293,7 @@ impl Tracer {
             stack: vec![0; STACK_BYTES as usize], pages: BTreeMap::new(), pending: None,
             scratch: Vec::new(), registers: [0; 64], floats: [0; 64], vectors: vec![0; 16 * 64],
             capabilities, buffers: BTreeMap::new(), loaded: 0, leaves: &self.leaves, matrix_vectors: &self.vectors,
-            attention: &self.attention, dense_attention: false,
+            attention: &self.attention, projects: &self.projects, dense_attention: false,
             widths: BTreeSet::new(), failure: None, reference: mode.reference,
         };
         memory.registers[0] = words_at;
@@ -358,6 +400,7 @@ struct TraceMemory<'a> {
     leaves: &'a BTreeMap<u32, MatmulCallable>,
     matrix_vectors: &'a BTreeMap<u32, MatrixVectorMatch>,
     attention: &'a BTreeSet<u32>,
+    projects: &'a BTreeSet<u32>,
     /// An attention leaf entered without a cache prefix.
     dense_attention: bool,
     widths: BTreeSet<u64>,
@@ -559,6 +602,25 @@ impl TraceMemory<'_> {
         self.leaf_ranges(&ranges, element);
     }
 
+    /// Ranges an MXFP4 projection leaf reads and writes, in place of its
+    /// loops: `project(x, codes, exponents, table, y, outputs, columns,
+    /// pitch)` reads row `r·pitch` of both planes for each of its `outputs`
+    /// FP32 results.
+    fn project(&mut self) {
+        let [input, blocks, scales, table, output, outputs, columns, pitch] =
+            core::array::from_fn::<u64, 8, _>(|slot| self.registers[slot]);
+        let mut ranges = Vec::new();
+        if outputs > 0 && columns > 0 {
+            let span = (outputs - 1).saturating_mul(pitch).saturating_add(1);
+            ranges.push((input, columns * 2, false));
+            ranges.push((blocks, span.saturating_mul(columns / 2), false));
+            ranges.push((scales, span.saturating_mul(columns / MXFP4_BLOCK), false));
+            ranges.push((table, MXFP4_TABLE_BYTES, false));
+        }
+        if outputs > 0 { ranges.push((output, outputs * 4, true)); }
+        self.leaf_ranges(&ranges, 4);
+    }
+
     fn leaf_ranges(&mut self, ranges: &[(u64, u64, bool)], element: u64) {
         for &(at, bytes, write) in ranges {
             let Ok(len) = usize::try_from(bytes) else { self.fail("contraction extent".into()); return };
@@ -673,6 +735,54 @@ impl TraceMemory<'_> {
             self.contract(input, weights, rows, outputs, columns, input_stride, weight_stride)?
         };
         Ok(Some((output, encode(&sums, leaf.output))))
+    }
+
+    /// The source's MXFP4 projection: per output row one sequential FP32 sum
+    /// over the columns in ascending order of `table[exponent·16 + code]·x`,
+    /// the low nibble of each code byte first.
+    fn project_values(&mut self) -> Result<Option<(u64, Vec<u8>)>, String> {
+        let [input, blocks, scales, table, output, outputs, columns, pitch] =
+            core::array::from_fn::<u64, 8, _>(|slot| self.registers[slot]);
+        if outputs == 0 { return Ok(None); }
+        if columns % MXFP4_BLOCK != 0 { return Err(format!("MXFP4 projection over {columns} columns")); }
+        let x = self.halves(input, columns)?.into_iter().map(bf16).collect::<Vec<_>>();
+        let table = self.load(table, MXFP4_TABLE_BYTES as usize)?.chunks_exact(4)
+            .map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect::<Vec<_>>();
+        let span = (outputs - 1).checked_mul(pitch).and_then(|rows| rows.checked_add(1))
+            .ok_or("MXFP4 projection extent")?;
+        let (row_bytes, row_blocks) = (columns / 2, columns / MXFP4_BLOCK);
+        let length = |bytes: u64| span.checked_mul(bytes).and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or_else(|| String::from("MXFP4 projection extent"));
+        let codes = self.load(blocks, length(row_bytes)?)?;
+        let exponents = self.load(scales, length(row_blocks)?)?;
+        let (outputs, pitch, row_bytes, row_blocks) = (outputs as usize, pitch as usize, row_bytes as usize,
+            row_blocks as usize);
+        let row = |r: usize| {
+            let (codes, exponents) = (&codes[r * pitch * row_bytes..], &exponents[r * pitch * row_blocks..]);
+            let mut sum = 0.0f32;
+            for block in 0..row_blocks {
+                let values = &table[usize::from(exponents[block]) * 16..][..16];
+                let first = block * MXFP4_BLOCK as usize;
+                for pair in 0..MXFP4_BLOCK as usize / 2 {
+                    let byte = codes[block * 16 + pair];
+                    sum += values[usize::from(byte & 15)] * x[first + 2 * pair];
+                    sum += values[usize::from(byte >> 4)] * x[first + 2 * pair + 1];
+                }
+            }
+            sum
+        };
+        let threads = if outputs * columns as usize >= 1 << 22 {
+            std::thread::available_parallelism().map_or(1, |count| count.get()).min(outputs.div_ceil(64)).max(1)
+        } else { 1 };
+        let chunk = outputs.div_ceil(threads);
+        let sums = std::thread::scope(|scope| {
+            let workers = (0..threads).map(|index| (index * chunk, ((index + 1) * chunk).min(outputs)))
+                .map(|(from, to)| { let row = &row; scope.spawn(move || (from..to).map(row).collect::<Vec<_>>()) })
+                .collect::<Vec<_>>();
+            workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect::<Vec<_>>()
+        });
+        if sums.len() != outputs { return Err(String::from("MXFP4 projection worker")); }
+        Ok(Some((output, sums.iter().flat_map(|sum| sum.to_le_bytes()).collect())))
     }
 
     /// `y[R] = W[R,C]·x[C] + b[R]` over the leaf's argument registers.
@@ -895,6 +1005,10 @@ impl Environment for TraceMemory<'_> {
         } else if let Some(leaf) = self.matrix_vectors.get(&record).copied() {
             let values = if self.reference { self.matrix_vector_values(&leaf) } else { Ok(None) };
             self.matrix_vector(&leaf);
+            self.settle(values);
+        } else if self.projects.contains(&record) {
+            let values = if self.reference { self.project_values() } else { Ok(None) };
+            self.project();
             self.settle(values);
         } else { return Ok(false); }
         if self.failure.is_some() { return Err(Error::from_kind(ErrorKind::InvalidData)); }
@@ -1360,7 +1474,7 @@ impl StagePlan {
             }
             ExtentLaw::fit(&chosen).map(|law| Bound { law, data })
                 .ok_or_else(|| format!("{what} of the calls at {:?} follows no law of word {word}",
-                    chosen.iter().map(|(v, _)| *v).collect::<BTreeSet<_>>()))
+                    chosen.iter().copied().collect::<BTreeMap<_, _>>()))
         };
         let mut laws = Vec::with_capacity(count);
         for (index, port) in inputs.iter().chain(&outputs).enumerate() {
@@ -1490,7 +1604,11 @@ impl StagePlan {
             let traced = words.iter().map(|word| &trace.buffers[word]).collect::<Vec<_>>();
             let written = traced.iter().any(|buffer| buffer.written.is_some());
             let host = traced.iter().any(|buffer| buffer.host.is_some());
-            let file = (words.len() == 1).then(|| bucket.files.get(&lead)).flatten();
+            // One file tensor under every word of the group (an interleaved
+            // tensor read through two words) makes the group that tensor.
+            let backings = words.iter().map(|word| bucket.files.get(word)).collect::<Option<Vec<_>>>();
+            let file = backings.filter(|backings| backings.windows(2).all(|pair| pair[0] == pair[1]))
+                .and_then(|backings| backings.first().copied());
             let kind = match (written, host) {
                 (false, _) if file.is_some() => PortKind::Constant,
                 (false, _) => PortKind::Input,

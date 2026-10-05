@@ -7,7 +7,6 @@ use wasm_direct_core::{
         self,
         handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
     },
-    error::bail,
     futures::{FutureExt, select},
     path::PathBuf,
     result::Result,
@@ -139,7 +138,7 @@ impl EngineSet {
         Ok(())
     }
 
-    /// Registers the first work with an HTTP route manifest from a PolyASM
+    /// Registers the HTTP work `#[offload]` publishes from a PolyASM
     /// container, using the configured [`polytime::PolytimeLane`].
     #[cfg(feature = "dylib-polytime")]
     async fn build_http_handle_polytime(
@@ -148,25 +147,22 @@ impl EngineSet {
         filename: PathBuf,
     ) -> Result<()> {
         use wasm_direct_core::{
-            dylib::handle::GuestWorkHandle, edma::result::Return,
+            dylib::{Symbol, handle::GuestWorkHandle},
+            edma::result::Return,
             futures::future::Either,
         };
 
         // load
         let module = self.polytime.open(filename.to_std())?;
 
-        // get a work
-        let mut served = None;
-        for id in module.ids() {
-            let template = module.get_id(id)?;
-            if let Ok(route) = template.manifest::<HttpRoutePatternOwned>() {
-                served = Some((template, route));
-                break;
-            }
-        }
-        let Some((template, route)) = served else {
-            bail!(InvalidData, "PolyASM module publishes no HTTP work")
-        };
+        // get the work
+        let template = module.get(&Symbol {
+            namespace: NAMESPACE.into(), // static
+            name: NAME.into(),           // static
+        })?;
+
+        // parse the manifest
+        let route: HttpRoutePatternOwned = template.manifest()?;
 
         // create a handler
         #[cfg(feature = "tracing")]

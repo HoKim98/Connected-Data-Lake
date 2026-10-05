@@ -40,7 +40,7 @@ use crate::{
 const PASSES: usize = 8;
 
 /// Runs every controller until the store settles; answers what the
-/// controllers could not do. A controller that stops leaves the others
+/// controllers left undone. A controller that stops leaves the others
 /// running, and the request that triggered the pass keeps its own answer.
 pub async fn reconcile(store: &mut Store, ctx: Ctx<'_>) -> Vec<ApiError> {
     let registry = Registry::of(store);

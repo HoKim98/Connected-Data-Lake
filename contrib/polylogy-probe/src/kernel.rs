@@ -30,7 +30,7 @@ pub struct Module {
 
 /// Reads `/proc/modules`.
 pub async fn modules() -> Vec<Module> {
-    let text = sysfs::text("/proc/modules").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/modules").await.unwrap_or_default();
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
@@ -71,7 +71,7 @@ pub struct Lock {
 
 /// Reads the granted locks of `/proc/locks`.
 pub async fn locks() -> Vec<Lock> {
-    let text = sysfs::text("/proc/locks").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/locks").await.unwrap_or_default();
     text.lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
@@ -106,12 +106,12 @@ pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
     let path = PathBuf::try_from(path).ok()?;
     let options = FileOptions::default().read_only();
     let fd = builtins::fs::open_file(&path, options).await.ok()?.into_raw_fd();
-    let info = sysfs::text(&alloc::format!("/proc/self/fdinfo/{fd}")).await;
+    let info = sysfs::proc_text(&alloc::format!("/proc/self/fdinfo/{fd}")).await;
     let _ = builtins::pipe::close(fd).await;
     let info = sysfs::pairs(&info?.replace(":\t", "=").replace(": ", "="));
     let inode: u64 = info.get("ino")?.parse().ok()?;
     let mount: u64 = info.get("mnt_id")?.parse().ok()?;
-    let mountinfo = sysfs::text("/proc/self/mountinfo").await?;
+    let mountinfo = sysfs::proc_text("/proc/self/mountinfo").await?;
     let (major, minor) = mountinfo.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let id: u64 = fields.next()?.parse().ok()?;
@@ -139,7 +139,7 @@ pub async fn holders(path: &str, locks: &[Lock]) -> Vec<i64> {
 
 /// The command name of one process.
 pub async fn comm(pid: i64) -> Option<String> {
-    sysfs::text(&alloc::format!("/proc/{pid}/comm")).await
+    sysfs::proc_text(&alloc::format!("/proc/{pid}/comm")).await
 }
 
 /// The use of one VFIO group character device.

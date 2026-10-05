@@ -774,8 +774,20 @@ pub mod differential {
 
         /// Enter `record` with the guest address of its argument words.
         pub fn call(&mut self, record: u32, words: u64) -> Result<(), String> {
-            self.capture.invoke(record, &[words]).map(|_| ())
+            self.call_with(record, &[words]).map(|_| ())
+        }
+
+        /// Enter `record` with `arguments` in its argument registers and
+        /// answer its result register.
+        pub fn call_with(&mut self, record: u32, arguments: &[u64]) -> Result<u64, String> {
+            self.capture.invoke(record, arguments)
                 .map_err(|error| format!("CPU body of record {record}: {error:?}"))
+        }
+
+        /// Reserve `bytes` guest bytes at `alignment` and answer their address.
+        pub fn allocate(&mut self, bytes: usize, alignment: usize) -> Result<u64, String> {
+            self.capture.allocate_wide(bytes, alignment)
+                .map_err(|error| format!("PolyASM reference allocation of {bytes} bytes: {error:?}"))
         }
     }
 

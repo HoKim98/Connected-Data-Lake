@@ -98,7 +98,7 @@ pub struct Applied {
     pub seq_before: u64,
     pub seq_after: u64,
     pub writes: Vec<String>,
-    /// What the reconcile pass after the writes could not do.
+    /// What the reconcile pass after the writes left undone.
     #[serde(default)]
     pub problems: Vec<String>,
 }

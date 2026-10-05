@@ -5,10 +5,11 @@
 //! `{"ok": …}` or `{"error": {kind, message}}` on standard output; `agent`
 //! and `control-plane` print one line per heartbeat or per changed pass.
 
-use alloc::string::String;
+use alloc::{format, string::String};
 use core::time::Duration;
 
-use polylogy_control::Action;
+use polylogy_control::{Action, process};
+use polylogy_graph::{Demand, Format};
 use polylogy_kube::{api::Ctx, clock::Instant, control};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,6 +18,7 @@ use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
 use crate::{
     Fault,
+    Namespace,
     agent::{Agent, sync::api_fault},
     io,
     node::{
@@ -246,7 +248,7 @@ pub async fn agent() -> Result<()> {
 }
 
 /// One control-plane pass; answers the store sequence before and after and
-/// what the controllers could not do.
+/// what the controllers left undone.
 async fn pass(
     settings: &Settings,
 ) -> crate::Result<(u64, u64, alloc::vec::Vec<String>)> {
@@ -303,6 +305,133 @@ pub async fn control_plane() -> Result<()> {
     }
     .await;
     io::print(result).await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaimWork {
+    demand: Demand,
+    /// Milliseconds the work holds the claim before it returns the devices.
+    hold_ms: u64,
+    /// Returns the devices by dropping the claim in place of awaiting
+    /// `release`.
+    drop: bool,
+}
+
+fn since(start: i64, now: i64) -> u64 {
+    u64::try_from(now.saturating_sub(start)).unwrap_or(0)
+}
+
+/// Clock ticks a second in `/proc/<pid>/stat` (Linux `USER_HZ`).
+const CLOCK_TICKS: u64 = 100;
+
+/// Milliseconds of CPU time this process has used, user and system time of
+/// every thread, from `<procfs>/self/stat` at its clock-tick resolution.
+async fn cpu_ms(procfs: &str) -> Option<u64> {
+    let stat = polylogy_control::attr::text(&format!("{procfs}/self/stat")).await.ok()?;
+    // Fields 14 and 15 (utime, stime), counted from field 3 after the name.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let user: u64 = fields.next()?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some((user + system) * 1000 / CLOCK_TICKS)
+}
+
+/// `claim`: `{demand, holdMs, drop}` opens the namespace, claims the
+/// demand, holds it, and returns the devices by `release` or by dropping
+/// the claim; one line per step, the timings and the CPU time of the
+/// return.
+#[export(namespace = "polylogy", name = "claim")]
+pub async fn claim() -> Result<()> {
+    let result = async {
+        let input = io::input().await?;
+        let request: ClaimWork = input.parse()?;
+        let start = process::now_ms().await?;
+        let namespace = Namespace::over(input.node().await?).await?;
+        let opened = process::now_ms().await?;
+        let claim = namespace.claim(request.demand).await?;
+        let claimed = process::now_ms().await?;
+        let lease = claim.lease().id.clone();
+        print::println!("{}", json!({ "claimed": lease, "machine": claim.lease().machine, "devices": claim.devices(), "outcomes": claim.outcomes().len() }));
+        if request.hold_ms > 0 {
+            builtins::time::sleep(Duration::from_millis(request.hold_ms)).await?;
+        }
+        let procfs = namespace.node().settings.control.procfs.clone();
+        let cpu_held = cpu_ms(&procfs).await;
+        let held = process::now_ms().await?;
+        let report = if request.drop {
+            drop(claim);
+            None
+        } else {
+            Some(claim.release().await?)
+        };
+        let returned = process::now_ms().await?;
+        let cpu_returned = cpu_ms(&procfs).await;
+        let on_file = namespace.node().ledger().lease(&lease).await.is_ok();
+        Ok::<_, Fault>(json!({
+            "lease": lease,
+            "by": if request.drop { "drop" } else { "release" },
+            "leaseOnFile": on_file,
+            "releaseOutcomes": report.map(|report| report.outcomes.len()),
+            "ms": {
+                "open": since(start, opened),
+                "claim": since(opened, claimed),
+                "return": since(held, returned),
+            },
+            "cpuMs": {
+                "return": cpu_held.zip(cpu_returned).map(|(held, returned)| returned.saturating_sub(held)),
+            },
+        }))
+    }
+    .await;
+    io::print(result).await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PathWork {
+    from: String,
+    to: String,
+}
+
+/// `path`: `{from, to}` the way between the vertices two selectors name in
+/// the namespace, each hop with its line.
+#[export(namespace = "polylogy", name = "path")]
+pub async fn path() -> Result<()> {
+    let result = async {
+        let input = io::input().await?;
+        let request: PathWork = input.parse()?;
+        let namespace = Namespace::over(input.node().await?).await?;
+        let path = namespace.path(&request.from, &request.to)?;
+        Ok::<_, Fault>(json!({ "solid": path.solid(), "dotted": path.dotted(), "text": path.text(), "path": path }))
+    }
+    .await;
+    io::print(result).await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RenderWork {
+    format: Format,
+    /// Prints the rendering alone in place of the JSON answer.
+    raw: bool,
+}
+
+/// `render`: `{format, raw}` the namespace as Graphviz text (`dot`), JSON
+/// or the domain trees (`text`); `raw` prints the rendering alone.
+#[export(namespace = "polylogy", name = "render")]
+pub async fn render() -> Result<()> {
+    let result = async {
+        let input = io::input().await?;
+        let request: RenderWork = input.parse()?;
+        let namespace = Namespace::over(input.node().await?).await?;
+        Ok::<_, Fault>((request.raw, namespace.render(request.format)))
+    }
+    .await;
+    match result {
+        Ok((true, text)) => io::write_stdout(text.as_bytes()).await.map_err(Into::into),
+        Ok((false, text)) => io::print(Ok(json!({ "text": text }))).await,
+        Err(failure) => io::print::<()>(Err(failure)).await,
+    }
 }
 
 /// The gateway route: the node API and the Kubernetes API.

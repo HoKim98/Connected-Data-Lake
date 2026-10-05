@@ -1000,6 +1000,11 @@ pub(crate) const RET_FD_OPERATION: &[Param] =
 /// A return list of a status and one host process handle.
 pub(crate) const RET_HANDLE: &[Param] = &[Param::Address, Param::Scalar(I64)];
 
+/// A return list of a status, one host process handle and a deadline in
+/// milliseconds.
+pub(crate) const RET_HANDLE_DEADLINE: &[Param] =
+    &[Param::Address, Param::Scalar(I64), Param::Scalar(I32)];
+
 /// A return list of a status and two path spans, each an address and a
 /// length: the source and destination of a rename, or a link path and the
 /// buffer its target is read into.

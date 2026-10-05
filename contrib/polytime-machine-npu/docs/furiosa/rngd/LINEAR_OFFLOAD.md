@@ -1,6 +1,6 @@
 # Linear 클래스 오프로드
 
-32-bit guest의 힌트 콜리 가운데 정적 이식성 검사가 이슈를 내는 콜리(간접 호출, 쓰기 가능한 static, 함수 주소, 원자 접근, 중첩 힌트, 호스트 서비스)는 linear 클래스로 장치에 간다. 장치는 guest linear block 전체를 CPU와 같은 주소에 두고 콜리의 closure 전체를 그 위에서 실행한다. 이슈 0개인 콜리는 port 클래스([HINTED_DEPLOYMENT.md](HINTED_DEPLOYMENT.md))로 가고, 64-bit 주소 이미지와 packet 문맥은 port 클래스에 남는다.
+32-bit guest의 힌트 콜리 가운데 정적 이식성 검사가 이슈를 내는 콜리(간접 호출, 쓰기 가능한 static, 함수 주소, 원자 접근, 중첩 힌트, 호스트 서비스)와 인자를 레지스터로 받는 콜리는 linear 클래스로 장치에 간다. 장치는 guest linear block 전체를 CPU와 같은 주소에 두고 콜리의 closure 전체를 그 위에서 실행한다. 매개변수 하나(인자 word 배열 주소)를 받는 이슈 0개 콜리는 port 클래스([HINTED_DEPLOYMENT.md](HINTED_DEPLOYMENT.md))로 가고, 64-bit 주소 이미지와 packet 문맥은 port 클래스에 남는다.
 
 경로: `lane.rs::emit` → `offload.rs::open` → `hinted::hinted_callees`(`CalleeClass::Linear`, `SourcePlan::linear_admission`) → `offload/linear.rs::open`(binding, 배치 스레드 시작) → `offload/cache.rs::prepare_linear` → `polytime_fxb_compiler::linear::compile`.
 
@@ -8,8 +8,8 @@
 
 | 조건 | 클래스 |
 |---|---|
-| `admissions` 이슈 0개 | port |
-| 이슈 있음, 32-bit 포인터, `Packet*` 0개 | linear |
+| `admissions` 이슈 0개, 매개변수 하나 | port |
+| 이슈 있음 또는 레지스터 인자, 32-bit 포인터, `Packet*` 0개 | linear |
 | 그 밖 | CPU 본문 |
 
 ## 컴파일 (`polytime-fxb-compiler/src/linear.rs`)
@@ -19,6 +19,7 @@
 3. `raw::aarch64_entries`가 모든 linear 콜리를 closure 하나로 내린다. closure는 직접 호출, 그리고 간접 호출이 있으면 이미지의 주소-취득 함수 전체를 담고, 간접 호출 표가 guest PC를 text offset으로 바꾼다.
 4. 프레임은 `Aarch64GuestStack::Incoming`: 진입부가 레지스터 파일의 R30(호출자의 guest SP)을 그대로 두고, 프레임이 CPU 본문과 같은 주소에 쌓인다. 진입부는 X2가 가리키는 text offset의 레코드로 들어간다.
 5. page log가 켜진 lowering은 guest store 앞마다 granule 표시를 넣는다.
+6. 매개변수 10개·반환값 0개의 linear 레코드 가운데 PolyASM 인터프리터 probe 8개에서 filtered product sum(`native_scan.rs::q6::scan`)과 같은 total을 내는 레코드는 `native_scan::emit` PE 코어 본문으로 대체된다: write-back alias로 guest block을 읽고, 16행마다 ship date를 NEON으로 비교해 행 bit를 만들고, 그 행만 나머지 세 열을 읽어 `i128` 곱을 더하고, total의 granule을 page log에 표시한다.
 
 캐시: `POLYTIME_FXB_CACHE/<.poly sha256>/linear-<레코드>-heap<heap 끝>-incoming-pagelog/linear.bin`, `record.json`은 런타임 실행 파일의 경로·크기·mtime이다.
 
@@ -85,15 +86,33 @@ flags: bit0 `ic iallu`, bit1 upload 목록 `dc ivac`, bit2 본문 건너뜀, bit
 콜리마다 첫 호출:
 1. launch 전에 죽은 guest 프레임 `[호출자 SP - frame_bytes, 호출자 SP)`에 host byte를 올린다.
 2. 장치가 돈다.
-3. 호출 전 guest memory의 사본(`MAP_NORESERVE` 4 GiB, page마다 첫 접근 때 host에서 복사)에서 인터프리터가 같은 R0..R7, R30으로 같은 레코드를 돈다. 호스트 연산에 닿은 호출은 거절된다.
-4. 장치가 쓴 granule과 인터프리터가 쓴 page를 죽은 프레임 `[heap 끝, 호출자 SP)` 밖에서 byte 단위로 맞추고 R0를 맞춘다.
+3. 호출 전 guest memory의 사본(`MAP_NORESERVE` 4 GiB, page마다 첫 접근 때 host에서 복사)에서 인터프리터가 같은 인자 레지스터와 R30으로 같은 레코드를 돈다. 호스트 연산에 닿은 호출은 거절된다.
+4. 장치가 쓴 granule과 인터프리터가 쓴 page를 죽은 프레임 `[heap 끝, 호출자 SP)` 밖에서 byte 단위로 맞추고, 값을 반환하는 콜리는 R0도 맞춘다.
 5. 같으면 콜리는 승인되고 이 호출의 장치 결과가 그대로 답한다. 다르면 첫 차이 주소(장치 값, 인터프리터 값)와 차이 byte 수를 출력하고, 장치 block을 host byte로 되돌리고, CPU 본문이 답한다.
 
 `POLYTIME_NPU_DUMP=<dir>`는 거절된 admission의 장치·인터프리터 granule byte를 남긴다. host가 동기화 밖에서 쓴 영역(되돌림, 0 채움, 죽은 프레임)은 다음 launch의 upload 목록에 들어가 PE cache에서 버려진다.
 
 ## 호출 규약 (LLVM 레인 `lower.rs::call`)
 
-linear binding(`OffloadBinding::linear`)은 콜리의 live-in 정수 레지스터(R0 포함, host 호출 폭 이내)를 `%hf`에 쓰고 `entry(%hf, %m, ctx, R30)`을 부른다. port binding의 IR은 `entry(%hf, %m, ctx)` 그대로다. 런타임은 R0..R7을 장치 레지스터 파일에 두고 R30에 호출자 SP를 둔다. 호출자 SP 아래 여유가 `frame_bytes`(closure 프레임 합)보다 작은 호출은 CPU 본문이 답한다.
+linear binding(`OffloadBinding::linear`)은 콜리의 live-in 정수 레지스터(R0 포함, host 호출 폭 이내)를 `%hf`에 쓰고 `entry(%hf, %m, ctx, R30)`을 부른다. port binding의 IR은 `entry(%hf, %m, ctx)` 그대로다. 런타임은 host 호출 폭(`HOST_CALL_WIDTH`)의 인자 레지스터를 장치 레지스터 파일에 두고 R30에 호출자 SP를 둔다. 호출자 SP 아래 여유가 `frame_bytes`(closure 프레임 합)보다 작은 호출은 CPU 본문이 답한다.
+
+## Leaf 호출 (`offload/linear.rs::leaf_call`)
+
+`LinearProgram::leaves`의 콜리는 인자 word가 읽기·쓰기 범위를 정한다(`native_scan::q6::ranges`: 네 열과 bounds를 읽고 total 17 B를 쓴다). window는 등록만 되고 page 보호는 장치에 올리는 page에서 시작한다(`WriteWatch::register_range`). 호출은 그 읽기 범위의 page 가운데 `valid` 밖 page를 보호한 뒤(`protect_range`) 올리고, 장치에 있는 page 가운데 쓰기가 닿은 page(`take_written_runs`)를 다시 올리고, total만 내려 guest에 쓴다. 쓰기 fault는 장치가 가진 page에서만 난다. total이 놓인 page는 `valid`에서 빠진다. 어느 쪽이 답하든 호출 앞 `settle`이 장치가 가진 읽기 page의 쓰기 상태를 거둬 쓰인 page를 `valid`에서 뺀다. 첫 호출은 인터프리터가 같은 total을 쓰고 인터프리터의 쓰기가 total page와 죽은 프레임 안에 머물 때 승인된다.
+
+## 호출 배치 (`offload/placement.rs`)
+
+linear 콜리의 호출마다 lane 본문, 그 콜리와 일치하는 host kernel(`offload/native.rs::standby`, interpreter probe로 승인), NPU 가운데 하나가 답한다. `efficiency` 정책은 `E = host / (device + transfer + launch)`를 polylogy `offload_efficiency`로 계산한다(`runtime/efficiency.rs::OffloadRoute`, 이 machine의 graph에서 host vertex → 임차한 카드의 경로).
+
+| 항 | 값 |
+|---|---|
+| host, device | 콜리의 앞선 호출이 잰 operand byte당 시간 × 이번 호출의 operand byte |
+| transfer | leaf 콜리: 읽기 객체마다 `valid` 밖 page의 upload와 그 page가 host refill 때 낼 쓰기 fault를 한 몫으로 묶어 객체의 남은 읽기 수로 나눈다. 그 밖의 콜리: 마지막 동기화 이후 쓰인 guest byte. 장치가 돌려줄 byte를 더하고 경로 대역으로 나눈다(측정 upload가 calibration class를 갱신) |
+| launch | 측정한 호출당 고정 비용(쓰기 scan, download, 병합) |
+
+재사용 항(`placement.rs::Reuse`, `linear.rs::{settle, count_reads, pending}`): 객체는 leaf 읽기 범위의 page 범위다. 세대는 객체 byte가 바뀐 뒤 다음 변화까지의 읽기 수다. 변화는 호출 앞 `settle`이 거둔다: 그 사이 host 연산이 닿은 범위(`note_host_call`)와 카드가 가진 page에 닿은 쓰기(`take_written_runs`, 그 page는 `valid`에서 빠진다). 끝난 세대는 page 수로 무게를 단 길이 분포(새 세대 무게 1/64)에 들어간다. 읽기 `r`번을 지난 객체의 남은 읽기는 `r`보다 긴 세대의 평균 남은 길이, 그런 세대가 없으면 `max(r, 1)`이다. 호출의 `reuse`는 객체 pending byte로 무게를 단 조화 평균이고 `refill`은 page당 쓰기 fault(write watch가 열릴 때 256 page scratch에서 잰 값) × page 수다. polylogy `Offload::{reuse, refill_seconds}`가 `(upload + refill) / reuse`를 transfer에 넣는다. 한 번만 읽히는 data는 길이 1 세대만 남기므로 `reuse` 1이고 upload 전체가 그 호출에 실린다.
+
+`E > POLYTIME_PLACEMENT_THRESHOLD`이면 NPU가, 그 밖에는 host kernel이, kernel이 승인되기 전과 승인된 kernel이 0개인 콜리는 lane 본문이 답한다. host 또는 device 비율을 아직 재기 전인 콜리는 그 쪽에서 한 번 돈다.
 
 ## 노브
 
@@ -103,3 +122,6 @@ linear binding(`OffloadBinding::linear`)은 콜리의 live-in 정수 레지스�
 | `POLYTIME_NPU_WAIT` | `1`이면 linear 호출이 배치를 기다린다 |
 | `POLYTIME_FXB_CACHE` | 컴파일 캐시 루트 |
 | `POLYTIME_NPU_DUMP` | 거절된 admission의 장치·인터프리터 byte를 남길 디렉터리 |
+| `POLYTIME_PLACEMENT` | `efficiency`(기본), `npu`, `host`, `lane` |
+| `POLYTIME_PLACEMENT_THRESHOLD` | NPU가 답하는 E 하한, 기본 1.1 |
+| `POLYTIME_PLACEMENT_REPORT` | 그 호출 수마다 tally 한 줄: 측별 호출, 올린·내린 byte, E 최소·평균·최대, pending byte, reuse 평균([Q6_PLACEMENT](Q6_PLACEMENT.md)) |

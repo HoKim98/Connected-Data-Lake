@@ -38,6 +38,11 @@ pub enum BinaryFormat {
     Bf16,
     F32ToBf16,
     F32Bf16ToBf16,
+    /// FP32 left through the SiLU and FP32 right, each rounded to BF16, then
+    /// their BF16 product.
+    SiluRoundedF32ToBf16,
+    /// FP32 left through the SiLU rounded to BF16, BF16 right, BF16 product.
+    SiluBf16ToBf16,
 }
 
 pub struct NativeBinaryConfiguration {

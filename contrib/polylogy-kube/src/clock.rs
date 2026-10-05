@@ -136,7 +136,7 @@ pub async fn uid() -> Result<String> {
 }
 
 /// A random suffix of `len` characters from the alphabet Kubernetes uses for
-/// `generateName` (consonants and digits without look-alikes).
+/// `generateName` (consonants and digits free of look-alikes).
 pub async fn suffix(len: usize) -> Result<String> {
     const ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
     let mut bytes = [0u8; 16];

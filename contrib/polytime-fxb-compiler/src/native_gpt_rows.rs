@@ -34,8 +34,8 @@ use crate::{
         run_case, signature},
 };
 
-/// Bytes of one SCM buffer.
-const BUFFER: u64 = 16 * 1024;
+/// Bytes of one SCM buffer: four BF16 rows of the GPT-OSS width 2880.
+const BUFFER: u64 = 24 * 1024;
 const L_ARENA: u32 = 96;
 const L_A: u32 = 104;
 const L_B: u32 = 112;
@@ -46,6 +46,10 @@ const L_EPS: u32 = 144;
 const L_I: u32 = 152;
 const L_K: u32 = 160;
 const L_S: u32 = 168;
+/// FP32 square sums of the rows of one chunk.
+const L_SUMS: u32 = 176;
+const SUM_ROWS: u64 = 16;
+const _: () = assert!(L_SUMS as u64 + 4 * SUM_ROWS <= LOCALS as u64);
 const LOCALS: u32 = 256;
 const FRAME: u32 = LOCALS + 256 + 3 * BUFFER as u32;
 /// Native stack of every row body here.
@@ -291,8 +295,60 @@ pub fn emit_add_bf16() -> Result<NativeDeviceTask, String> {
     epilogue(&mut a, copy_entry)
 }
 
+/// Square sums of up to four BF16 rows, each row in its own FP32 lane and in
+/// column order (`sum += x·x`, one rounding a column: a BF16 square is exact
+/// in FP32, so FMLA gives the separate product and sum's value). Row r reads
+/// X{pointers[r]} (advanced past the row) over X{columns} columns, a multiple
+/// of eight; its sum lands in lane r of v{target}, lanes past the rows hold
+/// 0. Per eight columns: the rows' 8-wide loads widen to FP32 and two 4×4
+/// TRN transposes turn them into column vectors. Uses X5, v0..v16, v26..v29.
+pub(crate) fn column_square_sums(a: &mut RngdAssembler, pointers: &[u8], columns: u8, target: u8)
+    -> Result<(), String>
+{
+    if pointers.is_empty() || pointers.len() > 4 { return Err(String::from("square-sum rows")); }
+    const ZERO: u8 = 16;
+    let lows = [4_u8, 5, 6, 7];
+    let highs = [8_u8, 9, 10, 11];
+    let t = [12_u8, 13, 14, 15];
+    let c = [26_u8, 27, 28, 29];
+    a.emit_word(0x6f00_e400 | u32::from(ZERO)); // movi v16.2d, #0
+    a.emit_word(0x6f00_e400 | u32::from(target));
+    a.mov_reg64(5, columns)?;
+    let (step, done) = (a.label(), a.label());
+    a.bind(step)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Eq, done)?;
+    for (row, &pointer) in pointers.iter().enumerate() {
+        a.emit_word(native_core::prefetch(pointer, 512));
+        ldr_q_post(a, row as u8, pointer, 16);
+    }
+    for row in 0..pointers.len() {
+        widen(a, lows[row], highs[row], row as u8);
+    }
+    let rows = pointers.len();
+    for half in [&lows, &highs] {
+        let v = |r: usize| if r < rows { half[r] } else { ZERO };
+        a.emit_word(three(0x4e80_2800, t[0], v(0), v(1))); // trn1 .4s
+        a.emit_word(three(0x4e80_6800, t[1], v(0), v(1))); // trn2 .4s
+        a.emit_word(three(0x4e80_2800, t[2], v(2), v(3)));
+        a.emit_word(three(0x4e80_6800, t[3], v(2), v(3)));
+        a.emit_word(three(0x4ec0_2800, c[0], t[0], t[2])); // trn1 .2d: column 0
+        a.emit_word(three(0x4ec0_2800, c[1], t[1], t[3])); // column 1
+        a.emit_word(three(0x4ec0_6800, c[2], t[0], t[2])); // trn2 .2d: column 2
+        a.emit_word(three(0x4ec0_6800, c[3], t[1], t[3])); // column 3
+        for &column in &c {
+            a.emit_word(three(0x4e20_cc00, target, column, column)); // fmla sum += x·x
+        }
+    }
+    a.sub_imm64(5, 5, 8)?;
+    a.b(step)?;
+    a.bind(done)
+}
+
 /// `rms_norm_rows(x, γ, y, rows, width, ε)`; ε is the first float argument
-/// at register-file byte `epsilon`. Status 1 for a width above 8192.
+/// at register-file byte `epsilon`. Status 1 for a width above 8192. Widths
+/// of whole eight-column steps take the rows' square sums four rows at a
+/// time in FP32 lanes ([`column_square_sums`]); others sum each row alone.
 pub fn emit_rms_norm_rows(epsilon: u32) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
@@ -314,7 +370,10 @@ pub fn emit_rms_norm_rows(epsilon: u32) -> Result<NativeDeviceTask, String> {
     a.load(Width::Dword, 3, 31, L_W)?;
     a.lsl_imm64(3, 3, 1)?;
     a.mov_imm64(2, BUFFER)?;
-    a.udiv_reg64(21, 2, 3)?; // rows a chunk
+    a.udiv_reg64(21, 2, 3)?; // rows a chunk, at most the sum table's
+    a.mov_imm64(2, SUM_ROWS)?;
+    a.cmp_reg64(21, 2)?;
+    a.csel64(21, 21, 2, Condition::Cc)?;
     a.store(Width::Dword, 31, 31, L_I)?;
     let next = a.label();
     a.bind(next)?;
@@ -334,6 +393,50 @@ pub fn emit_rms_norm_rows(epsilon: u32) -> Result<NativeDeviceTask, String> {
     a.add_reg64(2, 2, 3)?;
     a.lsl_imm64(3, 25, 1)?;
     copy(&mut a, copy_entry, 1, 2, 3)?;
+    // Lane sums of the chunk's rows four at a time into the sum table
+    // (FP32 per row at L_SUMS) when the width takes whole eight-column steps.
+    let (scalar_sums, sums_done) = (a.label(), a.label());
+    a.load(Width::Dword, 4, 31, L_W)?;
+    a.mov_imm64(5, 7)?;
+    a.and_reg64(5, 4, 5)?;
+    a.cmp_imm64(5, 0)?;
+    a.b_cond(Condition::Ne, scalar_sums)?;
+    a.mov_imm64(26, 0)?;
+    let (group, groups_done) = (a.label(), a.label());
+    a.bind(group)?;
+    a.cmp_reg64(26, 23)?;
+    a.b_cond(Condition::Cs, groups_done)?;
+    a.sub_reg64(1, 23, 26)?;
+    for rows in [4_u8, 3, 2, 1] {
+        let next = a.label();
+        a.cmp_imm64(1, u16::from(rows))?;
+        a.b_cond(Condition::Cc, next)?;
+        let pointers: Vec<u8> = (0..rows).map(|r| 6 + r).collect();
+        for (r, &pointer) in pointers.iter().enumerate() {
+            a.load(Width::Dword, 4, 31, L_W)?;
+            a.add_imm64(2, 26, r as u16)?;
+            a.mul_reg64(2, 2, 4)?;
+            a.lsl_imm64(2, 2, 1)?;
+            buffer(&mut a, pointer, 0)?;
+            a.add_reg64(pointer, pointer, 2)?;
+        }
+        a.load(Width::Dword, 1, 31, L_W)?;
+        column_square_sums(&mut a, &pointers, 1, 18)?;
+        a.lsl_imm64(3, 26, 2)?;
+        a.add_imm64(2, 31, L_SUMS as u16)?; // SP + L_SUMS
+        a.add_reg64(2, 2, 3)?;
+        a.emit_word(0x3d80_0052); // str q18, [x2]
+        a.add_imm64(26, 26, u16::from(rows))?;
+        a.b(group)?;
+        a.bind(next)?;
+    }
+    a.bind(groups_done)?;
+    a.mov_imm64(1, 1)?;
+    a.store(Width::Dword, 1, 31, L_K)?;
+    a.b(sums_done)?;
+    a.bind(scalar_sums)?;
+    a.store(Width::Dword, 31, 31, L_K)?;
+    a.bind(sums_done)?;
     vector_constants(&mut a)?;
     a.mov_imm64(26, 0)?;
     let (row, rows_done) = (a.label(), a.label());
@@ -348,7 +451,17 @@ pub fn emit_rms_norm_rows(epsilon: u32) -> Result<NativeDeviceTask, String> {
     a.add_reg64(27, 27, 5)?;
     buffer(&mut a, 28, 2)?;
     a.add_reg64(28, 28, 5)?;
-    // Σx² in column order.
+    // Σx² in column order: the lane sum, or one row alone.
+    let (summed, alone) = (a.label(), a.label());
+    a.load(Width::Dword, 1, 31, L_K)?;
+    a.cmp_imm64(1, 0)?;
+    a.b_cond(Condition::Eq, alone)?;
+    a.lsl_imm64(2, 26, 2)?;
+    a.add_imm64(1, 31, L_SUMS as u16)?; // SP + L_SUMS
+    a.add_reg64(1, 1, 2)?;
+    a.load_fp32(0, 1, 0)?;
+    a.b(summed)?;
+    a.bind(alone)?;
     a.mov_reg64(1, 27)?;
     a.mov_reg64(6, 4)?;
     a.emit_word(0x2f00_e400); // movi d0, #0
@@ -363,6 +476,7 @@ pub fn emit_rms_norm_rows(epsilon: u32) -> Result<NativeDeviceTask, String> {
     a.sub_imm64(6, 6, 1)?;
     a.cmp_imm64(6, 0)?;
     a.b_cond(Condition::Ne, sum)?;
+    a.bind(summed)?;
     // inv = 1 / sqrt(Σ / width + ε).
     a.load(Width::Dword, 5, 31, L_W)?;
     a.emit_word(0x9e23_00a1); // ucvtf s1, x5
@@ -852,6 +966,16 @@ fn candidates(image: &polytime::RuntimeImage, record: u32) -> Vec<RowLeaf> {
         (1, 0) if !has(Opcode::Fmul32) && !has(Opcode::Fadd32) => vec![RowLeaf::GreedySample],
         _ => Vec::new(),
     }
+}
+
+/// The `matmul_bf16` records of an image (BF16 rows times BF16 weights
+/// into BF16 outputs, one sequential FP32 sum each), each selected by its
+/// case.
+pub fn find_matmul_bf16(image: &polytime::RuntimeImage, polyasm: &[u8]) -> Vec<u32> {
+    let polyasm = std::sync::Arc::new(polyasm.to_vec());
+    image.program().records().filter(|&record| candidates(image, record).contains(&RowLeaf::MatmulBf16))
+        .filter(|&record| run_case(&polyasm, CASE_LIMIT, move |probe| case(probe, record, RowLeaf::MatmulBf16)))
+        .collect()
 }
 
 /// The row leaves of a closure, each selected by its case.

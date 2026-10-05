@@ -191,6 +191,7 @@ pub(crate) fn build(
     for variant in variants {
         self::dispatch(&mut text, image, &plan, &addressed, variant);
     }
+    text.push_str(&crate::slot_table(offloads));
     let works = self::entries(&mut text, image, &plan, statuses, offloads)?;
     Ok(Built {
         text,
@@ -641,10 +642,10 @@ fn entries(out: &mut String, image: &Image, plan: &Plan, statuses: Statuses,
                         "  %rok = icmp eq i32 {status}, 0\n  br i1 %rok, label %copy, label %fail\ncopy:\n  %state = add i64 {zero}, 0"
                     );
                     let _ = writeln!(out, "  %lb = getelementptr i8, ptr %m, i64 %block");
-                    if let Some(binding) = offloads.iter().find(|binding| binding.host_access_entry != 0) {
+                    if let Some(at) = offloads.iter().position(|binding| binding.host_access_entry != 0) {
                         let _ = writeln!(out,
-                            "  %ha = inttoptr i64 {} to ptr\n  %hc = inttoptr i64 {} to ptr\n  %hb = ptrtoint ptr %lb to i64\n  %hs = call i64 %ha(ptr %hc, i64 %hb, i64 {})\n  %hok2 = icmp eq i64 %hs, 0\n  br i1 %hok2, label %fields, label %fail\nfields:",
-                            binding.host_access_entry, binding.context, fields * field_bytes);
+                            "  %ha = load ptr, ptr {}, align 8\n  %hc = load ptr, ptr {}, align 8\n  %hb = ptrtoint ptr %lb to i64\n  %hs = call i64 %ha(ptr %hc, i64 %hb, i64 {})\n  %hok2 = icmp eq i64 %hs, 0\n  br i1 %hok2, label %fields, label %fail\nfields:",
+                            crate::slot_address(offloads, at, 2), crate::slot_address(offloads, at, 1), fields * field_bytes);
                     }
                     for field in 0..fields {
                         let _ = writeln!(

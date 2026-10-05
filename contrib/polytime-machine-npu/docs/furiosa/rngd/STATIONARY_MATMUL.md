@@ -9,6 +9,11 @@
 | long | K>1024, K%64=0 | 4 (MAC row 4 × part 4) | 2 (기본 끔) |
 | K group | K>1024, K%128=0, 여러 row bucket의 K%1024=0 폭 | 8E(E 2..8), slice 8·16개가 K chunk를 나눔([CROSS_SLICE_MATMUL.md](CROSS_SLICE_MATMUL.md)) | 3 (기본 켬) |
 | split-K FP32 | bit 3과 함께 | 16, part마다 wide FP32와 core fold | 4 (기본 끔) |
+| narrow | 한 row bucket, K≤1024, channel이 PE마다 slice 64개 panel 하나에 드는 호출 | 8 (MAC row 4 × entry 2) | `MatmulPlan.narrow_mac_rows` 4 |
+
+narrow slice는 slice당 TRF load를 절반으로 줄인다: 한 row Q·K·V(1152×896 FP32)와 O(896×896 BF16)가 13.9 µs에서 12.0 µs가 되고 출력 byte는 wide 형식과 같다. MAC row 2는 틀린 합을 낸다(`benchmarks/rngd-matmul-narrow-*`).
+
+wide 형식의 입력 group G는 K/16 flit이 2G의 배수이고 chunk 2K/G가 128 B 이상인 가장 큰 G(≤8)다(`input_group`, K=896·768에서 G=8). slice `G·q+i`는 block의 모든 row에서 byte `[i·2K/G, (i+1)·2K/G)`를 chunk fragment 하나로 받고, Main의 fetch는 그 chunk를 읽으며 Dim0 network(`01 08 00 log₂G 02`, packet당 word `4·K/(16G)`)가 group의 chunk를 member 순서로 모아 모든 slice의 DPE stream이 row를 K 순서로 흐른다([SFR_FIELDS.md](SFR_FIELDS.md)). 입력 DMA는 group마다 row 한 벌이고 합 순서와 출력 byte는 G=1과 같다. 112 row gate·up은 G=4로 93.9·94.2 µs, G=1로 147.8·148.3 µs다(`benchmarks/rngd-matmul-prefill-*`). serve stage profile의 112 row mid stage 행렬 본문 합(Q·K·V·gate FP32 / O·up BF16 / down 구간 다섯)은 G=8로 123.8 / 128.3 / 187.3 µs, G=4로 133.7 / 138.7 / 189.8 µs다(`benchmarks/rngd-qwen-stage-profile-*`).
 
 ## Split-K
 

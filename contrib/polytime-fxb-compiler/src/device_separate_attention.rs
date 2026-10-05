@@ -11,6 +11,11 @@
 //! BF16 result. Heads of
 //! one KV group occupy FP32 lanes, so every lane keeps its own source order.
 //! Rows with zero enabled keys take the source's uniform `BF16(1/A)` row.
+//! With stage key `tensor_scores`, decode rows take their QK dot products
+//! from one tensor-unit batch ([`tensor_scores`]) and, unless the stage sets
+//! `tensor_values` false, their PV products from a second one
+//! ([`tensor_values`]): the DPE sums 16-product roots in position order in
+//! FP32 and the BF16 Commit writes the output row.
 //!
 //! Work follows the enabled positions: QK, exp and PV run over the positions
 //! whose mask byte selects an available key. A masked position contributes
@@ -43,6 +48,9 @@ const WIDTH_LIMIT: u16 = 64;
 const GROUP_LIMIT: u16 = 8;
 /// Value rows of up to this many PV pairs move to SCM before the products.
 const STAGED_ROWS: u64 = 128;
+/// Leading slot runs of at least this many entries stage as two spans
+/// ahead of the indexed gather of the remaining entries.
+const RUN_ROWS: u16 = 32;
 const STAGE: u32 = QT + WIDTH_LIMIT as u32 * 32;
 /// Enabled-position arrays of up to this many bytes live in the frame's SCM.
 const LOCAL_WORK: u32 = 96 * 1024;
@@ -102,8 +110,30 @@ const VALUE_MIN: u16 = 32;
 const VALUE_IMAGES: u32 = 2048;
 const VALUE_BLOCK: u32 = 2048;
 /// Areas past `PassBase`, the staging area's first 256-byte boundary: the
-/// probability rows `[KV][VALUE_ROWS][K']` at 0 and one +0 value row.
+/// probability rows `[KV][VALUE_ROWS][K']` at 0, one +0 value row, and the
+/// descriptors of the value rows' moves into the transposing slice.
 const VALUE_ZERO: u32 = 4096;
+const VALUE_DESCRIPTORS: u32 = 8192;
+/// The vector unit's transposition of the value rows: rows of
+/// `TRANSPOSE_ROW` bytes (two KV heads of head width 64) enter lead slice
+/// `TRANSPOSE_SLICE` at `TRANSPOSE_IN`; its transpose engine writes
+/// `Vᵀ[c][i]` at `TRANSPOSE_OUT`, rows of 2K' bytes. Its Main images (one
+/// per width) follow the value pass's blocks in the data block.
+const TRANSPOSE_SLICE: u64 = 63;
+const TRANSPOSE_ROW: u64 = 256;
+const TRANSPOSE_IN: u32 = 0x4_0000;
+const TRANSPOSE_OUT: u32 = 0x5_0000;
+const TRANSPOSE_IMAGES: u32 = VALUE_IMAGES + 2 * VALUE_BLOCK;
+const TRANSPOSE_STEP: u32 = 1536;
+/// The vector unit's probabilities of the value pass: each group's score
+/// rows ([`score_rows`], `VALUE_ROWS` rows of K' BF16 positions) enter lead
+/// slice g at `SOFT_AREA`; the maximum, exponential-sum and probability
+/// Mains of `native_softmax` leave `bf16(exp(x - max) / sum)` in place, and
+/// the value pass reads them from there. Their images (one block per width)
+/// follow the transposition images in the data block.
+const SOFT_AREA: u32 = 0x6_0000;
+const SOFT_IMAGES: u32 = TRANSPOSE_IMAGES + 2 * TRANSPOSE_STEP;
+const SOFT_STEP: u32 = crate::native_softmax::DECODE_IMAGE_BYTES as u32;
 const SCATTER_FRAME: u32 = SAVED;
 const BF16_FLOOR: u64 = 0xff7f_0000;
 /// Exponential registers: constants and temporaries outside the score
@@ -124,6 +154,7 @@ enum Local {
     QueryRow, OutputRow, KvOffset, PhaseStart, KeyWindow, WindowEnd, MaskRow, QueryBase,
     MaskFirst, MaskEnd, QueryFirst, QueryEnd, Staging, StagingEnd, CacheStage,
     TensorOut, TensorPitch, PassMode, ValueWidth, PassBase, TucTail, KeptOut, KeptEnd,
+    ValueSpan, RunRows,
 }
 
 /// Counters of the body's phases when `POLYTIME_ATTENTION_PHASES` names
@@ -590,6 +621,7 @@ fn scan(a: &mut RngdAssembler) -> Result<(), String> {
 fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     use Local::*;
     let finished = a.label();
+    let maxed = a.label();
     // Dot products from the tensor-unit pass ([`tensor_scores`]): each
     // position's row of group heads (channels 0..8 of its output row) takes
     // the scale and the BF16 rounding.
@@ -630,10 +662,45 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
         a.store(Width::Word, 12, 31, QT + 4 * u32::from(lane))?;
     }
     load_qq(a, 24, 25, 31, QT as i32)?;
+    // V20/V21: the lane maxima in position order, as the core path's
+    // maximum pass forms them.
+    splat_bits(a, 20, NEGATIVE_INFINITY)?;
+    splat_bits(a, 21, NEGATIVE_INFINITY)?;
     get(a, 20, Scores)?;
     get(a, 21, Enabled)?;
-    let tensor_row = a.label();
+    // Two positions a step while two remain, their independent chains
+    // interleaved (V16/V17 and V18/V19, rounding scratch V26, V27, V22,
+    // V23); the maxima still take position order.
+    let (tensor_pair, tensor_row, tensor_rows_done) = (a.label(), a.label(), a.label());
+    a.bind(tensor_pair)?;
+    a.cmp_imm64(21, 2)?;
+    a.b_cond(Condition::Cc, tensor_row)?;
+    load_qq(a, 16, 17, 10, 0)?;
+    a.add_reg64(10, 10, 14)?;
+    load_qq(a, 18, 19, 10, 0)?;
+    a.add_reg64(10, 10, 14)?;
+    for value in [16_u8, 18, 17, 19] { fmul4(a, value, value, 28); }
+    let lanes = [(16_u8, 26_u8), (18, 27), (17, 22), (19, 23)];
+    for &(value, scratch) in &lanes { ushr16(a, scratch, value); }
+    for &(_, scratch) in &lanes { and16(a, scratch, scratch, 30); }
+    for &(value, scratch) in &lanes { add4(a, value, value, scratch); }
+    for &(value, _) in &lanes { add4(a, value, value, 31); }
+    for &(value, _) in &lanes { and16(a, value, value, 29); }
+    for (value, mask) in [(16_u8, 24_u8), (18, 24), (17, 25), (19, 25)] {
+        and16(a, value, value, mask);
+    }
+    store_qq_post(a, 16, 17, 20, 32)?;
+    store_qq_post(a, 18, 19, 20, 32)?;
+    for (low, high) in [(16_u8, 17_u8), (18, 19)] {
+        fcmgt4(a, 2, low, 20);
+        insert_bits(a, 20, low, 2);
+        fcmgt4(a, 3, high, 21);
+        insert_bits(a, 21, high, 3);
+    }
+    a.sub_imm64(21, 21, 2)?;
+    a.b(tensor_pair)?;
     a.bind(tensor_row)?;
+    branch_zero(a, 21, tensor_rows_done)?;
     load_qq(a, 16, 17, 10, 0)?;
     a.add_reg64(10, 10, 14)?;
     fmul4(a, 16, 16, 28);
@@ -643,8 +710,25 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     and16(a, 16, 16, 24);
     and16(a, 17, 17, 25);
     store_qq_post(a, 16, 17, 20, 32)?;
-    count_down(a, 21, tensor_row)?;
-    a.b(scored)?;
+    fcmgt4(a, 2, 16, 20);
+    insert_bits(a, 20, 16, 2);
+    fcmgt4(a, 3, 17, 21);
+    insert_bits(a, 21, 17, 3);
+    a.bind(tensor_rows_done)?;
+    // A value pass (PassMode = K') takes the probabilities on the vector
+    // unit ([`tensor_values`]): the group's BF16 score rows become its
+    // probability rows, the BF16 floor past n.
+    if pass.is_some() {
+        let core = a.label();
+        get(a, 9, PassMode)?;
+        branch_zero(a, 9, core)?;
+        score_rows(a)?;
+        phase_stop(a, 1)?;
+        a.b(finished)?;
+        a.bind(core)?;
+    }
+    phase_stop(a, 1)?;
+    a.b(maxed)?;
     a.bind(core_scores)?;
     // Query heads of the group, transposed to [column][lane] FP32 on the stack.
     let clear = a.label();
@@ -867,6 +951,7 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     fcmgt4(a, 3, 1, 21);
     insert_bits(a, 21, 1, 3);
     count_down(a, 21, maximum)?;
+    a.bind(maxed)?;
     get(a, 9, Masked)?;
     branch_zero(a, 9, floored)?;
     splat_bits(a, 4, BF16_FLOOR)?;
@@ -889,6 +974,10 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     get(a, 21, Enabled)?;
     // Two positions a step while two remain: four vectors' chains interleave
     // (v2/v3 and temporaries v8..v15, free once QK ends).
+    // V30/V31: the enabled positions' exponentials summed in position
+    // order, the denominator when no masked position adds a term.
+    zero(a, 30);
+    zero(a, 31);
     let (exponential, pairs, paired) = (a.label(), a.label(), a.label());
     a.bind(pairs)?;
     a.cmp_imm64(21, 2)?;
@@ -904,6 +993,10 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
         &[first, second, [8, 9, 10, 11], [12, 13, 14, 15]]);
     store_qq_post(a, 0, 1, 20, 32)?;
     store_qq_post(a, 2, 3, 20, 32)?;
+    fadd4(a, 30, 30, 0);
+    fadd4(a, 31, 31, 1);
+    fadd4(a, 30, 30, 2);
+    fadd4(a, 31, 31, 3);
     a.sub_imm64(21, 21, 2)?;
     a.b(pairs)?;
     a.bind(paired)?;
@@ -913,6 +1006,8 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     fsub4(a, 1, 1, 21);
     crate::native_core::exp8(a, &EXP_REGISTERS, [0, 1]);
     store_qq_post(a, 0, 1, 20, 32)?;
+    fadd4(a, 30, 30, 0);
+    fadd4(a, 31, 31, 1);
     a.bind(exponential)?;
     // Every masked position takes one exp(floor - maximum); lanes past the
     // group hold +0.
@@ -940,15 +1035,10 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     fmov_x_from_d(a, 9, 6);
     umov_x_high(a, 10, 6);
     a.orr_reg64(9, 9, 10)?;
-    let (ordered, summed, enabled_sum) = (a.label(), a.label(), a.label());
+    let (ordered, summed) = (a.label(), a.label());
     branch_nonzero(a, 9, ordered)?;
-    get(a, 20, Scores)?;
-    get(a, 21, Enabled)?;
-    a.bind(enabled_sum)?;
-    load_qq_post(a, 0, 1, 20, 32)?;
-    fadd4(a, 22, 22, 0);
-    fadd4(a, 23, 23, 1);
-    count_down(a, 21, enabled_sum)?;
+    orr16(a, 22, 30, 30);
+    orr16(a, 23, 31, 31);
     a.b(summed)?;
     a.bind(ordered)?;
     get(a, 19, List)?;
@@ -1519,7 +1609,7 @@ fn emit_attention(dense: Option<u64>, tensor: bool, values: bool)
     stage_rows(a, copy)?;
     phase_stop(a, 8)?;
     scan(a)?;
-    stage_cache(a, copy, indexed, tensor)?;
+    stage_cache(a, copy, indexed, tensor, pass.is_some())?;
     phase_stop(a, 9)?;
     match tensor_images {
         Some(images) => tensor_scores(a, images, transpose)?,
@@ -1544,6 +1634,9 @@ fn emit_attention(dense: Option<u64>, tensor: bool, values: bool)
         a.cmp_imm64(11, 0)?;
         a.csel64(10, 10, 31, Condition::Eq)?;
         put(a, 10, PassMode)?;
+    }
+    if let (Some(images), Some(_)) = (tensor_images, pass) {
+        value_prelude(a, images)?;
     }
     a.bind(restart)?;
     put_zero(a, KvIndex)?;
@@ -1604,13 +1697,27 @@ fn emit_attention(dense: Option<u64>, tensor: bool, values: bool)
     a.bind(restore)?;
     leave(a, row_frame(tensor), true)?;
     if let (Some(workspace), Some((entry, matmul, softmax))) = (dense, dense_labels) {
+        let stage_images = a.label();
         a.bind(entry)?;
-        dense_body(a, workspace, copy, indexed, matmul, softmax)?;
+        dense_body(a, workspace, copy, indexed, matmul, softmax, stage_images)?;
         crate::native_core::append_copy(a, copy)?;
         crate::native_core::append_indexed_rows(a, indexed)?;
         append_body(a, matmul, &crate::native_matmul::emit_callable_shared(&DENSE_WIDTHS,
             crate::native_matmul::MatmulPlan::default())?)?;
         append_body(a, softmax, &crate::native_softmax::emit_dense_probabilities()?)?;
+        // The staging batch's SRAM page table and transposition Mains.
+        while a.word_count() % 16 != 0 { a.emit_word(0); }
+        a.bind(stage_images)?;
+        let mut data = crate::device::sram_page_table().to_vec();
+        for &width in &VALUE_WIDTHS {
+            data.resize(STAGE_MAINS + STAGE_MAIN_STEP * (width / VALUE_WIDTHS[0] - 1) as usize, 0);
+            data.extend_from_slice(transpose_main(width)?.bytes());
+        }
+        for word in data.chunks(4) {
+            let mut bytes = [0_u8; 4];
+            bytes[..word.len()].copy_from_slice(word);
+            a.emit_word(u32::from_le_bytes(bytes));
+        }
     } else {
         crate::native_core::append_copy(a, copy)?;
         crate::native_core::append_indexed_rows(a, indexed)?;
@@ -1625,11 +1732,23 @@ fn emit_attention(dense: Option<u64>, tensor: bool, values: bool)
         data[TENSOR_TRF as usize..][..trf.len()].copy_from_slice(trf);
         data[TENSOR_PAGES as usize..].copy_from_slice(pages);
         if let Some(blocks) = &value_data {
-            data.resize((VALUE_IMAGES + VALUE_BLOCK * blocks.len() as u32) as usize, 0);
+            data.resize((TRANSPOSE_IMAGES + TRANSPOSE_STEP * VALUE_WIDTHS.len() as u32) as usize, 0);
             for (index, (main, trf)) in blocks.iter().enumerate() {
                 let at = (VALUE_IMAGES + VALUE_BLOCK * index as u32) as usize;
                 data[at..][..main.len()].copy_from_slice(main);
                 data[at + TENSOR_TRF as usize..][..trf.len()].copy_from_slice(trf);
+            }
+            for (index, &width) in VALUE_WIDTHS.iter().enumerate() {
+                let at = (TRANSPOSE_IMAGES + TRANSPOSE_STEP * index as u32) as usize;
+                let main = transpose_main(width)?;
+                data[at..][..main.bytes().len()].copy_from_slice(main.bytes());
+            }
+            data.resize((SOFT_IMAGES + SOFT_STEP * VALUE_WIDTHS.len() as u32) as usize, 0);
+            for (index, &width) in VALUE_WIDTHS.iter().enumerate() {
+                let at = (SOFT_IMAGES + SOFT_STEP * index as u32) as usize;
+                let block = crate::native_softmax::decode_probability_images(
+                    u64::from(VALUE_ROWS), width, SOFT_AREA)?;
+                data[at..][..block.len()].copy_from_slice(&block);
             }
         }
         while a.word_count() % 64 != 0 { a.emit_word(0); }
@@ -1841,12 +1960,15 @@ fn stage_gathers(a: &mut RngdAssembler, copy: Label) -> Result<(), String> {
 /// row and the row width is a power of two, so the score pass and the value
 /// products read them as one ascending run; a transfer the routine returns
 /// takes the span copies. `CacheStage` 0 or a span past the area leaves the
-/// rows in place. Uses X0..X28.
-fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
+/// rows in place. With the tensor value pass (`values`), an ascending run
+/// keeps its value rows in place too, and a leading run of RUN_ROWS or more
+/// entries keeps its whole score slices in place (`RunRows`). Uses X0..X28.
+fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool, values: bool)
     -> Result<(), String> {
     use Local::*;
     let done = a.label();
     let spans = a.label();
+    put_zero(a, RunRows)?;
     get(a, 16, CacheStage)?;
     branch_zero(a, 16, done)?;
     get(a, 1, Enabled)?;
@@ -1904,7 +2026,8 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
     a.add_imm64(0, 0, 32)?;
     count_down(a, 1, bounds)?;
     branch_zero(a, 4, done)?;
-    // X18: one run of cache rows, either direction.
+    // X19: one ascending run of cache rows; X18: one run, either direction.
+    a.and_reg64(19, 18, 21)?;
     a.orr_reg64(18, 18, 27)?;
     a.and_reg64(18, 18, 21)?;
     // The position-ordered gather: entries outside one run, every entry a
@@ -1957,13 +2080,80 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
     a.sub_imm64(14, 14, 1)?;
     a.b(slots)?;
     a.bind(listed)?;
+    // X14 = the leading run: entries 0..X14 whose key and value rows follow
+    // the first entry's at one row step. A run of RUN_ROWS entries or more
+    // moves as one key span and one value span; the gather takes the
+    // entries past it.
+    let (run, run_end, gather) = (a.label(), a.label(), a.label());
+    get(a, 0, List)?;
+    get(a, 1, Enabled)?;
+    a.load(Width::Dword, 8, 0, 8)?;
+    a.load(Width::Dword, 9, 0, 16)?;
+    a.mov_imm64(14, 0)?;
+    a.bind(run)?;
+    a.cmp_reg64(14, 1)?;
+    a.b_cond(Condition::Cs, run_end)?;
+    a.load(Width::Dword, 10, 0, 8)?;
+    a.cmp_reg64(10, 8)?;
+    a.b_cond(Condition::Ne, run_end)?;
+    a.load(Width::Dword, 10, 0, 16)?;
+    a.cmp_reg64(10, 9)?;
+    a.b_cond(Condition::Ne, run_end)?;
+    a.add_reg64(8, 8, 13)?;
+    a.add_reg64(9, 9, 13)?;
+    a.add_imm64(0, 0, 32)?;
+    a.add_imm64(14, 14, 1)?;
+    a.b(run)?;
+    a.bind(run_end)?;
+    a.cmp_imm64(14, RUN_ROWS)?;
+    a.csel64(14, 14, 31, Condition::Cs)?;
+    // With the tensor passes, the run's whole 32-row score slices stay in
+    // place (`RunRows` entries): the score and value batches read them from
+    // the cache, and only the entries past them stage.
+    if tensor && values {
+        passes_in_place(a, 11)?;
+        a.mov_imm64(12, !(TENSOR_ROWS - 1))?;
+        a.and_reg64(12, 14, 12)?;
+        a.cmp_imm64(11, 0)?;
+        a.csel64(11, 12, 31, Condition::Ne)?;
+        get(a, 0, List)?;
+        a.load(Width::Dword, 9, 0, 8)?;
+        a.load(Width::Dword, 10, 0, 16)?;
+        a.orr_reg64(9, 9, 10)?;
+        a.mov_imm64(10, 255)?;
+        a.and_reg64(9, 9, 10)?;
+        a.cmp_imm64(9, 0)?;
+        a.csel64(11, 11, 31, Condition::Eq)?;
+        put(a, 11, RunRows)?;
+    }
+    branch_zero(a, 14, gather)?;
+    // The run's rows past `RunRows` move as one key span and one value span.
+    get(a, 12, RunRows)?;
+    a.cmp_reg64(14, 12)?;
+    a.b_cond(Condition::Eq, gather)?;
+    for (destination, offset) in [(16_u8, 8_u32), (7, 16)] {
+        get(a, 12, RunRows)?;
+        a.mul_reg64(9, 12, 13)?;
+        a.add_reg64(9, destination, 9)?;
+        get(a, 0, List)?;
+        a.lsl_imm64(10, 12, 5)?;
+        a.add_reg64(10, 0, 10)?;
+        a.load(Width::Dword, 10, 10, offset)?;
+        a.sub_reg64(11, 14, 12)?;
+        a.mul_reg64(11, 11, 13)?;
+        crate::native_core::call_copy(a, copy)?;
+    }
+    a.bind(gather)?;
     // Up to 32 rows per transfer. The routine keeps X0..X8 and X12..X30 and
     // returns X11 = 0 once its rows land.
     for (destination, cache, list) in [(16_u8, KeyCache, 22_u8), (7, ValueCache, 23)] {
         let (chunk, chunked) = (a.label(), a.label());
-        a.mov_reg64(24, destination)?;
-        a.mov_reg64(25, list)?;
+        a.mul_reg64(24, 14, 13)?;
+        a.add_reg64(24, destination, 24)?;
+        a.lsl_imm64(25, 14, 2)?;
+        a.add_reg64(25, list, 25)?;
         get(a, 26, Enabled)?;
+        a.sub_reg64(26, 26, 14)?;
         a.bind(chunk)?;
         branch_zero(a, 26, chunked)?;
         a.mov_imm64(9, 32)?;
@@ -1986,10 +2176,16 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
         a.b(chunk)?;
         a.bind(chunked)?;
     }
+    // Entries from `RunRows` on name their staged rows.
+    get(a, 12, RunRows)?;
     get(a, 0, List)?;
+    a.lsl_imm64(9, 12, 5)?;
+    a.add_reg64(0, 0, 9)?;
     get(a, 1, Enabled)?;
-    a.mov_reg64(9, 16)?;
-    a.mov_reg64(10, 7)?;
+    a.sub_reg64(1, 1, 12)?;
+    a.mul_reg64(12, 12, 13)?;
+    a.add_reg64(9, 16, 12)?;
+    a.add_reg64(10, 7, 12)?;
     let ordered = a.label();
     a.bind(ordered)?;
     a.store(Width::Dword, 9, 0, 8)?;
@@ -2000,6 +2196,7 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
     count_down(a, 1, ordered)?;
     a.b(done)?;
     a.bind(spans)?;
+    put_zero(a, RunRows)?;
     get(a, 13, RowBytes)?;
     get(a, 17, StagingEnd)?;
     // X18: 1 when the cache rows form one run (either direction) in the
@@ -2015,8 +2212,22 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
         get(a, 9, KvHeads)?;
         a.cmp_imm64(9, TENSOR_KV)?;
         a.csel64(18, 18, 31, Condition::Ls)?;
+        // X19: an ascending run whose value rows the value pass reads in
+        // place (256-byte aligned rows), so its value span stays.
+        if values {
+            passes_in_place(a, 20)?;
+            a.and_reg64(19, 19, 20)?;
+            a.and_reg64(19, 19, 18)?;
+            a.mov_imm64(20, 255)?;
+            a.and_reg64(20, 5, 20)?;
+            a.cmp_imm64(20, 0)?;
+            a.csel64(19, 19, 31, Condition::Eq)?;
+        } else {
+            a.mov_imm64(19, 0)?;
+        }
     } else {
         a.mov_imm64(18, 0)?;
+        a.mov_imm64(19, 0)?;
     }
     // X14/X15: key and value offsets below 256-byte alignment; X11/X6: the
     // spans' whole 256-byte lengths; X10/X8: the aligned span starts; X16:
@@ -2052,15 +2263,19 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
     a.csel64(3, 3, 31, Condition::Eq)?;
     a.add_reg64(9, 7, 15)?;
     a.sub_reg64(5, 9, 5)?;
-    let kept = a.label();
+    a.cmp_imm64(19, 0)?;
+    a.csel64(5, 5, 31, Condition::Eq)?;
+    let (kept, values_kept) = (a.label(), a.label());
     branch_nonzero(a, 18, kept)?;
     a.mov_reg64(9, 16)?;
     crate::native_core::call_copy(a, copy)?;
     a.bind(kept)?;
+    branch_nonzero(a, 19, values_kept)?;
     a.mov_reg64(9, 7)?;
     a.mov_reg64(10, 8)?;
     a.mov_reg64(11, 6)?;
     crate::native_core::call_copy(a, copy)?;
+    a.bind(values_kept)?;
     get(a, 0, List)?;
     get(a, 1, Enabled)?;
     let (rename, renamed) = (a.label(), a.label());
@@ -2078,6 +2293,31 @@ fn stage_cache(a: &mut RngdAssembler, copy: Label, indexed: Label, tensor: bool)
     a.add_imm64(0, 0, 32)?;
     count_down(a, 1, rename)?;
     a.bind(done)
+}
+
+/// X`out` = 1 when the token's tensor score and value passes take their
+/// cache rows in place: VALUE_MIN..=TENSOR_POSITIONS enabled positions,
+/// head width TENSOR_WIDTH, at most TENSOR_KV KV heads, rows of
+/// TRANSPOSE_ROW bytes and every position a cache row (Prefix = Attention
+/// ≥ 16). Uses X9, X10.
+fn passes_in_place(a: &mut RngdAssembler, out: u8) -> Result<(), String> {
+    use Local::*;
+    a.mov_imm64(out, 1)?;
+    get(a, 9, Enabled)?;
+    a.cmp_imm64(9, VALUE_MIN)?;
+    a.csel64(out, out, 31, Condition::Cs)?;
+    a.cmp_imm64(9, TENSOR_POSITIONS)?;
+    a.csel64(out, out, 31, Condition::Ls)?;
+    for (local, value, condition) in [(HeadWidth, TENSOR_WIDTH, Condition::Eq),
+        (KvHeads, TENSOR_KV, Condition::Ls), (RowBytes, TRANSPOSE_ROW as u16, Condition::Eq),
+        (Attention, 16, Condition::Cs)] {
+        get(a, 9, local)?;
+        a.cmp_imm64(9, value)?;
+        a.csel64(out, out, 31, condition)?;
+    }
+    get(a, 10, Prefix)?;
+    a.cmp_reg64(9, 10)?;
+    a.csel64(out, out, 31, Condition::Eq)
 }
 
 /// Raw query·key dot products of the token's enabled positions on the
@@ -2137,6 +2377,33 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
     // 1); others in SCM first gather into position order at X26.
     let (uniform, checked, gather, gathered, descending) =
         (a.label(), a.label(), a.label(), a.label(), a.label());
+    // A leading run kept in place ([`stage_cache`], `RunRows` entries) and
+    // the staged rows past it: each at one ascending row stride, X2 = the
+    // first staged row.
+    let (plain, segment, rebased) = (a.label(), a.label(), a.label());
+    get(a, 13, RunRows)?;
+    branch_zero(a, 13, plain)?;
+    a.sub_reg64(13, 1, 13)?;
+    a.mov_reg64(9, 6)?;
+    a.sub_imm64(10, 1, 1)?;
+    a.mov_reg64(11, 3)?;
+    a.bind(segment)?;
+    branch_zero(a, 10, checked)?;
+    a.add_imm64(11, 11, 32)?;
+    a.add_reg64(9, 9, 7)?;
+    a.load(Width::Dword, 12, 11, 8)?;
+    a.cmp_reg64(10, 13)?;
+    a.b_cond(Condition::Ne, rebased)?;
+    a.mov_reg64(9, 12)?;
+    a.mov_reg64(2, 12)?;
+    a.lsl_imm64(14, 12, 59)?;
+    branch_nonzero(a, 14, done)?;
+    a.bind(rebased)?;
+    a.cmp_reg64(12, 9)?;
+    a.b_cond(Condition::Ne, done)?;
+    a.sub_imm64(10, 10, 1)?;
+    a.b(segment)?;
+    a.bind(plain)?;
     a.mov_reg64(9, 6)?;
     a.sub_imm64(10, 1, 1)?;
     a.mov_reg64(11, 3)?;
@@ -2202,6 +2469,10 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
     a.mov_imm64(9, 1)?;
     a.store(Width::Dword, 9, 31, REVERSED)?;
     a.bind(checked)?;
+    // X2 = the staged rows' base with a kept run, else X6.
+    get(a, 9, RunRows)?;
+    a.cmp_imm64(9, 0)?;
+    a.csel64(2, 2, 6, Condition::Ne)?;
     // X10 = c, X12 = whole slices, X13 = rows of a partial last slice,
     // X18 = slice stride, X14 = c · slice stride, X15 = KV heads, X16 = 1,
     // X17 = 0, X19 = rows per slice, X20 = 32 · row stride.
@@ -2246,15 +2517,33 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
     a.store(Width::Dword, 9, 22, 0x18)?;
     endpoint(a, 0, 0x20, [10, 15, 16], [4, 17, 4, 17])?;
     endpoint(a, 0, 0x50, [10, 15, 16], [4, 18, 14, 17])?;
-    // Key rows of whole slices: [head bytes, 32 rows, slices, KV heads].
-    a.store(Width::Dword, 6, 22, 256 + 0x10)?;
+    // Key rows of whole slices: [head bytes, 32 rows, slices, KV heads];
+    // the kept run's X11 slices come from X6 (at X26), the X24 slices past
+    // them from X2.
+    get(a, 11, RunRows)?;
+    a.lsr_imm64(11, 11, 5)?;
+    a.sub_reg64(24, 12, 11)?;
+    a.store(Width::Dword, 2, 22, 256 + 0x10)?;
     window(a, 9, crate::native_matmul::PASS_INPUT)?;
-    a.store(Width::Dword, 9, 22, 256 + 0x18)?;
-    endpoint(a, 256, 0x20, [19, 12, 15], [5, 7, 20, 5])?;
-    endpoint(a, 256, 0x50, [19, 12, 15], [5, 5, 18, 14])?;
+    a.mul_reg64(21, 11, 18)?;
+    a.add_reg64(21, 9, 21)?;
+    a.store(Width::Dword, 21, 22, 256 + 0x18)?;
+    endpoint(a, 256, 0x20, [19, 24, 15], [5, 7, 20, 5])?;
+    endpoint(a, 256, 0x50, [19, 24, 15], [5, 5, 18, 14])?;
+    let no_run = a.label();
+    branch_zero(a, 11, no_run)?;
+    a.mov_reg64(21, 26)?;
+    for _ in 0..16 {
+        a.emit_word(0xa881_7c1f | (21 << 5)); // stp xzr, xzr, [x21], #16
+    }
+    a.store(Width::Dword, 6, 26, 0x10)?;
+    a.store(Width::Dword, 9, 26, 0x18)?;
+    endpoint_at(a, 26, 0, 0x20, [19, 11, 15], [5, 7, 20, 5])?;
+    endpoint_at(a, 26, 0, 0x50, [19, 11, 15], [5, 5, 18, 14])?;
+    a.bind(no_run)?;
     // Key rows of the partial last slice: [head bytes, rows, 1, KV heads].
-    a.mul_reg64(21, 12, 20)?;
-    a.add_reg64(21, 6, 21)?;
+    a.mul_reg64(21, 24, 20)?;
+    a.add_reg64(21, 2, 21)?;
     a.store(Width::Dword, 21, 22, 512 + 0x10)?;
     a.mul_reg64(21, 12, 18)?;
     a.add_reg64(21, 9, 21)?;
@@ -2278,6 +2567,15 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
         a.add_imm64(9, 22, line)?;
         a.dc_cvac(9)?;
     }
+    let run_clean = a.label();
+    branch_zero(a, 11, run_clean)?;
+    for line in (0..256_u16).step_by(64) {
+        a.add_imm64(9, 26, line)?;
+        a.dc_cvac(9)?;
+    }
+    a.bind(run_clean)?;
+    a.mov_imm64(28, u64::from(TENSOR_TAG + 4) << 40)?;
+    a.orr_reg64(28, 26, 28)?;
     a.mul_reg64(27, 24, 15)?;
     a.add_reg64(27, 23, 27)?;
     let (lines, cleaned) = (a.label(), a.label());
@@ -2298,13 +2596,24 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
         a.mov_imm64(26, u64::from(tag) << 40)?;
         a.orr_reg64(register, register, 26)?;
     }
-    // X21: 1 when whole slices exist, X25: 1 when a partial one does.
-    a.cmp_imm64(12, 0)?;
+    // X3: 1 when a kept run's slices exist, X21: 1 when whole slices
+    // past them do, X25: 1 when a partial one does.
+    a.cmp_imm64(11, 0)?;
+    a.mov_imm64(3, 1)?;
+    a.csel64(3, 3, 31, Condition::Ne)?;
+    a.sub_reg64(21, 12, 11)?;
+    a.cmp_imm64(21, 0)?;
     a.mov_imm64(21, 1)?;
     a.csel64(21, 21, 31, Condition::Ne)?;
     a.cmp_imm64(13, 0)?;
     a.mov_imm64(25, 1)?;
     a.csel64(25, 25, 31, Condition::Ne)?;
+    // Absent transfers take the empty slot; their WAITs pass at once.
+    a.mov_imm64(26, 0xffff_ffff)?;
+    for (flag, register) in [(3_u8, 28_u8), (21, 18), (25, 19)] {
+        a.cmp_imm64(flag, 0)?;
+        a.csel64(register, register, 26, Condition::Ne)?;
+    }
     // LOADSFR operands: X4 page table, X5..X8 TRF image, X9 DPE Main.
     a.adr(24, images)?;
     a.add_imm64(26, 24, TENSOR_PAGES as u16)?;
@@ -2322,50 +2631,36 @@ fn tensor_scores(a: &mut RngdAssembler, images: Label, overlap: Option<Label>)
     let none = imm(0xffff_ffff);
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
-    let batch = |whole: bool, partial: bool| -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
-        let mut batch = vec![
-            (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
-            (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
-            (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
-            (dma, [TucOperand::Register(17), none, none, none]),
-        ];
-        if whole { batch.push((dma, [TucOperand::Register(18), none, none, none])); }
-        if partial { batch.push((dma, [TucOperand::Register(19), none, none, none])); }
-        for register in 5..=8 {
-            batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
-        }
-        batch.extend([
-            (TucCommand::wait(false, 1, TENSOR_TAG), empty),
-            (TucCommand::execute(true, 0, 0x141), empty),
-            (TucCommand::wait(true, 0, 0), empty),
-            (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
-        ]);
-        if whole { batch.push((TucCommand::wait(false, 1, TENSOR_TAG + 1), empty)); }
-        if partial { batch.push((TucCommand::wait(false, 1, TENSOR_TAG + 2), empty)); }
-        batch.extend([
-            (TucCommand::execute(false, 0, 0x27), empty),
-            (TucCommand::wait(false, 0, 0), empty),
-            (dma, [TucOperand::Register(20), none, none, none]),
-            (TucCommand::wait(false, 1, TENSOR_TAG + 3), empty),
-        ]);
-        Ok(batch)
-    };
-    let (expired, posted, submitted) = (a.label(), a.label(), a.label());
-    for (whole, partial) in [(true, true), (true, false), (false, true)] {
-        let skip = a.label();
-        a.cmp_imm64(21, u16::from(whole))?;
-        a.b_cond(Condition::Ne, skip)?;
-        a.cmp_imm64(25, u16::from(partial))?;
-        a.b_cond(Condition::Ne, skip)?;
-        a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
-        a.dsb_sy();
-        a.submit_tuc_batch_with_timeout(&batch(whole, partial)?, 11, [12, 13, 14, 15],
-            Some(expired))?;
-        a.b(posted)?;
-        a.bind(skip)?;
+    let mut batch = vec![
+        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
+        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+    ];
+    for register in [17_u8, 28, 18, 19] {
+        batch.push((dma, [TucOperand::Register(register), none, none, none]));
     }
-    a.b(done)?;
-    a.bind(posted)?;
+    for register in 5..=8 {
+        batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+    }
+    batch.extend([
+        (TucCommand::wait(false, 1, TENSOR_TAG), empty),
+        (TucCommand::execute(true, 0, 0x141), empty),
+        (TucCommand::wait(true, 0, 0), empty),
+        (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
+    ]);
+    for tag in [TENSOR_TAG + 4, TENSOR_TAG + 1, TENSOR_TAG + 2] {
+        batch.push((TucCommand::wait(false, 1, tag), empty));
+    }
+    batch.extend([
+        (TucCommand::execute(false, 0, 0x27), empty),
+        (TucCommand::wait(false, 0, 0), empty),
+        (dma, [TucOperand::Register(20), none, none, none]),
+        (TucCommand::wait(false, 1, TENSOR_TAG + 3), empty),
+    ]);
+    let (expired, submitted) = (a.label(), a.label());
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_timeout(&batch, 11, [12, 13, 14, 15], Some(expired))?;
     // While the batch runs, `overlap` (entered by `bl`) prepares the value
     // pass; the queue tail and the output span wait in the frame.
     if let Some(routine) = overlap {
@@ -2446,6 +2741,80 @@ fn pad_columns(a: &mut RngdAssembler, base: u8, pitch: u8, first: u8, rows: u8)
     a.bind(done)
 }
 
+/// The group's BF16 scores as its rows for the vector unit's probabilities
+/// ([`tensor_values`]): lane h of enabled position i (BF16-exact FP32 lanes
+/// in the score area) goes to column i of row `PassBase + (g·VALUE_ROWS +
+/// h)·2K'`, and the BF16 floor fills columns n..K', where the exponential
+/// is +0. Uses X9..X16, X24, X25 and V0..V31.
+fn score_rows(a: &mut RngdAssembler) -> Result<(), String> {
+    use Local::*;
+    get(a, 9, PassBase)?;
+    get(a, 10, PassMode)?;
+    a.lsl_imm64(10, 10, 1)?;
+    get(a, 11, KvIndex)?;
+    a.mov_imm64(12, u64::from(VALUE_ROWS))?;
+    a.mul_reg64(11, 11, 12)?;
+    a.mul_reg64(11, 11, 10)?;
+    a.add_reg64(9, 9, 11)?;
+    get(a, 12, Scores)?;
+    get(a, 13, Enabled)?;
+    a.mov_imm64(14, 0)?;
+    a.mov_imm64(15, BF16_FLOOR >> 16)?;
+    a.emit_word(0x4e02_0c00 | (15 << 5) | 8); // dup v8.8h, w15
+    let (block, blocks_done) = (a.label(), a.label());
+    a.bind(block)?;
+    a.cmp_reg64(14, 13)?;
+    a.b_cond(Condition::Cs, blocks_done)?;
+    for j in 0..8_u8 {
+        load_qq(a, 16, 17, 12, 32 * i32::from(j))?;
+        a.emit_word(three(0x4e40_5800, j, 16, 17)); // uzp2 vj.8h
+    }
+    a.sub_reg64(15, 13, 14)?;
+    for j in 1..8_u8 {
+        let kept = a.label();
+        a.cmp_imm64(15, u16::from(j))?;
+        a.b_cond(Condition::Hi, kept)?;
+        orr16(a, j, 8, 8);
+        a.bind(kept)?;
+    }
+    transpose8(a);
+    a.add_reg64(16, 9, 14)?;
+    a.add_reg64(16, 16, 14)?;
+    for head in 0..8_u8 { st1_post(a, head, 16, 10); }
+    a.add_imm64(12, 12, 256)?;
+    a.add_imm64(14, 14, 8)?;
+    a.b(block)?;
+    a.bind(blocks_done)?;
+    a.mov_imm64(13, u64::from(VALUE_ROWS))?;
+    fill_columns(a, 9, 10, 14, 13, BF16_FLOOR >> 16)
+}
+
+/// [`pad_columns`] with the BF16 bits `bits` in place of +0. Uses X15,
+/// X16, X24, X25 and v31.
+fn fill_columns(a: &mut RngdAssembler, base: u8, pitch: u8, first: u8, rows: u8, bits: u64)
+    -> Result<(), String> {
+    let (row, store, done) = (a.label(), a.label(), a.label());
+    a.lsl_imm64(25, first, 1)?;
+    a.sub_reg64(25, pitch, 25)?;
+    a.lsr_imm64(25, 25, 4)?;
+    branch_zero(a, 25, done)?;
+    a.mov_imm64(15, bits)?;
+    a.emit_word(0x4e02_0c00 | (15 << 5) | 31); // dup v31.8h, w15
+    a.add_reg64(24, base, first)?;
+    a.add_reg64(24, 24, first)?;
+    a.bind(row)?;
+    branch_zero(a, rows, done)?;
+    a.mov_reg64(16, 24)?;
+    a.mov_reg64(15, 25)?;
+    a.bind(store)?;
+    store_q_post(a, 31, 16, 16);
+    count_down(a, 15, store)?;
+    a.add_reg64(24, 24, pitch)?;
+    a.sub_imm64(rows, rows, 1)?;
+    a.b(row)?;
+    a.bind(done)
+}
+
 /// One cache-line operation (`DC CVAC`, `DC CIVAC` or `DC IVAC` by `op`)
 /// over [X`start`, X`end`) in 64-byte steps. Uses X9.
 fn lines(a: &mut RngdAssembler, start: u8, end: u8, op: fn(&mut RngdAssembler, u8)
@@ -2508,18 +2877,84 @@ fn probability_rows(a: &mut RngdAssembler) -> Result<(), String> {
     pad_columns(a, 9, 10, 14, 13)
 }
 
-/// The transposed value rows of [`tensor_values`], built while the score
-/// pass's batch runs. A call whose positions are all cache rows (Prefix =
+/// Main image of the vector unit's transposition of K' rows of
+/// `TRANSPOSE_ROW` bytes at `TRANSPOSE_IN`: the transpose engine turns each
+/// block of four rows by 16 BF16 columns into 16 entries of four (8-byte
+/// commits), and entry (column c, row group g) lands at
+/// `TRANSPOSE_OUT + c·2K' + 8g`, the row-major `Vᵀ` of [`values_transpose`]
+/// (fields of `native_stream`'s RMSNorm transposition).
+fn transpose_main(width: u64) -> Result<crate::isa::MainSfrImage, String> {
+    let small = |value: u64| u16::try_from(value).map_err(|_| "transpose field exceeds u16");
+    let blocks = small(TRANSPOSE_ROW / 32)?;
+    let groups = small(width / 4)?;
+    let mut main = crate::isa::MainSfrImage::zeroed();
+    for offset in 0x10..0x18 { main.set_u8(offset, 0xff)?; }
+    for offset in 0x140..0x160 { main.set_u8(offset, 0xff)?; }
+    for axis in 0..8 {
+        main.set_u16(0x20 + 2 * axis, 1)?;
+        main.set_u16(0x110 + 2 * axis, 1)?;
+        main.set_u16(0x3c0 + 2 * axis, 1)?;
+    }
+    main.set_u8(0x59, 8)?;
+    main.set_u8(0x5c, 1)?;
+    main.set_u32(0x0c, 0x80)?;
+    main.set_u32(0x18, TRANSPOSE_IN)?;
+    main.set_u8(0x1c, 16)?;
+    // [16-byte access, 2 per block row, 4 rows, column blocks, row groups].
+    for (axis, limit) in [(1, 2), (2, 4), (3, blocks), (4, groups)] {
+        main.set_u16(0x20 + 2 * axis, limit)?;
+    }
+    for (axis, stride) in [(0, 16), (1, 16), (2, TRANSPOSE_ROW as i32), (3, 32),
+        (4, 4 * TRANSPOSE_ROW as i32)] {
+        main.set_i32(0x30 + 4 * axis, stride)?;
+    }
+    main.set_u32(0x50, u32::try_from(width * TRANSPOSE_ROW / 16).map_err(|e| e.to_string())?)?;
+    main.set_u16(0x54, 2)?;
+    main.set_u8(0x80, 12)?;
+    for (offset, value) in [(0xf8, 0x10), (0xf9, 0x04), (0xfa, 0x10), (0xfb, 0x02)] {
+        main.set_u8(offset, value)?;
+    }
+    main.set_u32(0x108, TRANSPOSE_OUT)?;
+    main.set_u8(0x10c, 8)?;
+    main.set_u8(0x10d, 8)?;
+    main.set_u16(0x110, 16)?;
+    main.set_u16(0x112, blocks)?;
+    main.set_u16(0x114, groups)?;
+    let pitch = i32::try_from(2 * width).map_err(|e| e.to_string())?;
+    for (axis, stride) in [(0, pitch), (1, 16 * pitch), (2, 8)] {
+        main.set_i32(0x120 + 4 * axis, stride)?;
+    }
+    main.set_u16(0x160, 0x1005)?;
+    main.set_u8(0x164, 0xff)?;
+    main.set_u32(0x1c8, 0x0005_0000)?;
+    main.set_u32(0x250, 0x0060_0000)?;
+    main.set_u32(0x2d0, 0x0005_0000)?;
+    main.set_u32(0x338, 0x0020_0060)?;
+    main.set_u32(0x360, 0xf000_0102)?;
+    main.set_u32(0x3d8, 0xf000_0121)?;
+    main.set_u32(0x3e0, 0x3f80_0000)?;
+    main.set_u8(0x3f2, 1)?;
+    main.set_u8(0x3f3, 1)?;
+    main.set_u32(0x3f8, 0x4000)?;
+    Ok(main)
+}
+
+/// The value rows of [`tensor_values`], made ready while the score pass's
+/// batch runs. A call whose positions are all cache rows (Prefix =
 /// Attention, so the current-row windows stay empty), with at least 16
-/// positions and every enabled value row a 16-byte aligned SCM row, writes
-/// `Vᵀ[g][c][i]` (BF16, value column c of enabled position i, +0 from the
-/// enabled count n to K') into the KV windows, sets `PassBase` and
-/// `ValueWidth` = K', the first of [`VALUE_WIDTHS`] that holds n; every
-/// other call leaves `ValueWidth` at 0. Entered by `bl`; uses X1..X29 and
-/// V0..V31.
+/// positions and VALUE_MIN..=128 enabled ones, takes the pass: `PassBase`
+/// and K' (`ValueWidth`, the first of [`VALUE_WIDTHS`] that holds the
+/// enabled count n) are set, and the +0 value row is written. Enabled value
+/// rows of `TRANSPOSE_ROW` bytes at one ascending row stride from a 256-byte
+/// boundary leave their first row in `ValueSpan`: the pass's batch moves them
+/// into the transposing slice and the vector unit transposes them. Other
+/// 16-byte aligned SCM rows transpose on the core into the KV windows as
+/// `Vᵀ[g][c][i]` (BF16, value column c of enabled position i, +0 from n to
+/// K') with `ValueSpan` 0. Every other call leaves `ValueWidth` at 0.
+/// Entered by `bl`; uses X0..X29 and V0..V31.
 fn values_transpose(a: &mut RngdAssembler) -> Result<(), String> {
     use Local::*;
-    let done = a.label();
+    let (done, core) = (a.label(), a.label());
     get(a, 1, Prefix)?;
     get(a, 2, Attention)?;
     a.cmp_reg64(1, 2)?;
@@ -2531,25 +2966,6 @@ fn values_transpose(a: &mut RngdAssembler) -> Result<(), String> {
     a.b_cond(Condition::Cc, done)?;
     a.cmp_imm64(3, VALUE_WIDTHS[1] as u16)?;
     a.b_cond(Condition::Hi, done)?;
-    // Every enabled value row: 16-byte aligned, below the slice windows.
-    let check = a.label();
-    get(a, 4, List)?;
-    a.mov_reg64(5, 3)?;
-    a.mov_imm64(6, 0)?;
-    a.mov_imm64(7, 0)?;
-    a.bind(check)?;
-    a.load(Width::Dword, 8, 4, 16)?;
-    a.orr_reg64(6, 6, 8)?;
-    a.cmp_reg64(8, 7)?;
-    a.csel64(7, 8, 7, Condition::Hi)?;
-    a.add_imm64(4, 4, 32)?;
-    count_down(a, 5, check)?;
-    a.mov_imm64(8, 15)?;
-    a.and_reg64(6, 6, 8)?;
-    branch_nonzero(a, 6, done)?;
-    a.mov_imm64(8, 0x1000_0000)?;
-    a.cmp_reg64(7, 8)?;
-    a.b_cond(Condition::Cs, done)?;
     // X19 = K', X10 = 2K' bytes per transposed row, X18 = the KV windows,
     // X17 = the +0 value row past PassBase.
     a.mov_imm64(19, VALUE_WIDTHS[0])?;
@@ -2569,6 +2985,66 @@ fn values_transpose(a: &mut RngdAssembler) -> Result<(), String> {
     for _ in 0..16 {
         a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
     }
+    // One ascending run of TRANSPOSE_ROW-byte rows from a 256-byte boundary;
+    // with a kept run (`RunRows` entries in place), the staged rows past it
+    // form a second one (X20 = the entries left at it).
+    let (uniform, rebased) = (a.label(), a.label());
+    get(a, 9, RowBytes)?;
+    a.cmp_imm64(9, TRANSPOSE_ROW as u16)?;
+    a.b_cond(Condition::Ne, core)?;
+    get(a, 4, List)?;
+    a.load(Width::Dword, 6, 4, 16)?;
+    a.mov_imm64(7, 255)?;
+    a.and_reg64(7, 6, 7)?;
+    branch_nonzero(a, 7, core)?;
+    a.mov_reg64(5, 3)?;
+    a.mov_reg64(8, 6)?;
+    get(a, 20, RunRows)?;
+    a.sub_reg64(20, 3, 20)?;
+    a.bind(uniform)?;
+    a.load(Width::Dword, 9, 4, 16)?;
+    a.cmp_reg64(5, 20)?;
+    a.b_cond(Condition::Ne, rebased)?;
+    a.mov_reg64(8, 9)?;
+    a.mov_imm64(12, 255)?;
+    a.and_reg64(12, 9, 12)?;
+    branch_nonzero(a, 12, core)?;
+    a.bind(rebased)?;
+    a.cmp_reg64(9, 8)?;
+    a.b_cond(Condition::Ne, core)?;
+    a.add_imm64(8, 8, TRANSPOSE_ROW as u16)?;
+    a.add_imm64(4, 4, 32)?;
+    count_down(a, 5, uniform)?;
+    put(a, 6, ValueSpan)?;
+    // The +0 row feeds the zero fill of the transposing slice's rows past n.
+    a.dsb_sy();
+    a.add_imm64(12, 17, 256)?;
+    lines(a, 17, 12, RngdAssembler::dc_cvac)?;
+    a.dsb_sy();
+    put(a, 19, ValueWidth)?;
+    phase_stop(a, 19)?;
+    a.b(done)?;
+    a.bind(core)?;
+    put_zero(a, ValueSpan)?;
+    // Every enabled value row: 16-byte aligned, below the slice windows.
+    let check = a.label();
+    get(a, 4, List)?;
+    a.mov_reg64(5, 3)?;
+    a.mov_imm64(6, 0)?;
+    a.mov_imm64(7, 0)?;
+    a.bind(check)?;
+    a.load(Width::Dword, 8, 4, 16)?;
+    a.orr_reg64(6, 6, 8)?;
+    a.cmp_reg64(8, 7)?;
+    a.csel64(7, 8, 7, Condition::Hi)?;
+    a.add_imm64(4, 4, 32)?;
+    count_down(a, 5, check)?;
+    a.mov_imm64(8, 15)?;
+    a.and_reg64(6, 6, 8)?;
+    branch_nonzero(a, 6, done)?;
+    a.mov_imm64(8, 0x1000_0000)?;
+    a.cmp_reg64(7, 8)?;
+    a.b_cond(Condition::Cs, done)?;
     // Blocks of eight positions: X1..X8 the block's value rows (the +0 row
     // past n); per column block g·8 + cb (source offset 16 each), eight
     // rows transpose into eight columns of eight transposed rows.
@@ -2635,17 +3111,213 @@ fn values_transpose(a: &mut RngdAssembler) -> Result<(), String> {
 /// them (X16 holds 1).
 fn endpoint(a: &mut RngdAssembler, descriptor: u32, limits: u32, values: [u8; 3], strides: [u8; 4])
     -> Result<(), String> {
-    a.store(Width::Half, 16, 22, descriptor + limits)?;
+    endpoint_at(a, 22, descriptor, limits, values, strides)
+}
+
+/// [`endpoint`] of the descriptor at X`base` + `descriptor`.
+fn endpoint_at(a: &mut RngdAssembler, base: u8, descriptor: u32, limits: u32, values: [u8; 3],
+    strides: [u8; 4]) -> Result<(), String> {
+    a.store(Width::Half, 16, base, descriptor + limits)?;
     for (axis, &register) in values.iter().enumerate() {
-        a.store(Width::Half, register, 22, descriptor + limits + 2 + 2 * axis as u32)?;
+        a.store(Width::Half, register, base, descriptor + limits + 2 + 2 * axis as u32)?;
     }
     for axis in 4..8 {
-        a.store(Width::Half, 16, 22, descriptor + limits + 2 * axis)?;
+        a.store(Width::Half, 16, base, descriptor + limits + 2 * axis)?;
     }
     for (axis, &register) in strides.iter().enumerate() {
-        a.store(Width::Word, register, 22, descriptor + limits + 16 + 4 * axis as u32)?;
+        a.store(Width::Word, register, base, descriptor + limits + 16 + 4 * axis as u32)?;
     }
     Ok(())
+}
+
+/// The value rows of the token's tensor value pass ([`tensor_values`]) and
+/// their vector-unit transposition in one TUC batch, posted once the score
+/// pass retires (PassMode = K', `ValueSpan` naming the rows) so it runs
+/// while the core forms the heads' score rows; bit 0 of `ValueSpan` marks
+/// the posted batch, and the value batch's queue start waits for it. A
+/// queue that stays busy clears `PassMode` (the heads take the core).
+/// Uses X0..X29.
+fn value_prelude(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
+    use Local::*;
+    let (done, expired) = (a.label(), a.label());
+    get(a, 9, PassMode)?;
+    branch_zero(a, 9, done)?;
+    get(a, 9, ValueSpan)?;
+    branch_zero(a, 9, done)?;
+    get(a, 1, PassMode)?;
+    a.mov_imm64(16, 1)?;
+    a.mov_imm64(17, 0)?;
+    // The value rows into the transposing slice (n rows of TRANSPOSE_ROW
+    // bytes) and the +0 row into its rows n..K' (source stride 0), at
+    // PassBase + VALUE_DESCRIPTORS: X24 the descriptors, X25 n, X26 the row
+    // bytes, X27 K' − n, X28/X29 the endpoints. A kept run (X0 = RunRows
+    // entries in place) moves its X2 rows from ValueSpan and the third
+    // descriptor moves the staged rows past it.
+    get(a, 24, PassBase)?;
+    a.mov_imm64(28, u64::from(VALUE_DESCRIPTORS))?;
+    a.add_reg64(24, 24, 28)?;
+    a.mov_reg64(9, 24)?;
+    for _ in 0..48 {
+        a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
+    }
+    get(a, 25, Enabled)?;
+    a.mov_imm64(26, TRANSPOSE_ROW)?;
+    a.sub_reg64(27, 1, 25)?;
+    get(a, 0, RunRows)?;
+    a.cmp_imm64(0, 0)?;
+    a.csel64(2, 0, 25, Condition::Ne)?;
+    get(a, 28, ValueSpan)?;
+    a.store(Width::Dword, 28, 24, 0x10)?;
+    a.mov_imm64(29, crate::native_matmul::PASS_SLICE_WINDOW
+        + TRANSPOSE_SLICE * crate::native_matmul::PASS_SLICE_STRIDE + u64::from(TRANSPOSE_IN))?;
+    a.store(Width::Dword, 29, 24, 0x18)?;
+    endpoint_at(a, 24, 0, 0x20, [2, 16, 16], [26, 26, 17, 17])?;
+    endpoint_at(a, 24, 0, 0x50, [2, 16, 16], [26, 26, 17, 17])?;
+    get(a, 9, List)?;
+    a.lsl_imm64(11, 0, 5)?;
+    a.add_reg64(11, 9, 11)?;
+    a.load(Width::Dword, 11, 11, 16)?;
+    a.store(Width::Dword, 11, 24, 512 + 0x10)?;
+    a.mul_reg64(9, 0, 26)?;
+    a.add_reg64(9, 29, 9)?;
+    a.store(Width::Dword, 9, 24, 512 + 0x18)?;
+    a.sub_reg64(12, 25, 0)?;
+    endpoint_at(a, 24, 512, 0x20, [12, 16, 16], [26, 26, 17, 17])?;
+    endpoint_at(a, 24, 512, 0x50, [12, 16, 16], [26, 26, 17, 17])?;
+    get(a, 28, PassBase)?;
+    a.mov_imm64(9, u64::from(VALUE_ZERO))?;
+    a.add_reg64(28, 28, 9)?;
+    a.store(Width::Dword, 28, 24, 256 + 0x10)?;
+    a.mul_reg64(9, 25, 26)?;
+    a.add_reg64(29, 29, 9)?;
+    a.store(Width::Dword, 29, 24, 256 + 0x18)?;
+    endpoint_at(a, 24, 256, 0x20, [27, 16, 16], [26, 17, 17, 17])?;
+    endpoint_at(a, 24, 256, 0x50, [27, 16, 16], [26, 26, 17, 17])?;
+    a.dsb_sy();
+    a.add_imm64(25, 24, 768)?;
+    lines(a, 24, 25, RngdAssembler::dc_cvac)?;
+    get(a, 20, PassBase)?;
+    a.mov_imm64(26, u64::from(VALUE_DESCRIPTORS))?;
+    a.add_reg64(20, 20, 26)?;
+    a.add_imm64(21, 20, 256)?;
+    for (register, tag) in [(20_u8, TENSOR_TAG + 3), (21, TENSOR_TAG + 4)] {
+        a.mov_imm64(26, u64::from(tag) << 40)?;
+        a.orr_reg64(register, register, 26)?;
+    }
+    get(a, 25, Enabled)?;
+    a.sub_reg64(25, 1, 25)?;
+    // X29: the staged rows' move past a kept run. Absent moves (no kept
+    // run, no +0 rows past n) take the empty slot; their WAITs pass at once.
+    get(a, 29, PassBase)?;
+    a.mov_imm64(11, u64::from(VALUE_DESCRIPTORS + 512))?;
+    a.add_reg64(29, 29, 11)?;
+    a.mov_imm64(11, u64::from(TENSOR_TAG + 6) << 40)?;
+    a.orr_reg64(29, 29, 11)?;
+    a.mov_imm64(11, 0xffff_ffff)?;
+    a.cmp_imm64(25, 0)?;
+    a.csel64(21, 21, 11, Condition::Ne)?;
+    get(a, 12, RunRows)?;
+    a.cmp_imm64(12, 0)?;
+    a.csel64(29, 29, 11, Condition::Ne)?;
+    a.mov_imm64(26, 0xff_1000_a500_0000)?;
+    // X10: the width's transposition Main; X24 = ValueSpan, X25 = K' − n.
+    a.adr(10, images)?;
+    a.mov_imm64(25, u64::from(TRANSPOSE_IMAGES))?;
+    a.add_reg64(10, 10, 25)?;
+    a.mov_imm64(25, u64::from(TRANSPOSE_STEP))?;
+    a.cmp_imm64(1, VALUE_WIDTHS[0] as u16)?;
+    a.csel64(25, 25, 31, Condition::Hi)?;
+    a.add_reg64(10, 10, 25)?;
+    a.orr_reg64(10, 10, 26)?;
+    a.adr(24, images)?;
+    a.add_imm64(24, 24, TENSOR_PAGES as u16)?;
+    a.mov_imm64(26, 0xff_0200_1000_0000)?;
+    a.orr_reg64(4, 24, 26)?;
+    // X19: the transposed rows into the channel rows, [F, 2 halves,
+    // VALUE_SLICES, KV] (F = 8 rows of 2K' bytes), at PassBase +
+    // VALUE_DESCRIPTORS + 768; X5..X8 the width's TRF image, which then
+    // loads them (context 1) ahead of the value batch.
+    get(a, 22, PassBase)?;
+    a.mov_imm64(9, u64::from(VALUE_DESCRIPTORS + 768))?;
+    a.add_reg64(22, 22, 9)?;
+    a.mov_reg64(9, 22)?;
+    for _ in 0..16 {
+        a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
+    }
+    a.lsl_imm64(3, 1, 4)?;
+    a.lsl_imm64(5, 3, 1)?;
+    a.lsl_imm64(6, 3, 3)?;
+    get(a, 15, KvHeads)?;
+    a.mov_imm64(18, crate::native_matmul::PASS_SLICE_STRIDE)?;
+    a.mov_imm64(14, VALUE_SLICES * crate::native_matmul::PASS_SLICE_STRIDE)?;
+    a.mov_imm64(12, 2)?;
+    a.mov_imm64(13, VALUE_SLICES)?;
+    a.mov_imm64(9, crate::native_matmul::PASS_SLICE_WINDOW
+        + TRANSPOSE_SLICE * crate::native_matmul::PASS_SLICE_STRIDE + u64::from(TRANSPOSE_OUT))?;
+    a.store(Width::Dword, 9, 22, 0x10)?;
+    a.mov_imm64(9, crate::native_matmul::PASS_SLICE_WINDOW
+        + u64::from(crate::native_matmul::PASS_CHANNELS))?;
+    a.store(Width::Dword, 9, 22, 0x18)?;
+    endpoint(a, 0, 0x20, [12, 13, 15], [3, 3, 5, 6])?;
+    endpoint(a, 0, 0x50, [12, 13, 15], [3, 3, 18, 14])?;
+    a.dsb_sy();
+    a.add_imm64(19, 22, 256)?;
+    lines(a, 22, 19, RngdAssembler::dc_cvac)?;
+    a.dsb_sy();
+    a.mov_imm64(19, u64::from(TENSOR_TAG) << 40)?;
+    a.orr_reg64(19, 22, 19)?;
+    a.adr(24, images)?;
+    a.add_imm64(24, 24, VALUE_IMAGES as u16)?;
+    a.mov_imm64(25, u64::from(VALUE_BLOCK))?;
+    a.cmp_imm64(1, VALUE_WIDTHS[0] as u16)?;
+    a.csel64(25, 25, 31, Condition::Hi)?;
+    a.add_reg64(24, 24, 25)?;
+    for index in 0..4_u8 {
+        a.add_imm64(5 + index, 24, TENSOR_TRF as u16 + u16::from(index) * 64)?;
+        a.mov_imm64(26, 0xff_0100_0800_0000 + u64::from(index) * 0x40_0000_0000)?;
+        a.orr_reg64(5 + index, 5 + index, 26)?;
+    }
+    let imm = TucOperand::Immediate;
+    let empty = [imm(0); 4];
+    let none = imm(0xffff_ffff);
+    let op4 = TucCommand::registers(4, [0; 4], false)?;
+    let dma = TucCommand::dma_w([0, 1, 2, 3])?;
+    let mut batch = vec![
+        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
+        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+    ];
+    for register in [20_u8, 29, 21] {
+        batch.push((dma, [TucOperand::Register(register), none, none, none]));
+    }
+    batch.push((op4, [TucOperand::Register(10), imm(0), imm(0), imm(0)]));
+    for tag in [TENSOR_TAG + 3, TENSOR_TAG + 6, TENSOR_TAG + 4] {
+        batch.push((TucCommand::wait(false, 1, tag), empty));
+    }
+    batch.extend([
+        (TucCommand::execute(false, 0, 0x33), empty),
+        (TucCommand::wait(false, 0, 0), empty),
+        (dma, [TucOperand::Register(19), none, none, none]),
+    ]);
+    for register in 5..=8 {
+        batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+    }
+    batch.extend([
+        (TucCommand::wait(false, 1, TENSOR_TAG), empty),
+        (TucCommand::execute(true, 0, 0x141), empty),
+        (TucCommand::wait(true, 0, 0), empty),
+    ]);
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_timeout(&batch, 11, [12, 13, 14, 15], Some(expired))?;
+    get(a, 9, ValueSpan)?;
+    a.mov_imm64(10, 1)?;
+    a.orr_reg64(9, 9, 10)?;
+    put(a, 9, ValueSpan)?;
+    a.b(done)?;
+    a.bind(expired)?;
+    put_zero(a, PassMode)?;
+    a.bind(done)
 }
 
 /// The token's value products on the tensor unit, every KV head in one TUC
@@ -2669,7 +3341,7 @@ fn tensor_values(a: &mut RngdAssembler, images: Label, restart: Label) -> Result
     a.add_reg64(22, 22, 9)?;
     a.align_down_256(22, 22)?;
     a.mov_reg64(9, 22)?;
-    for _ in 0..48 {
+    for _ in 0..64 {
         a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
     }
     get(a, 15, KvHeads)?;
@@ -2682,20 +3354,36 @@ fn tensor_values(a: &mut RngdAssembler, images: Label, restart: Label) -> Result
     let window = |a: &mut RngdAssembler, register: u8, area: u32| -> Result<(), String> {
         a.mov_imm64(register, crate::native_matmul::PASS_SLICE_WINDOW + u64::from(area))
     };
-    // Transposed value rows into the channel rows: [F, 2 halves, slices, KV].
+    // Transposed value rows into the channel rows: [F, 2 halves, slices, KV],
+    // from the transposing slice when `ValueSpan` names rows for it, else
+    // from the KV windows.
     get(a, 9, KeyWindow)?;
+    get(a, 10, ValueSpan)?;
+    a.mov_imm64(11, crate::native_matmul::PASS_SLICE_WINDOW
+        + TRANSPOSE_SLICE * crate::native_matmul::PASS_SLICE_STRIDE + u64::from(TRANSPOSE_OUT))?;
+    a.cmp_imm64(10, 0)?;
+    a.csel64(9, 9, 11, Condition::Eq)?;
     a.store(Width::Dword, 9, 22, 0x10)?;
     window(a, 9, crate::native_matmul::PASS_CHANNELS)?;
     a.store(Width::Dword, 9, 22, 0x18)?;
     endpoint(a, 0, 0x20, [12, 13, 15], [3, 3, 5, 4])?;
     endpoint(a, 0, 0x50, [12, 13, 15], [3, 3, 18, 14])?;
-    // The group's probability rows into the input rows of its slices.
-    get(a, 9, PassBase)?;
+    // The group's probabilities (the vector unit's rows in slice g) into
+    // the input rows of its slices.
+    window(a, 9, SOFT_AREA)?;
     a.store(Width::Dword, 9, 22, 256 + 0x10)?;
     window(a, 9, crate::native_matmul::PASS_INPUT)?;
     a.store(Width::Dword, 9, 22, 256 + 0x18)?;
-    endpoint(a, 256, 0x20, [13, 15, 16], [3, 17, 3, 17])?;
+    endpoint(a, 256, 0x20, [13, 15, 16], [3, 17, 18, 17])?;
     endpoint(a, 256, 0x50, [13, 15, 16], [3, 18, 14, 17])?;
+    // The group's score rows ([`score_rows`]) into the vector unit's area
+    // of slice g: [F, KV].
+    get(a, 9, PassBase)?;
+    a.store(Width::Dword, 9, 22, 768 + 0x10)?;
+    window(a, 9, SOFT_AREA)?;
+    a.store(Width::Dword, 9, 22, 768 + 0x18)?;
+    endpoint(a, 768, 0x20, [15, 16, 16], [3, 3, 17, 17])?;
+    endpoint(a, 768, 0x50, [15, 16, 16], [3, 18, 17, 17])?;
     // BF16 Commit rows (32 bytes each) of the group's heads into the
     // output row: [32, G rows, slices, KV].
     window(a, 9, crate::native_matmul::PASS_COMMIT)?;
@@ -2715,7 +3403,7 @@ fn tensor_values(a: &mut RngdAssembler, images: Label, restart: Label) -> Result
     // The descriptors and probability rows leave the cache; an output row
     // in SCM drops its lines around the DMA (X26..X27, empty for HBM).
     a.dsb_sy();
-    a.add_imm64(24, 22, 768)?;
+    a.add_imm64(24, 22, 1024)?;
     lines(a, 22, 24, RngdAssembler::dc_cvac)?;
     get(a, 25, PassBase)?;
     a.mul_reg64(24, 3, 15)?;
@@ -2756,25 +3444,86 @@ fn tensor_values(a: &mut RngdAssembler, images: Label, restart: Label) -> Result
     }
     a.mov_imm64(26, 0xff_1000_a500_0000)?;
     a.orr_reg64(9, 24, 26)?;
+    // X0: the score rows' move; the vector unit's operands from the width's
+    // block: X2, X3, X23 the zero piece at Sub +0x00/+0x40/+0xc0, X22 and
+    // X27 the maximum and sum pieces at +0x80, X28/X26/X1 the maximum, sum
+    // and probability Mains.
+    a.add_imm64(0, 22, 768)?;
+    a.mov_imm64(26, u64::from(TENSOR_TAG + 5) << 40)?;
+    a.orr_reg64(0, 0, 26)?;
+    a.adr(26, images)?;
+    a.mov_imm64(27, u64::from(SOFT_IMAGES))?;
+    a.add_reg64(26, 26, 27)?;
+    a.mov_imm64(27, u64::from(SOFT_STEP))?;
+    a.cmp_imm64(1, VALUE_WIDTHS[0] as u16)?;
+    a.csel64(27, 27, 31, Condition::Hi)?;
+    a.add_reg64(26, 26, 27)?;
+    get(a, 24, ValueSpan)?;
+    get(a, 25, Enabled)?;
+    a.sub_reg64(25, 1, 25)?;
+    let pieces = crate::native_softmax::DECODE_PIECES;
+    for (register, piece, sfr) in [(2_u8, 0_u64, 0xff_0100_u64), (3, 0, 0xff_0140),
+        (22, 1, 0xff_0180), (23, 0, 0xff_01c0), (27, 2, 0xff_0180)] {
+        a.mov_imm64(register, pieces + 64 * piece)?;
+        a.add_reg64(register, 26, register)?;
+        a.mov_imm64(28, (sfr << 32) | (8 << 24))?;
+        a.orr_reg64(register, register, 28)?;
+    }
+    let step = crate::native_softmax::DECODE_MAIN_STEP;
+    for (register, main) in [(1_u8, 2_u64), (28, 0)] {
+        a.mov_imm64(register, step * main)?;
+        a.add_reg64(register, 26, register)?;
+        a.mov_imm64(29, 0xff_1000_a500_0000)?;
+        a.orr_reg64(register, register, 29)?;
+    }
+    a.mov_imm64(29, step)?;
+    a.add_reg64(26, 26, 29)?;
+    a.mov_imm64(29, 0xff_1000_a500_0000)?;
+    a.orr_reg64(26, 26, 29)?;
     let imm = TucOperand::Immediate;
     let empty = [imm(0); 4];
     let none = imm(0xffff_ffff);
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
+    // The core's transposed value rows in the KV windows move into the
+    // channel rows beside the maximum, exponential-sum and probability
+    // Mains, which leave the groups' BF16 probabilities in place from their
+    // score rows; after a prelude batch (`preloaded`) the TRF holds the
+    // channel rows.
+    let batch = |preloaded: bool| -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
     let mut batch = vec![
         (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
         (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
         (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
-        (dma, [TucOperand::Register(17), none, none, none]),
-        (dma, [TucOperand::Register(18), none, none, none]),
+        (dma, [TucOperand::Register(0), none, none, none]),
     ];
-    for register in 5..=8 {
-        batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+    if !preloaded {
+        batch.push((dma, [TucOperand::Register(17), none, none, none]));
+    }
+    batch.push((TucCommand::wait(false, 1, TENSOR_TAG + 5), empty));
+    for (piece, main) in [(22_u8, 28_u8), (27, 26)] {
+        for register in [2_u8, 3, piece, 23] {
+            batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+        }
+        batch.push((op4, [TucOperand::Register(main), imm(0), imm(0), imm(0)]));
+        batch.push((TucCommand::execute(false, 0, 0x20b), empty));
+        batch.push((TucCommand::wait(false, 0, 0), empty));
+    }
+    batch.push((op4, [TucOperand::Register(1), imm(0), imm(0), imm(0)]));
+    batch.push((TucCommand::execute(false, 0, 0x2b), empty));
+    batch.push((TucCommand::wait(false, 0, 0), empty));
+    batch.push((dma, [TucOperand::Register(18), none, none, none]));
+    if !preloaded {
+        for register in 5..=8 {
+            batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+        }
+        batch.extend([
+            (TucCommand::wait(false, 1, TENSOR_TAG), empty),
+            (TucCommand::execute(true, 0, 0x141), empty),
+            (TucCommand::wait(true, 0, 0), empty),
+        ]);
     }
     batch.extend([
-        (TucCommand::wait(false, 1, TENSOR_TAG), empty),
-        (TucCommand::execute(true, 0, 0x141), empty),
-        (TucCommand::wait(true, 0, 0), empty),
         (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
         (TucCommand::wait(false, 1, TENSOR_TAG + 1), empty),
         (TucCommand::execute(false, 0, 0x27), empty),
@@ -2782,9 +3531,21 @@ fn tensor_values(a: &mut RngdAssembler, images: Label, restart: Label) -> Result
         (dma, [TucOperand::Register(19), none, none, none]),
         (TucCommand::wait(false, 1, TENSOR_TAG + 2), empty),
     ]);
+    Ok(batch)
+    };
+    let (core_rows, submitted) = (a.label(), a.label());
+    a.mov_imm64(10, 1)?;
+    a.and_reg64(10, 24, 10)?;
+    branch_zero(a, 10, core_rows)?;
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&batch, 11, [12, 13, 14, 15], Some(expired))?;
+    a.submit_tuc_batch_with_completion(&batch(true)?, 11, [12, 13, 14, 15], Some(expired))?;
+    a.b(submitted)?;
+    a.bind(core_rows)?;
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(&batch(false)?, 11, [12, 13, 14, 15], Some(expired))?;
+    a.bind(submitted)?;
     get(a, 26, KeptOut)?;
     get(a, 27, KeptEnd)?;
     lines(a, 26, 27, RngdAssembler::dc_ivac)?;
@@ -3089,7 +3850,7 @@ enum Dense {
     Group, Scale, Product, Padded, BatchIndex, Region, KeyStage, TransposedStage, WeightRows,
     OffsetRows, Scores, Probabilities, ValueChunk, MaskChunk, RowBytes, QueryBytes, KeyRow, ValueRow,
     QueryRow, OutputRow, MaskRow, Token, Count, Shift, Valid, KeyGather, ValueGather, KeyCache,
-    ValueCache, Gathered, KeyIndices, ValueIndices, Prefix, Taken, Merged,
+    ValueCache, Gathered, KeyIndices, ValueIndices, Prefix, Taken, Merged, Staged,
 }
 
 fn dense_slot(local: Dense) -> u32 { D_LOCALS + 8 * local as u32 }
@@ -3246,7 +4007,7 @@ fn dense_dispatch(a: &mut RngdAssembler, row: Label, dense: Label) -> Result<(),
 /// The dense path: X7 the product width and X8 the padded positions from
 /// [`dense_dispatch`]. Returns the embedded bodies' status in X0.
 fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, indexed: Label, matmul: Label,
-    softmax: Label)
+    softmax: Label, stage_images: Label)
     -> Result<(), String> {
     use Dense::*;
     let (finished, failed, batches) = (a.label(), a.label(), a.label());
@@ -3343,7 +4104,7 @@ fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, indexed: Label
     dget(a, 10, Batch)?;
     a.cmp_reg64(9, 10)?;
     a.b_cond(Condition::Cs, finished)?;
-    dense_batch(a, copy, indexed, matmul, softmax, failed)?;
+    dense_batch(a, copy, indexed, matmul, softmax, stage_images, failed)?;
     dget(a, 9, BatchIndex)?;
     a.add_imm64(9, 9, 1)?;
     dput(a, 9, BatchIndex)?;
@@ -3357,7 +4118,7 @@ fn dense_body(a: &mut RngdAssembler, workspace: u64, copy: Label, indexed: Label
 
 /// One batch row of the dense path: stages, QK, softmax, uniform rows, PV.
 fn dense_batch(a: &mut RngdAssembler, copy: Label, indexed: Label, matmul: Label, softmax: Label,
-    failed: Label)
+    stage_images: Label, failed: Label)
     -> Result<(), String> {
     use Dense::*;
     dget(a, 9, BatchIndex)?;
@@ -3372,11 +4133,19 @@ fn dense_batch(a: &mut RngdAssembler, copy: Label, indexed: Label, matmul: Label
         dput(a, 10, row)?;
     }
     phase_start(a)?;
+    let (keyed, valued) = (a.label(), a.label());
+    dense_stage(a, stage_images)?;
+    dget(a, 9, Staged)?;
+    branch_nonzero(a, 9, keyed)?;
     dense_keys(a, copy, indexed)?;
+    a.bind(keyed)?;
     phase_stop(a, 15)?;
     dense_mask(a, copy)?;
     phase_stop(a, 16)?;
+    dget(a, 9, Staged)?;
+    branch_nonzero(a, 9, valued)?;
     dense_values(a, copy, indexed)?;
+    a.bind(valued)?;
     phase_stop(a, 17)?;
     // S[Q·QH, w] = Q[Q·QH, H] · K[w, H]ᵀ in FP32.
     a.mov_imm64(9, 0)?;
@@ -3756,6 +4525,259 @@ fn dense_keys(a: &mut RngdAssembler, copy: Label, indexed: Label) -> Result<(), 
     crate::native_core::call_copy(a, copy)?;
     a.bind(finished)
 }
+
+/// Offsets in the staging batch's data: the SRAM page table, then one
+/// transposition Main per [`VALUE_WIDTHS`] width.
+const STAGE_MAINS: usize = 128;
+const STAGE_MAIN_STEP: usize = 1536;
+
+/// Keys and values of a call with A' among [`VALUE_WIDTHS`] in one TUC
+/// batch, where the rows are TRANSPOSE_ROW bytes and the stages and row
+/// sources sit on 256-byte boundaries. Key rows land in the key stage
+/// `[KV, A', H]` and its +0 rows A..A' come from a +0 block; value rows and
+/// their +0 rows go to the transposing slice, whose vector unit writes `Vᵀ`
+/// (row `g·H + c`, A' positions), and one transfer moves those rows into the
+/// transposed stage `Vᵀ[c, g·A' + p]`. A call with prefix 0 moves its key
+/// and value rows with one transfer each; a call reading its positions
+/// through the gather lists moves each run of up to 32 positions with one
+/// source-indirect transfer per list (byte deltas `slot · row bytes`, both
+/// KV heads of a key row as two fragments), where every slot is a cache row.
+/// `Staged` = 1 when the batch ran, else 0 for the core stages. Uses X1..X26.
+fn dense_stage(a: &mut RngdAssembler, images: Label) -> Result<(), String> {
+    use Dense::*;
+    let (done, expired, filled) = (a.label(), a.label(), a.label());
+    dzero(a, Staged)?;
+    dget(a, 9, RowBytes)?;
+    a.cmp_imm64(9, TRANSPOSE_ROW as u16)?;
+    a.b_cond(Condition::Ne, done)?;
+    // X1 = A, X2 = A', X3 = head bytes, X4 = the width's Main index.
+    dget(a, 1, Attention)?;
+    dget(a, 2, Padded)?;
+    dget(a, 3, HeadWidth)?;
+    a.lsl_imm64(3, 3, 1)?;
+    a.mov_imm64(4, 0)?;
+    a.cmp_imm64(2, VALUE_WIDTHS[0] as u16)?;
+    let width = a.label();
+    a.b_cond(Condition::Eq, width)?;
+    a.mov_imm64(4, 1)?;
+    a.cmp_imm64(2, VALUE_WIDTHS[1] as u16)?;
+    a.b_cond(Condition::Ne, done)?;
+    a.bind(width)?;
+    // X5/X6: the key and value row sources (the rows of a call with prefix
+    // 0, the caches of a gathered call), X7 key stage, X8 transposed stage.
+    let (fresh, sourced) = (a.label(), a.label());
+    dget(a, 9, Gathered)?;
+    branch_zero(a, 9, fresh)?;
+    dget(a, 9, Prefix)?;
+    a.cmp_reg64(9, 1)?;
+    a.b_cond(Condition::Ne, done)?;
+    dget(a, 5, KeyCache)?;
+    dget(a, 6, ValueCache)?;
+    a.b(sourced)?;
+    a.bind(fresh)?;
+    dget(a, 5, KeyRow)?;
+    dget(a, 6, ValueRow)?;
+    a.bind(sourced)?;
+    dget(a, 7, KeyStage)?;
+    dget(a, 8, TransposedStage)?;
+    a.orr_reg64(9, 5, 6)?;
+    a.orr_reg64(9, 9, 7)?;
+    a.orr_reg64(9, 9, 8)?;
+    a.mov_imm64(10, 255)?;
+    a.and_reg64(9, 9, 10)?;
+    branch_nonzero(a, 9, done)?;
+    // X22: eleven descriptors (keys 0..3, values 4..7, key +0 rows 8, value
+    // +0 rows 9, transposed rows 10) at the mask input area and a +0 block
+    // past them (X21); X23: the transposing slice.
+    region(a, 22, 9, R_MASK_IN)?;
+    a.add_imm64(21, 22, 2816)?;
+    a.mov_reg64(9, 22)?;
+    for _ in 0..192 {
+        a.emit_word(0xa881_7c1f | (9 << 5)); // stp xzr, xzr, [x9], #16
+    }
+    a.mov_imm64(23, crate::native_matmul::PASS_SLICE_WINDOW
+        + TRANSPOSE_SLICE * crate::native_matmul::PASS_SLICE_STRIDE)?;
+    a.mov_imm64(16, 1)?;
+    a.mov_imm64(17, 0)?;
+    // X10 = A' − A, X11 = A'·head bytes, X12 = row bytes, X13 = KV, X24 the
+    // value rows in the transposing slice.
+    a.sub_reg64(10, 2, 1)?;
+    a.mul_reg64(11, 2, 3)?;
+    a.mov_imm64(12, TRANSPOSE_ROW)?;
+    dget(a, 13, KvHeads)?;
+    a.mov_imm64(24, u64::from(TRANSPOSE_IN))?;
+    a.add_reg64(24, 23, 24)?;
+    // Operand words at D_FLAGS + 8·d (descriptor d | tag << 40, or the
+    // empty slot); the batch reads them from the frame.
+    let operand = |a: &mut RngdAssembler, index: u32, register: u8| -> Result<(), String> {
+        a.store(Width::Dword, register, 31, D_FLAGS + 8 * index)
+    };
+    let tagged = |a: &mut RngdAssembler, index: u32| -> Result<(), String> {
+        a.add_imm64(9, 22, (256 * index) as u16)?;
+        a.mov_imm64(26, u64::from(STAGE_TAG + index as u16) << 40)?;
+        a.orr_reg64(9, 9, 26)?;
+        operand(a, index, 9)
+    };
+    a.mov_imm64(25, 0xffff_ffff)?;
+    for index in 0..STAGE_DESCRIPTORS {
+        operand(a, index, 25)?;
+    }
+    let gathered = a.label();
+    dget(a, 9, Gathered)?;
+    branch_nonzero(a, 9, gathered)?;
+    // Prefix 0: key rows [head bytes, A, KV] into the stage rows g·A' + p;
+    // value rows into the transposing slice.
+    a.store(Width::Dword, 5, 22, 0x10)?;
+    a.store(Width::Dword, 7, 22, 0x18)?;
+    endpoint(a, 0, 0x20, [1, 13, 16], [3, 12, 3, 17])?;
+    endpoint(a, 0, 0x50, [1, 13, 16], [3, 3, 11, 17])?;
+    tagged(a, 0)?;
+    a.store(Width::Dword, 6, 22, 1024 + 0x10)?;
+    a.store(Width::Dword, 24, 22, 1024 + 0x18)?;
+    endpoint(a, 1024, 0x20, [1, 16, 16], [12, 12, 17, 17])?;
+    endpoint(a, 1024, 0x50, [1, 16, 16], [12, 12, 17, 17])?;
+    tagged(a, 4)?;
+    a.b(filled)?;
+    a.bind(gathered)?;
+    // Gathered: run k of up to 32 positions from 32k, one source-indirect
+    // transfer per list; X15 the run's rows.
+    for k in 0..4_u32 {
+        let next = a.label();
+        a.mov_imm64(14, u64::from(32 * k))?;
+        a.cmp_reg64(1, 14)?;
+        a.b_cond(Condition::Ls, next)?;
+        a.sub_reg64(15, 1, 14)?;
+        a.mov_imm64(9, 32)?;
+        a.cmp_reg64(15, 9)?;
+        a.csel64(15, 15, 9, Condition::Cc)?;
+        for (list, at, source) in [(KeyIndices, k, 5_u8), (ValueIndices, 4 + k, 6)] {
+            let base = 256 * at;
+            a.mov_imm64(9, 1)?;
+            a.store(Width::Dword, 9, 22, base)?;
+            a.mov_imm64(9, 2 | (1 << 32))?;
+            a.store(Width::Dword, 9, 22, base + 0x08)?;
+            a.store(Width::Dword, source, 22, base + 0x10)?;
+            if at < 4 {
+                // [head bytes, KV, rows]: destination stage rows from 32k.
+                a.mul_reg64(9, 14, 3)?;
+                a.add_reg64(9, 7, 9)?;
+                a.store(Width::Dword, 9, 22, base + 0x18)?;
+                endpoint(a, base, 0x20, [13, 15, 16], [3, 3, 17, 17])?;
+                endpoint(a, base, 0x50, [13, 15, 16], [3, 11, 3, 17])?;
+            } else {
+                // [row bytes, 1, rows]: the transposing slice rows from 32k.
+                a.mul_reg64(9, 14, 12)?;
+                a.add_reg64(9, 24, 9)?;
+                a.store(Width::Dword, 9, 22, base + 0x18)?;
+                endpoint(a, base, 0x20, [16, 15, 16], [12, 12, 17, 17])?;
+                endpoint(a, base, 0x50, [16, 15, 16], [12, 12, 12, 17])?;
+            }
+            // Tail word i = slot · row bytes for positions 32k + i; a
+            // negative slot or a delta past i32 leaves the call to the core.
+            let (delta, deltas) = (a.label(), a.label());
+            dget(a, 18, list)?;
+            a.lsl_imm64(9, 14, 2)?;
+            a.add_reg64(18, 18, 9)?;
+            a.add_imm64(19, 22, (base + 0x80) as u16)?;
+            a.mov_reg64(20, 15)?;
+            a.mov_imm64(26, 0x7fff_ffff)?;
+            a.bind(delta)?;
+            branch_zero(a, 20, deltas)?;
+            a.load(Width::Word, 9, 18, 0)?;
+            a.lsr_imm64(10, 9, 31)?;
+            branch_nonzero(a, 10, done)?;
+            a.lsl_imm64(9, 9, 8)?;
+            a.cmp_reg64(9, 26)?;
+            a.b_cond(Condition::Hi, done)?;
+            a.store(Width::Word, 9, 19, 0)?;
+            a.add_imm64(18, 18, 4)?;
+            a.add_imm64(19, 19, 4)?;
+            a.sub_imm64(20, 20, 1)?;
+            a.b(delta)?;
+            a.bind(deltas)?;
+            a.sub_reg64(10, 2, 1)?;
+            tagged(a, at)?;
+        }
+        a.bind(next)?;
+    }
+    a.bind(filled)?;
+    // 8: +0 key rows A..A' of each head; 9: the value rows' +0 rows A..A'.
+    let unpadded = a.label();
+    branch_zero(a, 10, unpadded)?;
+    a.store(Width::Dword, 21, 22, 2048 + 0x10)?;
+    a.mul_reg64(9, 1, 3)?;
+    a.add_reg64(9, 7, 9)?;
+    a.store(Width::Dword, 9, 22, 2048 + 0x18)?;
+    endpoint(a, 2048, 0x20, [10, 13, 16], [3, 17, 17, 17])?;
+    endpoint(a, 2048, 0x50, [10, 13, 16], [3, 3, 11, 17])?;
+    tagged(a, 8)?;
+    a.store(Width::Dword, 21, 22, 2304 + 0x10)?;
+    a.mul_reg64(9, 1, 12)?;
+    a.add_reg64(9, 24, 9)?;
+    a.store(Width::Dword, 9, 22, 2304 + 0x18)?;
+    endpoint(a, 2304, 0x20, [10, 16, 16], [12, 17, 17, 17])?;
+    endpoint(a, 2304, 0x50, [10, 16, 16], [12, 12, 17, 17])?;
+    tagged(a, 9)?;
+    a.bind(unpadded)?;
+    // 10: Vᵀ rows (2A' bytes) into the transposed stage: [2A', H, KV],
+    // source strides [2A', H·2A'], destination [2w, 2A'].
+    a.mov_imm64(9, u64::from(TRANSPOSE_OUT))?;
+    a.add_reg64(9, 23, 9)?;
+    a.store(Width::Dword, 9, 22, 2560 + 0x10)?;
+    a.store(Width::Dword, 8, 22, 2560 + 0x18)?;
+    a.lsl_imm64(14, 2, 1)?;
+    dget(a, 15, HeadWidth)?;
+    a.mul_reg64(18, 15, 14)?;
+    dget(a, 19, Product)?;
+    a.lsl_imm64(19, 19, 1)?;
+    endpoint(a, 2560, 0x20, [15, 13, 16], [14, 14, 18, 17])?;
+    endpoint(a, 2560, 0x50, [15, 13, 16], [14, 19, 14, 17])?;
+    tagged(a, 10)?;
+    a.dsb_sy();
+    a.add_imm64(26, 22, 3072)?;
+    lines(a, 22, 26, RngdAssembler::dc_cvac)?;
+    a.dsb_sy();
+    // X24 page table, X25 the width's transposition Main.
+    a.adr(24, images)?;
+    a.mov_imm64(26, STAGE_MAIN_STEP as u64)?;
+    a.mul_reg64(25, 4, 26)?;
+    a.add_reg64(25, 24, 25)?;
+    a.add_imm64(25, 25, STAGE_MAINS as u16)?;
+    a.mov_imm64(26, 0xff_1000_a500_0000)?;
+    a.orr_reg64(25, 25, 26)?;
+    a.mov_imm64(26, 0xff_0200_1000_0000)?;
+    a.orr_reg64(24, 24, 26)?;
+    let imm = TucOperand::Immediate;
+    let empty = [imm(0); 4];
+    let none = imm(0xffff_ffff);
+    let op4 = TucCommand::registers(4, [0; 4], false)?;
+    let dma = TucCommand::dma_w([0, 1, 2, 3])?;
+    let move_d = |index: u32| (dma, [TucOperand::Stack(D_FLAGS + 8 * index), none, none, none]);
+    let wait_d = |index: u32| (TucCommand::wait(false, 1, STAGE_TAG + index as u16), empty);
+    let mut batch = vec![
+        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (op4, [TucOperand::Register(24), imm(0), imm(0), imm(0)]),
+        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+    ];
+    batch.extend([4, 5, 6, 7, 9, 0, 1, 2, 3, 8].map(move_d));
+    batch.push((op4, [TucOperand::Register(25), imm(0), imm(0), imm(0)]));
+    batch.extend([4, 5, 6, 7, 9].map(wait_d));
+    batch.extend([(TucCommand::execute(false, 0, 0x33), empty), (TucCommand::wait(false, 0, 0), empty)]);
+    batch.push(move_d(10));
+    batch.extend([0, 1, 2, 3, 8, 10].map(wait_d));
+    a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(expired))?;
+    a.dsb_sy();
+    a.submit_tuc_batch_with_completion(&batch, 11, [12, 13, 14, 15], Some(expired))?;
+    a.mov_imm64(9, 1)?;
+    dput(a, 9, Staged)?;
+    a.b(done)?;
+    a.bind(expired)?;
+    a.bind(done)
+}
+
+/// Descriptors and first DMA tag of [`dense_stage`]'s batch.
+const STAGE_DESCRIPTORS: u32 = 11;
+const STAGE_TAG: u16 = 20;
 
 /// Weight and offset rows of the mask, token chunks through the frame:
 /// sixteen positions a step, a position is enabled where its mask byte is

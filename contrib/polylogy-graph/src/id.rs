@@ -4,7 +4,8 @@
 //! probe inside a VM) names a vertex through these constructors, so two
 //! fragments that observe the same object carry the same id and
 //! [`crate::Graph::merge`] joins them. The machine key is the content of
-//! `/etc/machine-id`.
+//! `/etc/machine-id`, which a Kubernetes node reports as
+//! `status.nodeInfo.machineID`.
 
 use alloc::{format, string::String};
 
@@ -84,6 +85,46 @@ pub fn switch_port(chassis: &str, port: &str) -> String {
 #[inline]
 pub fn vm(uuid: &str) -> String {
     format!("vm:{uuid}")
+}
+
+/// One Kubernetes cluster by the context name the polylogy config gives it.
+#[inline]
+pub fn cluster(context: &str) -> String {
+    format!("cluster:{context}")
+}
+
+/// A Kubernetes node by its cluster and node name: the id of a node whose
+/// machine id repeats inside its cluster, and the alias of every node. A
+/// node with a machine id of its own takes [`machine`] with it, so the probe
+/// on the same host joins it.
+#[inline]
+pub fn kube_node(context: &str, node: &str) -> String {
+    format!("node:{context}/{node}")
+}
+
+/// One device a Kubernetes node advertises: a ResourceSlice device or one
+/// unit (`<resource>/<index>`) of an extended resource.
+#[inline]
+pub fn kube_device(context: &str, node: &str, device: &str) -> String {
+    format!("kdev:{context}/{node}/{device}")
+}
+
+/// One L3 hop by its address.
+#[inline]
+pub fn router(address: &str) -> String {
+    format!("router:{address}")
+}
+
+/// One internet region a path crosses.
+#[inline]
+pub fn internet(region: &str) -> String {
+    format!("internet:{region}")
+}
+
+/// The alias a Kubernetes API server URL joins cluster vertices by.
+#[inline]
+pub fn endpoint_alias(url: &str) -> String {
+    format!("api:{}", url.trim_end_matches('/'))
 }
 
 /// The alias a MAC address joins fragments by.
