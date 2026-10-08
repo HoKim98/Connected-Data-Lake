@@ -152,6 +152,7 @@ pub(crate) fn stated(stated: Stated<'_>) {
 }
 
 pub mod consts;
+pub mod elementary;
 mod global;
 
 pub mod backend;
@@ -161,6 +162,8 @@ pub mod frontend;
 pub mod geometry;
 pub mod ir;
 pub mod machine;
+pub mod observe;
+pub mod operator;
 pub mod packet;
 pub mod placement;
 pub mod plugin;

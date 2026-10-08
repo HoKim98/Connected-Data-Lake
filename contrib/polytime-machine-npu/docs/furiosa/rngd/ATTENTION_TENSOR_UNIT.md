@@ -1,6 +1,6 @@
 # Attention leaf의 tensor unit 경로
 
-`device_separate_attention.rs::attention_separate`는 stage key `dense_attention`이 true이면 row 경로([NATIVE_ATTENTION.md](NATIVE_ATTENTION.md)) 앞에 tensor unit 경로를 둔다. Gateway trace(`hinted.rs`)는 prefix 0, 또는 batch 1·prefix + Q = A인 attention stage에 key를 둔다. `--fxb` layout은 prefill attention role에 `dense_attention: true`·word 15 = 0을 두고 `descriptor.rs::kernelwise_stages`가 role key를 stage에 싣는다.
+`device_separate_attention.rs::attention_separate`는 stage key `dense_attention`이 true이면 row 경로([NATIVE_ATTENTION.md](NATIVE_ATTENTION.md)) 앞에 tensor unit 경로를 둔다. Gateway trace(`hinted.rs`)는 prefix 0, 또는 batch 1·prefix + Q = A인 attention stage에 key를 둔다.
 
 `dense_dispatch` 조건: prefix 0, 또는 batch 1·A ≤ 256에서 prefix = A(K·V는 gather list의 cache row)나 prefix = A − Q(A ≥ `DECODE_POSITIONS` 128, 끝 Q 위치는 입력 K·V row); A ≥ 8, Q ≤ 1024, QH는 KV 배수·16 이하, H는 64 배수, A'(32 배수, 32 초과면 64 배수) ≤ 256, w = KV·A' ≤ 1024, H·w·2 ≤ 64 KiB, workspace 16 MiB 안, Q·K·V·출력 32 B 정렬. 나머지 호출은 row 경로다.
 
@@ -34,6 +34,6 @@ A < 128 decode는 row 경로다: row 경로는 source 산술 그대로 공식 �
 - numpy source와 다른 원소: 128 위치까지 ≤ 33개(최대 6 ulp), 200·256 위치 73–114개.
 
 ```sh
-rg -n 'fn dense_|const DENSE|const PADDED' contrib/polytime-fxb-compiler/src/device_separate_attention.rs
-rg -n 'pub fn emit_dense_probabilities' contrib/polytime-fxb-compiler/src/native_softmax.rs
+rg -n 'fn dense_|const DENSE|const PADDED' contrib/polytime-machine-npu/src/compiler/device_separate_attention.rs
+rg -n 'pub fn emit_dense_probabilities' contrib/polytime-machine-npu/src/compiler/native_softmax.rs
 ```

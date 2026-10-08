@@ -17,12 +17,12 @@ channel0은 device→host, channel1은 host→device, channel2는 local copy, ch
 | INLINE / NONBLOCK | `0x10 / 0x80000000` | inline 발행 / nonblocking 입장 |
 | SQE128 / CQE32 / IOPOLL | `0x100 / 0x200 / 0x400` | ring 형상·poll 소유권 |
 
-`node_uring_cmd`의 channel0/1/3/4 NONBLOCK 입장은 EAGAIN을 Linux REISSUE로 넘긴다. `UNLOCKED|IOWQ=0x0a`는 `channel_dma_iowq`를 선택하고 한 작업 문맥이 descriptor snapshot, 요청 소유 page pin·DMA-BUF map, SG START·STATUS·STOP, 자원 반환을 수행한다. 이 함수의 signed 반환값이 command CQE result다.
+`node_uring_cmd`의 channel0/1/3/4 NONBLOCK 입장은 EAGAIN을 Linux REISSUE로 넘긴다. io-wq 입장(`UNLOCKED|IOWQ=0x0a`)과 IOPOLL 입장 모두 `channel_dma_async`로 간다. io-wq worker는 descriptor snapshot, 첫 빈 channel lease, 요청 소유 page pin·DMA-BUF map, SG START까지 수행하고 `-EIOCBQUEUED`로 돌아온다. io-wq는 곧바로 ring의 다음 명령을 발행하고, 그 명령은 다음 빈 channel을 lease한다. 원형도 같은 동시성을 얻는다: io-wq worker가 `wait_for_completion_io`에서 잠들고 channel별 work가 STATUS를 poll한다(`npu_pdma.c:414-438,700-720`). worker가 STATUS poll을 직접 돌면 io-wq는 새 worker를 열지 못하고 한 카드의 전송이 channel0 하나에서 차례로 돈다(Qwen3-30B 4-card prefill의 D2H 8개, TTFT 1.03–1.07배; `serve-*`).
 
-IOPOLL은 `channel_dma_async`의 module work와 `node_uring_iopoll`의 command PDU를 사용한다. PDU byte24는 signed result, byte28은 Release ready=1이다. `channel_dma_publish`는 보관한 issue mask로 `__io_uring_cmd_done(command,result,0,mask,false)`를 호출한다. 장치 참조 반환은 [DMA_MEMORY_OWNER.md](DMA_MEMORY_OWNER.md)에 있다.
+module work(`rngd-pdma`)는 STATUS·STOP·자원 반환 뒤 결과를 게시한다. PDU byte24는 signed result, byte28은 Release ready=1이다. `channel_dma_publish`는 io-wq 요청에 보관한 issue mask로 `__io_uring_cmd_done(command,result,0,mask,false)`를 호출하고, IOPOLL 요청에는 PDU ready를 세운다. 장치 참조 반환은 [DMA_MEMORY_OWNER.md](DMA_MEMORY_OWNER.md)에 있다.
 
 ```sh
 ssh furiosa-npu-sandbox 'sed -n "62,84p" /usr/src/furiosa-driver-rngd-2026.3.1/include/npu_pdma_uapi.h'
 ssh furiosa-npu-sandbox 'sed -n "236,307p;555,613p" /usr/src/furiosa-driver-rngd-2026.3.1/src/npu_pdma_uring_cmd.c'
-rg -n 'node_uring_cmd|channel_dma_iowq|channel_dma_async|channel_dma_publish|node_uring_iopoll' examples/furiosa-npu-driver-rngd/guest/src/kmod/node.rs
+rg -n 'node_uring_cmd|channel_dma_async|channel_dma_publish|node_uring_iopoll' examples/furiosa-npu-driver-rngd/guest/src/kmod/node.rs
 ```

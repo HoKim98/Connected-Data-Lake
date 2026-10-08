@@ -1,6 +1,6 @@
 # BF16 행렬 곱의 K leaf와 FP32 partial fold
 
-`contrib/polytime-fxb-compiler/src/native_matmul.rs::emit_callable_output`는 BF16 `X[M,K]`, BF16 `W[N,K]`, BF16 또는 FP32 `Y[M,N]`의 호출을 내린다. `src/native_matmul/device.rs::Tile`은 K축을 `G`개 leaf로 나누고 128개 출력 channel의 32B packet을 배치한다. `src/native_matmul/group_sum.rs::emit`은 leaf의 FP32 partial을 VPU에서 group index 오름차순으로 더한다.
+`contrib/polytime-machine-npu/src/compiler/native_matmul.rs::emit_callable_output`는 BF16 `X[M,K]`, BF16 `W[N,K]`, BF16 또는 FP32 `Y[M,N]`의 호출을 내린다. `src/native_matmul/device.rs::Tile`은 K축을 `G`개 leaf로 나누고 128개 출력 channel의 32B packet을 배치한다. `src/native_matmul/group_sum.rs::emit`은 leaf의 FP32 partial을 VPU에서 group index 오름차순으로 더한다.
 
 ## 공급 Qwen PE의 leaf 형상
 

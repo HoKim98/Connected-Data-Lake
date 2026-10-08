@@ -82,6 +82,57 @@ pub enum LeaseMode {
     Vfio,
 }
 
+/// The form a group of devices runs in.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    /// Bare metal: the class's host module serves the devices to a process
+    /// on the machine.
+    #[default]
+    Physical,
+    /// A VM holds the devices through vfio-pci.
+    Virtual,
+    /// A container holds the devices: an OCI launch with the devices, or a
+    /// polylogy-kube Pod.
+    Container,
+}
+
+impl Form {
+    /// Every form, cheapest set-up first.
+    pub const ALL: [Self; 3] = [Self::Physical, Self::Virtual, Self::Container];
+
+    /// How a lease of the form hands the devices over.
+    #[inline]
+    pub const fn mode(self) -> LeaseMode {
+        match self {
+            Self::Physical | Self::Container => LeaseMode::Host,
+            Self::Virtual => LeaseMode::Vfio,
+        }
+    }
+
+    /// The word calibration keys the form by (`launch_<key>`, `form_<key>`).
+    #[inline]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Physical => "physical",
+            Self::Virtual => "virtual",
+            Self::Container => "container",
+        }
+    }
+}
+
+/// One BAR window of a leased device as its holder's kernel sees it: the
+/// host physical address in P form, the guest physical address (the IOVA
+/// under VFIO) in V form.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    pub bar: u32,
+    pub bus_address: u64,
+    pub bytes: u64,
+}
+
 /// What a work asks for.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Demand {
@@ -101,6 +152,10 @@ pub struct Demand {
     pub footprint_bytes: u64,
     #[serde(default)]
     pub mode: LeaseMode,
+    /// The forms the work runs in; empty takes every form. A lease records
+    /// the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<Form>,
     /// Only this machine (vertex id or machine-id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -267,6 +322,14 @@ impl Demand {
         self
     }
 
+    /// The forms the work runs in.
+    #[inline]
+    #[must_use]
+    pub fn forms(mut self, forms: impl IntoIterator<Item = Form>) -> Self {
+        self.forms = forms.into_iter().collect();
+        self
+    }
+
     /// The NUMA node host memory sits on.
     #[inline]
     #[must_use]
@@ -363,6 +426,9 @@ pub struct Placement {
     /// The next best sets, best first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<Candidate>,
+    /// The form the placed devices run in.
+    #[serde(default)]
+    pub form: Form,
 }
 
 /// The binding a device had before a lease took it.
@@ -390,6 +456,13 @@ pub struct LeasedDevice {
     /// The cluster, node and device name of a Kubernetes-backed card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kube: Option<KubeRef>,
+    /// The device record the driver publishes (the class's
+    /// `record_attributes`), as the grant read it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub record: BTreeMap<String, String>,
+    /// The BAR windows of the device as the holder's kernel sees them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<Window>,
 }
 
 impl From<&PlacedDevice> for LeasedDevice {
@@ -402,6 +475,8 @@ impl From<&PlacedDevice> for LeasedDevice {
             iommu_group: device.iommu_group,
             numa_node: device.numa_node,
             kube: device.kube.clone(),
+            record: BTreeMap::new(),
+            windows: Vec::new(),
         }
     }
 }
@@ -429,6 +504,9 @@ pub struct Lease {
     pub holder: String,
     #[serde(default)]
     pub mode: LeaseMode,
+    /// The form the devices run in.
+    #[serde(default)]
+    pub form: Form,
     pub devices: Vec<LeasedDevice>,
     pub acquired_unix_ms: u64,
     pub renewed_unix_ms: u64,

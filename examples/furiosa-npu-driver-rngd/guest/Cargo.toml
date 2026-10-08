@@ -33,12 +33,3 @@ crate-type = ["rlib"]
 # `foreign-lang-items` off, which is what makes `panic/imp_abort.rs` supply
 # the `#[panic_handler]` the staticlib link demands.
 wasm-direct-core = { workspace = true }
-
-[dev-dependencies]
-# A host test harness links `std`, which owns `panic_impl`. The same crate
-# compiled with `std` hands both lang items to `std` through
-# `foreign-lang-items`, so the test link finds one definition instead of two.
-# Resolver 3 keeps this feature out of every build that does not carry the
-# development dependencies, so the `staticlib` the module links stays
-# freestanding.
-wasm-direct-core = { workspace = true, features = ["std"] }

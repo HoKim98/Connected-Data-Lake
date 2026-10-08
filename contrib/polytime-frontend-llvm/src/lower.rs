@@ -5,8 +5,10 @@ mod float_destination;
 mod gep32;
 mod indexed_displacement;
 mod intrinsic_rows;
+mod library_rows;
 pub(crate) mod packet;
 mod reclaimed_seats;
+mod odd_store;
 mod small_memory_set;
 
 use std::collections::{HashMap, HashSet};
@@ -411,6 +413,15 @@ pub struct Environment<'a> {
     pub globals: &'a HashMap<String, Placed>,
     pub layout: &'a TargetData,
     pub options: &'a LlvmFrontendOptions,
+    /// The bodies that are one counted run over their own parameters.
+    pub(crate) runs: &'a std::collections::BTreeMap<String, crate::Run>,
+}
+
+impl Environment<'_> {
+    /// Answers the counted run one callee is, by its name or by its body.
+    pub(crate) fn run(&self, name: &str) -> Option<crate::Run> {
+        crate::named_run(name).or_else(|| self.runs.get(name).copied())
+    }
 }
 
 /// The two inputs that open one LLVM function selection.
@@ -6785,10 +6796,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let name = pointer.get_name().to_string_lossy().into_owned();
         if packet::recognizes(&name)
             || crate::is_transparent(&name)
-            || crate::names_memory_copy(&name)
-            || crate::names_memory_move(&name)
-            || crate::names_memory_set(&name)
-            || crate::names_memory_compare(&name)
+            || self.environment.run(&name).is_some()
             || name.starts_with(crate::consts::INTRINSIC_PREFIX)
             || self.environment.callees.contains_key(&name)
         {
@@ -10465,6 +10473,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 "no typed PolyASM emission row was selected for {other:?}"
             ),
         }?;
+        self.odd_load(held, destination, width)?;
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(())
@@ -11278,6 +11287,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let width = self.width(stored)?;
         if floating(kept) && matches!(address_width, address::Width::SixtyFour) {
             self.float_memory64(width, value, address, displacement, true)?;
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        if self.odd_store(
+            odd_store::OddStore {
+                kept,
+                value,
+                address,
+                displacement,
+                width,
+                address_width: &address_width,
+            },
+            &mut temporary,
+        )? {
             self.discard(temporary);
             self.expire(instruction, order);
             return Ok(());
@@ -29055,17 +29079,36 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.expire(instruction, order);
             return Ok(());
         }
-        if crate::names_memory_copy(name.as_str()) {
-            return self.memory_copy(instruction, order);
+        // A call of an operator instruction names the instruction's portable
+        // body as its last operand: the call is the row over the operands in
+        // front of it, and that body is the row's record.
+        let operator = ::polyasm_format::library::instruction(name.as_str())
+            .map(|(row, _)| row)
+            .filter(|row| ::polyasm_format::operator::is_operator(*row));
+        let (arity, name) = match operator {
+            Some(row) => {
+                let Some(BasicValueEnum::PointerValue(record)) = arity
+                    .checked_sub(1)
+                    .and_then(|last| instruction.basic_operand(last))
+                    .and_then(|operand| operand.value())
+                else {
+                    bail!(Unsupported, "the {row:?} instruction names no portable body");
+                };
+                (arity - 1, record.get_name().to_string_lossy().into_owned())
+            }
+            None => (arity, name),
+        };
+        if let Some(row) = library_rows::library_row(instruction) {
+            return self.library_call(instruction, order, row);
         }
-        if crate::names_memory_move(name.as_str()) {
-            return self.memory_move(instruction, order);
-        }
-        if crate::names_memory_set(name.as_str()) {
-            return self.memory_set(instruction, order);
-        }
-        if crate::names_memory_compare(name.as_str()) {
-            return self.memory_compare(instruction, order);
+        match self.environment.run(name.as_str()) {
+            Some(crate::Run::Copy) => return self.memory_copy(instruction, order),
+            Some(crate::Run::Move) => return self.memory_move(instruction, order),
+            Some(crate::Run::Set) => return self.memory_set(instruction, order),
+            Some(crate::Run::Compare) => {
+                return self.memory_compare(instruction, order);
+            }
+            None => {}
         }
         if name.starts_with(crate::consts::INTRINSIC_PREFIX)
             && self.intrinsic(instruction, order, name.as_str())?
@@ -29284,10 +29327,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (Some((Callee::Record(record), _)), _) => {
                 let requested = self.call_request(instruction)?;
                 let at = self.body.position();
-                self.emit_record_call(
-                    record,
-                    carried.saturating_add(usize::from(spilled != 0)),
-                )?;
+                let arguments = carried.saturating_add(usize::from(spilled != 0));
+                // An operator instruction is its row over the descriptor
+                // register, with its portable body as the row's record.
+                match operator.and_then(|row| {
+                    ::polyasm_format::operator::carried(
+                        row,
+                        Banked { register: Register::R0, file: IntegerFile },
+                        record,
+                    )
+                }) {
+                    Some(row) if arguments == 1 => Emitter::emit(&mut self.body, &row)?,
+                    _ => self.emit_record_call(record, arguments)?,
+                }
                 if let Some(requested) = requested {
                     self.body.request_call_site(at, requested);
                 }
@@ -34391,46 +34443,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         match stem {
             "load" if head.starts_with("load.relative.") => {
                 self.load_relative(instruction, order)?;
-                Ok(true)
-            }
-            "exp" => {
-                if !intrinsic_rows::scalar_exp(instruction) {
-                    return Ok(false);
-                }
-                let mut temporary = Vec::new();
-                let source = self.operand(instruction, 0, &mut temporary)?;
-                let destination = self.define(instruction, order)?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Fexp32(operands::Fexp32 {
-                        into: Banked { register: destination, file: FloatFile },
-                        from: Banked { register: source, file: FloatFile },
-                    }),
-                )?;
-                self.discard(temporary);
-                Ok(true)
-            }
-            "sqrt" => {
-                let Some(width) = intrinsic_rows::scalar_sqrt(instruction) else {
-                    return Ok(false);
-                };
-                let mut temporary = Vec::new();
-                let source = self.operand(instruction, 0, &mut temporary)?;
-                let destination = self.define(instruction, order)?;
-                let into = Banked { register: destination, file: FloatFile };
-                let from = Banked { register: source, file: FloatFile };
-                if width == 32 {
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::Fsqrt32(operands::Fsqrt32 { into, from }),
-                    )?;
-                } else {
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::Fsqrt64(operands::Fsqrt64 { into, from }),
-                    )?;
-                }
-                self.discard(temporary);
                 Ok(true)
             }
             "trap" | "debugtrap" => {
@@ -44638,7 +44650,10 @@ fn transparent(instruction: InstructionValue<'_>) -> bool {
 /// and selection rows; their exact signatures are checked by a shared
 /// predicate. Other intrinsic arms may fall through to a record, so they
 /// retain the call convention until their full supported subset is known.
-fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
+fn answered_by_rows(
+    instruction: InstructionValue<'_>,
+    environment: &Environment<'_>,
+) -> bool {
     let arity = instruction.get_num_operands().saturating_sub(1);
     let Some(BasicValueEnum::PointerValue(pointer)) = instruction
         .basic_operand(arity)
@@ -44649,12 +44664,8 @@ fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
     let name = pointer.get_name().to_string_lossy().into_owned();
     packet::recognizes(&name)
         || intrinsic_rows::scalar_min_max(instruction)
-        || intrinsic_rows::scalar_sqrt(instruction).is_some()
-        || intrinsic_rows::scalar_exp(instruction)
-        || crate::names_memory_copy(name.as_str())
-        || crate::names_memory_move(name.as_str())
-        || crate::names_memory_set(name.as_str())
-        || crate::names_memory_compare(name.as_str())
+        || library_rows::library_row(instruction).is_some()
+        || environment.run(name.as_str()).is_some()
 }
 
 /// Answers the record one division of a pair of halves is answered by.
@@ -44724,7 +44735,7 @@ fn enters_another_body(
             )
         });
         return !transparent(instruction)
-            && !answered_by_rows(instruction)
+            && !answered_by_rows(instruction, environment)
             && !dedicated;
     }
     entered_as_operator(instruction)

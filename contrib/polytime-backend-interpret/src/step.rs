@@ -157,6 +157,7 @@ where
     }
     let mut here = entered(&records, record)?;
     let mut index = 0_u32;
+    environment.entered(record);
     loop {
         let Some(body) = bodies.bodies().get(here) else {
             bail!(InvalidData, "a run entered a body that is not here")
@@ -187,6 +188,7 @@ where
             bail!(InvalidData, "a run walked past the steps of a record")
         };
         answer.steps += 1;
+        environment.retired(body.record, index);
         if !step.live {
             index += 1;
             continue;
@@ -244,8 +246,10 @@ where
                 }
                 here = entered(&records, record)?;
                 index = 0;
+                environment.entered(record);
             }
             Next::Leave => {
+                environment.returned();
                 let Some(frame) = frames.pop() else {
                     return Ok(answer);
                 };
@@ -478,6 +482,16 @@ where
             step,
             environment,
         })?),
+        // An operator row is answered here, over the descriptor its register
+        // names, with the bodies its record carries compiled for the host;
+        // the status word lands in register zero where the call it is
+        // answers.
+        ::polyasm_format::operator_rows!() => {
+            let descriptor = read(environment, step.regs[0])?;
+            let status = operator::<E>(environment, descriptor);
+            write(environment, Some(Register::R0), status)?;
+            Next::Onward
+        }
         Opcode::Call
         | Opcode::Call1
         | Opcode::Call2
@@ -499,30 +513,20 @@ where
              interpreter environment does not carry",
             step.pc
         ),
-        Opcode::RuntimeWorkRead => bail!(
-            Unsupported,
-            "`RuntimeWorkRead` at {} requires the runtime work-read contract, \
-             which an interpreter environment does not carry",
-            step.pc
-        ),
-        Opcode::RuntimeWorkAbort => bail!(
-            Unsupported,
-            "`RuntimeWorkAbort` at {} requires the runtime work-abort contract, \
-             which an interpreter environment does not carry",
-            step.pc
-        ),
-        Opcode::RuntimeWorkWake => bail!(
-            Unsupported,
-            "`RuntimeWorkWake` at {} requires the runtime work-wake contract, \
-             which an interpreter environment does not carry",
-            step.pc
-        ),
-        Opcode::RuntimeWorkWakeCurrent => bail!(
-            Unsupported,
-            "`RuntimeWorkWakeCurrent` at {} requires the current-work wake \
-             contract, which an interpreter environment does not carry",
-            step.pc
-        ),
+        Opcode::RuntimeWorkRead => {
+            let answer = environment.runtime_work(step.opcode, 0)?;
+            write(environment, step.regs[0], answer)?;
+            Next::Onward
+        }
+        Opcode::RuntimeWorkAbort | Opcode::RuntimeWorkWake => {
+            let target = read(environment, step.regs[0])?;
+            environment.runtime_work(step.opcode, target)?;
+            Next::Onward
+        }
+        Opcode::RuntimeWorkWakeCurrent => {
+            environment.runtime_work(step.opcode, 0)?;
+            Next::Onward
+        }
         Opcode::Trap => bail!(
             PermissionDenied,
             "a run reached a refusal the guest placed at {}",
@@ -1885,6 +1889,27 @@ where
     })
 }
 
+/// Answers one operator row over the memory this environment lends.
+///
+/// Each run the descriptor names is lent by the extent it falls in, linear
+/// memory or the private stack, readable or writable as its role states.
+fn operator<E>(environment: &mut E, descriptor: u64) -> u64
+where
+    E: Environment + ?Sized,
+{
+    let mut lent = |address: u64, bytes: u64, writes: bool| -> Option<*mut u8> {
+        let len = usize::try_from(bytes).ok()?;
+        if writes {
+            environment.write_at(Ranged { at: address, len }).map(<[u8]>::as_mut_ptr)
+        } else {
+            environment
+                .read_at(Ranged { at: address, len })
+                .map(|held| held.as_ptr().cast_mut())
+        }
+    };
+    ::polytime_core::operator::answer(descriptor, &mut lent)
+}
+
 /// Moves the registers one call names into the registers the ABI passes in.
 ///
 /// `Call1` through `Call4` are a call *and* the moves before it: the format
@@ -2943,6 +2968,24 @@ where
         let answer = match precision {
             Precision::Narrow => wide(low(source)),
             Precision::Wide => source,
+        };
+        write_slot(environment, step, 0, answer)?;
+        return Ok(true);
+    }
+    if let Some(arity) = ::polytime_core::elementary::arity(opcode) {
+        use ::polytime_core::elementary::{self, Arity};
+        let answer = match arity {
+            Arity::Unary => {
+                elementary::unary(opcode, read_slot(environment, step, 1)?)
+            }
+            Arity::Binary => elementary::binary(
+                opcode,
+                read_slot(environment, step, 1)?,
+                read_slot(environment, step, 2)?,
+            ),
+        };
+        let Some(answer) = answer else {
+            bail!(InvalidData, "{opcode:?} answers no elementary value")
         };
         write_slot(environment, step, 0, answer)?;
         return Ok(true);

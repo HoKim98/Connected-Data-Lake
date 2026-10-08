@@ -49,7 +49,6 @@ members = [
     "contrib/polytime-frontend-c",
     "contrib/polytime-frontend-cranelift",
     "contrib/polytime-frontend-llvm",
-    "contrib/polytime-fxb-compiler",
     "contrib/polytime-machine-device",
     "contrib/polytime-machine-dpu",
     "contrib/polytime-machine-ebpf",
@@ -83,7 +82,6 @@ members = [
     "examples/*/runner",
     "examples/ai-inference/*/guest",
     "examples/ai-inference/*/runner",
-    "examples/ai-inference/*/serving",
     "examples/base/runner",
     "examples/web/base",
     "examples/web/*/guest",
@@ -416,7 +414,7 @@ hashbrown = { path = "./3rd/contrib/hashbrown" }
 httparse = { path = "./3rd/contrib/httparse" }
 ident_case = { path = "./3rd/contrib/ident_case" }
 indexmap = { path = "./3rd/contrib/indexmap" }
-# io-uring = { path = "./3rd/io-uring" }
+io-uring = { path = "./3rd/io-uring" }
 itertools = { path = "./3rd/contrib/itertools" }
 itoa = { path = "./3rd/contrib/itoa" }
 jiff = { path = "./3rd/contrib/jiff" }

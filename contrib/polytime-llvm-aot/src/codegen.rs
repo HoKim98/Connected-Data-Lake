@@ -70,14 +70,14 @@ pub(crate) struct Cpu {
 }
 
 impl Cpu {
-    /// `POLYTIME_LLVM_AOT_CPU` 가 정한 이름을 쓰고, 그 변수가 비면 이 호스트의
+    /// 조율 기록의 `cpu` 가 정한 이름을 쓰고, 기록이 이름을 정하기 전에는 이 호스트의
     /// CPU 와 기능을 쓴다. 공유 객체는 실행하는 호스트에서 바로 만들어지므로 호스트
     /// 기능을 기본으로 둔다.
     pub(crate) fn chosen() -> Self {
-        match ::std::env::var("POLYTIME_LLVM_AOT_CPU") {
-            Ok(name) if !name.is_empty() && name != "native" => Self {
+        match crate::tune::knob("cpu") {
+            Some(name) if name != "native" => Self {
                 name,
-                features: ::std::env::var("POLYTIME_LLVM_AOT_FEATURES").unwrap_or_default(),
+                features: crate::tune::knob("features").unwrap_or_default(),
             },
             _ => Self {
                 name: TargetMachine::get_host_cpu_name().to_string(),
@@ -144,7 +144,7 @@ pub(crate) struct Summary {
     pub(crate) threads: usize,
 }
 
-/// `POLYTIME_LLVM_AOT_OPTIONS` 의 LLVM 명령줄 선택지를 한 번만 넘긴다.
+/// 조율 기록의 `options` 가 담은 LLVM 명령줄 선택지를 한 번만 넘긴다.
 ///
 /// 함수 시작을 64 바이트에 맞춘다 (`-align-all-functions=6`). 조각을 어떻게
 /// 나누든 함수 안 반복의 캐시 줄 위치가 같아서, 같은 코드는 같은 속도를 낸다.
@@ -211,8 +211,8 @@ pub(crate) fn object(
     name: &str,
     cpu: &Cpu,
     pipeline: &Pipeline,
-    keep: Option<&Path>,
-) -> Result<(Vec<u8>, Timings)> {
+    keep: bool,
+) -> Result<(Vec<u8>, Timings, Option<String>)> {
     let mut timings = Timings::default();
     let started = Instant::now();
     let context = Context::create();
@@ -253,16 +253,14 @@ pub(crate) fn object(
         .run_passes(&pipeline.passes, &machine, options)
         .map_err(|failure| error!(InvalidData, "LLVM passes: {}", failure.to_string()))?;
     timings.optimize = started.elapsed();
-    if let Some(path) = keep {
-        let _ = module.print_to_file(path);
-    }
+    let kept = keep.then(|| module.print_to_string().to_string());
     let started = Instant::now();
     let buffer = machine
         .write_to_memory_buffer(&module, FileType::Object)
         .map_err(|failure| error!(InvalidData, "LLVM object: {}", failure.to_string()))?;
     let bytes = buffer.as_slice().to_vec();
     timings.codegen = started.elapsed();
-    Ok((bytes, timings))
+    Ok((bytes, timings, kept))
 }
 
 /// 파일을 임시 이름으로 쓰고 제자리로 옮긴다.
@@ -278,12 +276,14 @@ fn put(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// 조각 객체를 둘 곳.
 pub(crate) struct Store {
-    /// 객체 디렉터리.
-    pub(crate) dir: PathBuf,
-    /// 캐시 디렉터리인지. 거짓이면 링크 뒤에 지운다.
-    pub(crate) cached: bool,
+    /// 붙은 뿌리. 있으면 조각 객체를 그 뿌리의 `artifacts/aot/parts/` 에 두고 다시 쓴다.
+    pub(crate) root: Option<&'static ::wasm_direct_fs::store::Store>,
+    /// 저장소 밖에서 컴파일하는 프로세스가 조각 객체를 두는 임시 디렉터리. 링크 뒤에 지운다.
+    pub(crate) scratch: PathBuf,
     /// 파이프라인 밖의 선택지 (CPU, LLVM 선택지, 판).
     pub(crate) choices: String,
+    /// 조율 기록에 `keep` 이 있을 때 조각 문장과 최적화한 IR 을 두는 fs 디렉터리.
+    pub(crate) keep: Option<String>,
 }
 
 /// 조각을 스레드 여럿으로 컴파일해 객체 파일 경로들을 돌려준다.
@@ -296,15 +296,20 @@ pub(crate) fn compile_parts(
     store: &Store,
 ) -> Result<(Vec<PathBuf>, Summary)> {
     let started = Instant::now();
-    fs::create_dir_all(&store.dir)?;
+    if store.root.is_none() {
+        fs::create_dir_all(&store.scratch)?;
+    }
     let count = layout.parts.len();
     let mut order: Vec<usize> = (0..count).collect();
     order.sort_by_key(|number| ::core::cmp::Reverse(layout.parts.get(*number).map_or(0, |part| part.cost)));
     let next = AtomicUsize::new(0);
     let threads = threads.clamp(1, count.max(1));
-    let keep = ::std::env::var_os("POLYTIME_LLVM_AOT_KEEP_OPT").map(PathBuf::from);
-    let keep_parts = ::std::env::var_os("POLYTIME_LLVM_AOT_KEEP_PARTS").map(PathBuf::from);
-    let explain = ::std::env::var_os("POLYTIME_LLVM_AOT_EXPLAIN").is_some();
+    let explain = crate::tune::knob("explain").is_some();
+    let keep = |name: String, text: &str| {
+        if let (Some(root), Some(directory)) = (store.root, &store.keep) {
+            let _ = root.write(&::std::format!("{directory}/{name}"), text.as_bytes().to_vec());
+        }
+    };
     let slots: Mutex<Vec<Option<PathBuf>>> = Mutex::new(::std::vec![None; count]);
     let summary = Mutex::new(Summary::default());
     let failure: Mutex<Option<::wasm_direct_core::error::Error>> = Mutex::new(None);
@@ -323,29 +328,37 @@ pub(crate) fn compile_parts(
                     let begun = Instant::now();
                     let text = layout.render(number);
                     local.render += begun.elapsed();
-                    if let Some(dir) = &keep_parts {
-                        let _ = fs::create_dir_all(dir);
-                        let _ = fs::write(dir.join(::std::format!("p{number}.ll")), &text);
-                    }
+                    keep(::std::format!("parts/p{number}.ll"), &text);
                     let flat_part = layout.parts.get(number).is_some_and(|part| part.flat);
                     let pipeline = if flat_part { flat } else { hot };
-                    let path = if store.cached {
-                        let key = crate::cache::part_stamp(&text, &store.choices, &pipeline.describe());
-                        store.dir.join(::std::format!("{key}.o"))
-                    } else {
-                        store.dir.join(::std::format!("p{number}.o"))
-                    };
-                    if store.cached && path.is_file() {
+                    let name = store.root.map(|_| crate::cache::part_name(
+                        &crate::cache::part_stamp(&text, &store.choices, &pipeline.describe())));
+                    let held = store.root.zip(name.as_ref()).and_then(|(root, name)| root.file_path(name));
+                    let path = if let Some(held) = held {
                         local.reused += 1;
-                        crate::cache::touch(&path);
+                        Some(PathBuf::from(held))
                     } else {
-                        let kept = keep
-                            .as_ref()
-                            .map(|base| PathBuf::from(::std::format!("{}.{number}.ll", base.display())));
-                        match self::object(&text, &::std::format!("guest.p{number}"), cpu, pipeline, kept.as_deref())
-                            .and_then(|(bytes, timings)| self::put(&path, &bytes).map(|()| timings))
+                        match self::object(&text, &::std::format!("guest.p{number}"), cpu, pipeline, store.keep.is_some())
+                            .and_then(|(bytes, timings, kept)| {
+                                if let Some(kept) = kept {
+                                    keep(::std::format!("opt.{number}.ll"), &kept);
+                                }
+                                let path = match (store.root, &name) {
+                                    (Some(root), Some(name)) => {
+                                        let key = root.write(name, bytes)?;
+                                        root.object_path(&key).map(PathBuf::from)
+                                            .ok_or_else(|| error!(NotFound, "part object {key} stands in no file"))?
+                                    }
+                                    _ => {
+                                        let path = store.scratch.join(::std::format!("p{number}.o"));
+                                        self::put(&path, &bytes)?;
+                                        path
+                                    }
+                                };
+                                Ok((path, timings))
+                            })
                         {
-                            Ok(timings) => {
+                            Ok((path, timings)) => {
                                 local.sum.add(timings);
                                 let spent = timings.total();
                                 if spent > local.longest.0 {
@@ -363,6 +376,7 @@ pub(crate) fn compile_parts(
                                         layout.first_name(number),
                                     );
                                 }
+                                Some(path)
                             }
                             Err(problem) => {
                                 if let Ok(mut held) = failure.lock() {
@@ -371,11 +385,11 @@ pub(crate) fn compile_parts(
                                 break;
                             }
                         }
-                    }
+                    };
                     if let Ok(mut slots) = slots.lock()
                         && let Some(slot) = slots.get_mut(number)
                     {
-                        *slot = Some(path);
+                        *slot = path;
                     }
                 }
                 if let Ok(mut summary) = summary.lock() {

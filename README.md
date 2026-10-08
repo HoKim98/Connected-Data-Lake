@@ -127,6 +127,18 @@ closed over local fixed-memory lanes;
 it rejects a remote guest-path DRA candidate instead of inventing an unbounded
 transfer claim.
 
+A `polyasm-unknown-unknown` image carries a 32-bit and a 64-bit port of every
+body: rustc compiles the crate at 32 bits and a companion session compiles it
+under `polyasm64-unknown-unknown`, with the companion outputs in a
+`polyasm64-unknown-unknown` directory beside each output. `--polyasm-width 32`
+or `--polyasm-width 64` (`POLYASM_WIDTH`, the host width by default) names the
+port a run, a gateway or a build instantiates; a fixed-width image runs at its
+own width. A run or a gateway keeps each port it instantiates in its
+wasm-direct-fs root under `artifacts/ports/<width>/`, so each further open of
+the same port reuses its AOT image. A record-ABI machine (`--machine`) takes
+the port of the width its capabilities state: eBPF, XDP, uBPF, Verilog and WGSL
+take 32, and PTX, CUDA, DPU and the x86_64, aarch64 and rv64 CPUs take 64.
+
 If you want to run it with containers
 
 ```bash

@@ -32,7 +32,7 @@ mod lower;
 pub mod options;
 pub mod work;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ::inkwell::{
     OptimizationLevel,
@@ -292,6 +292,7 @@ impl LlvmFrontend {
                 || names_memory_move(llvm.as_str())
                 || names_memory_set(llvm.as_str())
                 || names_memory_compare(llvm.as_str())
+                || ::polyasm_format::library::instruction(llvm.as_str()).is_some()
                 || llvm.starts_with("llvm.")
                 || (reachable.is_none() && !is_named(module, &llvm))
             {
@@ -373,11 +374,13 @@ impl LlvmFrontend {
             hosts.insert(name.clone(), host);
         }
 
+        let runs = forwarded_runs(module);
         let environment = Environment {
             callees: &callees,
             globals: &globals,
             layout: &layout,
             options: &self.options,
+            runs: &runs,
         };
 
         let mut image = Image::empty(self.entry(&index_of, &defined)?);
@@ -1069,18 +1072,14 @@ pub fn names_memory_copy(name: &str) -> bool {
 ///
 /// Read exactly as [`names_memory_copy`] reads its own two spellings.
 pub fn names_memory_move(name: &str) -> bool {
-    name.starts_with("llvm.memmove.")
-        || name == "memmove"
-        || name.ends_with("_4core7polyasm6memory11memory_move")
+    name.starts_with("llvm.memmove.") || name == "memmove"
 }
 
 /// Whether one callee names the run fill.
 ///
 /// Read exactly as [`names_memory_copy`] reads its own two spellings.
 pub fn names_memory_set(name: &str) -> bool {
-    name.starts_with("llvm.memset.")
-        || name == "memset"
-        || name.ends_with("_4core7polyasm6memory10memory_set")
+    name.starts_with("llvm.memset.") || name == "memset"
 }
 
 /// Whether one callee names the run comparison.
@@ -1089,9 +1088,148 @@ pub fn names_memory_set(name: &str) -> bool {
 /// the ordering answer and the equality-only answer, which the machine's row
 /// answers alike because an ordering answer states equality too.
 pub fn names_memory_compare(name: &str) -> bool {
-    name == "memcmp"
-        || name == "bcmp"
-        || name.ends_with("_4core7polyasm6memory14memory_compare")
+    name == "memcmp" || name == "bcmp"
+}
+
+/// Which counted run a callee is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// The copy that promises no overlap.
+    Copy,
+    /// The copy that promises nothing about overlap.
+    Move,
+    /// The fill.
+    Set,
+    /// The comparison.
+    Compare,
+}
+
+/// Answers the run one callee spells by its intrinsic or C library name.
+pub(crate) fn named_run(name: &str) -> Option<Run> {
+    if names_memory_copy(name) {
+        Some(Run::Copy)
+    } else if names_memory_move(name) {
+        Some(Run::Move)
+    } else if names_memory_set(name) {
+        Some(Run::Set)
+    } else if names_memory_compare(name) {
+        Some(Run::Compare)
+    } else {
+        None
+    }
+}
+
+/// Answers every body of the module that is one counted run over its own
+/// parameters, by what the body does.
+///
+/// A body whose one call is a run that reads exactly the body's parameters,
+/// in their order and each at most widened or narrowed, beside constants
+/// only, and which answers what that run answers, *is* that run: a call of it
+/// is the row, with the call's own operands in the run's places. This reads
+/// the body and not its name, so any producer's wrapper of a run is
+/// recognised and no symbol of any crate is named.
+pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
+    use ::inkwell::values::{AsValueRef, BasicValueEnum, InstructionOpcode};
+
+    let mut runs = BTreeMap::new();
+    'functions: for function in module.get_functions() {
+        if function.count_basic_blocks() != 1 {
+            continue;
+        }
+        let parameters: Vec<_> = function
+            .get_param_iter()
+            .map(|parameter| parameter.as_value_ref())
+            .collect();
+        let mut stands_for: BTreeMap<_, _> = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (*value, index))
+            .collect();
+        let mut found: Option<(Run, ::llvm_sys::prelude::LLVMValueRef)> = None;
+        let Some(block) = function.get_first_basic_block() else {
+            continue;
+        };
+        for instruction in block.get_instructions() {
+            match instruction.get_opcode() {
+                InstructionOpcode::ZExt
+                | InstructionOpcode::SExt
+                | InstructionOpcode::Trunc
+                | InstructionOpcode::BitCast => {
+                    let Some(source) = instruction
+                        .basic_operand(0)
+                        .and_then(|operand| operand.value())
+                    else {
+                        continue 'functions;
+                    };
+                    let Some(&index) = stands_for.get(&source.as_value_ref())
+                    else {
+                        continue 'functions;
+                    };
+                    stands_for.insert(instruction.as_value_ref(), index);
+                }
+                InstructionOpcode::Call => {
+                    let arity = instruction.get_num_operands().saturating_sub(1);
+                    let Some(BasicValueEnum::PointerValue(callee)) = instruction
+                        .basic_operand(arity)
+                        .and_then(|operand| operand.value())
+                    else {
+                        continue 'functions;
+                    };
+                    let name = callee.get_name().to_string_lossy();
+                    if is_transparent(&name) {
+                        continue;
+                    }
+                    let Some(run) = named_run(&name) else {
+                        continue 'functions;
+                    };
+                    if found.is_some() {
+                        continue 'functions;
+                    }
+                    for place in 0..arity {
+                        let Some(value) = instruction
+                            .basic_operand(place)
+                            .and_then(|operand| operand.value())
+                        else {
+                            continue 'functions;
+                        };
+                        let held = value.as_value_ref();
+                        let index = usize::try_from(place).unwrap_or(usize::MAX);
+                        match stands_for.get(&held) {
+                            Some(&parameter) if parameter == index => {}
+                            Some(_) => continue 'functions,
+                            // SAFETY: the operand is a live value of this
+                            // module, asked only whether it is a constant.
+                            None if index >= parameters.len()
+                                && !unsafe { ::llvm_sys::core::LLVMIsAConstant(held) }
+                                    .is_null() => {}
+                            None => continue 'functions,
+                        }
+                    }
+                    if parameters.len() > usize::try_from(arity).unwrap_or(0) {
+                        continue 'functions;
+                    }
+                    found = Some((run, instruction.as_value_ref()));
+                }
+                InstructionOpcode::Return => {
+                    let Some((_, call)) = found else {
+                        continue 'functions;
+                    };
+                    let answered = instruction
+                        .basic_operand(0)
+                        .and_then(|operand| operand.value())
+                        .map(|value| value.as_value_ref());
+                    if answered.is_some_and(|value| value != call) {
+                        continue 'functions;
+                    }
+                }
+                _ => continue 'functions,
+            }
+        }
+        if let Some((run, _)) = found {
+            runs.insert(function.get_name().to_string_lossy().into_owned(), run);
+        }
+    }
+    runs
 }
 
 /// Answers every alias as the name of the body it stands for.
@@ -1230,14 +1368,18 @@ fn imported_name(
     format!("{module_name}::{import}")
 }
 
-/// Symbol suffix of rustc's global allocator release, `__rust_dealloc(pointer,
-/// bytes, align)`, which Box, Vec and String release their heap bytes through.
-const RUST_HEAP_RELEASE: &str = "__rust_dealloc";
+/// Symbol suffixes of rustc's global allocator entry points: `__rust_alloc(bytes,
+/// align)`, `__rust_alloc_zeroed(bytes, align)`, `__rust_realloc(pointer, bytes,
+/// align, new_bytes)` and `__rust_dealloc(pointer, bytes, align)`, which Box,
+/// Vec and String take and release their heap bytes through.
+const RUST_HEAP_ENTRIES: [&str; 4] = ["__rust_alloc", "__rust_alloc_zeroed", "__rust_realloc", "__rust_dealloc"];
 
-/// Keeps every heap release a call of its own record: the image's lifecycle
-/// release and rustc's global allocator release. A runtime that holds guest
-/// bytes elsewhere (an accelerator copy) learns at each such call that the
-/// released range is dead, which an inlined release body would hide.
+/// Keeps every heap entry a call of its own record: the image's lifecycle
+/// release and rustc's global allocator entry points. A runtime that holds
+/// guest bytes elsewhere (an accelerator copy) learns at each release that
+/// the released range is dead, which an inlined release body would hide, and
+/// the lift reads each allocation as a fresh buffer of its call, which an
+/// inlined allocator body would hide behind the allocator's static state.
 fn keep_heap_release(module: &Module<'_>, options: &LlvmFrontendOptions) {
     use ::inkwell::attributes::{Attribute, AttributeLoc};
 
@@ -1248,7 +1390,7 @@ fn keep_heap_release(module: &Module<'_>, options: &LlvmFrontendOptions) {
     for function in module.get_functions() {
         let name = function.get_name().to_string_lossy();
         if function.count_basic_blocks() != 0
-            && (name == options.heap_dealloc.as_str() || name.ends_with(RUST_HEAP_RELEASE))
+            && (name == options.heap_dealloc.as_str() || RUST_HEAP_ENTRIES.iter().any(|entry| name.ends_with(entry)))
         {
             function.remove_enum_attribute(AttributeLoc::Function, inline);
             function.add_attribute(AttributeLoc::Function, kept);

@@ -79,6 +79,85 @@ publish_host_calls!(
     130, 131, 132,
 );
 
+/// Defines one exported entry per row of the registry a host entry answers.
+///
+/// Each forwards to the one meaning every lane answers its row with, over
+/// the operand words exactly as the guest registers hold them: the
+/// elementary rows to [`::polytime_core::elementary`], the operator rows to
+/// [`crate::operator`]. The name is the row's registry name after the prefix
+/// the first argument names, which is the spelling
+/// [`::polytime_machine_host::library::elementary_symbol`] and
+/// [`::polytime_machine_host::library::operator_symbol`] derive for the
+/// importing side.
+macro_rules! publish_elementary {
+    (
+        $prefix:ident, $unary_answer:path, $binary_answer:path;
+        unary: $($unary:ident),*; binary: $($binary:ident),* $(,)?
+    ) => {
+        $(
+            const _: () = {
+                /// Answers the row this symbol names.
+                #[unsafe(export_name = concat!(
+                    ::polytime_machine_host::$prefix!(),
+                    stringify!($unary),
+                ))]
+                extern "C" fn entry(word: u64) -> u64 {
+                    $unary_answer(
+                        ::polyasm_format::executable::Opcode::$unary,
+                        word,
+                    )
+                    .unwrap_or_default()
+                }
+            };
+        )*
+        $(
+            const _: () = {
+                /// Answers the row this symbol names.
+                #[unsafe(export_name = concat!(
+                    ::polytime_machine_host::$prefix!(),
+                    stringify!($binary),
+                ))]
+                extern "C" fn entry(left: u64, right: u64) -> u64 {
+                    $binary_answer(
+                        ::polyasm_format::executable::Opcode::$binary,
+                        left,
+                        right,
+                    )
+                    .unwrap_or_default()
+                }
+            };
+        )*
+    };
+}
+
+publish_elementary!(
+    elementary_symbol_prefix,
+    ::polytime_core::elementary::unary,
+    ::polytime_core::elementary::binary;
+    unary: Fexp64, Flog32, Flog64, Fsin32, Fsin64, Fcos32, Fcos64, Ftanh32,
+    Ftanh64, Ferf32, Ferf64, Fround32, Fround64, F32FromF16, F16FromF32,
+    F32FromBf16, Bf16FromF32, F32FromF8E4m3, F8E4m3FromF32, F32FromF8E5m2,
+    F8E5m2FromF32;
+    binary: Fpow32, Fpow64,
+);
+
+// The operator rows take two words, the descriptor address and the guest
+// memory base, and answer the status word, so they publish through the
+// two-word form, one entry per row of `polyasm_format::operator_table`.
+macro_rules! publish_operators {
+    ($($method:ident => $row:ident;)+) => {
+        publish_elementary!(
+            operator_symbol_prefix,
+            crate::operator::unary,
+            crate::operator::binary;
+            unary: ;
+            binary: $($row),+
+        );
+    };
+}
+
+::polyasm_format::operator_table!(publish_operators);
+
 /// Names every strong import of one library that this process does not
 /// define.
 ///

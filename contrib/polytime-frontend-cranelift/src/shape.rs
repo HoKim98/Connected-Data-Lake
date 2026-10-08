@@ -154,6 +154,7 @@ const fn is_direct_call(opcode: Opcode) -> bool {
             | Opcode::Call2
             | Opcode::Call3
             | Opcode::Call4
+            | ::polyasm_format::operator_rows!()
     )
 }
 
@@ -164,7 +165,10 @@ const fn is_indirect_call(opcode: Opcode) -> bool {
 const fn target_field(opcode: Opcode) -> Option<usize> {
     match opcode {
         Opcode::Jump | Opcode::Call => Some(0),
-        Opcode::BrIf | Opcode::BrIfNot | Opcode::Call1 => Some(1),
+        Opcode::BrIf
+        | Opcode::BrIfNot
+        | Opcode::Call1
+        | ::polyasm_format::operator_rows!() => Some(1),
         Opcode::Call2 => Some(2),
         Opcode::Call3 => Some(3),
         Opcode::Call4 => Some(4),

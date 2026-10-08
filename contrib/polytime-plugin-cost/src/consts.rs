@@ -36,6 +36,13 @@ pub const DEFAULT_ATOMIC_PRICE: u64 = 32;
 /// what makes an inlined body measurably cheaper than a called one.
 pub const DEFAULT_CALL_PRICE: u64 = 16;
 
+/// The price of one operator row.
+///
+/// The price of the call it is, because the row is that call and its body
+/// is charged where the body is entered. A plan that prices the operator by
+/// its descriptor reads the extents from `polyasm_format::operator::runs`.
+pub const DEFAULT_OPERATOR_PRICE: u64 = DEFAULT_CALL_PRICE;
+
 /// The price of one transfer inside a body.
 ///
 /// Two units: a branch is more than a register operation, because it may not

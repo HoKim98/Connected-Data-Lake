@@ -78,12 +78,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// `POLYTIME_LLVM_AOT_SPLIT` 를 읽는다. `off` 는 나누기를 끄고,
+    /// 조율 기록의 `split` 을 읽는다. `off` 는 나누기를 끄고,
     /// `single=6000,import=1200,big=16000,target=16000,cap=20000,flat=20000` 꼴은 값을
     /// 바꾼다.
     pub(crate) fn read() -> Self {
         let mut settings = Self::default();
-        let Ok(words) = ::std::env::var("POLYTIME_LLVM_AOT_SPLIT") else {
+        let Some(words) = crate::tune::knob("split") else {
             return settings;
         };
         for word in words.split(',').map(str::trim).filter(|word| !word.is_empty()) {
@@ -849,7 +849,7 @@ pub(crate) fn plan<'a>(text: &'a str, settings: &Settings, threads: usize) -> La
         units.push((index(slot), members, imports, cost));
     }
 
-    if ::std::env::var("POLYTIME_LLVM_AOT_EXPLAIN").is_ok_and(|value| value == "2") {
+    if crate::tune::knob("explain").is_some_and(|value| value == "2") {
         let mut looped = vec![false; count];
         for function in &module.functions {
             for (target, flags) in &function.refs {

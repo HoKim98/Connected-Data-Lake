@@ -20,7 +20,7 @@
 //! This stream owns the device objects of a bound function, so it is the
 //! stream that calls the other two when a function binds. `probe` reaches
 //! `node::publish` with the function it bound, which creates that function's
-//! thirty-two character devices, and `manage::attach` with that function's
+//! character devices, and `manage::attach` with that function's
 //! device as the parent, which creates `/sys/class/rngd_mgmt/rngd!npu{N}mgmt`
 //! and the attribute files on it. `remove` reaches `manage::detach` and
 //! `node::withdraw` in the reverse order. Neither of those streams can make
@@ -42,7 +42,7 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use kernel::bindings;
 use kernel::ffi::{c_char, c_int, c_void};
@@ -57,9 +57,6 @@ const CHANNELS: usize = 14;
 /// Sysfs attributes the chip publishes: one value and one label for each
 /// temperature, then `power1_average`, `power1_max` and one `power1_label`.
 const ATTRIBUTES: usize = TEMPERATURES * 2 + 3;
-
-/// PCI functions this driver holds at most.
-const FUNCTIONS: usize = 8;
 
 /// Bytes one name occupies, terminator included.
 const NAME_BYTES: usize = 24;
@@ -235,10 +232,35 @@ impl Holder {
     };
 }
 
-/// The transfer bridges stay at fixed addresses while their IRQ handlers run.
-/// A slot belongs to the matching PCI probe until its remove callback ends.
-static BRIDGES: Shared<[MaybeUninit<crate::transfer::Bridge>; FUNCTIONS]> =
-    Shared::new([const { MaybeUninit::uninit() }; FUNCTIONS]);
+/// One function's slot: its holder, its transfer bridge, its hwmon chip name
+/// and the claim on its instance number. Slots live in table pages that stay
+/// until module unload, so a bridge keeps its address while its IRQ handlers
+/// run. A slot belongs to the probe that claimed it until its remove
+/// callback ends.
+struct Function {
+    holder: UnsafeCell<Holder>,
+    bridge: UnsafeCell<MaybeUninit<crate::transfer::Bridge>>,
+    name: UnsafeCell<[u8; NAME_BYTES]>,
+    claimed: AtomicBool,
+}
+
+// SAFETY: the claim admits one probe to a slot's cells, and the driver core
+// serializes that probe against the function's remove callback.
+unsafe impl Sync for Function {}
+
+impl Function {
+    fn new() -> Self {
+        Self {
+            holder: UnsafeCell::new(Holder::EMPTY),
+            bridge: UnsafeCell::new(MaybeUninit::uninit()),
+            name: UnsafeCell::new([0; NAME_BYTES]),
+            claimed: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Every function slot, by instance number.
+static SLOTS: crate::table::Table<Function> = crate::table::Table::new(Function::new);
 
 /// An attribute with no name and no reader, which registration replaces.
 const EMPTY_ATTRIBUTE: bindings::device_attribute =
@@ -306,17 +328,6 @@ static DRIVER: Shared<MaybeUninit<bindings::pci_driver>> =
 
 /// The driver name, terminated, as the freestanding half publishes it.
 static DRIVER_NAME: Shared<[u8; NAME_BYTES]> = Shared::new([0; NAME_BYTES]);
-
-/// The hwmon chip name of each instance, terminated.
-static CHIP_NAMES: Shared<[[u8; NAME_BYTES]; FUNCTIONS]> =
-    Shared::new([[0; NAME_BYTES]; FUNCTIONS]);
-
-/// The function table.
-static HOLDERS: Shared<[Holder; FUNCTIONS]> =
-    Shared::new([Holder::EMPTY; FUNCTIONS]);
-
-/// One bit per claimed instance.
-static CLAIMED: AtomicU32 = AtomicU32::new(0);
 
 /// One when the driver record is registered with the PCI core.
 static REGISTERED: AtomicU32 = AtomicU32::new(0);
@@ -472,36 +483,24 @@ fn errored(pointer: *mut bindings::device) -> bool {
     pointer.is_null() || pointer.addr() >= usize::MAX - 4094
 }
 
-/// Claims the lowest free instance number.
+/// Claims the lowest free instance number, allocating its slot's page in
+/// the probe's sleepable context.
 fn claim() -> Option<u32> {
-    let mut held = CLAIMED.load(Ordering::Acquire);
-    loop {
-        let mut instance = 0;
-        while instance < FUNCTIONS && held & (1 << instance) != 0 {
-            instance += 1;
-        }
-        if instance >= FUNCTIONS {
-            return None;
-        }
-        let Ok(instance) = u32::try_from(instance) else {
-            return None;
-        };
-        let taken = held | (1 << instance);
-        match CLAIMED.compare_exchange_weak(
-            held,
-            taken,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Some(instance),
-            Err(observed) => held = observed,
+    let span = u32::try_from(crate::table::SPAN).ok()?;
+    for instance in 0..span {
+        let slot = SLOTS.ensure(instance).ok()?;
+        if slot.claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return Some(instance);
         }
     }
+    None
 }
 
 /// Releases one instance number.
 fn relinquish(instance: u32) {
-    CLAIMED.fetch_and(!(1 << instance), Ordering::AcqRel);
+    if let Some(slot) = SLOTS.get(instance) {
+        slot.claimed.store(false, Ordering::Release);
+    }
 }
 
 /// Fills the attribute table, the group and the match table.
@@ -579,21 +578,6 @@ fn publish() -> Result<(), c_int> {
     let groups = unsafe { &mut *GROUPS.get() };
     groups[0] = group;
     groups[1] = ptr::null();
-
-    // SAFETY: as above.
-    let chips = unsafe { &mut *CHIP_NAMES.get() };
-    for instance in 0..FUNCTIONS {
-        let Ok(chip) = u32::try_from(instance) else {
-            return Err(EINVAL);
-        };
-        read_name(
-            // SAFETY: the export writes at most `capacity` bytes.
-            |buffer, capacity| unsafe {
-                rngd_hwmon_name(chip, buffer, capacity)
-            },
-            &mut chips[instance],
-        )?;
-    }
 
     // SAFETY: as above.
     let name = unsafe { &mut *DRIVER_NAME.get() };
@@ -706,6 +690,9 @@ pub(crate) extern "C" fn furiosa_rngd_unregister() {
         let driver = &mut *DRIVER.get();
         bindings::pci_unregister_driver(driver.assume_init_mut());
     }
+    // SAFETY: every bound function's remove ran inside the unregistration
+    // above, so no probe, IRQ handler or attribute reader holds a slot.
+    unsafe { SLOTS.release() };
     pr_info!("identity: unregistered\n");
 }
 
@@ -779,15 +766,20 @@ unsafe extern "C" fn probe(
 /// `device` is a live PCI function this driver matched, and `instance` is a
 /// claimed slot no other call holds.
 unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
-    let Ok(slot) = usize::try_from(instance) else {
+    let Some(function) = SLOTS.get(instance) else {
         return EINVAL;
     };
-    if slot >= FUNCTIONS {
-        return EINVAL;
+    // SAFETY: the slot was claimed by the caller, so this holder and the
+    // slot's name are reached by this call alone until `remove` releases it.
+    let holder = unsafe { &mut *function.holder.get() };
+    let label = unsafe { &mut *function.name.get() };
+    if let Err(code) = read_name(
+        // SAFETY: the export writes at most `capacity` bytes.
+        |buffer, capacity| unsafe { rngd_hwmon_name(instance, buffer, capacity) },
+        label,
+    ) {
+        return code;
     }
-    // SAFETY: the slot was claimed by the caller, so this holder is reached by
-    // this call alone until `remove` releases it.
-    let holder = unsafe { &mut (*HOLDERS.get())[slot] };
     *holder = Holder::EMPTY;
     holder.instance = instance;
     holder.device = device;
@@ -990,7 +982,7 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
     };
     // SAFETY: this probe alone owns the claimed slot, and writes it before
     // giving its stable address to an IRQ handler.
-    let bridge_slot = unsafe { &mut (*BRIDGES.get())[slot] };
+    let bridge_slot = unsafe { &mut *function.bridge.get() };
     bridge_slot.write(bridge);
     holder.bridge = true;
     // SAFETY: the slot now owns the attached bridge and its vector allocation.
@@ -1018,9 +1010,7 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
     }
 
     let state = (holder as *mut Holder).cast::<c_void>();
-    // SAFETY: the chip names were written during registration.
-    let chip_name =
-        unsafe { (*CHIP_NAMES.get())[slot].as_ptr() }.cast::<c_char>();
+    let chip_name = label.as_ptr().cast::<c_char>();
     // SAFETY: the group list was written during registration, the holder
     // outlives the chip, and `device` is live.
     let chip = unsafe {
@@ -1094,11 +1084,9 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
 
     // SAFETY: `device` is live and the holder outlives it.
     unsafe { bindings::dev_set_drvdata(&raw mut (*device).dev, state) };
-    // SAFETY: the chip names were written during registration.
-    let published = unsafe { &(*CHIP_NAMES.get())[slot] };
     pr_info!(
         "identity: bound instance {instance} and published {}\n",
-        text(published)
+        text(label)
     );
     pr_info!("FUNCTION rngd_identity_probe OK\n");
     0
@@ -1123,16 +1111,15 @@ unsafe fn tear_down(holder: &mut Holder) {
         holder.chip = ptr::null_mut();
     }
     if holder.bridge {
-        let slot = usize::try_from(holder.instance).unwrap_or(FUNCTIONS);
-        if slot < FUNCTIONS {
+        if let Some(function) = SLOTS.get(holder.instance) {
             // SAFETY: this holder alone owns the initialized bridge slot.
-            let bridge = unsafe { (*BRIDGES.get())[slot].assume_init_ref() };
+            let bridge = unsafe { (*function.bridge.get()).assume_init_ref() };
             // SAFETY: free_irq waits for each in-flight handler before it
             // returns, so the bridge may be mutably released afterwards.
             unsafe { bridge.uninstall() };
             // SAFETY: every handler has finished, and this holder still owns
             // the bridge's vectors and BAR mapping.
-            let bridge = unsafe { (*BRIDGES.get())[slot].assume_init_mut() };
+            let bridge = unsafe { (*function.bridge.get()).assume_init_mut() };
             unsafe { bridge.release() };
             // SAFETY: the initialized slot is no longer reachable by an IRQ.
             unsafe { ptr::drop_in_place(bridge) };
@@ -1425,28 +1412,15 @@ pub(crate) fn report() {
     pr_info!(
         "identity: hwmon_channels={channels} temperatures={temperatures}\n"
     );
-    let mut chips = 0;
-    for instance in 0..8_u32 {
-        let mut storage = [0_u8; NAME_BYTES];
-        let held = read_name(
-            // SAFETY: the export writes at most `capacity` bytes.
-            |buffer, capacity| unsafe {
-                rngd_hwmon_name(instance, buffer, capacity)
-            },
-            &mut storage,
-        );
-        if held.is_ok() {
-            if instance == 0 {
-                pr_info!(
-                    "identity: the first function names its chip {}\n",
-                    text(&storage)
-                );
-            }
-            chips += 1;
-        }
-    }
-    if chips == 8 {
-        pr_info!("FUNCTION rngd_hwmon_name OK\n");
+    let mut storage = [0_u8; NAME_BYTES];
+    if read_name(
+        // SAFETY: the export writes at most `capacity` bytes.
+        |buffer, capacity| unsafe { rngd_hwmon_name(0, buffer, capacity) },
+        &mut storage,
+    )
+    .is_ok()
+    {
+        pr_info!("identity: the first function names its chip {}\n", text(&storage));
     }
     if usize::try_from(channels) == Ok(CHANNELS) {
         pr_info!("FUNCTION rngd_hwmon_channels OK\n");

@@ -48,7 +48,8 @@ struct StopRequest {
 }
 
 /// `discover`: the topology fragment of this machine and its summary;
-/// `{"classes": [...]}` names classes besides those on file.
+/// `{"classes": [...]}` names classes in place of those on file with their
+/// names.
 #[export(namespace = "polylogy", name = "discover")]
 pub async fn discover() -> Result<()> {
     let result = async {

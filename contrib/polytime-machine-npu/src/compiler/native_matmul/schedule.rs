@@ -1,0 +1,2406 @@
+//! Static command schedules of the DPE products.
+//!
+//! A schedule is one product's whole TUC program resolved at compile time:
+//! the blocks it reads (DMA descriptors whose address fields the stage
+//! entry writes, Main and Sub images, the SRAM page table, constant runs)
+//! and its commands with their operand cells, in the stage schedule's own
+//! terms ([`rows::Address`], [`rows::Cell`]). [`Schedule::into_unit`]
+//! appends a schedule to a stage's [`rows::Unit`]; [`emit`] makes a
+//! standalone routine of it. The task core writes the precomputed command
+//! words and operand cells into the ring and waits; every value the
+//! product computes comes from the units:
+//!
+//! - weights and input rows reach slice SRAM by DMA_W tensor descriptors;
+//! - the TRF load (EXEC mask `0x141`, context 1) and the DPE pass (EXEC mask
+//!   `0x27`, or `0x2f` with the vector route's group accumulator) run on the
+//!   Main and Sub images LOADSFR places;
+//! - the committed packets reach Y through a gather DMA and a row DMA;
+//! - conversions of factors, the alpha product and the bias sum, MXFP4
+//!   dequantization and row softmax run on the vector units (EXEC mask
+//!   `0x2b`, `0x20b`).
+//!
+//! Forms:
+//!
+//! | Form | Rule | Walk |
+//! |---|---|---|
+//! | [`stationary`] | K ≤ 1024 in whole flits, N in whole slices of 16 channels | weight panels per fused PE in two SRAM buffers, row blocks of up to 128 rows |
+//! | [`groups`] | K > 1024 in whole flits, N a multiple of `8E·pes` | K chunks over 8 or 16 slices, the group accumulator adds the slice partials ([`super::cross_slice`]) |
+//!
+//! Loop bounds, addresses and strides resolve here into descriptor bytes,
+//! SFR images and operand cells; addresses that only the call knows (the
+//! guest linear base, an invocation word, the scratch span) stay symbolic
+//! until the stage entry writes them.
+
+use std::collections::BTreeMap;
+
+use crate::compiler::{device::sram_page_table, isa::{Condition, DirectDmaDescriptor, MainSfrImage, RngdAssembler,
+    TucCommand, Width}};
+use crate::compiler::lower::rngd::rows::{self, Address, Base, BlockId, Cell};
+use crate::compiler::native_matrix::MatrixOutput;
+
+use super::{cross_slice::{self, Chunks}, stationary::{self, Shape}, EMPTY_SLOT, MAX_PES, SLICE_WINDOW};
+
+/// Byte distance between two slices' SRAM.
+const SLICE_STRIDE: u64 = 0x40_0000;
+/// Commands and operand cells of one ring batch: two batches fill the ring
+/// and its cells, so the core writes batch k+1 while batch k runs.
+pub const BATCH_COMMANDS: usize = 31;
+pub const BATCH_CELLS: usize = 32;
+/// Zero bytes one zero-fill fragment reads at most.
+const ZERO_BYTES: u64 = 8192;
+/// Rows of one stationary or K-group row block.
+const MAX_BLOCK_ROWS: u64 = 128;
+const MAIN_BYTES: usize = 1320;
+
+/// One row-major matrix of a product: its first element, the bytes
+/// between rows and the largest power of two its first byte is a multiple
+/// of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Matrix {
+    pub at: Address,
+    pub stride: u64,
+    pub align: u64,
+}
+
+impl Matrix {
+    /// The matrix at `at`, aligned as the address states.
+    pub fn of(at: Address, stride: u64) -> Self { Self { at, stride, align: at.align() } }
+    /// The matrix `bytes` further on.
+    pub fn offset(self, bytes: u64) -> Self {
+        Self { at: self.at.offset(bytes as i64), stride: self.stride,
+            align: self.align.min(if bytes == 0 { 1 << 62 } else { 1 << bytes.trailing_zeros() }) }
+    }
+    /// Low address bits of row `row`: the base alignment with the row offset.
+    fn bits(&self, row: u64) -> u64 { self.align | (row * self.stride) }
+}
+
+/// `Y[m, n] = Σ_k X[m, k] · W[n, k]` over BF16 X and W rows, Y rows of
+/// `element`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Product {
+    pub rows: u64,
+    pub channels: u64,
+    pub columns: u64,
+    pub input: Matrix,
+    pub weights: Matrix,
+    pub output: Matrix,
+    pub element: MatrixOutput,
+    /// Elementwise steps over the FP32 sums on the vector units, in order;
+    /// the last rounds to `element`.
+    pub post: [Option<Post>; 3],
+}
+
+impl Product {
+    fn staged(&self) -> bool { self.post.iter().any(Option::is_some) }
+}
+
+/// One elementwise step over a product's FP32 sums.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Post {
+    Add(Run),
+    Mul(Run),
+}
+
+/// The second operand of a [`Post`] step for every row of a product.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Run {
+    /// One element per channel from `at`: FP32 when `wide`, else BF16.
+    Channels { at: Address, wide: bool },
+    /// One FP32 value at `at` (a 4-byte boundary) for every channel, by way
+    /// of a 256-byte pattern of it at `pattern` in linear memory.
+    Scalar { at: Address, pattern: Address },
+    /// One FP32 constant for every channel.
+    Constant(f32),
+    /// FP32 rows, one per product row: row `r` from `at + r·stride` (a
+    /// 32-byte step).
+    Rows { at: Address, stride: i64 },
+    /// FP32 rows in eight phase tables `phase` bytes apart: row `8j + r`
+    /// from `at + r·phase + j·stride` (32-byte steps).
+    Phased { at: Address, phase: u64, stride: i64 },
+}
+
+/// What a schedule writes into: a stage's [`rows::Unit`], or a
+/// [`Schedule`] of its own.
+pub trait Sink {
+    /// Read-only bytes in the PE-local text.
+    fn block(&mut self, bytes: &[u8], alignment: u64) -> BlockId;
+    /// Bytes with u64 fields at byte offsets the entry writes.
+    fn patched(&mut self, bytes: &[u8], alignment: u64, fields: &[(u32, Address)]) -> BlockId;
+    fn command(&mut self, command: TucCommand, cells: &[Cell]) -> Result<(), String>;
+}
+
+impl Sink for rows::Unit {
+    fn block(&mut self, bytes: &[u8], alignment: u64) -> BlockId { rows::Unit::block(self, bytes, alignment) }
+    fn patched(&mut self, bytes: &[u8], alignment: u64, fields: &[(u32, Address)]) -> BlockId {
+        rows::Unit::patched(self, bytes, alignment, fields)
+    }
+    fn command(&mut self, command: TucCommand, cells: &[Cell]) -> Result<(), String> {
+        rows::Unit::command(self, command, cells)
+    }
+}
+
+/// One block of a schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub bytes: Vec<u8>,
+    pub alignment: u64,
+    /// u64 fields at byte offsets the entry writes.
+    pub fields: Vec<(u32, Address)>,
+}
+
+/// One TUC command: its word (operand fields assigned at emission) and its
+/// operand cells in field order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub word: u32,
+    pub cells: Vec<Cell>,
+}
+
+/// A static command schedule: its blocks (a [`BlockId`] names the block's
+/// ordinal here) and commands. Every transfer and EXEC a schedule starts
+/// completes before its last command retires, so schedules run back to back
+/// in any order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Schedule {
+    pub blocks: Vec<Block>,
+    pub commands: Vec<Command>,
+}
+
+impl Sink for Schedule {
+    fn block(&mut self, bytes: &[u8], alignment: u64) -> BlockId {
+        self.blocks.push(Block { bytes: bytes.to_vec(), alignment: alignment.max(8), fields: Vec::new() });
+        BlockId(self.blocks.len() as u32 - 1)
+    }
+    fn patched(&mut self, bytes: &[u8], alignment: u64, fields: &[(u32, Address)]) -> BlockId {
+        self.blocks.push(Block { bytes: bytes.to_vec(), alignment: alignment.max(8), fields: fields.to_vec() });
+        BlockId(self.blocks.len() as u32 - 1)
+    }
+    fn command(&mut self, command: TucCommand, cells: &[Cell]) -> Result<(), String> {
+        self.commands.push(Command { word: command.0, cells: cells.to_vec() });
+        Ok(())
+    }
+}
+
+/// One direct tensor DMA: both endpoints walk the same limits; slice SRAM
+/// endpoints are [`Base::Zero`] addresses.
+#[derive(Clone, Copy)]
+struct Transfer {
+    source: Address,
+    destination: Address,
+    limits: [u64; 8],
+    source_strides: [u64; 8],
+    destination_strides: [u64; 8],
+}
+
+impl Transfer {
+    fn new(source: Address, destination: Address) -> Self {
+        Self { source, destination, limits: [1; 8], source_strides: [0; 8], destination_strides: [0; 8] }
+    }
+    fn axis(mut self, axis: usize, limit: u64, source: u64, destination: u64) -> Self {
+        self.limits[axis] = limit;
+        self.source_strides[axis] = source;
+        self.destination_strides[axis] = destination;
+        self
+    }
+    /// Axes 0 and 1: `bytes` in fragments of `fragment` bytes.
+    fn fragments(self, fragment: u64, bytes: u64) -> Self {
+        self.axis(0, 1, fragment, fragment).axis(1, bytes / fragment, fragment, fragment)
+    }
+    /// Axes 0 and 1: `bytes` of zeros from a stride-0 source of
+    /// [`ZERO_BYTES`] zeros, in the widest fragments that divide the run.
+    fn zeros(self, bytes: u64) -> Self {
+        let width = [ZERO_BYTES, 4096, 2048, 1024, 512, 256, 128, 64, 32].into_iter()
+            .find(|width| bytes % width == 0).unwrap_or(32);
+        self.axis(0, 1, width, width).axis(1, bytes / width, 0, width)
+    }
+}
+
+impl Schedule {
+    /// `bytes` as a read-only block on an `align`-byte boundary.
+    pub fn place(&mut self, bytes: &[u8], align: usize) -> BlockId { Sink::block(self, bytes, align as u64) }
+
+    fn descriptor(&mut self, transfer: &Transfer, pe: usize, shared: &mut BTreeMap<Vec<u8>, BlockId>)
+        -> Result<BlockId, String> {
+        // A fused PE's engine reaches the lead's blocks through its window.
+        let reach = |at: Address| match at.base {
+            Base::Block(block) if pe > 0 => Address { base: Base::Global(block), ..at },
+            _ => at,
+        };
+        let transfer = &Transfer { source: reach(transfer.source), destination: reach(transfer.destination), ..*transfer };
+        let narrow = |value: u64, what: &str| u16::try_from(value)
+            .map_err(|_| format!("DMA {what} {value} exceeds its field"));
+        // Strides carry signed steps as two's-complement u64.
+        let stride = |value: u64| i32::try_from(value as i64).map_err(|_| format!("DMA stride {value} exceeds its field"));
+        let mut limits = [1_u16; 8];
+        let (mut source_strides, mut destination_strides) = ([0_i32; 8], [0_i32; 8]);
+        for axis in 0..8 {
+            limits[axis] = narrow(transfer.limits[axis], "limit")?;
+            source_strides[axis] = stride(transfer.source_strides[axis])?;
+            destination_strides[axis] = stride(transfer.destination_strides[axis])?;
+        }
+        let fixed = |at: Address| (at.base == Base::Zero && at.index.is_none()).then_some(at.addend as u64);
+        let bytes = DirectDmaDescriptor { source_base: fixed(transfer.source).unwrap_or(0),
+            destination_base: fixed(transfer.destination).unwrap_or(0), source_limits: limits, source_strides,
+            destination_limits: limits, destination_strides }.encode();
+        let fields = [(0x10_u32, transfer.source), (0x18, transfer.destination)].into_iter()
+            .filter(|(_, at)| fixed(*at).is_none()).collect::<Vec<_>>();
+        if fields.is_empty() {
+            if let Some(&block) = shared.get(bytes.as_slice()) { return Ok(block); }
+            let block = Sink::patched(self, &bytes, 256, &[]);
+            shared.insert(bytes.to_vec(), block);
+            return Ok(block);
+        }
+        Ok(Sink::patched(self, &bytes, 256, &fields))
+    }
+
+    fn push(&mut self, word: TucCommand, cells: Vec<Cell>) { self.commands.push(Command { word: word.0, cells }); }
+
+    /// DMA_W of one descriptor per fused PE (`None`: the empty slot) on DMA
+    /// tag `tag`.
+    fn dma(&mut self, slots: [Option<BlockId>; MAX_PES], tag: u64) -> Result<(), String> {
+        let cells = slots.iter().enumerate().map(|(pe, slot)| match slot {
+            Some(block) => Cell::at(Address::descriptor(*block, pe), tag << 40),
+            None => Cell::immediate(EMPTY_SLOT),
+        }).collect();
+        self.push(TucCommand::dma_w([0, 1, 2, 3])?, cells);
+        Ok(())
+    }
+
+    fn wait_dma(&mut self, tag: u64) { self.push(TucCommand::wait(false, 1, tag as u16), Vec::new()); }
+
+    fn exec(&mut self, context: bool, mask: u16) {
+        self.push(TucCommand::execute(context, 0, mask), Vec::new());
+        self.push(TucCommand::wait(context, 0, 0), Vec::new());
+    }
+
+    /// LOADSFR of `bytes` bytes of `block` from `offset` into SFR `sfr`.
+    fn load_sfr(&mut self, sfr: u64, block: BlockId, offset: u64, bytes: u64) -> Result<(), String> {
+        let bits = (sfr << 32) | ((bytes / 8) << 24);
+        self.push(TucCommand::registers(4, [0; 4], false)?, vec![Cell::at(Address::block(block).offset(offset as i64), bits)]);
+        Ok(())
+    }
+
+    /// SETSFR: `value` into the `width`-byte SFR field at `sfr`.
+    pub fn set_sfr(&mut self, sfr: u64, width: u64, value: u64) -> Result<(), String> {
+        self.push(TucCommand::registers(2, [0; 4], false)?, vec![Cell::immediate(value), Cell::immediate((width << 32) | sfr)]);
+        Ok(())
+    }
+
+    /// The SRAM page table every pass of the forms reads.
+    fn preamble(&mut self, table: BlockId) -> Result<(), String> {
+        self.push(TucCommand::imm_to_sfr(0, 1)?, vec![Cell::immediate(0x0000_0001_00ff_0030)]);
+        self.load_sfr(0xff_0200, table, 0, 128)?;
+        self.push(TucCommand::imm_to_sfr(0, 128)?, vec![Cell::immediate(0x0000_0001_00ff_0200)]);
+        Ok(())
+    }
+
+    /// LOADSFR of a TRF image (four 64-byte chunks).
+    fn load_trf(&mut self, block: BlockId) -> Result<(), String> {
+        for chunk in 0..4 {
+            self.load_sfr(0xff_0100 + 0x40 * chunk, block, 64 * chunk, 64)?;
+        }
+        Ok(())
+    }
+
+    fn load_main(&mut self, block: BlockId) -> Result<(), String> { self.load_main_at(block, 0) }
+
+    fn load_main_at(&mut self, block: BlockId, offset: u64) -> Result<(), String> {
+        self.load_sfr(0xff_1000, block, offset, MAIN_BYTES as u64)
+    }
+
+    /// Append the schedule to `sink`: its blocks, then its commands, block
+    /// addresses naming the sink's blocks.
+    pub fn into_sink<S: Sink>(&self, sink: &mut S) -> Result<(), String> {
+        let mut ids = Vec::with_capacity(self.blocks.len());
+        let map = |ids: &[BlockId], at: Address| -> Result<Address, String> {
+            let remap = |block: BlockId| ids.get(block.0 as usize).copied()
+                .ok_or_else(|| String::from("a schedule address names a later block"));
+            Ok(match at.base {
+                Base::Block(block) => Address { base: Base::Block(remap(block)?), ..at },
+                Base::Global(block) => Address { base: Base::Global(remap(block)?), ..at },
+                _ => at,
+            })
+        };
+        for block in &self.blocks {
+            let id = if block.fields.is_empty() {
+                sink.block(&block.bytes, block.alignment)
+            } else {
+                let fields = block.fields.iter().map(|&(offset, at)| Ok((offset, map(&ids, at)?)))
+                    .collect::<Result<Vec<_>, String>>()?;
+                sink.patched(&block.bytes, block.alignment, &fields)
+            };
+            ids.push(id);
+        }
+        for command in &self.commands {
+            let cells = command.cells.iter().map(|cell| Ok(Cell::at(map(&ids, cell.at)?, cell.bits)))
+                .collect::<Result<Vec<_>, String>>()?;
+            sink.command(TucCommand(command.word), &cells)?;
+        }
+        Ok(())
+    }
+
+    /// [`Schedule::into_sink`] of a stage's unit.
+    pub fn into_unit(&self, unit: &mut rows::Unit) -> Result<(), String> { self.into_sink(unit) }
+
+    /// Append `other` after this schedule.
+    pub fn append(&mut self, other: &Schedule) -> Result<(), String> { other.into_sink(self) }
+}
+
+fn element_bytes(element: MatrixOutput) -> u64 { match element { MatrixOutput::F32 => 4, MatrixOutput::Bf16 => 2 } }
+
+/// The widest fragment of 256, 128, 64 or 32 bytes dividing both the
+/// address bits and the run.
+fn fragment(bits: u64, bytes: u64) -> Result<u64, String> {
+    [256_u64, 128, 64, 32].into_iter().find(|width| (bits | bytes) % width == 0)
+        .ok_or_else(|| format!("a run of {bytes} bytes off 32-byte boundaries ({bits:#x})"))
+}
+
+/// The whole run as one fragment when it spans 32-byte units on 32-byte
+/// boundaries and at most 8 KiB, else [`fragment`].
+fn run_fragment(bits: u64, bytes: u64) -> Result<u64, String> {
+    if (bits | bytes) % 32 == 0 && bytes <= 8192 { Ok(bytes) } else { fragment(bits, bytes) }
+}
+
+
+/// Slices of the widest panel over `slices`: the fewest panels of at most 64
+/// slices, each `⌈slices / panels⌉` rounded up to whole eight-slice groups.
+fn balanced(slices: u64) -> u64 {
+    let panels = slices.div_ceil(64);
+    slices.div_ceil(panels).next_multiple_of(8).min(slices)
+}
+
+fn check(product: &Product) -> Result<(), String> {
+    for (name, matrix) in [("input", product.input), ("weights", product.weights)] {
+        if matrix.bits(0) % 32 != 0 || matrix.stride % 32 != 0 {
+            return Err(format!("{name} rows off 32-byte boundaries"));
+        }
+    }
+    if product.output.bits(0) % 2 != 0 { return Err(String::from("output rows off element boundaries")); }
+    Ok(())
+}
+
+/// The widest fragment of a run into HBM: the whole run on 32-byte
+/// boundaries up to 8 KiB, else the widest of 256 .. 32 bytes, else 8, 4 or
+/// 2 bytes (SRAM to HBM fragments below 32 bytes write exactly their
+/// bytes).
+fn store_fragment(bits: u64, bytes: u64) -> u64 {
+    if (bits | bytes) % 32 == 0 && bytes <= 8192 { return bytes; }
+    [256_u64, 128, 64, 32, 16, 8, 4, 2].into_iter().find(|width| (bits | bytes) % width == 0).unwrap_or(2)
+}
+
+/// Main image of `template` for `rows` rows of `flits` feed flits each.
+fn rows_main(template: &MainSfrImage, rows: u64, flits: u64) -> Result<MainSfrImage, String> {
+    let mut main = template.clone();
+    let rows16 = u16::try_from(rows).map_err(|_| "block rows exceed u16")?;
+    for offset in [stationary::FETCH_ROWS, stationary::ITER_ROWS, stationary::COMMIT_ROWS] {
+        main.set_u16(offset as usize, rows16)?;
+    }
+    main.set_u32(stationary::FETCH_FLITS as usize,
+        u32::try_from(flits * rows).map_err(|_| "block flits exceed u32")?)?;
+    Ok(main)
+}
+
+/// Slice SRAM of the epilogue: the step's FP32 run, its staging (BF16
+/// runs, scalar patterns) and the two result areas, 32 KiB each, past the
+/// input rows ([`EPILOGUE_INPUT_END`]).
+const EPILOGUE_RUN: u64 = 0x6_0000;
+/// Weight ring of the K-group walk: slots of one TRF panel per slice, the
+/// two weight buffers and the slots from [`RING_HIGH`] up to the input end;
+/// slot `s` carries DMA tag [`RING_TAG`] + s (its short chunks the tags past
+/// the slots).
+const RING_SLOT: u64 = 0x8000;
+const RING_HIGH: u64 = 0x3_0000;
+const RING_TAG: u64 = 13;
+const EPILOGUE_STAGE: u64 = 0x6_8000;
+const EPILOGUE_SUMS: [u64; 2] = [0x7_0000, 0x7_8000];
+/// Input rows of a product with an epilogue end here.
+const EPILOGUE_INPUT_END: u64 = 0x6_0000;
+
+/// Route-10 pass-through Main: the BF16 run at `source` widens to FP32 at
+/// fetch and Commit stores it at `target` as 32-byte FP32 packets.
+fn widen_main(source: u64, target: u64, units: u64) -> Result<MainSfrImage, String> {
+    let mut main = narrow_main(source, target, units)?;
+    main.set_u32(0x0c, 0x0008_0080)?;
+    main.set_u8(0x1c, 16)?;
+    main.set_i32(0x30, 16)?;
+    main.set_i32(0x34, 16)?;
+    main.set_u16(0x54, 4)?;
+    main.set_u8(0x100, 0)?;
+    main.set_u8(0x10c, 32)?;
+    main.set_u8(0x10d, 32)?;
+    main.set_i32(0x120, 32)?;
+    Ok(main)
+}
+
+/// Alternating-run Main of the vector units over `units` 128-element chunks:
+/// FP32 runs at `first` and `second` into `pair`, the result at `target` in
+/// FP32 (`wide`) or rounded to BF16 ([`crate::compiler::native_stream`]'s pair Mains).
+fn pair_main(pair: crate::compiler::native_stream::Pair, first: u64, second: u64, target: u64, units: u64, wide: bool)
+    -> Result<MainSfrImage, String> {
+    let address = |value: u64| u32::try_from(value).map_err(|_| String::from("pair SRAM address"));
+    let mut main = if wide {
+        crate::compiler::native_stream::pair_main_f32(pair, address(first)?, address(second)?, address(target)?)?
+    } else {
+        crate::compiler::native_stream::pair_main(pair, true, address(first)?, address(second)?, address(target)?)?
+    };
+    let chunks = u16::try_from(units).map_err(|_| "pair run exceeds one pass")?;
+    main.set_u16(0x26, chunks)?;
+    main.set_u32(0x50, 32 * u32::from(chunks))?;
+    main.set_u16(0x110, 16 * chunks)?;
+    main.set_u16(0x4ea, chunks)?;
+    main.set_u16(0x50a, chunks)?;
+    Ok(main)
+}
+
+/// The epilogue steps over the gathered FP32 rows of one panel on the
+/// vector units of every slice: per PE `runs[pe]` = (first channel,
+/// channels) of its gathered rows, `copies` rows back to back in each slice
+/// from `gather`. Each step brings its run into [`EPILOGUE_RUN`] (per-channel
+/// runs by DMA, BF16 widened on the vector units; a scalar by a 4-byte DMA
+/// into a 256-byte pattern copied over the run; a constant from the text)
+/// and pairs it with the current rows; the results alternate between the
+/// two sum areas. Answers the slice SRAM of the last results, rows of
+/// `channels` elements of the product's element. `(row0, rows, row_step,
+/// slices)` places the block's `rows` product rows: copy `j` of slice `s`
+/// holds row `row0 + j·row_step + s` ([`Run::Rows`] reads the run of each
+/// of these rows alone).
+#[allow(clippy::too_many_arguments)]
+fn epilogue(schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, product: &Product, gather: u64,
+    copies: u64, runs: &[(u64, u64); MAX_PES], (row0, rows, row_step, slices): (u64, u64, u64, u64), pes: usize)
+    -> Result<u64, String> {
+    epilogue_rows(schedule, shared, product, gather, copies, runs, &[(row0, rows); MAX_PES], (row_step, slices), pes)
+}
+
+/// [`epilogue`] with each PE's own rows `(first row, rows)` of the block,
+/// where the fused PEs part the rows.
+fn epilogue_rows(schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, product: &Product, gather: u64,
+    copies: u64, runs: &[(u64, u64); MAX_PES], shares: &[(u64, u64); MAX_PES], (row_step, slices): (u64, u64),
+    pes: usize) -> Result<u64, String> {
+    let (row0, _) = shares[0];
+    let wide_out = product.element == MatrixOutput::F32;
+    let widest = runs.iter().map(|&(_, channels)| channels).max().unwrap_or(0);
+    let units = (copies * widest).div_ceil(128);
+    if units * 512 > 0x8000 { return Err(String::from("epilogue rows exceed the slice's sum area")); }
+    let steps = product.post.iter().flatten().copied().collect::<Vec<_>>();
+    let mut source = gather;
+    for (index, step) in steps.iter().enumerate() {
+        let (pair, run) = match *step {
+            Post::Add(run) => (crate::compiler::native_stream::Pair::Add, run),
+            Post::Mul(run) => (crate::compiler::native_stream::Pair::Mul, run),
+        };
+        let mut slots = [None; MAX_PES];
+        let mut widen = false;
+        match run {
+            Run::Channels { at, wide } => {
+                let element = if wide { 4 } else { 2 };
+                widen = !wide;
+                let staging = if wide { EPILOGUE_RUN } else { EPILOGUE_STAGE };
+                for pe in 0..pes {
+                    let (first, channels) = runs[pe];
+                    if channels == 0 { continue; }
+                    let bytes = channels * element;
+                    let frag = run_fragment(at.align() | (first * element), bytes)?;
+                    let transfer = Transfer::new(at.offset((first * element) as i64), Address::zero(SLICE_WINDOW + staging))
+                        .fragments(frag, bytes)
+                        .axis(2, copies, 0, bytes)
+                        .axis(3, 64, 0, SLICE_STRIDE);
+                    slots[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                }
+                schedule.dma(slots, 7)?;
+                schedule.wait_dma(7);
+            }
+            Run::Rows { at, stride } => {
+                // Whole copies, then the last copy's rows.
+                let mut parts = [None; MAX_PES];
+                let (mut any_whole, mut any_rest) = (false, false);
+                for pe in 0..pes {
+                    let (first, channels) = runs[pe];
+                    let (row0, rows) = shares[pe];
+                    if channels == 0 || rows == 0 { continue; }
+                    let whole = (rows / row_step).min(copies);
+                    let rest = rows - whole * row_step;
+                    any_whole |= whole > 0;
+                    any_rest |= rest > 0;
+                    let bytes = 4 * channels;
+                    let start = at.offset(row0 as i64 * stride + 4 * first as i64);
+                    let frag = run_fragment(start.align() | (stride as u64) | (row_step * stride as u64), bytes)?;
+                    let run = |at: Address, count: u64, slices: u64, offset: u64| Transfer::new(at,
+                        Address::zero(SLICE_WINDOW + EPILOGUE_RUN + offset))
+                        .fragments(frag, bytes)
+                        .axis(2, count, (row_step as i64 * stride) as u64, bytes)
+                        .axis(3, slices, stride as u64, SLICE_STRIDE);
+                    if whole > 0 { slots[pe] = Some(schedule.descriptor(&run(start, whole, slices, 0), pe, shared)?); }
+                    if rest > 0 {
+                        let last = start.offset((whole * row_step) as i64 * stride);
+                        parts[pe] = Some(schedule.descriptor(&run(last, 1, rest.min(slices), whole * bytes), pe, shared)?);
+                    }
+                }
+                if any_whole { schedule.dma(slots, 7)?; }
+                if any_rest { schedule.dma(parts, 8)?; schedule.wait_dma(8); }
+                if any_whole { schedule.wait_dma(7); }
+            }
+            Run::Phased { at, phase, stride } => {
+                // Every slice of every copy: the phase tables run past the
+                // block's last row.
+                if row0 % 8 != 0 || row_step % 8 != 0 || slices % 8 != 0 {
+                    return Err(String::from("phased rows off eight-row groups"));
+                }
+                for pe in 0..pes {
+                    let (first, channels) = runs[pe];
+                    if channels == 0 { continue; }
+                    let bytes = 4 * channels;
+                    let start = at.offset((row0 / 8) as i64 * stride + 4 * first as i64);
+                    let frag = run_fragment(start.align() | phase | (stride as u64), bytes)?;
+                    let transfer = Transfer::new(start, Address::zero(SLICE_WINDOW + EPILOGUE_RUN))
+                        .fragments(frag, bytes)
+                        .axis(2, 8, phase, SLICE_STRIDE)
+                        .axis(3, slices / 8, stride as u64, 8 * SLICE_STRIDE)
+                        .axis(4, copies, ((row_step / 8) as i64 * stride) as u64, bytes);
+                    slots[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                }
+                schedule.dma(slots, 7)?;
+                schedule.wait_dma(7);
+            }
+            Run::Scalar { pattern, .. } => {
+                // The pattern ([`patterns`] wrote it) over every slice's run.
+                for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+                    let over = Transfer::new(pattern, Address::zero(SLICE_WINDOW + EPILOGUE_RUN))
+                        .axis(0, 1, 256, 256).axis(1, units * 2, 0, 256).axis(2, 64, 0, SLICE_STRIDE);
+                    *slot = Some(schedule.descriptor(&over, pe, shared)?);
+                }
+                schedule.dma(slots, 7)?;
+                schedule.wait_dma(7);
+            }
+            Run::Constant(value) => {
+                let bytes = (0..64).flat_map(|_| value.to_le_bytes()).collect::<Vec<_>>();
+                let pattern = schedule.place(&bytes, 256);
+                for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+                    let transfer = Transfer::new(Address::descriptor(pattern, pe), Address::zero(SLICE_WINDOW + EPILOGUE_RUN))
+                        .axis(0, 1, 256, 256).axis(1, units * 2, 0, 256).axis(2, 64, 0, SLICE_STRIDE);
+                    *slot = Some(schedule.descriptor(&transfer, pe, shared)?);
+                }
+                schedule.dma(slots, 7)?;
+                schedule.wait_dma(7);
+            }
+        }
+        if widen {
+            let main = schedule.place(widen_main(EPILOGUE_STAGE, EPILOGUE_RUN, units)?.bytes(), 256);
+            schedule.load_main(main)?;
+            schedule.exec(false, 0x2b);
+        }
+        let last = index + 1 == steps.len();
+        let target = EPILOGUE_SUMS[index % 2];
+        let main = pair_main(pair, source, EPILOGUE_RUN, target, units, !last || wide_out)?;
+        let main = schedule.place(main.bytes(), 256);
+        schedule.load_main(main)?;
+        schedule.set_sfr(0xff_1230, 8, crate::compiler::native_stream::BRANCH_COUNT16)?;
+        schedule.exec(false, 0x2b);
+        source = target;
+    }
+    Ok(source)
+}
+
+/// The 256-byte pattern of every scalar step of `product`, once per
+/// product.
+fn patterns(schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, product: &Product) -> Result<(), String> {
+    for step in product.post.iter().flatten() {
+        if let Post::Add(Run::Scalar { at, pattern }) | Post::Mul(Run::Scalar { at, pattern }) = *step {
+            scalar_pattern_with(schedule, shared, at, pattern)?;
+        }
+    }
+    Ok(())
+}
+
+/// FP32 bits of a key outside the visible range: -2^120, far below every
+/// score (its probability is +0) and finite when two of them add.
+pub const MASKED: u32 = 0xfb80_0000;
+
+/// An FP32 visibility table of `elements` entries (a multiple of 8) at
+/// `table` in linear memory: +0 over each open `(first, count)` range (in
+/// order, apart), [`MASKED`] over the rest; every entry written once, in
+/// 32-byte units (an eight-entry group a boundary cuts takes its own
+/// pattern). A row's run read from an offset into the table adds +0 to the
+/// keys it sees and [`MASKED`] to the rest.
+pub fn mask_table(schedule: &mut Schedule, table: Address, elements: u64, open: &[(u64, u64)]) -> Result<(), String> {
+    if elements % 8 != 0 || open.iter().any(|&(first, count)| first + count > elements)
+        || open.windows(2).any(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
+        return Err(String::from("visibility table ranges"));
+    }
+    let seen = |entry: u64| open.iter().any(|&(first, count)| entry >= first && entry < first + count);
+    let masked = schedule.place(&MASKED.to_le_bytes().repeat(ZERO_BYTES as usize / 4), 256);
+    let zero = schedule.place(&[0_u8; ZERO_BYTES as usize], 256);
+    let width = |bytes: u64| [ZERO_BYTES, 4096, 2048, 1024, 512, 256, 128, 64, 32].into_iter()
+        .find(|width| bytes % width == 0).unwrap_or(32);
+    // Eight-entry groups in table order: runs of whole open or whole masked
+    // groups, and the mixed groups alone.
+    let mut groups: Vec<(u64, u64, Option<bool>)> = Vec::new();
+    for group in 0..elements / 8 {
+        let kinds = (0..8).map(|lane| seen(8 * group + lane)).collect::<Vec<_>>();
+        let kind = if kinds.iter().all(|&k| k) { Some(true) } else if kinds.iter().all(|&k| !k) { Some(false) } else { None };
+        match groups.last_mut() {
+            Some((_, count, last)) if kind.is_some() && *last == kind => *count += 1,
+            _ => groups.push((group, 1, kind)),
+        }
+    }
+    for (group, count, kind) in groups {
+        let bytes = 32 * count;
+        let source = match kind {
+            Some(true) => Address::block(zero),
+            Some(false) => Address::block(masked),
+            None => {
+                let bits = (0..8).flat_map(|lane| if seen(8 * group + lane) { 0_u32 } else { MASKED }.to_le_bytes())
+                    .collect::<Vec<_>>();
+                Address::block(schedule.place(&bits, 256))
+            }
+        };
+        let fill = Transfer::new(source, table.offset(4 * 8 * group as i64)).axis(0, 1, width(bytes), width(bytes))
+            .axis(1, bytes / width(bytes), 0, width(bytes));
+        let mut slots = [None; MAX_PES];
+        slots[0] = Some(schedule.descriptor(&fill, 0, &mut BTreeMap::new())?);
+        schedule.dma(slots, 7)?;
+    }
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// `bytes` (a multiple of 4) from `from`, any 4-byte boundary in linear
+/// memory, to `to`: 4-byte fragments, which keep their bytes from every
+/// offset (HBM into slice SRAM shifts a run off 8 bytes), a part on each
+/// fused PE's engine under tag 7; [`Schedule::settle`] waits for them.
+pub fn stage_run(schedule: &mut Schedule, from: Address, to: Address, bytes: u64, pes: usize) -> Result<(), String> {
+    let words = bytes / 4;
+    let per = words.div_ceil(pes as u64);
+    let mut slots = [None; MAX_PES];
+    for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+        let first = pe as u64 * per;
+        if first >= words { continue; }
+        let count = per.min(words - first);
+        let copy = Transfer::new(from.offset(4 * first as i64), to.offset(4 * first as i64))
+            .axis(0, 1, 4, 4).axis(1, count, 4, 4);
+        *slot = Some(schedule.descriptor(&copy, pe, &mut BTreeMap::new())?);
+    }
+    schedule.dma(slots, 7)
+}
+
+impl Schedule {
+    /// WAIT for every staged run ([`stage_run`]).
+    pub fn settle(&mut self) { self.wait_dma(7); }
+}
+
+/// The diagonal blocks of a product over stacked batch points: for point
+/// `p` and row `r`, the `run` bytes at `from + (p·rows + r)·pitch + p·run`
+/// into `to + p·to_point + r·to_row`.
+#[allow(clippy::too_many_arguments)]
+pub fn diagonal(schedule: &mut Schedule, from: Address, pitch: u64, to: Address, to_row: u64, to_point: u64,
+    points: u64, rows: u64, run: u64) -> Result<(), String> {
+    let width = run_fragment(from.align() | to.align() | pitch | to_row | to_point | run, run)?;
+    let mut slots = [None; MAX_PES];
+    let copy = Transfer::new(from, to).fragments(width, run)
+        .axis(2, rows, pitch, to_row)
+        .axis(3, points, rows * pitch + run, to_point);
+    slots[0] = Some(schedule.descriptor(&copy, 0, &mut BTreeMap::new())?);
+    schedule.dma(slots, 7)?;
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// `copies` copies of the `bytes` (a multiple of 32) at `at` in linear
+/// memory, back to back after it.
+pub fn replicate(schedule: &mut Schedule, at: Address, bytes: u64, copies: u64) -> Result<(), String> {
+    let width = run_fragment(at.align(), bytes)?;
+    let mut slots = [None; MAX_PES];
+    let copy = Transfer::new(at, at.offset(bytes as i64)).fragments(width, bytes).axis(2, copies, 0, bytes);
+    slots[0] = Some(schedule.descriptor(&copy, 0, &mut BTreeMap::new())?);
+    schedule.dma(slots, 7)?;
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// The FP32 value at `at` copied 64 times into the 256 bytes at `pattern` in
+/// linear memory (4-byte fragments into HBM write exactly their bytes).
+pub fn scalar_pattern(schedule: &mut Schedule, at: Address, pattern: Address) -> Result<(), String> {
+    scalar_pattern_with(schedule, &mut BTreeMap::new(), at, pattern)
+}
+
+fn scalar_pattern_with(schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, at: Address, pattern: Address)
+    -> Result<(), String> {
+    let mut copies = [None; MAX_PES];
+    let into = Transfer::new(at, pattern).axis(0, 1, 4, 4).axis(1, 64, 0, 4);
+    copies[0] = Some(schedule.descriptor(&into, 0, shared)?);
+    schedule.dma(copies, 7)?;
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// Whether [`stationary`] takes `product`'s shape.
+/// Accumulator entries of the stationary walk over K up to
+/// [`WIDE_ENTRY_COLUMNS`] for products of [`WIDE_ENTRY_ROWS`] rows or more.
+const WIDE_ENTRIES: u64 = 8;
+/// Rows per fused PE from which the stationary and K-group walks part the
+/// rows over the PEs.
+const ROW_SPLIT_ROWS: u64 = 64;
+const WIDE_ENTRY_COLUMNS: u64 = 256;
+const WIDE_ENTRY_ROWS: u64 = 64;
+
+pub fn stationary_admits(product: &Product) -> bool {
+    stationary::admits(product.columns) && Shape::of(product.columns, product.element).is_some()
+        && (product.channels % 16 == 0 || !product.staged())
+}
+
+/// The weight-stationary walk ([`super::stationary`]) as a static schedule.
+///
+/// Each panel holds up to 64 slices of 16 channels per fused PE; its weight
+/// rows reach the slices of SRAM buffer A or B by one transfer per PE while
+/// the previous panel computes. Each row block of up to 128 rows reaches
+/// every slice (or one chunk of each row per slice of an input group) by one
+/// transfer per PE. Per panel: TRF load, DPE pass, the gather of each row's
+/// packets into one slice and the row transfer into Y.
+pub fn stationary(schedule: &mut Schedule, product: &Product, pes: usize) -> Result<(), String> {
+    check(product)?;
+    let (k, n) = (product.columns, product.channels);
+    if !stationary::admits(k) { return Err(format!("stationary walk takes K ≤ 1024 in whole flits, not {k}")); }
+    // Epilogue steps take the FP32 sums through the vector units.
+    let staged = product.staged();
+    // Short rows over many row blocks take eight accumulator entries: 64
+    // channels per slice, so each row's packets leave a slice as one
+    // 256-byte piece (FP32) and the gather moves a quarter of the pieces.
+    let wide_entries = (!staged && product.rows >= WIDE_ENTRY_ROWS && k <= WIDE_ENTRY_COLUMNS)
+        .then(|| Shape::with_entries(k, WIDE_ENTRIES)).flatten();
+    let shape = wide_entries.or_else(|| Shape::of(k, product.element)).ok_or("stationary shape")?;
+    let cps = shape.channels();
+    let pes64 = pes as u64;
+    let commit = if staged { MatrixOutput::F32 } else { product.element };
+    let element = element_bytes(commit);
+    let out_element = element_bytes(product.element);
+    let row_bytes = 2 * k;
+    let input_end = if staged { EPILOGUE_INPUT_END } else { stationary::SRAM_END };
+    let max_rows = ((input_end - u64::from(stationary::INPUT)) / row_bytes).min(MAX_BLOCK_ROWS);
+    // POLYTIME_SCHEDULE_MAIN: DPE feed variants of the stationary Main
+    // (`g1`: one slice per input group; `b1`..`b3`: each input flit fetched
+    // once for both accumulator entries).
+    let variant = std::env::var("POLYTIME_SCHEDULE_MAIN").unwrap_or_default();
+    let (group, network, words) = if variant.starts_with("g1") { (1, 0, 0) } else { stationary::input_group(shape) };
+    let chunk = row_bytes / group;
+    let x_bits = product.input.align | product.input.stride;
+    let frag_x = if group == 1 { fragment(x_bits, chunk)? } else { run_fragment(x_bits, chunk)? };
+    let frag_w = fragment(product.weights.align | product.weights.stride, row_bytes)?;
+    let (xs, ws, ys) = (product.input.stride, product.weights.stride, product.output.stride);
+    let mut shared = BTreeMap::new();
+    let table = schedule.place(&sram_page_table(), 256);
+    let trf = [stationary::trf_image_at(shape, stationary::WEIGHTS)?,
+        stationary::trf_image_at(shape, stationary::WEIGHTS_B)?].map(|image| schedule.place(&image, 256));
+    let template = stationary::main_template(shape, commit)?;
+    patterns(schedule, &mut shared, product)?;
+    let mut mains = BTreeMap::new();
+    let mut main_of = |schedule: &mut Schedule, rows: u64| -> Result<BlockId, String> {
+        if let Some(&offset) = mains.get(&rows) { return Ok(offset); }
+        let mut main = rows_main(&template, rows, shape.feed_flits())?;
+        let feed = variant.trim_start_matches("g1");
+        if feed.starts_with('b') && shape.slots() == 2 {
+            main.set_u16(0x20, 1)?;
+            main.set_u32(stationary::FETCH_FLITS as usize, (shape.feed_flits() / 2 * rows) as u32)?;
+            main.set_u8(0x90, 1)?;
+            match feed {
+                "b2" => main.set_u8(0x93, 0)?,
+                "b3" => main.set_u8(0x95, 2)?,
+                _ => {}
+            }
+        }
+        if group > 1 {
+            main.set_u16(0x22, (chunk / 32) as u16)?;
+            main.set_u32(0x3c, chunk as u32)?;
+            main.set_u16(0x54, words as u16)?;
+            main.set_u32(0x58, network as u32)?;
+            main.set_u32(0x5c, (network >> 32) as u32)?;
+        }
+        let offset = schedule.place(main.bytes(), 256);
+        mains.insert(rows, offset);
+        Ok(offset)
+    };
+    // Fused PEs part the rows where one PE's slices hold every channel and
+    // the vector steps read no per-row operand: each PE holds every channel
+    // and takes its own share of each row block.
+    let row_steps = product.post.iter().flatten().all(|step| match step {
+        Post::Add(run) | Post::Mul(run) => !matches!(run, Run::Phased { .. }),
+    });
+    let split_rows = pes > 1 && row_steps && n.div_ceil(cps) <= 64 && product.rows >= ROW_SPLIT_ROWS * pes64;
+    // Panels: (first channel, channels per PE, per-PE counts).
+    let mut panels = Vec::new();
+    let mut base = 0;
+    while base < n {
+        if split_rows {
+            let counts: [u64; MAX_PES] = std::array::from_fn(|pe| if pe < pes { n } else { 0 });
+            panels.push((0, n, counts));
+            break;
+        }
+        let rest = n - base;
+        let per = balanced(rest.div_ceil(cps * pes64)) * cps;
+        let counts: [u64; MAX_PES] = std::array::from_fn(|pe| if pe < pes {
+            per.min(rest.saturating_sub(pe as u64 * per)) } else { 0 });
+        panels.push((base, per, counts));
+        base += per * pes64;
+    }
+    // The channel offset of PE `pe`'s share.
+    let channel_of = |pe: usize, per: u64| if split_rows { 0 } else { pe as u64 * per };
+    let pe_slices = if split_rows { n.div_ceil(cps) } else { n.div_ceil(cps * pes64) };
+    let input_groups = balanced(pe_slices).div_ceil(group);
+    let weights = |schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, panel: usize, set: usize|
+        -> Result<([Option<BlockId>; MAX_PES], [Option<BlockId>; MAX_PES]), String> {
+        let (first, per, counts) = panels[panel];
+        let buffer = if set == 0 { stationary::WEIGHTS } else { stationary::WEIGHTS_B };
+        let (mut slots, mut parts) = ([None; MAX_PES], [None; MAX_PES]);
+        for pe in 0..pes {
+            if counts[pe] == 0 { continue; }
+            let source = product.weights.at.offset(((first + channel_of(pe, per)) * ws) as i64);
+            let whole = counts[pe] / cps;
+            if whole > 0 {
+                let transfer = Transfer::new(source, Address::zero(SLICE_WINDOW + u64::from(buffer)))
+                    .fragments(frag_w, row_bytes)
+                    .axis(2, cps, ws, row_bytes)
+                    .axis(3, whole, ws * cps, SLICE_STRIDE);
+                slots[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            }
+            // Channels past the whole slices: their rows into the next slice.
+            if counts[pe] % cps != 0 {
+                let transfer = Transfer::new(source.offset((whole * cps * ws) as i64),
+                    Address::zero(SLICE_WINDOW + whole * SLICE_STRIDE + u64::from(buffer)))
+                    .fragments(frag_w, row_bytes)
+                    .axis(2, counts[pe] % cps, ws, row_bytes);
+                parts[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            }
+        }
+        Ok((slots, parts))
+    };
+    // Weight transfers: whole slices on tag 1, a partial slice on tag 2.
+    let post = |schedule: &mut Schedule, (slots, parts): ([Option<BlockId>; MAX_PES], [Option<BlockId>; MAX_PES])|
+        -> Result<(), String> {
+        if slots.iter().any(Option::is_some) { schedule.dma(slots, 1)?; }
+        if parts.iter().any(Option::is_some) { schedule.dma(parts, 2)?; }
+        Ok(())
+    };
+    let partial = panels.iter().any(|(_, _, counts)| counts.iter().any(|count| count % cps != 0));
+    schedule.preamble(table)?;
+    let mut set = 0;
+    let first = weights(schedule, &mut shared, 0, set)?;
+    post(schedule, first)?;
+    let mut pending = true;
+    // One panel without vector steps loads its channel rows into the TRF
+    // once for every row block.
+    let resident = panels.len() == 1 && !staged;
+    if resident {
+        schedule.wait_dma(1);
+        if partial { schedule.wait_dma(2); }
+        pending = false;
+        schedule.load_trf(trf[0])?;
+        schedule.exec(true, 0x141);
+    }
+    let (mut final_pending, mut high_pending) = (false, false);
+    // A block of `max_rows` rows per PE: every PE's rows, or PE p's
+    // `[p·max_rows, (p + 1)·max_rows)` of the block where the PEs part the
+    // rows.
+    let span = if split_rows { max_rows * pes64 } else { max_rows };
+    let blocks = (0..product.rows).step_by(span as usize).map(|row0| (row0, (product.rows - row0).min(max_rows)))
+        .collect::<Vec<_>>();
+    // Rows of PE `pe` in the block at `row0`, and their first row.
+    let share = |pe: usize, row0: u64, rows: u64| -> (u64, u64) {
+        if !split_rows { return (row0, rows); }
+        let first = row0 + pe as u64 * max_rows;
+        (first, product.rows.saturating_sub(first).min(max_rows))
+    };
+    // The input rows of one block into every slice of the widest panel.
+    let input = |schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, (row0, rows): (u64, u64)|
+        -> Result<(), String> {
+        let mut slots = [None; MAX_PES];
+        for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+            let (row0, rows) = share(pe, row0, rows);
+            if rows == 0 { continue; }
+            let transfer = Transfer::new(product.input.at.offset((row0 * xs) as i64),
+                Address::zero(SLICE_WINDOW + u64::from(stationary::INPUT)))
+                .fragments(frag_x, chunk)
+                .axis(2, rows, xs, chunk)
+                .axis(3, group, chunk, SLICE_STRIDE)
+                .axis(4, input_groups, 0, SLICE_STRIDE * group);
+            *slot = Some(schedule.descriptor(&transfer, pe, shared)?);
+        }
+        schedule.dma(slots, 0)
+    };
+    // A resident panel takes block b + 1's rows once block b's DPE pass
+    // leaves the input buffer, and block b's stores run beside that pass.
+    if resident && let Some(&first_block) = blocks.first() { input(schedule, &mut shared, first_block)?; }
+    for (block, &(row0, rows)) in blocks.iter().enumerate() {
+        let main = main_of(schedule, rows)?;
+        if !resident { input(schedule, &mut shared, (row0, rows))?; }
+        for (index, &(first, per, counts)) in panels.iter().enumerate() {
+            schedule.preamble(table)?;
+            if !resident { schedule.load_trf(trf[set])?; }
+            schedule.load_main(main)?;
+            if pending {
+                schedule.wait_dma(1);
+                if partial { schedule.wait_dma(2); }
+                pending = false;
+            }
+            let next = if index + 1 < panels.len() { Some(index + 1) }
+                else if block + 1 < blocks.len() && panels.len() > 1 { Some(0) } else { None };
+            if let Some(next) = next {
+                let transfers = weights(schedule, &mut shared, next, set ^ 1)?;
+                post(schedule, transfers)?;
+                pending = true;
+            }
+            if !resident { schedule.exec(true, 0x141); }
+            if final_pending && !resident {
+                schedule.wait_dma(5);
+                if high_pending { schedule.wait_dma(6); }
+            }
+            schedule.wait_dma(0);
+            schedule.exec(false, 0x27);
+            if resident {
+                if let Some(&next_block) = blocks.get(block + 1) { input(schedule, &mut shared, next_block)?; }
+                if final_pending {
+                    schedule.wait_dma(5);
+                    if high_pending { schedule.wait_dma(6); }
+                }
+            }
+            let piece = element * cps;
+            let (mut gathers, mut finals, mut highs) = ([None; MAX_PES], [None; MAX_PES], [None; MAX_PES]);
+            for pe in 0..pes {
+                if counts[pe] == 0 { continue; }
+                // Whole pieces of every slice holding the PE's channels; the
+                // rows carry them back to back.
+                let held = counts[pe].div_ceil(cps);
+                let gather = Transfer::new(Address::zero(SLICE_WINDOW + u64::from(stationary::COMMIT)),
+                    Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER)))
+                    .axis(0, 1, piece, piece)
+                    .axis(1, rows.min(64), piece, SLICE_STRIDE)
+                    .axis(2, rows.div_ceil(64), piece * 64, element * held * cps)
+                    .axis(3, held, SLICE_STRIDE, piece);
+                gathers[pe] = Some(schedule.descriptor(&gather, pe, &mut shared)?);
+                let channel = first + channel_of(pe, per);
+                let run = out_element * counts[pe];
+                let (row0, rows) = share(pe, row0, rows);
+                let pitch = if staged { run } else { element * held * cps };
+                let rows_at = if staged { EPILOGUE_SUMS[(product.post.iter().flatten().count() + 1) % 2] }
+                    else { u64::from(stationary::GATHER) };
+                for (part, at) in [(0_u64, &mut finals), (64, &mut highs)] {
+                    if part >= rows { continue; }
+                    let part_rows = (rows - part).min(64);
+                    let destination = product.output.at.offset(((row0 + part) * ys + out_element * channel) as i64);
+                    let bits = product.output.bits(row0 + part) | (out_element * channel) | ys;
+                    let frag = store_fragment(bits, run);
+                    let source = SLICE_WINDOW + rows_at + if part > 0 { pitch } else { 0 };
+                    let transfer = Transfer::new(Address::zero(source), destination)
+                        .fragments(frag, run)
+                        .axis(2, part_rows, SLICE_STRIDE, ys);
+                    at[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+                }
+            }
+            // Transfers of different tags run side by side on an engine:
+            // the row transfers read the gathered rows once the gather's
+            // WAIT retires.
+            schedule.dma(gathers, 3)?;
+            schedule.wait_dma(3);
+            if staged {
+                let runs: [(u64, u64); MAX_PES] = std::array::from_fn(|pe| (first + channel_of(pe, per), counts[pe]));
+                let shares: [(u64, u64); MAX_PES] = std::array::from_fn(|pe| share(pe, row0, rows));
+                epilogue_rows(schedule, &mut shared, product, u64::from(stationary::GATHER), rows.div_ceil(64), &runs,
+                    &shares, (64, 64), pes)?;
+            }
+            let high = highs.iter().any(Option::is_some);
+            if high { schedule.dma(highs, 6)?; }
+            schedule.dma(finals, 5)?;
+            final_pending = true;
+            high_pending = high;
+            if next.is_some() { set ^= 1; }
+        }
+    }
+    if final_pending {
+        schedule.wait_dma(5);
+        if high_pending { schedule.wait_dma(6); }
+    }
+    Ok(())
+}
+
+/// The entry count and K chunks [`groups`] takes for `product`, or `None`
+/// outside the form.
+fn group_plan(product: &Product, pes: usize) -> Option<(Chunks, u64)> {
+    let chunks = Chunks::of_tail(product.columns)?;
+    if !cross_slice::admits(product.columns, 0) { return None; }
+    let entries = chunks.entry_counts().into_iter()
+        .find(|&entries| product.channels % (8 * entries * pes as u64) == 0)?;
+    Some((chunks, entries))
+}
+
+/// Whether [`groups`] takes `product`'s shape on `pes` fused PEs.
+pub fn groups_admits(product: &Product, pes: usize) -> bool {
+    group_plan(product, pes).is_some()
+}
+
+/// The K-group walk ([`super::cross_slice`]) as a static schedule.
+///
+/// Slice `G·g + j` holds the `8E` channels of group g over K chunk j; the
+/// DPE output of a row block meets in the vector route, whose group
+/// accumulator adds the G partial packets of one row and entry (EXEC mask
+/// `0x2f`). Short chunks take zero columns up to the chunk width from a
+/// zero block on both factors. Per panel: the weights wait, the next panel's
+/// weights start into the other SRAM buffer, TRF load, DPE pass, gather and
+/// the row transfers into Y.
+pub fn groups(schedule: &mut Schedule, product: &Product, pes: usize) -> Result<(), String> {
+    check(product)?;
+    let (chunks, entries) = group_plan(product, pes)
+        .ok_or_else(|| format!("K-group walk refuses K {} with {} channels", product.columns, product.channels))?;
+    let pes64 = pes as u64;
+    // Fused PEs part the rows where every channel fits one PE's K groups:
+    // each PE holds every channel in the most groups the channels fill, and
+    // takes its own quarter of each row block.
+    let row_entries = chunks.entry_counts().into_iter().rev().find(|&entries| product.channels % (8 * entries) == 0
+        && product.channels / (8 * entries) <= chunks.groups());
+    let split_rows = match row_entries {
+        Some(_) if pes > 1 && !product.staged() && product.rows >= ROW_SPLIT_ROWS * pes64 => true,
+        _ => false,
+    };
+    let entries = if split_rows { row_entries.unwrap_or(entries) } else { entries };
+    let shape = Shape::with_entries(chunks.columns(), entries).ok_or("K-group shape")?;
+    let staged = product.staged();
+    let commit = if staged { MatrixOutput::F32 } else { product.element };
+    let element = element_bytes(commit);
+    let out_element = element_bytes(product.element);
+    let (group, log) = (chunks.group, chunks.log);
+    let row = chunks.row_bytes();
+    let groups_per_pe = chunks.groups();
+    let (hi, lo, units, short) = (chunks.hi, chunks.lo(), chunks.units, 2 * chunks.short);
+    let gs = chunks.group_stride();
+    let flits_per_entry = chunks.columns() / 16;
+    let slice_channels = 8 * entries;
+    let piece = element * slice_channels;
+    let (xs, ws, ys) = (product.input.stride, product.weights.stride, product.output.stride);
+    let run = cross_slice::runs(chunks);
+    let frag_x = match run { Some(bytes) => bytes, None => fragment(product.input.align | xs, 256)? };
+    let frag_w = match run { Some(bytes) => bytes, None => fragment(product.weights.align | ws, 256)? };
+    // A K off the 128-column units moves its whole chunks and its short
+    // chunks in fragments of their own widths.
+    let (whole_x, short_x, whole_w, short_w) = match run {
+        Some(_) => {
+            let short_at = hi * chunks.row_bytes();
+            (run_fragment(product.input.align | xs, units * 256)?,
+                run_fragment(product.input.align | xs | short_at, short)?,
+                run_fragment(product.weights.align | ws, units * 256)?,
+                run_fragment(product.weights.align | ws | short_at, short)?)
+        }
+        None => (frag_x, frag_x, frag_w, frag_w),
+    };
+    let mut shared = BTreeMap::new();
+    let table = schedule.place(&sram_page_table(), 256);
+    let zero = schedule.place(&[0_u8; ZERO_BYTES as usize], 256);
+    let zero_at = |pe: usize| Address::descriptor(zero, pe);
+    let trf = [stationary::trf_image(shape)?, stationary::trf_image_at(shape, stationary::WEIGHTS_B)?]
+        .map(|image| schedule.place(&image, 256));
+    let template = cross_slice::main_template(shape, commit, chunks, 0)?;
+    patterns(schedule, &mut shared, product)?;
+    let buffers = [u64::from(stationary::WEIGHTS), u64::from(stationary::WEIGHTS_B)];
+    let (short_chunks, zero_chunks) = (lo > 0 && short > 0, lo > 0);
+    // Short slices that carry columns; the zero fill covers every short
+    // slice.
+    let data = chunks.data;
+    // Panels: (first channel, channels per PE, channel groups per PE).
+    let mut panels = Vec::new();
+    let mut base = 0;
+    while base < product.channels {
+        if split_rows {
+            panels.push((0, product.channels, product.channels / slice_channels));
+            break;
+        }
+        let per = ((product.channels - base) / pes64).min(slice_channels * groups_per_pe);
+        panels.push((base, per, per / slice_channels));
+        base += per * pes64;
+    }
+    // The channel and row offsets of PE `pe`'s share.
+    let channel_of = |pe: usize, per: u64| if split_rows { 0 } else { pe as u64 * per };
+    // Weight descriptors of one panel into buffer `set`: whole chunks,
+    // short chunks, their zero columns (tags 3.., 6.. by buffer).
+    let weights = |schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, panel: usize, set: usize|
+        -> Result<Vec<([Option<BlockId>; MAX_PES], u64)>, String> {
+        let (first, per, pgroups) = panels[panel];
+        let buffer = buffers[set];
+        let tag = cross_slice::WEIGHT_TAG + 3 * set as u64;
+        let mut whole = [None; MAX_PES];
+        let mut part = [None; MAX_PES];
+        let mut fill = [None; MAX_PES];
+        for pe in 0..pes {
+            let source = product.weights.at.offset(((first + channel_of(pe, per)) * ws) as i64);
+            let transfer = Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
+                .fragments(whole_w, units * 256)
+                .axis(2, slice_channels, ws, row)
+                .axis(3, hi, row, SLICE_STRIDE)
+                .axis(4, pgroups, slice_channels * ws, gs);
+            whole[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            if short_chunks {
+                let transfer = Transfer::new(source.offset((hi * row) as i64),
+                    Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer))
+                    .fragments(short_w, short)
+                    .axis(2, slice_channels, ws, row)
+                    .axis(3, data, short, SLICE_STRIDE)
+                    .axis(4, pgroups, slice_channels * ws, gs);
+                part[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            }
+            if zero_chunks {
+                // Zero columns of whole 256-byte units take their own run per
+                // channel row; any other span zeroes the short slices'
+                // channel rows whole, and the short chunks land over their
+                // first columns after it on the PE's queue.
+                let transfer = if (row - short) % 256 == 0 {
+                    Transfer::new(zero_at(pe), Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer + short))
+                        .zeros(row - short)
+                        .axis(2, slice_channels, 0, row)
+                } else {
+                    Transfer::new(zero_at(pe), Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer))
+                        .zeros(slice_channels * row)
+                }.axis(3, lo, 0, SLICE_STRIDE).axis(4, pgroups, 0, gs);
+                fill[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            }
+        }
+        let mut transfers = Vec::new();
+        if zero_chunks { transfers.push((fill, tag + 2)); }
+        transfers.push((whole, tag));
+        if short_chunks { transfers.push((part, tag + 1)); }
+        Ok(transfers)
+    };
+    // The zero fill of the short slices retires before their chunks land
+    // over its first columns: transfers of different tags run side by side.
+    let post = |schedule: &mut Schedule, transfers: Vec<([Option<BlockId>; MAX_PES], u64)>| -> Result<(), String> {
+        let fill_tag = transfers.iter().find(|(_, tag)| (*tag - cross_slice::WEIGHT_TAG) % 3 == 2).map(|(_, tag)| *tag);
+        for (slots, tag) in transfers {
+            if Some(tag) != fill_tag && (tag - cross_slice::WEIGHT_TAG) % 3 == 1 && let Some(fill) = fill_tag {
+                schedule.wait_dma(fill);
+            }
+            schedule.dma(slots, tag)?;
+        }
+        Ok(())
+    };
+    let input_end = if staged { EPILOGUE_INPUT_END } else { stationary::SRAM_END };
+    let block_rows = (((input_end - u64::from(stationary::INPUT)) / row) & !(group - 1)).min(MAX_BLOCK_ROWS);
+    // A block of `block_rows` rows per PE: every PE's rows, or PE p's
+    // `[p·block_rows, (p + 1)·block_rows)` of the block where the PEs part
+    // the rows.
+    let span = if split_rows { block_rows * pes64 } else { block_rows };
+    let blocks = (0..product.rows).step_by(span as usize)
+        .map(|row0| (row0, (product.rows - row0).min(block_rows))).collect::<Vec<_>>();
+    // Rows of PE `pe` in the block at `row0`, and their first row.
+    let share = |pe: usize, row0: u64, rows: u64| -> (u64, u64) {
+        if !split_rows { return (row0, rows); }
+        let first = row0 + pe as u64 * block_rows;
+        (first, product.rows.saturating_sub(first).min(block_rows))
+    };
+    // Input rows reach the K groups the widest panel computes.
+    let input_groups = panels.iter().map(|&(_, _, pgroups)| pgroups).max().unwrap_or(1);
+    // The input rows of one block: whole chunks (tag 0), short chunks
+    // (tag 1) over their zero columns (tag 2); `zeroed` input rows keep the
+    // zero columns an earlier block's fill wrote.
+    let input = |schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, (row0, rows): (u64, u64),
+        zeroed: bool| -> Result<(), String> {
+            let zero_chunks = zero_chunks && !zeroed;
+            let (mut whole, mut part, mut fill) = ([None; MAX_PES], [None; MAX_PES], [None; MAX_PES]);
+            for pe in 0..pes {
+                let (first, rows) = share(pe, row0, rows);
+                if rows == 0 { continue; }
+                let source = product.input.at.offset((first * xs) as i64);
+                let transfer = Transfer::new(source, Address::zero(SLICE_WINDOW + u64::from(stationary::INPUT)))
+                    .fragments(whole_x, units * 256)
+                    .axis(2, rows, xs, row)
+                    .axis(3, hi, row, SLICE_STRIDE)
+                    .axis(4, input_groups, 0, gs);
+                whole[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                if short_chunks {
+                    let transfer = Transfer::new(source.offset((hi * row) as i64),
+                        Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + u64::from(stationary::INPUT)))
+                        .fragments(short_x, short)
+                        .axis(2, rows, xs, row)
+                        .axis(3, data, short, SLICE_STRIDE)
+                        .axis(4, input_groups, 0, gs);
+                    part[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                }
+                if zero_chunks {
+                    let input = SLICE_WINDOW + hi * SLICE_STRIDE + u64::from(stationary::INPUT);
+                    let transfer = if (row - short) % 256 == 0 {
+                        Transfer::new(zero_at(pe), Address::zero(input + short))
+                            .zeros(row - short)
+                            .axis(2, rows, 0, row)
+                    } else {
+                        Transfer::new(zero_at(pe), Address::zero(input)).zeros(rows * row)
+                    }.axis(3, lo, 0, SLICE_STRIDE).axis(4, input_groups, 0, gs);
+                    fill[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                }
+            }
+            if zero_chunks { schedule.dma(fill, 2)?; }
+            schedule.dma(whole, 0)?;
+            if short_chunks {
+                if zero_chunks { schedule.wait_dma(2); }
+                schedule.dma(part, 1)?;
+            }
+        Ok(())
+    };
+    // One panel without vector steps keeps its weights in SRAM and its
+    // channel rows in the TRF over every row block; block b + 1's rows
+    // enter once block b's DPE pass leaves the input buffer, and block b's
+    // gather and rows run beside that pass on tags of their own.
+    let resident = panels.len() == 1 && !staged;
+    if resident {
+        schedule.preamble(table)?;
+        let transfers = weights(schedule, &mut shared, 0, 0)?;
+        post(schedule, transfers)?;
+        let tag = cross_slice::WEIGHT_TAG;
+        schedule.wait_dma(tag);
+        if short_chunks { schedule.wait_dma(tag + 1); }
+        if zero_chunks { schedule.wait_dma(tag + 2); }
+        schedule.load_trf(trf[0])?;
+        schedule.exec(true, 0x141);
+        if let Some(&first_block) = blocks.first() { input(schedule, &mut shared, first_block, false)?; }
+    }
+    // One block of fewer rows than a K group's slices over three panels or
+    // more streams its weights through a ring of SRAM slots: every slot's
+    // transfer is in flight while the panels before it compute, and a slot
+    // takes the panel `slots` further on once its TRF load retires.
+    let walk = std::env::var("POLYTIME_SCHEDULE_WALK").unwrap_or_default();
+    if !resident && walk != "plain" && blocks.len() == 1 && panels.len() >= 3 && blocks[0].1 < group {
+        let (row0, rows) = blocks[0];
+        let ring_end = if staged { EPILOGUE_RUN } else { stationary::SRAM_END };
+        let input_top = u64::from(stationary::INPUT) + rows * row;
+        let mut bases = vec![buffers[0], buffers[1]];
+        let mut at = input_top.next_multiple_of(RING_SLOT).max(RING_HIGH);
+        while at + RING_SLOT <= ring_end {
+            bases.push(at);
+            at += RING_SLOT;
+        }
+        let slots = bases.len().min(if short_chunks { 9 } else { 18 }).min(panels.len());
+        let whole_tag = |slot: usize| RING_TAG + slot as u64;
+        let part_tag = |slot: usize| RING_TAG + (slots + slot) as u64;
+        let ring_weights = |schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, panel: usize,
+            slot: usize| -> Result<(), String> {
+            let (first, per, pgroups) = panels[panel];
+            let buffer = bases[slot];
+            let (mut whole, mut part) = ([None; MAX_PES], [None; MAX_PES]);
+            for pe in 0..pes {
+                let source = product.weights.at.offset(((first + channel_of(pe, per)) * ws) as i64);
+                let transfer = Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
+                    .fragments(whole_w, units * 256)
+                    .axis(2, slice_channels, ws, row)
+                    .axis(3, hi, row, SLICE_STRIDE)
+                    .axis(4, pgroups, slice_channels * ws, gs);
+                whole[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                if short_chunks {
+                    let transfer = Transfer::new(source.offset((hi * row) as i64),
+                        Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer))
+                        .fragments(short_w, short)
+                        .axis(2, slice_channels, ws, row)
+                        .axis(3, data, short, SLICE_STRIDE)
+                        .axis(4, pgroups, slice_channels * ws, gs);
+                    part[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+                }
+            }
+            schedule.dma(whole, whole_tag(slot))?;
+            if short_chunks { schedule.dma(part, part_tag(slot))?; }
+            Ok(())
+        };
+        schedule.preamble(table)?;
+        // The short slices' zero columns: once per slot, before any chunk
+        // lands over them.
+        if zero_chunks {
+            for (slot, &buffer) in bases.iter().enumerate().take(slots) {
+                let mut fill = [None; MAX_PES];
+                for (pe, place) in fill.iter_mut().enumerate().take(pes) {
+                    let transfer = if (row - short) % 256 == 0 {
+                        Transfer::new(zero_at(pe), Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer + short))
+                            .zeros(row - short)
+                            .axis(2, slice_channels, 0, row)
+                    } else {
+                        Transfer::new(zero_at(pe), Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer))
+                            .zeros(slice_channels * row)
+                    }.axis(3, lo, 0, SLICE_STRIDE).axis(4, input_groups, 0, gs);
+                    *place = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+                }
+                schedule.dma(fill, whole_tag(slot))?;
+            }
+            for slot in 0..slots { schedule.wait_dma(whole_tag(slot)); }
+        }
+        input(schedule, &mut shared, (row0, rows), false)?;
+        for slot in 0..slots { ring_weights(schedule, &mut shared, slot, slot)?; }
+        let trfs = bases.iter().take(slots).map(|&base| Ok(schedule.place(
+            &stationary::trf_image_at(shape, base as u32)?, 256))).collect::<Result<Vec<_>, String>>()?;
+        let row_groups = rows.div_ceil(group);
+        let padded = row_groups << log;
+        let mut main = template.clone();
+        main.set_u16(stationary::COMMIT_ROWS as usize, row_groups as u16)?;
+        main.set_u16(cross_slice::ROUTE_ROWS as usize, row_groups as u16)?;
+        main.set_u16(stationary::FETCH_ROWS as usize, padded as u16)?;
+        main.set_u16(stationary::ITER_ROWS as usize, padded as u16)?;
+        main.set_u32(stationary::FETCH_FLITS as usize, (entries * flits_per_entry * padded) as u32)?;
+        let main = schedule.place(main.bytes(), 256);
+        let rows_at = if staged { EPILOGUE_SUMS[(product.post.iter().flatten().count() + 1) % 2] }
+            else { u64::from(stationary::GATHER) };
+        let widest = panels.iter().map(|&(_, _, pgroups)| pgroups).max().unwrap_or(1);
+        let gather_row = widest * piece;
+        // Each panel's sums keep a Commit place of their own and leave in one
+        // gather after the last panel.
+        let deferred = walk != "panel-stores"
+            && panels.len() as u64 * piece <= u64::from(stationary::INPUT - stationary::COMMIT)
+            && panels.len() as u64 * gather_row <= u64::from(stationary::COMMIT - stationary::GATHER);
+        let gathered_slices = rows.min(group);
+        for (index, &(first, per, pgroups)) in panels.iter().enumerate() {
+            let slot = index % slots;
+            schedule.preamble(table)?;
+            schedule.wait_dma(whole_tag(slot));
+            if short_chunks { schedule.wait_dma(part_tag(slot)); }
+            if walk == "dma-only" {
+                if index + slots < panels.len() { ring_weights(schedule, &mut shared, index + slots, slot)?; }
+                continue;
+            }
+            if walk != "dpe-only" {
+                schedule.load_trf(trfs[slot])?;
+                schedule.exec(true, 0x141);
+            }
+            if index + slots < panels.len() { ring_weights(schedule, &mut shared, index + slots, slot)?; }
+            if index == 0 {
+                schedule.wait_dma(0);
+                if short_chunks { schedule.wait_dma(1); }
+                if zero_chunks { schedule.wait_dma(2); }
+            }
+            schedule.load_main(main)?;
+            if deferred {
+                schedule.set_sfr(0xff_1108, 4, u64::from(stationary::COMMIT) + index as u64 * piece)?;
+            }
+            if walk != "trf-only" { schedule.exec(false, 0x2f); }
+            if deferred { continue; }
+            let out_row = per * out_element;
+            let (mut gathers, mut finals) = ([None; MAX_PES], [None; MAX_PES]);
+            for pe in 0..pes {
+                let gather = Transfer::new(Address::zero(SLICE_WINDOW + cross_slice_commit()),
+                    Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER)))
+                    .axis(0, 1, piece, piece)
+                    .axis(1, pgroups, gs, piece)
+                    .axis(3, gathered_slices, SLICE_STRIDE, SLICE_STRIDE);
+                gathers[pe] = Some(schedule.descriptor(&gather, pe, &mut shared)?);
+                let channel = first + channel_of(pe, per);
+                let destination = product.output.at.offset((row0 * ys + channel * out_element) as i64);
+                let frag = run_fragment(product.output.bits(row0) | ys | (channel * out_element), out_row)?;
+                let transfer = Transfer::new(Address::zero(SLICE_WINDOW + rows_at), destination)
+                    .fragments(frag, out_row)
+                    .axis(3, rows, SLICE_STRIDE, ys);
+                finals[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+            }
+            schedule.dma(gathers, 0)?;
+            schedule.wait_dma(0);
+            if staged {
+                let runs: [(u64, u64); MAX_PES] = std::array::from_fn(|pe| if pe < pes {
+                    (first + pe as u64 * per, per) } else { (0, 0) });
+                epilogue(schedule, &mut shared, product, u64::from(stationary::GATHER), row_groups, &runs,
+                    (row0, rows, group, group), pes)?;
+            }
+            schedule.dma(finals, 0)?;
+            schedule.wait_dma(0);
+        }
+        if walk == "dma-only" {
+            schedule.wait_dma(0);
+            if short_chunks { schedule.wait_dma(1); }
+            if zero_chunks { schedule.wait_dma(2); }
+        }
+        if deferred && walk != "dma-only" {
+            let mut gathers = [None; MAX_PES];
+            for (pe, place) in gathers.iter_mut().enumerate().take(pes) {
+                let gather = Transfer::new(Address::zero(SLICE_WINDOW + cross_slice_commit()),
+                    Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER)))
+                    .axis(0, 1, piece, piece)
+                    .axis(1, widest, gs, piece)
+                    .axis(3, gathered_slices, SLICE_STRIDE, SLICE_STRIDE)
+                    .axis(4, panels.len() as u64, piece, gather_row);
+                *place = Some(schedule.descriptor(&gather, pe, &mut shared)?);
+            }
+            schedule.dma(gathers, 0)?;
+            schedule.wait_dma(0);
+            // Runs of panels of one width share one store per PE.
+            let mut index = 0;
+            while index < panels.len() {
+                let (first, per, _) = panels[index];
+                let count = panels[index..].iter().take_while(|&&(_, held, _)| held == per).count();
+                let out_row = per * out_element;
+                let step = per * pes64 * out_element;
+                if staged {
+                    for panel in index..index + count {
+                        let first = panels[panel].0;
+                        let runs: [(u64, u64); MAX_PES] = std::array::from_fn(|pe| if pe < pes {
+                            (first + pe as u64 * per, per) } else { (0, 0) });
+                        epilogue(schedule, &mut shared, product, u64::from(stationary::GATHER) + panel as u64 * gather_row,
+                            row_groups, &runs, (row0, rows, group, group), pes)?;
+                        let mut finals = [None; MAX_PES];
+                        for (pe, place) in finals.iter_mut().enumerate().take(pes) {
+                            let channel = first + channel_of(pe, per);
+                            let destination = product.output.at.offset((row0 * ys + channel * out_element) as i64);
+                            let frag = run_fragment(product.output.bits(row0) | ys | (channel * out_element), out_row)?;
+                            let transfer = Transfer::new(Address::zero(SLICE_WINDOW + rows_at), destination)
+                                .fragments(frag, out_row)
+                                .axis(3, rows, SLICE_STRIDE, ys);
+                            *place = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+                        }
+                        schedule.dma(finals, 0)?;
+                        schedule.wait_dma(0);
+                    }
+                } else {
+                    let mut finals = [None; MAX_PES];
+                    for (pe, place) in finals.iter_mut().enumerate().take(pes) {
+                        let channel = first + channel_of(pe, per);
+                        let destination = product.output.at.offset((row0 * ys + channel * out_element) as i64);
+                        let frag = run_fragment(product.output.bits(row0) | ys | (channel * out_element) | step, out_row)?;
+                        let transfer = Transfer::new(Address::zero(SLICE_WINDOW + rows_at
+                            + index as u64 * gather_row), destination)
+                            .fragments(frag, out_row)
+                            .axis(3, rows, SLICE_STRIDE, ys)
+                            .axis(4, count as u64, gather_row, step);
+                        *place = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+                    }
+                    schedule.dma(finals, 0)?;
+                    schedule.wait_dma(0);
+                }
+                index += count;
+            }
+        }
+        return Ok(());
+    }
+    let (gather_tag, final_tag, split_tag) = if resident { (9, 10, 11) } else { (0, 0, 1) };
+    let (mut stored, mut split_stored) = (false, false);
+    for (block, &(row0, rows)) in blocks.iter().enumerate() {
+        let row_groups = rows.div_ceil(group);
+        let padded = row_groups << log;
+        let mut main = template.clone();
+        main.set_u16(stationary::COMMIT_ROWS as usize, row_groups as u16)?;
+        main.set_u16(cross_slice::ROUTE_ROWS as usize, row_groups as u16)?;
+        main.set_u16(stationary::FETCH_ROWS as usize, padded as u16)?;
+        main.set_u16(stationary::ITER_ROWS as usize, padded as u16)?;
+        main.set_u32(stationary::FETCH_FLITS as usize, (entries * flits_per_entry * padded) as u32)?;
+        let main = schedule.place(main.bytes(), 256);
+        // The block's first panel weights, then its inputs with the second
+        // panel's weights.
+        schedule.preamble(table)?;
+        if !resident {
+            let transfers = weights(schedule, &mut shared, 0, 0)?;
+            post(schedule, transfers)?;
+        }
+        if !resident { input(schedule, &mut shared, (row0, rows), false)?; }
+        let mut posted = if panels.len() > 1 {
+            let transfers = weights(schedule, &mut shared, 1, 1)?;
+            post(schedule, transfers)?;
+            true
+        } else { false };
+        for (index, &(first, per, pgroups)) in panels.iter().enumerate() {
+            let set = index % 2;
+            schedule.preamble(table)?;
+            if !resident {
+                let tag = cross_slice::WEIGHT_TAG + 3 * set as u64;
+                schedule.wait_dma(tag);
+                if short_chunks { schedule.wait_dma(tag + 1); }
+                if zero_chunks { schedule.wait_dma(tag + 2); }
+                if !posted && index + 1 < panels.len() {
+                    let transfers = weights(schedule, &mut shared, index + 1, set ^ 1)?;
+                    post(schedule, transfers)?;
+                }
+                posted = false;
+                schedule.load_trf(trf[set])?;
+                schedule.exec(true, 0x141);
+            }
+            schedule.wait_dma(0);
+            if short_chunks { schedule.wait_dma(1); }
+            if zero_chunks { schedule.wait_dma(2); }
+            schedule.load_main(main)?;
+            schedule.exec(false, 0x2f);
+            if resident {
+                // The first block's fill zeroed the short slices' columns
+                // for every block of no more rows.
+                if let Some(&next_block) = blocks.get(block + 1) { input(schedule, &mut shared, next_block, true)?; }
+                // The gather rewrites the rows the last block's stores read.
+                if stored { schedule.wait_dma(final_tag); }
+                if split_stored { schedule.wait_dma(split_tag); }
+            }
+            let gather_row = pgroups * piece;
+            let out_row = per * out_element;
+            let rows_at = if staged { EPILOGUE_SUMS[(product.post.iter().flatten().count() + 1) % 2] }
+                else { u64::from(stationary::GATHER) };
+            let (mut gathers, mut finals, mut splits) = ([None; MAX_PES], [None; MAX_PES], [None; MAX_PES]);
+            let mut split_any = false;
+            for pe in 0..pes {
+                let (row0, rows) = share(pe, row0, rows);
+                if rows == 0 { continue; }
+                let (final_a, final_d, split) = if rows >> log == 0 { (1, rows, 0) }
+                    else { (rows >> log, group, rows & (group - 1)) };
+                split_any |= split > 0;
+                let gather = Transfer::new(Address::zero(SLICE_WINDOW + cross_slice_commit()),
+                    Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER)))
+                    .axis(0, 1, piece, piece)
+                    .axis(1, pgroups, gs, piece)
+                    .axis(2, row_groups, piece, gather_row)
+                    .axis(3, group, SLICE_STRIDE, SLICE_STRIDE);
+                gathers[pe] = Some(schedule.descriptor(&gather, pe, &mut shared)?);
+                let channel = first + channel_of(pe, per);
+                let destination = product.output.at.offset((row0 * ys + channel * out_element) as i64);
+                let frag = run_fragment(product.output.bits(row0) | ys | (channel * out_element), out_row)?;
+                let transfer = Transfer::new(Address::zero(SLICE_WINDOW + rows_at),
+                    destination)
+                    .fragments(frag, out_row)
+                    .axis(2, final_a, out_row, ys << log)
+                    .axis(3, final_d, SLICE_STRIDE, ys);
+                finals[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+                if split > 0 {
+                    let transfer = Transfer::new(
+                        Address::zero(SLICE_WINDOW + rows_at + final_a * out_row),
+                        destination.offset(((final_a << log) * ys) as i64))
+                        .fragments(frag, out_row)
+                        .axis(2, 1, out_row, ys << log)
+                        .axis(3, split, SLICE_STRIDE, ys);
+                    splits[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+                }
+            }
+            schedule.dma(gathers, gather_tag)?;
+            schedule.wait_dma(gather_tag);
+            if staged {
+                let runs: [(u64, u64); MAX_PES] = std::array::from_fn(|pe| if pe < pes {
+                    (first + pe as u64 * per, per) } else { (0, 0) });
+                epilogue(schedule, &mut shared, product, u64::from(stationary::GATHER), row_groups, &runs,
+                    (row0, rows, group, group), pes)?;
+            }
+            schedule.dma(finals, final_tag)?;
+            if split_any { schedule.dma(splits, split_tag)?; }
+            if resident {
+                stored = true;
+                split_stored = split_any;
+            } else {
+                schedule.wait_dma(final_tag);
+                if split_any { schedule.wait_dma(split_tag); }
+            }
+        }
+    }
+    if stored { schedule.wait_dma(final_tag); }
+    if split_stored { schedule.wait_dma(split_tag); }
+    Ok(())
+}
+
+/// Route-10 pass-through Main of the vector units: the FP32 run at `source`
+/// enters as 32-byte flits and Commit rounds each element to nearest even
+/// BF16, 16-byte packets at `target`; `units` runs of 128 elements per slice
+/// (the field values of [`crate::compiler::native_stream`]'s narrowing stream).
+fn narrow_main(source: u64, target: u64, units: u64) -> Result<MainSfrImage, String> {
+    let mut main = MainSfrImage::zeroed();
+    main.set_u32(0x0c, 0x80)?;
+    for offset in 0x10..0x18 { main.set_u8(offset, 0xff)?; }
+    for axis in 0..8 {
+        main.set_u16(0x20 + axis * 2, 1)?;
+        main.set_u16(0x110 + axis * 2, 1)?;
+    }
+    main.set_u8(0x59, 8)?;
+    main.set_u8(0x5c, 1)?;
+    main.set_u8(0x80, 10)?;
+    for offset in 0x140..0x160 { main.set_u8(offset, 0xff)?; }
+    main.set_u16(0x160, 0x1005)?;
+    main.set_u8(0x164, 0xff)?;
+    main.set_u32(0x1c8, 0x0005_0000)?;
+    main.set_u32(0x250, 0x0060_0000)?;
+    main.set_u32(0x2d0, 0x0005_0000)?;
+    main.set_u8(0x3f2, 1)?;
+    main.set_u8(0x3f3, 1)?;
+    main.set_u32(0x3f8, 0x4000)?;
+    for indexer in [0x4e8_usize, 0x508] {
+        for axis in 0..8 { main.set_u16(indexer + axis * 2, 1)?; }
+        main.set_u16(indexer + 16, 16)?;
+    }
+    main.set_u32(0x18, u32::try_from(source).map_err(|_| "narrow source")?)?;
+    main.set_u8(0x1c, 32)?;
+    main.set_i32(0x30, 32)?;
+    main.set_i32(0x34, 32)?;
+    main.set_u16(0x54, 8)?;
+    main.set_u8(0x100, 1)?;
+    main.set_u32(0x108, u32::try_from(target).map_err(|_| "narrow target")?)?;
+    main.set_u8(0x10c, 32)?;
+    main.set_u8(0x10d, 16)?;
+    main.set_i32(0x120, 16)?;
+    main.set_u32(0x338, 0x0060_0000)?;
+    let flits = u16::try_from(16 * units).map_err(|_| "narrow run exceeds one pass")?;
+    main.set_u16(0x22, flits)?;
+    main.set_u32(0x50, u32::from(flits))?;
+    main.set_u16(0x110, flits)?;
+    Ok(main)
+}
+
+/// Slice SRAM of the conversion pass: source rows from 0, BF16 rows from
+/// [`NARROW_TARGET`].
+const NARROW_TARGET: u64 = 0x5_0000;
+
+/// A factor encoding the vector units convert to BF16 rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Factor {
+    /// FP32, rounded to nearest even.
+    F32,
+    /// FP8 E4M3, exact in BF16.
+    E4m3,
+    /// FP8 E5M2, exact in BF16.
+    E5m2,
+}
+
+impl Factor {
+    fn bytes(self) -> u64 { match self { Self::F32 => 4, Self::E4m3 | Self::E5m2 => 1 } }
+}
+
+/// The conversion Main of `factor`: [`narrow_main`] for FP32; for FP8 the
+/// fetch converter widens 8-byte flits to FP32 (conversion 6 for E4M3, 7
+/// for E5M2) and Commit rounds to BF16.
+fn convert_main(factor: Factor, source: u64, target: u64, units: u64) -> Result<MainSfrImage, String> {
+    let mut main = narrow_main(source, target, units)?;
+    let conversion = match factor { Factor::F32 => return Ok(main), Factor::E4m3 => 6_u32, Factor::E5m2 => 7 };
+    main.set_u32(0x0c, (conversion << 16) | 0x80)?;
+    main.set_u8(0x1c, 8)?;
+    main.set_i32(0x30, 8)?;
+    main.set_i32(0x34, 8)?;
+    main.set_u16(0x54, 4)?;
+    Ok(main)
+}
+
+/// FP32 rows into BF16 rows on the vector units ([`convert`] of
+/// [`Factor::F32`]).
+pub fn narrow(schedule: &mut Schedule, source: &Matrix, rows: u64, columns: u64, target: &Matrix, pes: usize)
+    -> Result<(), String> {
+    convert(schedule, Factor::F32, source, rows, columns, target, pes)
+}
+
+/// Factor rows into BF16 rows on the vector units: `rows` rows of `columns`
+/// `factor` elements of `source` become BF16 rows of `target` (its stride
+/// the BF16 row pitch, at least `2·columns`). Each pass gives every slice of
+/// the fused PEs up to R rows: the rows reach slice SRAM by one transfer per
+/// PE, the conversion Main (EXEC mask `0x2b`) writes the BF16 rows and one
+/// transfer per PE writes them out.
+pub fn convert(schedule: &mut Schedule, factor: Factor, source: &Matrix, rows: u64, columns: u64, target: &Matrix,
+    pes: usize) -> Result<(), String> {
+    let width = factor.bytes();
+    let pitch = (width * columns).next_multiple_of(64);
+    let out_pitch = pitch * 2 / width;
+    if source.bits(0) % 32 != 0 || (rows > 1 && source.stride % 32 != 0) || (width * columns) % 32 != 0 {
+        return Err(format!("{factor:?} rows of {columns} columns off 32-byte boundaries"));
+    }
+    if target.bits(0) % 32 != 0 || target.stride < out_pitch.min(2 * columns) || (rows > 1 && target.stride % 32 != 0) {
+        return Err(String::from("BF16 target rows off 32-byte boundaries"));
+    }
+    let slices = 64 * pes as u64;
+    // Rows per slice and pass: SRAM below the BF16 rows holds the FP32 rows.
+    let room = (NARROW_TARGET / pitch).min((0x8_0000 - NARROW_TARGET) / out_pitch);
+    if room == 0 { return Err(format!("FP32 rows of {columns} columns exceed one slice")); }
+    let table = schedule.place(&sram_page_table(), 256);
+    let mut shared = BTreeMap::new();
+    let run = width * columns;
+    let in_frag = run_fragment(source.align | source.stride, run)?;
+    let out_run = 2 * columns;
+    let out_frag = if out_run % 32 == 0 { run_fragment(target.align | target.stride, out_run)? }
+        else { return Err(String::from("BF16 target rows off 32-byte runs")); };
+    let mut first = 0;
+    while first < rows {
+        let per = (rows - first).div_ceil(slices).min(room);
+        let count = (rows - first).min(per * slices);
+        let used = count.div_ceil(per);
+        let units = (per * pitch / width).div_ceil(128);
+        let main = schedule.place(convert_main(factor, 0, NARROW_TARGET, units)?.bytes(), 256);
+        let (mut ins, mut outs) = (Vec::new(), Vec::new());
+        // Per PE: whole slices of `per` rows, then a slice of the rest.
+        for pe in 0..pes as u64 {
+            let (low, high) = ((pe * 64).min(used), ((pe + 1) * 64).min(used));
+            if low == high { continue; }
+            let row = first + low * per;
+            let rows_here = (count - low * per).min((high - low) * per);
+            let (whole, rest) = (rows_here / per, rows_here % per);
+            for (slices_here, rows_each, skip) in [(whole, per, 0), (u64::from(rest > 0), rest, whole)] {
+                if slices_here == 0 { continue; }
+                let at = row + skip * per;
+                let into = Transfer::new(source.at.offset((at * source.stride) as i64),
+                    Address::zero(SLICE_WINDOW + skip * SLICE_STRIDE))
+                    .fragments(in_frag, run)
+                    .axis(2, rows_each, source.stride, pitch)
+                    .axis(3, slices_here, per * source.stride, SLICE_STRIDE);
+                let out = Transfer::new(Address::zero(SLICE_WINDOW + skip * SLICE_STRIDE + NARROW_TARGET),
+                    target.at.offset((at * target.stride) as i64))
+                    .fragments(out_frag, out_run)
+                    .axis(2, rows_each, out_pitch, target.stride)
+                    .axis(3, slices_here, SLICE_STRIDE, per * target.stride);
+                let pe = pe as usize;
+                ins.push((pe, schedule.descriptor(&into, pe, &mut shared)?));
+                outs.push((pe, schedule.descriptor(&out, pe, &mut shared)?));
+            }
+        }
+        // Transfers on one PE complete in posting order; each round posts at
+        // most one transfer per PE.
+        schedule.preamble(table)?;
+        for round in 0..2 {
+            let mut slots = [None; MAX_PES];
+            let mut any = false;
+            for (index, &(pe, offset)) in ins.iter().enumerate() {
+                let nth = ins[..index].iter().filter(|(q, _)| *q == pe).count();
+                if nth == round { slots[pe] = Some(offset); any = true; }
+            }
+            if any { schedule.dma(slots, round as u64)?; }
+        }
+        schedule.wait_dma(0);
+        schedule.wait_dma(1);
+        schedule.load_main(main)?;
+        schedule.exec(false, 0x2b);
+        for round in 0..2 {
+            let mut slots = [None; MAX_PES];
+            let mut any = false;
+            for (index, &(pe, offset)) in outs.iter().enumerate() {
+                let nth = outs[..index].iter().filter(|(q, _)| *q == pe).count();
+                if nth == round { slots[pe] = Some(offset); any = true; }
+            }
+            if any { schedule.dma(slots, round as u64)?; }
+        }
+        schedule.wait_dma(0);
+        schedule.wait_dma(1);
+        first += count;
+    }
+    Ok(())
+}
+
+/// MXFP4 rows into BF16 rows on the vector units ([`crate::compiler::native_mxfp4`]'s
+/// dequantization as a static schedule): `rows` rows of `columns` E2M1 codes
+/// (`codes`, two to a byte, low nibble first) with one E8M0 exponent per 32
+/// codes (`scales`) become BF16 rows of `target`. Per pass every slice of
+/// the fused PEs takes R rows: the FP4 pair table (eight bytes a slice and
+/// the table command, opcode 11), the code rows and the exponent span by
+/// DMA; the exponent Main turns each exponent into the FP32 word
+/// `2^(e−127)` and the register-file load (opcode 13) places the words; the
+/// dequantization Main fetches each code byte as an E4M3 pair through the
+/// table, widens it to FP32, multiplies by its block word and rounds to
+/// BF16; one transfer per PE writes the rows out.
+#[allow(clippy::too_many_arguments)]
+pub fn dequantize_mxfp4(schedule: &mut Schedule, codes: &Matrix, scales: &Matrix, rows: u64, columns: u64,
+    target: &Matrix, pes: usize) -> Result<(), String> {
+    use crate::compiler::native_mxfp4 as fp4;
+    let (k, n) = (columns, rows);
+    if k == 0 || k % 64 != 0 || 2 * k > fp4::FRAGMENT_BYTES || n == 0 || n % 4 != 0 {
+        return Err(format!("MXFP4 rows {n}x{k} off the dequantization geometry"));
+    }
+    let (row_codes, blocks) = (k / 2, k / 32);
+    if codes.bits(0) % 32 != 0 || codes.stride % 32 != 0 || scales.bits(0) % 8 != 0 || target.bits(0) % 32 != 0
+        || target.stride % 32 != 0 {
+        return Err(String::from("MXFP4 rows off their alignment"));
+    }
+    let scale_stride = scales.stride;
+    let rmax = {
+        let by_rows = (fp4::ROW_BYTES / (2 * k)).min(fp4::CODE_BYTES / row_codes);
+        let words = fp4::VRF_WORDS.min(fp4::SCALE_BYTES) - 7;
+        if words < blocks { return Err(String::from("MXFP4 exponents exceed the register file")); }
+        let by_words = if scale_stride == 0 { by_rows } else { (words - blocks) / scale_stride + 1 };
+        (by_rows.min(by_words) / 4) * 4
+    };
+    if rmax < 4 || scale_stride * 4 > 0xffff { return Err(String::from("MXFP4 rows exceed one pass")); }
+    let page = schedule.place(&sram_page_table(), 256);
+    let pair = schedule.place(&fp4::pair_table(), 256);
+    let mut shared = BTreeMap::new();
+    let slices = 64 * pes as u64;
+    // The pair table: eight bytes into each slice.
+    let mut table_slots = [None; MAX_PES];
+    for (pe, slot) in table_slots.iter_mut().enumerate().take(pes) {
+        let transfer = Transfer::new(Address::descriptor(pair, pe),
+            Address::zero(SLICE_WINDOW + fp4::TABLE_SRAM))
+            .axis(0, 1, 8, 8).axis(1, 64, 8, SLICE_STRIDE);
+        *slot = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+    }
+    let vrf_slices = (4_u64 << 32) | (u64::from(slices.ilog2()) << 8);
+    let mut row = 0;
+    while row < n {
+        let left = n - row;
+        let per = rmax.min((4 * (left / (4 * slices))).max(4));
+        let used = (left / per).min(slices);
+        let span = (((per - 1) * scale_stride + blocks) + 7) / 8 * 8;
+        let mut scale = fp4::scale_main()?;
+        let flits = u16::try_from(span / 8).map_err(|_| "MXFP4 exponent span")?;
+        scale.set_u16(0x20, flits)?;
+        scale.set_u32(0x50, u32::from(flits))?;
+        scale.set_u16(0x110, flits)?;
+        let units = span.div_ceil(64);
+        let mut dequant = fp4::dequant_main()?;
+        let code_flits = per * k / 64;
+        dequant.set_u16(0x20, u16::try_from(code_flits).map_err(|_| "MXFP4 code flits")?)?;
+        dequant.set_u32(0x50, u32::try_from(8 * code_flits).map_err(|_| "MXFP4 flits")?)?;
+        dequant.set_u16(0x110, u16::try_from(8 * code_flits).map_err(|_| "MXFP4 packets")?)?;
+        dequant.set_u16(0x46c, blocks as u16)?;
+        dequant.set_u16(0x46e, per as u16)?;
+        dequant.set_u16(0x47e, (scale_stride * 4) as u16)?;
+        let (scale, dequant) = (schedule.place(scale.bytes(), 256), schedule.place(dequant.bytes(), 256));
+        let (mut code_slots, mut scale_slots, mut out_slots) = ([None; MAX_PES], [None; MAX_PES], [None; MAX_PES]);
+        for pe in 0..pes {
+            let here = used.saturating_sub(64 * pe as u64).min(64);
+            if here == 0 { continue; }
+            let first = row + 64 * pe as u64 * per;
+            let code = Transfer::new(codes.at.offset((first * codes.stride) as i64),
+                Address::zero(SLICE_WINDOW + fp4::CODE_SRAM))
+                .axis(0, 1, row_codes, row_codes)
+                .axis(1, per, codes.stride, row_codes)
+                .axis(2, here, per * codes.stride, SLICE_STRIDE);
+            code_slots[pe] = Some(schedule.descriptor(&code, pe, &mut shared)?);
+            let exponents = Transfer::new(scales.at.offset((first * scale_stride) as i64),
+                Address::zero(SLICE_WINDOW + fp4::SCALE_SRAM))
+                .axis(0, 1, span, span)
+                .axis(1, here, per * scale_stride, SLICE_STRIDE);
+            scale_slots[pe] = Some(schedule.descriptor(&exponents, pe, &mut shared)?);
+            let out = Transfer::new(Address::zero(SLICE_WINDOW + fp4::ROW_SRAM),
+                target.at.offset((first * target.stride) as i64))
+                .axis(0, 1, 2 * k, 2 * k)
+                .axis(1, per, 2 * k, target.stride)
+                .axis(2, here, SLICE_STRIDE, per * target.stride);
+            out_slots[pe] = Some(schedule.descriptor(&out, pe, &mut shared)?);
+        }
+        schedule.preamble(page)?;
+        schedule.dma(table_slots, 0)?;
+        schedule.wait_dma(0);
+        schedule.push(TucCommand::registers(11, [0, 1, 0, 0], false)?,
+            vec![Cell::immediate(fp4::TABLE_OPERANDS[0]), Cell::immediate(fp4::TABLE_OPERANDS[1])]);
+        schedule.dma(code_slots, 0)?;
+        schedule.wait_dma(0);
+        schedule.dma(scale_slots, 0)?;
+        schedule.wait_dma(0);
+        schedule.load_main(scale)?;
+        schedule.exec(false, 0x2b);
+        schedule.push(TucCommand::registers(13, [0, 1, 2, 3], false)?, vec![
+            Cell::immediate((units << 32) | fp4::WORD_SRAM), Cell::immediate(vrf_slices),
+            Cell::immediate((8 * units) << 16), Cell::immediate(0)]);
+        schedule.push(TucCommand::wait(true, 0, 0), Vec::new());
+        schedule.load_main(dequant)?;
+        schedule.exec(false, 0x2b);
+        schedule.dma(out_slots, 0)?;
+        schedule.wait_dma(0);
+        row += used * per;
+    }
+    Ok(())
+}
+
+/// BF16 score rows into BF16 probability rows on the vector units, in
+/// place: `blocks` blocks of `rows` rows (at most 16) of `run` scores, block
+/// j at `scores.at + j·block_stride`, rows `scores.stride` apart. Block j
+/// takes slice j of the fused PEs (64 per PE and pass); the maximum and the
+/// exponential sum Mains (EXEC mask `0x20b`) reduce every row into the
+/// vector register file, the probability Main (EXEC mask `0x2b`) writes
+/// `bf16(exp(x − max) / sum)` over the scores ([`crate::compiler::native_softmax`]'s
+/// row Mains).
+pub fn softmax(schedule: &mut Schedule, scores: &Matrix, rows: u64, run: u64, blocks: u64, block_stride: u64,
+    pes: usize) -> Result<(), String> {
+    use crate::compiler::native_softmax as soft;
+    if rows == 0 || rows > soft::VECTOR_HEADS || run == 0 || run % 16 != 0 || run > 4096 {
+        return Err(format!("softmax rows {rows}x{run} off the vector row Mains"));
+    }
+    let bytes = 2 * run;
+    if scores.bits(0) % 32 != 0 || (rows > 1 && scores.stride % 32 != 0) || block_stride % 32 != 0 {
+        return Err(String::from("softmax rows off 32-byte boundaries"));
+    }
+    let page = schedule.place(&sram_page_table(), 256);
+    let images = schedule.place(&soft::decode_probability_images(rows, run, 0)?, 256);
+    let main = |index: u64| index * soft::DECODE_MAIN_STEP;
+    let piece = |index: u64| soft::DECODE_PIECES + 64 * index;
+    let frag = run_fragment(scores.align | scores.stride | block_stride, bytes)?;
+    let mut shared = BTreeMap::new();
+    let per_pass = 64 * pes as u64;
+    let mut first = 0;
+    while first < blocks {
+        let count = (blocks - first).min(per_pass);
+        let (mut ins, mut outs) = ([None; MAX_PES], [None; MAX_PES]);
+        for pe in 0..pes {
+            let here = count.saturating_sub(64 * pe as u64).min(64);
+            if here == 0 { continue; }
+            let at = scores.at.offset(((first + 64 * pe as u64) * block_stride) as i64);
+            let into = Transfer::new(at, Address::zero(SLICE_WINDOW))
+                .fragments(frag, bytes)
+                .axis(2, rows, scores.stride, bytes)
+                .axis(3, here, block_stride, SLICE_STRIDE);
+            ins[pe] = Some(schedule.descriptor(&into, pe, &mut shared)?);
+            let out = Transfer::new(Address::zero(SLICE_WINDOW), at)
+                .fragments(frag, bytes)
+                .axis(2, rows, bytes, scores.stride)
+                .axis(3, here, SLICE_STRIDE, block_stride);
+            outs[pe] = Some(schedule.descriptor(&out, pe, &mut shared)?);
+        }
+        schedule.preamble(page)?;
+        schedule.dma(ins, 0)?;
+        schedule.wait_dma(0);
+        for (row, index) in [(1_u64, 0_u64), (2, 1)] {
+            for (sfr, part) in [(0xff_0100_u64, 0_u64), (0xff_0140, 0), (0xff_0180, row), (0xff_01c0, 0)] {
+                schedule.load_sfr(sfr, images, piece(part), 64)?;
+            }
+            schedule.load_main_at(images, main(index))?;
+            schedule.exec(false, 0x20b);
+        }
+        schedule.load_main_at(images, main(2))?;
+        schedule.exec(false, 0x2b);
+        schedule.dma(outs, 0)?;
+        schedule.wait_dma(0);
+        first += count;
+    }
+    Ok(())
+}
+
+/// Non-overlapping patches into rows: per batch point the patch at
+/// `(py, px)` becomes row `py·OW + px` of `target`, `channels·kh·kw` BF16
+/// elements in `(c, ky, kx)` order (`kh = 1` and `oh = 1` for one spatial
+/// axis). `source` is the batch point's `[C, H, W]` with unit stride along
+/// W and `y_stride`, `c_stride` elements; one tensor DMA per batch point
+/// moves runs of `kw` elements, the channels spread over the fused PEs.
+#[allow(clippy::too_many_arguments)]
+pub fn patches(schedule: &mut Schedule, source: Address, channels: u64, (c_stride, y_stride): (u64, u64),
+    (kh, kw): (u64, u64), (oh, ow): (u64, u64), target: &Matrix, pes: usize) -> Result<(), String> {
+    let k = channels * kh * kw;
+    if target.stride < 2 * k || target.stride % 32 != 0 { return Err(String::from("patch rows off their pitch")); }
+    let mut shared = BTreeMap::new();
+    let mut slots = [None; MAX_PES];
+    let per = channels.div_ceil(pes as u64);
+    for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+        let first = pe as u64 * per;
+        if first >= channels { continue; }
+        let count = per.min(channels - first);
+        let transfer = Transfer::new(source.offset((2 * first * c_stride) as i64),
+            target.at.offset((2 * first * kh * kw) as i64))
+            .axis(0, 1, 2 * kw, 2 * kw)
+            .axis(1, ow, 2 * kw, target.stride)
+            .axis(2, oh, 2 * kh * y_stride, ow * target.stride)
+            .axis(3, kh, 2 * y_stride, 2 * kw)
+            .axis(4, count, 2 * c_stride, 2 * kh * kw);
+        *slot = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+    }
+    schedule.dma(slots, 0)?;
+    schedule.wait_dma(0);
+    Ok(())
+}
+
+/// Slice SRAM of the combining passes, 4 KiB apart: the slot's row chunk,
+/// its bias (and BF16 staging), its weight pattern, two step areas, two
+/// running sums and the rounded output.
+const COMBINE_ROW: u64 = 0x0;
+const COMBINE_BIAS: u64 = 0x1000;
+const COMBINE_STAGE: u64 = 0x2000;
+const COMBINE_WEIGHT: u64 = 0x3000;
+const COMBINE_STEPS: [u64; 2] = [0x4000, 0x5000];
+const COMBINE_SUMS: [u64; 2] = [0x6000, 0x7000];
+const COMBINE_OUT: u64 = 0x8000;
+
+/// One slot of a combination: its FP32 row of the product, the bias run it
+/// adds (FP32 when `wide`, else BF16) and the 256-byte pattern of the weight
+/// it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    pub row: Address,
+    pub bias: Option<(Address, bool)>,
+    pub weight: Option<Address>,
+}
+
+/// Slot rows into output rows on the vector units: per slot `(row + bias) ·
+/// weight`, the slots summed in slot order into `outputs[0]` (`sum`), or
+/// each slot into `outputs[s]`. Each slice of the fused PEs holds one
+/// 128-element chunk of the N channels: the chunks of a slot's row, bias and
+/// weight pattern arrive by one transfer per PE, the pair Mains add,
+/// multiply and sum, and the last step of an output rounds to `element`.
+pub fn combine(schedule: &mut Schedule, slots: &[Slot], channels: u64, outputs: &[Address], sum: bool,
+    element: MatrixOutput, pes: usize) -> Result<(), String> {
+    use crate::compiler::native_stream::Pair;
+    let chunks = channels.div_ceil(128);
+    if chunks > 64 * pes as u64 { return Err(format!("{channels} channels exceed one chunk a slice")); }
+    if channels % 16 != 0 { return Err(format!("{channels} channels off whole flits")); }
+    let table = schedule.place(&sram_page_table(), 256);
+    let mut shared = BTreeMap::new();
+    let out_bytes = element_bytes(element);
+    let wide_out = element == MatrixOutput::F32;
+    // Chunk c of a run of `bytes`-byte elements into (or out of) slice c of
+    // the PE's slices at `offset`; the row's last chunk moves its own
+    // channels.
+    let spread = |schedule: &mut Schedule, shared: &mut BTreeMap<Vec<u8>, BlockId>, run: Address, bytes: u64, offset: u64,
+        into: bool| -> Result<(), String> {
+        let chunk = 128 * bytes;
+        let (mut whole_slots, mut tail_slots) = ([None; MAX_PES], [None; MAX_PES]);
+        for pe in 0..pes {
+            let first = 64 * pe as u64;
+            if first >= chunks { continue; }
+            let here = (chunks - first).min(64);
+            let whole = if first + here == chunks && channels % 128 != 0 { here - 1 } else { here };
+            let at = run.offset((first * chunk) as i64);
+            let slice = Address::zero(SLICE_WINDOW + offset);
+            if whole > 0 {
+                let transfer = if into {
+                    Transfer::new(at, slice).axis(0, 1, chunk, chunk).axis(1, whole, chunk, SLICE_STRIDE)
+                } else {
+                    Transfer::new(slice, at).axis(0, 1, chunk, chunk).axis(1, whole, SLICE_STRIDE, chunk)
+                };
+                whole_slots[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            }
+            if whole < here {
+                let rest = (channels % 128) * bytes;
+                let at = at.offset((whole * chunk) as i64);
+                let frag = store_fragment(at.align() | rest, rest);
+                let slice = Address::zero(SLICE_WINDOW + whole * SLICE_STRIDE + offset);
+                let transfer = if into { Transfer::new(at, slice) } else { Transfer::new(slice, at) }.fragments(frag, rest);
+                tail_slots[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
+            }
+        }
+        schedule.dma(whole_slots, 8)?;
+        if tail_slots.iter().any(Option::is_some) { schedule.dma(tail_slots, 9)?; }
+        schedule.wait_dma(8);
+        schedule.wait_dma(9);
+        Ok(())
+    };
+    let pair = |schedule: &mut Schedule, pair: Pair, first: u64, second: u64, target: u64, wide: bool|
+        -> Result<(), String> {
+        let main = schedule.place(pair_main(pair, first, second, target, 1, wide)?.bytes(), 256);
+        schedule.load_main(main)?;
+        schedule.set_sfr(0xff_1230, 8, crate::compiler::native_stream::BRANCH_COUNT16)?;
+        schedule.exec(false, 0x2b);
+        Ok(())
+    };
+    schedule.preamble(table)?;
+    let mut running: Option<u64> = None;
+    for (index, slot) in slots.iter().enumerate() {
+        let writes = !sum || index + 1 == slots.len();
+        let adds = sum && index > 0;
+        let mut left = usize::from(slot.bias.is_some()) + usize::from(slot.weight.is_some()) + usize::from(adds);
+        if left == 0 && !(sum && index == 0 && !writes) { return Err(String::from("a slot of no steps")); }
+        // A first slot of no steps is the running sum itself.
+        let start = if left == 0 { COMBINE_SUMS[0] } else { COMBINE_ROW };
+        spread(schedule, &mut shared, slot.row, 4, start, true)?;
+        let mut value = start;
+        let mut step = 0;
+        // The target of the next step: the output, a running sum, a step area.
+        let mut target = |left: usize, value: u64, running: Option<u64>| -> (u64, bool) {
+            if left == 0 && writes { return (COMBINE_OUT, wide_out); }
+            if left == 0 { return (if running == Some(COMBINE_SUMS[0]) { COMBINE_SUMS[1] } else { COMBINE_SUMS[0] }, true); }
+            step += 1;
+            let area = COMBINE_STEPS[step % 2];
+            (if area == value { COMBINE_STEPS[(step + 1) % 2] } else { area }, true)
+        };
+        if let Some((bias, wide)) = slot.bias {
+            spread(schedule, &mut shared, bias, if wide { 4 } else { 2 }, if wide { COMBINE_BIAS } else { COMBINE_STAGE }, true)?;
+            if !wide {
+                let main = schedule.place(widen_main(COMBINE_STAGE, COMBINE_BIAS, 1)?.bytes(), 256);
+                schedule.load_main(main)?;
+                schedule.exec(false, 0x2b);
+            }
+            left -= 1;
+            let (to, wide) = target(left, value, running);
+            pair(schedule, Pair::Add, value, COMBINE_BIAS, to, wide)?;
+            value = to;
+        }
+        if let Some(pattern) = slot.weight {
+            let mut transfers = [None; MAX_PES];
+            for (pe, slot) in transfers.iter_mut().enumerate().take(pes) {
+                let transfer = Transfer::new(pattern, Address::zero(SLICE_WINDOW + COMBINE_WEIGHT))
+                    .axis(0, 1, 256, 256).axis(1, 2, 0, 256).axis(2, 64, 0, SLICE_STRIDE);
+                *slot = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+            }
+            schedule.dma(transfers, 8)?;
+            schedule.wait_dma(8);
+            left -= 1;
+            let (to, wide) = target(left, value, running);
+            pair(schedule, Pair::Mul, value, COMBINE_WEIGHT, to, wide)?;
+            value = to;
+        }
+        if adds {
+            let previous = running.ok_or("running sum")?;
+            left -= 1;
+            let (to, wide) = target(left, value, running);
+            pair(schedule, Pair::Add, previous, value, to, wide)?;
+            value = to;
+        }
+        if writes {
+            spread(schedule, &mut shared, outputs[if sum { 0 } else { index }], out_bytes, COMBINE_OUT, false)?;
+        } else {
+            running = Some(value);
+        }
+    }
+    Ok(())
+}
+
+/// Slice SRAM offset of the K-group Commit packets.
+const fn cross_slice_commit() -> u64 { stationary::COMMIT as u64 }
+
+/// Where a standalone routine finds the linear-memory spans a schedule
+/// names: the scratch span and the constants, as guest linear offsets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spans {
+    pub scratch: u64,
+    pub constants: u64,
+}
+
+/// Cell kinds of the ring table: the value, plus the data block, plus the
+/// data block through the lead PE window, plus the linear base.
+const KIND_VALUE: u64 = 0;
+const KIND_LOCAL: u64 = 1;
+const KIND_GLOBAL: u64 = 2;
+const KIND_LINEAR: u64 = 3;
+
+/// The data block of `schedule`: its blocks at their alignments; answers the
+/// bytes and each block's offset.
+fn layout(schedule: &Schedule) -> (Vec<u8>, Vec<u64>) {
+    let mut data = Vec::new();
+    let mut places = Vec::with_capacity(schedule.blocks.len());
+    for block in &schedule.blocks {
+        let at = data.len().next_multiple_of(block.alignment as usize);
+        data.resize(at, 0);
+        data.extend_from_slice(&block.bytes);
+        places.push(at as u64);
+    }
+    (data, places)
+}
+
+/// A cell or field address as (kind, value): relocatable bases into a ring
+/// table kind, the rest refused.
+fn resolve(at: Address, bits: u64, places: &[u64], spans: Spans) -> Result<(u64, u64), String> {
+    if at.index.is_some() { return Err(String::from("an indexed cell in a standalone routine")); }
+    let place = |block: BlockId| places.get(block.0 as usize).copied().ok_or("a cell names no block");
+    Ok(match at.base {
+        Base::Zero => (KIND_VALUE, at.addend as u64 | bits),
+        Base::Block(block) => (KIND_LOCAL, (place(block)? as i64 + at.addend) as u64 | bits),
+        Base::Global(block) => (KIND_GLOBAL, (place(block)? as i64 + at.addend) as u64 | bits),
+        Base::Linear => (KIND_LINEAR, at.addend as u64 | bits),
+        Base::Scratch => (KIND_LINEAR, (spans.scratch as i64 + at.addend) as u64 | bits),
+        Base::Constant => (KIND_LINEAR, (spans.constants as i64 + at.addend) as u64 | bits),
+        Base::Word(_) | Base::Value(_) => return Err(String::from("an invocation-word cell in a standalone routine")),
+    })
+}
+
+/// The ring table of `schedule`: per batch a header word (cells, words, the
+/// previous batch's command count), its cells as (value, kind | index << 8)
+/// pairs and its command words, the operand fields naming the batch's half
+/// of the cells. A zero header ends the table.
+fn ring_table(schedule: &Schedule, places: &[u64], spans: Spans, overlap: bool) -> Result<Vec<u8>, String> {
+    let mut table = Vec::new();
+    let mut previous = 0_u64;
+    let mut start = 0;
+    let mut half = 0_u32;
+    while start < schedule.commands.len() {
+        let mut end = start;
+        let mut cells = 0;
+        while end < schedule.commands.len() && end - start < BATCH_COMMANDS
+            && cells + schedule.commands[end].cells.len() <= BATCH_CELLS {
+            cells += schedule.commands[end].cells.len();
+            end += 1;
+        }
+        if end == start { return Err(String::from("a command needs more operand cells than a batch holds")); }
+        let batch = &schedule.commands[start..end];
+        let header = cells as u64 | ((batch.len() as u64) << 16) | (previous << 32);
+        table.extend_from_slice(&header.to_le_bytes());
+        let mut index = half * BATCH_CELLS as u32;
+        let mut words = Vec::with_capacity(batch.len());
+        for command in batch {
+            let mut word = command.word;
+            for (slot, cell) in command.cells.iter().enumerate() {
+                let shift = 19 - 6 * slot as u32;
+                word = (word & !(63 << shift)) | (index << shift);
+                let (kind, value) = resolve(cell.at, cell.bits, places, spans)?;
+                table.extend_from_slice(&value.to_le_bytes());
+                table.extend_from_slice(&(kind | (u64::from(index) << 8)).to_le_bytes());
+                index += 1;
+            }
+            words.push(word);
+        }
+        for word in &words { table.extend_from_slice(&word.to_le_bytes()); }
+        if words.len() % 2 == 1 { table.extend_from_slice(&0_u32.to_le_bytes()); }
+        previous = if overlap { batch.len() as u64 } else { 0 };
+        half ^= 1;
+        start = end;
+    }
+    table.extend_from_slice(&0_u64.to_le_bytes());
+    Ok(table)
+}
+
+/// Polls of one ring wait (about 3 s).
+const POLL_LIMIT: u64 = 0x10_0000;
+/// Status of an expired ring wait.
+pub const TIMEOUT_STATUS: u64 = 37;
+const FRAME_BYTES: u32 = 128;
+/// Frame words: the four cell bases (0, data, data through the window, the
+/// linear base).
+const BASES: u32 = 96;
+
+/// The schedule as a callable: X0 the table of invocation words (guest
+/// addresses and values, eight bytes each), X20 the guest linear base,
+/// `spans` the linear offsets of its scratch span and constants; answers
+/// X0 = 0, or [`TIMEOUT_STATUS`] when a ring wait expires. The routine writes the
+/// descriptor fields, cleans their lines, then feeds the ring table batch by
+/// batch: with `overlap` a batch's cells take the half the batch two back
+/// used once that batch left the ring, else every batch waits for an empty
+/// ring.
+pub fn emit(a: &mut RngdAssembler, schedule: &Schedule, pes: usize, spans: Spans, overlap: bool)
+    -> Result<(), String> {
+    let (mut data, places) = layout(schedule);
+    // Fields: relocatable ones the entry writes; the rest in place.
+    let mut fields = Vec::new();
+    for (block, &place) in schedule.blocks.iter().zip(&places) {
+        for &(offset, at) in &block.fields {
+            let field = place + u64::from(offset);
+            if at.base == Base::Zero && at.index.is_none() {
+                data[field as usize..field as usize + 8].copy_from_slice(&(at.addend as u64).to_le_bytes());
+            } else {
+                fields.push((field, at));
+            }
+        }
+    }
+    let table = ring_table(schedule, &places, spans, overlap)?;
+    let skip = a.label();
+    a.b(skip)?;
+    let data_at = a.append_data_aligned(&data, 256)?;
+    let ring = a.append_data_aligned(&table, 8)?;
+    a.bind(skip)?;
+    a.reserve_stack(FRAME_BYTES)?;
+    for register in 19..=30_u8 {
+        if register == 20 { continue; }
+        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    // X22 data block, X21 lead PE window, X23 data through the window.
+    a.adr(22, data_at)?;
+    a.mov_imm64(21, 0)?;
+    if pes > 1 {
+        a.mov_imm64(3, 0xfffe0)?;
+        a.load(Width::Dword, 2, 3, 0)?;
+        a.load(Width::Dword, 4, 3, 8)?;
+        a.add_imm64(2, 2, 0x80)?;
+        a.lsl_imm64(2, 2, 3)?;
+        a.mov_imm64(3, 3)?;
+        a.and_reg64(4, 4, 3)?;
+        a.add_reg64(2, 2, 4)?;
+        a.lsl_imm64(21, 2, 29)?;
+    }
+    a.add_reg64(23, 22, 21)?;
+    a.store(Width::Dword, 31, 31, BASES)?;
+    a.store(Width::Dword, 22, 31, BASES + 8)?;
+    a.store(Width::Dword, 23, 31, BASES + 16)?;
+    a.store(Width::Dword, 20, 31, BASES + 24)?;
+    a.mov_reg64(24, 0)?;
+    // Fields, then their lines to the point of coherency. X1 = base +
+    // addend (+ the scaled index integer).
+    let mut lines = std::collections::BTreeSet::new();
+    for &(field, at) in &fields {
+        let place = |block: BlockId| places.get(block.0 as usize).copied().ok_or("a field names no block");
+        let (register, addend) = match at.base {
+            Base::Zero => (31, at.addend),
+            Base::Linear => (20, at.addend),
+            Base::Scratch => (20, at.addend + spans.scratch as i64),
+            Base::Constant => (20, at.addend + spans.constants as i64),
+            Base::Block(block) => (22, at.addend + place(block)? as i64),
+            Base::Global(block) => (23, at.addend + place(block)? as i64),
+            Base::Word(word) => {
+                a.load(Width::Dword, 3, 24, 8 * word)?;
+                a.add_reg64(3, 3, 20)?;
+                (3, at.addend)
+            }
+            Base::Value(word) => { a.load(Width::Dword, 3, 24, 8 * word)?; (3, at.addend) }
+        };
+        a.mov_imm64(1, addend as u64)?;
+        if register == 31 { a.mov_imm64(4, 0)?; a.add_reg64(1, 4, 1)?; } else { a.add_reg64(1, register, 1)?; }
+        if let Some(index) = at.index {
+            // X4 = the integer at guest word + offset, sign-extended.
+            a.load(Width::Dword, 4, 24, 8 * index.word)?;
+            a.add_reg64(4, 4, 20)?;
+            a.mov_imm64(5, index.offset as u64)?;
+            a.add_reg64(4, 4, 5)?;
+            match index.bytes {
+                4 => a.emit_word(0xb980_0000 | (4 << 5) | 4), // ldrsw x4, [x4]
+                8 => a.load(Width::Dword, 4, 4, 0)?,
+                other => return Err(format!("an index of {other} bytes")),
+            }
+            a.mov_imm64(5, index.scale as u64)?;
+            a.mul_reg64(4, 4, 5)?;
+            a.add_reg64(1, 1, 4)?;
+        }
+        a.mov_imm64(2, field)?;
+        a.add_reg64(2, 22, 2)?;
+        a.store(Width::Dword, 1, 2, 0)?;
+        lines.insert(field / 64);
+    }
+    a.dsb_sy();
+    for line in lines {
+        a.mov_imm64(2, line * 64)?;
+        a.add_reg64(2, 22, 2)?;
+        a.dc_cvac(2)?;
+    }
+    a.dsb_sy();
+    // X9 TUC page, X11 ring tail, X25 table cursor, X10 the cell bases.
+    let (next, ready, cells, words, publish, finished, stalled, drain, done) =
+        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    a.adr(25, ring)?;
+    a.mov_imm64(9, 0x0c00_0000)?;
+    a.load(Width::Dword, 11, 9, 0x28)?;
+    a.add_imm64(10, 31, BASES as u16)?;
+    a.bind(next)?;
+    a.emit_word(0xf840_8400 | (25 << 5) | 2); // ldr x2, [x25], #8
+    a.cmp_imm64(2, 0)?;
+    a.b_cond(Condition::Eq, finished)?;
+    a.emit_word(0x9240_3c00 | (2 << 5) | 3); // and x3, x2, #0xffff
+    a.emit_word(0xd350_7c00 | (2 << 5) | 4); // ubfx x4, x2, #16, #16
+    a.lsr_imm64(5, 2, 32)?;
+    a.mov_imm64(16, POLL_LIMIT)?;
+    let poll = a.label();
+    a.bind(poll)?;
+    a.load(Width::Dword, 6, 9, 0x20)?;
+    a.sub_reg64(7, 11, 6)?;
+    a.emit_word(0x9240_1400 | (7 << 5) | 7); // and x7, x7, #63
+    a.cmp_reg64(7, 5)?;
+    a.b_cond(Condition::Ls, ready)?;
+    a.sub_imm64(16, 16, 1)?;
+    a.cmp_imm64(16, 0)?;
+    a.b_cond(Condition::Ne, poll)?;
+    a.b(stalled)?;
+    a.bind(ready)?;
+    a.bind(cells)?;
+    a.cmp_imm64(3, 0)?;
+    a.b_cond(Condition::Eq, words)?;
+    a.emit_word(0xa8c1_0000 | (7 << 10) | (25 << 5) | 6); // ldp x6, x7, [x25], #16
+    a.emit_word(0x9240_0400 | (7 << 5) | 8); // and x8, x7, #3
+    a.emit_word(0xf860_7800 | (8 << 16) | (10 << 5) | 8); // ldr x8, [x10, x8, lsl #3]
+    a.add_reg64(6, 6, 8)?;
+    a.lsr_imm64(7, 7, 8)?;
+    a.add_imm64(7, 7, 0x40)?;
+    a.emit_word(0xf820_7800 | (7 << 16) | (9 << 5) | 6); // str x6, [x9, x7, lsl #3]
+    a.sub_imm64(3, 3, 1)?;
+    a.b(cells)?;
+    a.bind(words)?;
+    let word = a.label();
+    a.bind(word)?;
+    a.cmp_imm64(4, 0)?;
+    a.b_cond(Condition::Eq, publish)?;
+    a.emit_word(0xb840_4400 | (25 << 5) | 6); // ldr w6, [x25], #4
+    a.emit_word(0x9240_1400 | (11 << 5) | 7); // and x7, x11, #63
+    a.add_imm64(7, 7, 0x40)?;
+    a.emit_word(0xb820_7800 | (7 << 16) | (9 << 5) | 6); // str w6, [x9, x7, lsl #2]
+    a.add_imm64(11, 11, 1)?;
+    a.sub_imm64(4, 4, 1)?;
+    a.b(word)?;
+    a.bind(publish)?;
+    a.add_imm64(25, 25, 7)?;
+    a.emit_word(0x927d_f000 | (25 << 5) | 25); // and x25, x25, #~7
+    a.dsb_sy();
+    a.emit_word(0x9240_1400 | (11 << 5) | 11); // and x11, x11, #63
+    a.store(Width::Dword, 11, 9, 0x28)?;
+    a.b(next)?;
+    // The last batch retires.
+    a.bind(finished)?;
+    a.mov_imm64(16, POLL_LIMIT)?;
+    a.bind(drain)?;
+    a.load(Width::Dword, 6, 9, 0x20)?;
+    a.cmp_reg64(6, 11)?;
+    a.b_cond(Condition::Eq, done)?;
+    a.sub_imm64(16, 16, 1)?;
+    a.cmp_imm64(16, 0)?;
+    a.b_cond(Condition::Ne, drain)?;
+    a.bind(stalled)?;
+    a.mov_imm64(0, TIMEOUT_STATUS)?;
+    let out = a.label();
+    a.b(out)?;
+    a.bind(done)?;
+    a.dsb_sy();
+    a.mov_imm64(0, 0)?;
+    a.bind(out)?;
+    for register in 19..=30_u8 {
+        if register == 20 { continue; }
+        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
+    }
+    a.release_stack(FRAME_BYTES)?;
+    a.ret(30)
+}
+
+/// [`emit`] as a whole text.
+pub fn routine(schedule: &Schedule, pes: usize, spans: Spans, overlap: bool) -> Result<Vec<u8>, String> {
+    let mut a = RngdAssembler::new();
+    emit(&mut a, schedule, pes, spans, overlap)?;
+    a.finish()
+}

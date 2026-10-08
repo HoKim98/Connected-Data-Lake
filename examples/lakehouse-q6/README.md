@@ -145,17 +145,17 @@ callee takes its ten argument words in registers, so a gateway on the LLVM
 AOT emitter (`--polytime-emitter llvm`) serves it through the linear class
 (`contrib/polytime-machine-npu/docs/furiosa/rngd/LINEAR_OFFLOAD.md`):
 
-- `contrib/polytime-fxb-compiler/src/native_scan.rs` replaces the record with
+- `contrib/polytime-machine-npu/src/compiler/native_scan.rs` replaces the record with
   a PE core body once it agrees with the filtered product sum on eight
   PolyASM interpreter probes; the total keeps exact `i128` products.
-- A polylogy claim leases a free RNGD card. Each call moves only the pages of
+- A polylogy plan group holds a free RNGD card. Each call moves only the pages of
   its four columns and bounds the card lacks or holds stale, so the column
   buffers `src/content.rs` keeps for an object key stay on the card while
   that key stands, and an `evict=true` query moves them again.
-- `POLYTIME_PLACEMENT` places each call on the lane body, the host `Q6Scan`
-  kernel or the card; the default `efficiency` scores `E = host / (device +
-  transfer + launch)` with `polylogy_graph::offload_efficiency` and offloads
-  above 1.1.
+- Each call runs on the lane body, the host `Q6Scan` kernel or the card: the
+  placement scores `E = host / (device + transfer + launch)` with
+  `polylogy_graph::offload_efficiency` and offloads where polylogy admits it
+  (`E > 1`).
 
 ```sh
 CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
@@ -208,6 +208,5 @@ throughput in M rows/s, ratio to A2 with its Welch interval:
   the card lacks keep E at or below 0.23 for any card body. Card-resident
   columns cross E = 1.1 at a card call of 0.051 ms (66 GB/s, 6.0M rows) or
   0.71 ms (47 GB/s, 60M rows): 29–43 times the PE core body.
-- `POLYTIME_PLACEMENT_REPORT=<calls>` prints one placement tally per that
-  many calls (calls per side, bytes up and down, E min/mean/max, pending
-  bytes); the benchmark sets it to the file count, one tally per query.
+- The placement prints the calls per side and the latest E at every power of
+  two calls and every 256 calls.

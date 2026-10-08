@@ -23,6 +23,9 @@ polytime-backend-jit = { workspace = true, features = ["std"] }
 polytime-core = { workspace = true, features = ["std"] }
 polytime-machine-host = { workspace = true, features = ["std"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "std"] }
+# 공유 객체, 조각 객체, 조율 기록이 드는 뿌리.
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-fs = { workspace = true, features = ["std", "store"] }
 
 # 같은 LLVM 21 을 워크스페이스의 다른 소비자와 같은 정적 링크 방식으로 묶는다.
 inkwell = { version = "=0.8", default-features = false, features = [

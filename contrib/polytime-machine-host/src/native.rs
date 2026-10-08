@@ -286,6 +286,23 @@ pub enum Entered {
     ///
     /// The emitted call takes no argument and consumes no result.
     RuntimeWorkWakeCurrent,
+
+    /// Answers the elementary row of this opcode through its host entry.
+    ///
+    /// The emitted call follows the host C ABI `fn(u64) -> u64`, or
+    /// `fn(u64, u64) -> u64` for a two-operand row, over the operand words
+    /// exactly as the registers hold them, and the answer word is written
+    /// back whole. [`crate::library::elementary_symbol`] names the entry.
+    Elementary(::polyasm_format::executable::Opcode),
+
+    /// Answers the operator row of this opcode through its host entry.
+    ///
+    /// The emitted call follows the host C ABI `fn(u64, u64) -> u64` over the
+    /// descriptor address the row's register holds and the guest memory base
+    /// the second argument register keeps, and the status word is written
+    /// back whole into guest register zero, where the call the row is
+    /// answers. [`crate::library::operator_symbol`] names the entry.
+    Operator(::polyasm_format::executable::Opcode),
 }
 
 /// One entry whose target this machine had no address to write.

@@ -1,176 +1,382 @@
-//! Qwen2.5 decoder bound to the published single-file BF16 checkpoint.
+//! Qwen2 decoder in the structure of its reference, the model the published
+//! `furiosa-ai/Qwen2.5-0.5B-Instruct` artifact runs:
+//! `furiosa.models.language.architecture.qwen2.Qwen2ForCausalLM` with its
+//! layers (`LinearLayer`, `RMSNormLayer`, `SiLULayer`, NeoX
+//! `RotaryEmbeddingLayer` over the FP32 rotary matrix cache) and the LLM
+//! attention backend (paged cache of block size one, explicit
+//! `q @ kᵀ * scale`, boolean mask at `finfo(bfloat16).min`, softmax,
+//! `@ v`): one `wasm_direct_core::math::op` call per reference operator, in
+//! the reference order and dtypes, over the published BF16 checkpoint. The
+//! geometry comes from the checkpoint's `config.json`.
 
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::{ptr, sync::atomic::{AtomicPtr, AtomicU8, Ordering}};
-use dynmodel::{index::Index, safetensors::Safetensors};
-#[cfg(feature = "wide-window")]
-use crate::wide::project;
-#[cfg(feature = "hybrid-functional")]
-use crate::hybrid::project;
-use wasm_direct_core::{fs::{File, FileOptions}, math::{attention::{Bfloat16, KeyValue, SplitKvCache}, decoder::Math, elementary::Portable, neural::silu, transformer::rms_norm, weights::{Dtype, Weights}}, path::PathBuf};
+use serde_json::Value;
+use wasm_direct_core::{
+    fs::{File, FileOptions},
+    math::{kernel::code, op::{self, Tensor, View}},
+    path::PathBuf,
+};
+use wasm_direct_service_ai_inference_protocol::{request::TOP_LOGPROBS, sampling::{Bf16Table, Sample}};
 
 use crate::tokenizer::OfficialTokenizer;
 
-#[path = "stage_model.rs"]
-mod stages;
-
 const DIRECTORY: &str = "/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct";
 const WEIGHTS_FILE: &str = "params-Qwen2.5-0.5B-Instruct-qwen2-24L-W16A16KV16-shard_size=5000000000-468ddb3c2472c3443ecb71e0f86cd692c5ac3b1ba5fed525c8585fa6004f8db1.safetensors/model.safetensors";
-const WEIGHTS_BYTES: u64 = 996_486_584;
-pub const WIDTH: usize = 896;
-const HIDDEN: usize = 4864;
-#[cfg(feature = "fused-projections")]
-const QKV_ROWS: usize = WIDTH + 2 * K_HEADS * HEAD;
-#[cfg(feature = "fused-projections")]
-const GATE_UP_ROWS: usize = 2 * HIDDEN;
-const Q_HEADS: usize = 14;
-const K_HEADS: usize = 2;
-const HEAD: usize = 64;
-const LAYERS: usize = 24;
-const VOCAB: usize = 151_936;
-const CONTEXT: usize = 32768;
-const EPSILON: f32 = 1e-6;
-type TensorIndex = Index<'static, 300, 4>;
-type Weight = Weights<'static, Dtype>;
-type Cache = SplitKvCache<K_HEADS, HEAD, Bfloat16, Vec<[[Bfloat16; HEAD]; K_HEADS]>>;
+const CONFIG_FILE: &str = "config.json";
 
-fn contracted(weights: &[f32], inputs: &[f32], output: &mut [f32]) -> Option<()> {
-    let columns = inputs.len();
-    if weights.len() != output.len().checked_mul(columns)? { return None; }
-    for (row, result) in output.iter_mut().enumerate() {
-        for (column, &value) in inputs.iter().enumerate() {
-            *result += weights[row * columns + column] * value;
-        }
-    }
-    Some(())
+/// `Qwen2Config`: the fields the forward pass reads.
+pub struct Config {
+    hidden_size: usize,
+    intermediate_size: usize,
+    num_hidden_layers: usize,
+    num_attention_heads: usize,
+    num_key_value_heads: usize,
+    head_dim: usize,
+    rms_norm_eps: f64,
+    rope_theta: f64,
+    vocab_size: usize,
+    max_position_embeddings: usize,
 }
 
-#[cfg(not(any(feature = "wide-window", feature = "hybrid-functional")))]
-fn project(weights: &Weight, input: &[f32], bias: Option<&[f32]>,
-    output: &mut [f32]) -> Option<()> {
-    if weights.len() != output.len().checked_mul(input.len())?
-        || bias.is_some_and(|values| values.len() != output.len()) { return None; }
-    for (row, result) in output.iter_mut().enumerate() {
-        let mut sum = 0.0;
-        for (column, &value) in input.iter().enumerate() {
-            sum += weights.get(row * input.len() + column)? * value;
-        }
-        *result = sum + bias.map_or(0.0, |values| values[row]);
+impl Config {
+    fn parse(value: &Value) -> Option<Self> {
+        let size = |key: &str| value.get(key).and_then(Value::as_u64).map(|size| size as usize);
+        let hidden_size = size("hidden_size")?;
+        let num_attention_heads = size("num_attention_heads")?;
+        Some(Self {
+            hidden_size,
+            intermediate_size: size("intermediate_size")?,
+            num_hidden_layers: size("num_hidden_layers")?,
+            num_attention_heads,
+            num_key_value_heads: size("num_key_value_heads").unwrap_or(num_attention_heads),
+            head_dim: size("head_dim").unwrap_or(hidden_size / num_attention_heads),
+            rms_norm_eps: value.get("rms_norm_eps").and_then(Value::as_f64)?,
+            rope_theta: value.get("rope_theta").and_then(Value::as_f64).unwrap_or(10000.0),
+            vocab_size: size("vocab_size")?,
+            max_position_embeddings: size("max_position_embeddings")?,
+        })
     }
-    Some(())
 }
 
-fn bf16_activation(values: &mut [f32]) -> Option<()> {
-    for value in values {
-        if !value.is_finite() { return None; }
-        let bits = value.to_bits();
-        let rounded = bits.wrapping_add(0x7fff + ((bits >> 16) & 1)) & 0xffff_0000;
-        let exponent = rounded & 0x7f80_0000;
-        if exponent == 0x7f80_0000 { return None; }
-        *value = f32::from_bits(if exponent == 0 { rounded & 0x8000_0000 } else { rounded });
-    }
-    Some(())
+/// One checkpoint tensor: a view of its bytes in the retained file.
+fn parameter(index: &BTreeMap<String, View>, name: &str) -> Result<View, &'static str> {
+    index.get(name).copied().ok_or("QWEN checkpoint tensor missing")
 }
 
-/// One row of a resident BF16 matrix in the published left-to-right order.
-fn bf16_row(bytes: &[u8], input: &[f32], row: usize) -> f32 {
-    let columns = input.len();
-    let first = row * columns * 2;
-    let mut sum = 0.0_f32;
-    for (column, activation) in input.iter().enumerate() {
-        let at = first + column * 2;
-        let weight = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
-        sum += f32::from_bits(u32::from(weight) << 16) * *activation;
+/// The tensors of one safetensors file as views of its bytes.
+fn tensors(bytes: &'static [u8]) -> Option<BTreeMap<String, View>> {
+    let size = usize::try_from(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?)).ok()?;
+    let header: Value = serde_json::from_slice(bytes.get(8..8 + size)?).ok()?;
+    let data = bytes.get(8 + size..)?;
+    let mut index = BTreeMap::new();
+    for (name, entry) in header.as_object()? {
+        if name == "__metadata__" { continue; }
+        let encoding = match entry.get("dtype")?.as_str()? {
+            "BF16" => code::BF16,
+            "F16" => code::F16,
+            "F32" => code::F32,
+            "I64" => code::I64,
+            _ => continue,
+        };
+        let shape: Vec<usize> = entry.get("shape")?.as_array()?.iter().map(|size| size.as_u64().map(|size| size as usize)).collect::<Option<_>>()?;
+        let begin = entry.get("data_offsets")?.as_array()?.first()?.as_u64()? as usize;
+        index.insert(name.clone(), View::dense(data.get(begin..)?.as_ptr() as usize as u64, encoding, &shape));
     }
-    sum
+    Some(index)
 }
 
-fn project_bf16(
-    weight: &Weight,
-    input: &[f32],
-    bias: Option<&[f32]>,
-    output: &mut [f32],
-) -> Option<()> {
-    let bytes = weight.bf16_bytes()?;
-    if bytes.len() != output.len().checked_mul(input.len())?.checked_mul(2)?
-        || bias.is_some_and(|values| values.len() != output.len())
-    {
-        return None;
-    }
-    for (row, result) in output.iter_mut().enumerate() {
-        let mut sum = bf16_row(bytes, input, row);
-        #[cfg(feature = "bf16-output")]
-        bf16_activation(core::slice::from_mut(&mut sum))?;
-        *result = sum + bias.map_or(0.0, |values| values[row]);
-    }
-    Some(())
+/// `LinearLayer` (`F.linear`): `x @ weightᵀ + bias`.
+struct Linear {
+    weight: View,
+    bias: Option<View>,
 }
 
-/// Range-reduced degree-eleven exponential for the nonpositive SiLU branch.
-/// The reduced argument lies within half a natural-logarithm of two, so its
-/// omitted Taylor tail is below 1e-14 near one, far below one f32 ulp.
-#[cfg(feature = "fast-silu")]
-fn fast_exp_nonpositive(value: f32) -> f32 {
-    const COEFFICIENTS: [f64; 12] = [
-        1.0, 1.0, 0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0,
-        1.0 / 720.0, 1.0 / 5040.0, 1.0 / 40320.0,
-        1.0 / 362880.0, 1.0 / 3628800.0, 1.0 / 39916800.0,
-    ];
-    if value.is_nan() { return value; }
-    if value <= -105.0 { return 0.0; }
-    let value = f64::from(value);
-    let scaled = value * core::f64::consts::LOG2_E;
-    let exponent = (scaled + if scaled < 0.0 { -0.5 } else { 0.5 }) as i32;
-    let reduced = value - f64::from(exponent) * core::f64::consts::LN_2;
-    let mut polynomial = COEFFICIENTS[11];
-    for &coefficient in COEFFICIENTS[..11].iter().rev() {
-        polynomial = polynomial * reduced + coefficient;
+impl Linear {
+    fn bind(index: &BTreeMap<String, View>, name: &str, bias: bool) -> Result<Self, &'static str> {
+        let bias = if bias { Some(parameter(index, &alloc::format!("{name}.bias"))?) } else { None };
+        Ok(Self { weight: parameter(index, &alloc::format!("{name}.weight"))?, bias })
     }
-    let scale = f64::from_bits(((exponent + 1023) as u64) << 52);
-    (polynomial * scale) as f32
+
+    fn forward(&self, x: View) -> Option<Tensor> {
+        let mut shape = x.sizes().to_vec();
+        *shape.last_mut()? = self.weight.extents[0];
+        let mut y = Tensor::empty(code::BF16, &shape);
+        op::linear(y.out(), x, self.weight, self.bias).ok()?;
+        Some(y)
+    }
 }
 
-pub struct Layer {
-    input_norm: Weight,
-    post_norm: Weight,
-    query: Weight,
-    query_bias: Weight,
-    key: Weight,
-    key_bias: Weight,
-    value: Weight,
-    value_bias: Weight,
-    output: Weight,
-    gate: Weight,
-    up: Weight,
-    down: Weight,
-    rotary: Weight,
-    /// Q, K and V weight rows back to back, read from the checkpoint file:
-    /// the decoder stages take them as one projection matrix.
-    projections: Vec<u8>,
-    #[cfg(feature = "cpu-fast")]
-    input_norm_decoded: Box<[f32; WIDTH]>,
-    #[cfg(feature = "cpu-fast")]
-    post_norm_decoded: Box<[f32; WIDTH]>,
-    #[cfg(feature = "cpu-fast")]
-    query_bias_decoded: Box<[f32; WIDTH]>,
-    #[cfg(feature = "cpu-fast")]
-    key_bias_decoded: Box<[f32; K_HEADS * HEAD]>,
-    #[cfg(feature = "cpu-fast")]
-    value_bias_decoded: Box<[f32; K_HEADS * HEAD]>,
-    #[cfg(feature = "fused-projections")]
-    qkv_weights: Vec<u8>,
-    #[cfg(feature = "fused-projections")]
-    gate_up_weights: Vec<u8>,
+/// `RMSNormLayer` (`RMSNormOp`, weights scaled after narrowing).
+struct RmsNorm {
+    weight: View,
+    variance_epsilon: f64,
 }
 
+impl RmsNorm {
+    fn forward(&self, hidden_states: View) -> Option<Tensor> {
+        let shape = hidden_states.sizes();
+        let last = shape.len() - 1;
+        let mut kept = shape.to_vec();
+        kept[last] = 1;
+        // hidden_states = hidden_states.to(torch.float32)
+        let mut hidden = Tensor::empty(code::F32, shape);
+        op::copy(hidden.out(), hidden_states).ok()?;
+        // variance = hidden_states.pow(2).mean(-1, keepdim=True)
+        let mut squared = Tensor::empty(code::F32, shape);
+        op::pow_scalar(squared.out(), hidden.view(), 2.0).ok()?;
+        let mut variance = Tensor::empty(code::F32, &kept);
+        op::mean(variance.out(), squared.view(), &[last], true).ok()?;
+        // hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
+        let mut shifted = Tensor::empty(code::F32, &kept);
+        op::add_scalar(shifted.out(), variance.view(), self.variance_epsilon, 1.0).ok()?;
+        let mut inverse = Tensor::empty(code::F32, &kept);
+        op::rsqrt(inverse.out(), shifted.view()).ok()?;
+        let mut scaled = Tensor::empty(code::F32, shape);
+        op::mul(scaled.out(), hidden.view(), inverse.view()).ok()?;
+        // return self.weight * hidden_states.to(input_dtype)
+        let mut narrowed = Tensor::empty(code::BF16, shape);
+        op::copy(narrowed.out(), scaled.view()).ok()?;
+        let mut out = Tensor::empty(code::BF16, shape);
+        op::mul(out.out(), self.weight, narrowed.view()).ok()?;
+        Some(out)
+    }
+}
+
+/// `RotaryEmbeddingLayer` (`RotaryEmbeddingOp`, NeoX style): the rotary
+/// matrix cache `[max_position, rotary_dim / 2, 2, 2]` in FP32, built once.
+struct RotaryEmbedding {
+    /// `cos_sin_cache`: `cat((cos, -sin, sin, cos), -1).view(positions, half, 2, 2)`.
+    cos_sin_cache: Tensor,
+    head_size: usize,
+}
+
+impl RotaryEmbedding {
+    fn new(config: &Config) -> Option<Self> {
+        let dim = config.head_dim;
+        let half = dim / 2;
+        let positions = config.max_position_embeddings;
+        // inv_freq = 1.0 / base ** (torch.arange(0, rotary_dim, 2, dtype=torch.float) / rotary_dim)
+        let mut steps = Tensor::empty(code::F32, &[half]);
+        op::arange(steps.out(), 0.0, 2.0).ok()?;
+        let mut scaled = Tensor::empty(code::F32, &[half]);
+        op::div_scalar(scaled.out(), steps.view(), dim as f64).ok()?;
+        let mut base = Tensor::empty(code::F32, &[half]);
+        op::full(base.out(), config.rope_theta).ok()?;
+        let mut powers = Tensor::empty(code::F32, &[half]);
+        op::pow(powers.out(), base.view(), scaled.view()).ok()?;
+        let mut inv_freq = Tensor::empty(code::F32, &[half]);
+        op::reciprocal(inv_freq.out(), powers.view()).ok()?;
+        // t = torch.arange(max_position_embeddings, dtype=torch.float)
+        let mut t = Tensor::empty(code::F32, &[positions]);
+        op::arange(t.out(), 0.0, 1.0).ok()?;
+        // freqs = torch.einsum("i,j -> ij", t, inv_freq)
+        let mut freqs = Tensor::empty(code::F32, &[positions, half]);
+        op::mul(freqs.out(), t.view().view(&[positions, 1]), inv_freq.view().view(&[1, half])).ok()?;
+        // cos = freqs.cos(); sin = freqs.sin()
+        let mut cos = Tensor::empty(code::F32, &[positions, half]);
+        op::cos(cos.out(), freqs.view()).ok()?;
+        let mut sin = Tensor::empty(code::F32, &[positions, half]);
+        op::sin(sin.out(), freqs.view()).ok()?;
+        let mut negative_sin = Tensor::empty(code::F32, &[positions, half]);
+        op::neg(negative_sin.out(), sin.view()).ok()?;
+        // rot = torch.cat((cos, -sin, sin, cos), dim=-1).view(positions, half, 2, 2)
+        let mut cos_sin_cache = Tensor::empty(code::F32, &[positions, half, 4]);
+        op::cat(cos_sin_cache.out(), &[cos.view().unsqueeze(2), negative_sin.view().unsqueeze(2),
+            sin.view().unsqueeze(2), cos.view().unsqueeze(2)], 2).ok()?;
+        Some(Self { cos_sin_cache: cos_sin_cache.reshaped(&[positions, half, 2, 2]), head_size: dim })
+    }
+
+    /// `RotaryEmbeddingOp.compute(positions, query, key)` for `[tokens, heads * head_size]` rows.
+    fn forward(&self, positions: View, query: View, key: View) -> Option<(Tensor, Tensor)> {
+        let tokens = positions.sizes()[0];
+        let half = self.head_size / 2;
+        // rotary_matrix = cos_sin_cache[positions]
+        let mut rotary_matrix = Tensor::empty(code::F32, &[tokens, half, 2, 2]);
+        op::index_select(rotary_matrix.out(), self.cos_sin_cache.view(), 0, positions).ok()?;
+        Some((self.apply(query, rotary_matrix.view())?, self.apply(key, rotary_matrix.view())?))
+    }
+
+    /// `_apply_rotary_emb(z, rotary_matrix, is_interleaved=False)` over every head of `rows`.
+    fn apply(&self, rows: View, rotary_matrix: View) -> Option<Tensor> {
+        let tokens = rows.sizes()[0];
+        let heads = rows.sizes()[1] / self.head_size;
+        let half = self.head_size / 2;
+        // z = z.view(..., 2, pair_dim).transpose(-2, -1)
+        let z = rows.view(&[tokens, heads, 2, half]).transpose(2, 3);
+        // rotary_matrix = rotary_matrix.to(z.dtype).unsqueeze(-4)
+        let mut rotary = Tensor::empty(code::BF16, &[tokens, half, 2, 2]);
+        op::copy(rotary.out(), rotary_matrix).ok()?;
+        let rotary = rotary.view().unsqueeze(1);
+        // cos = rotary_matrix[..., 0, 0]; sin = rotary_matrix[..., 1, 0]
+        let cos = rotary.select(4, 0).select(3, 0);
+        let sin = rotary.select(4, 0).select(3, 1);
+        // x = z[..., 0]; y = z[..., 1]
+        let x = z.select(3, 0);
+        let y = z.select(3, 1);
+        let shape = [tokens, heads, half];
+        let product = |a: View, b: View| -> Option<Tensor> {
+            let mut out = Tensor::empty(code::BF16, &shape);
+            op::mul(out.out(), a, b).ok()?;
+            Some(out)
+        };
+        // x_rot = x * cos - y * sin
+        let (x_cos, y_sin) = (product(x, cos)?, product(y, sin)?);
+        let mut x_rot = Tensor::empty(code::BF16, &shape);
+        op::sub(x_rot.out(), x_cos.view(), y_sin.view(), 1.0).ok()?;
+        // y_rot = y * cos + x * sin
+        let (y_cos, x_sin) = (product(y, cos)?, product(x, sin)?);
+        let mut y_rot = Tensor::empty(code::BF16, &shape);
+        op::add(y_rot.out(), y_cos.view(), x_sin.view(), 1.0).ok()?;
+        // z_rot = torch.stack([x_rot, y_rot], dim=-1).transpose(-2, -1).contiguous().reshape(..., -1)
+        let mut z_rot = Tensor::empty(code::BF16, &[tokens, heads, 2, half]);
+        op::cat(z_rot.out(), &[x_rot.view().unsqueeze(2), y_rot.view().unsqueeze(2)], 2).ok()?;
+        Some(z_rot.reshaped(&[tokens, heads * self.head_size]))
+    }
+}
+
+/// `Qwen2Attention` with `AttentionLayer` over the paged cache of block size one.
+struct Attention {
+    q_proj: Linear,
+    k_proj: Linear,
+    v_proj: Linear,
+    o_proj: Linear,
+    heads: usize,
+    key_value_heads: usize,
+    head_dim: usize,
+    scaling: f64,
+}
+
+/// The key and value cache of one layer: `[blocks, 1, key_value_heads, head_dim]` each.
+struct Cache {
+    keys: Tensor,
+    values: Tensor,
+}
+
+/// `LLMAttentionMetadata` of one sequence and one step: the cache blocks
+/// written and loaded, and the boolean attention mask `[batch, query, load]`.
+struct Metadata {
+    write_blocks: Tensor,
+    load_blocks: Tensor,
+    mask: Tensor,
+    batch: usize,
+    query_length: usize,
+}
+
+impl Attention {
+    fn forward(&self, rotary: &RotaryEmbedding, positions: View, hidden_states: View, cache: &mut Cache,
+        metadata: &Metadata) -> Option<Tensor> {
+        let tokens = hidden_states.sizes()[0];
+        // q = self.q_proj(hidden_states); k = ...; v = ...
+        let query = self.q_proj.forward(hidden_states)?;
+        let key = self.k_proj.forward(hidden_states)?;
+        let value = self.v_proj.forward(hidden_states)?;
+        // q, k = self.rotary_emb(position_ids, q, k)
+        let (query, key) = rotary.forward(positions, query.view(), key.view())?;
+        // LLMAttentionBackend: write_to_paged_cache(key/value.view(-1, kv_heads, head_size), cache, write blocks)
+        let rows = [tokens, self.key_value_heads, self.head_dim];
+        let caches = [cache.keys.sizes()[0], self.key_value_heads, self.head_dim];
+        op::index_copy(cache.keys.out().view(&caches), 0, metadata.write_blocks.view(), key.view().view(&rows)).ok()?;
+        op::index_copy(cache.values.out().view(&caches), 0, metadata.write_blocks.view(), value.view().view(&rows)).ok()?;
+        // LLMAttentionCompute: load_from_paged_cache(cache, load blocks, (batch, load_len, kv_heads, head_size))
+        let load = metadata.load_blocks.sizes()[0] / metadata.batch;
+        let loaded = [metadata.batch, load, self.key_value_heads, self.head_dim];
+        let mut keys = Tensor::empty(code::BF16, &[metadata.batch * load, self.key_value_heads, self.head_dim]);
+        op::index_select(keys.out(), cache.keys.view().view(&caches), 0, metadata.load_blocks.view()).ok()?;
+        let mut values = Tensor::empty(code::BF16, &[metadata.batch * load, self.key_value_heads, self.head_dim]);
+        op::index_select(values.out(), cache.values.view().view(&caches), 0, metadata.load_blocks.view()).ok()?;
+        // query.view(batch, q_len, heads, head_size); PagedAttention.forward permutes (0, 2, 1, 3)
+        let (batch, length) = (metadata.batch, metadata.query_length);
+        let query = query.view().view(&[batch, length, self.heads, self.head_dim]).permute(&[0, 2, 1, 3]);
+        let keys = keys.view().view(&loaded).permute(&[0, 2, 1, 3]);
+        let values = values.view().view(&loaded).permute(&[0, 2, 1, 3]);
+        // expand_kv_for_gqa: key.repeat_interleave(heads // kv_heads, -3)
+        let group = self.heads / self.key_value_heads;
+        let repeat = |kv: View| -> Option<Tensor> {
+            let grouped = [batch, self.key_value_heads, group, load, self.head_dim];
+            let mut out = Tensor::empty(code::BF16, &grouped);
+            op::copy(out.out(), kv.unsqueeze(2).expand(&grouped)).ok()?;
+            Some(out.reshaped(&[batch, self.heads, load, self.head_dim]))
+        };
+        let (keys, values) = (repeat(keys)?, repeat(values)?);
+        // attn_score = query @ key.transpose(-2, -1) * scale
+        let mut score = Tensor::empty(code::BF16, &[batch, self.heads, length, load]);
+        op::matmul(score.out(), query, keys.view().transpose(2, 3)).ok()?;
+        let mut scaled = Tensor::empty(code::BF16, &[batch, self.heads, length, load]);
+        op::mul_scalar(scaled.out(), score.view(), self.scaling).ok()?;
+        // conditional_masking(mask, score, mask_value=torch.finfo(torch.bfloat16).min)
+        let mask = metadata.mask.view().unsqueeze(1).expand(&[batch, self.heads, length, load]);
+        let mut masked = Tensor::empty(code::BF16, &[batch, self.heads, length, load]);
+        op::where_scalar_other(masked.out(), mask, scaled.view(), BF16_MIN).ok()?;
+        // attn_weight = torch.softmax(masked_attn_score, dim=-1)
+        let mut weight = Tensor::empty(code::BF16, &[batch, self.heads, length, load]);
+        op::softmax(weight.out(), masked.view(), 3, false).ok()?;
+        // attn_weight @ value, permuted back to (batch, q_len, heads, head_size)
+        let mut attended = Tensor::empty(code::BF16, &[batch, self.heads, length, self.head_dim]);
+        op::matmul(attended.out(), weight.view(), values.view()).ok()?;
+        let mut output = Tensor::empty(code::BF16, &[batch, length, self.heads, self.head_dim]);
+        op::copy(output.out(), attended.view().permute(&[0, 2, 1, 3])).ok()?;
+        // output.reshape(batch, q_len, heads * head_size).flatten(0, 1); o_proj
+        self.o_proj.forward(output.view().view(&[tokens, self.heads * self.head_dim]))
+    }
+}
+
+/// `torch.finfo(torch.bfloat16).min`.
+const BF16_MIN: f64 = -3.3895313892515355e38;
+
+/// `Qwen2MLP`: `down_proj(act_fn(gate_proj(x)) * up_proj(x))`.
+struct Mlp {
+    gate_proj: Linear,
+    up_proj: Linear,
+    down_proj: Linear,
+}
+
+impl Mlp {
+    fn forward(&self, x: View) -> Option<Tensor> {
+        let gate = self.gate_proj.forward(x)?;
+        let mut activated = Tensor::empty(code::BF16, gate.sizes());
+        op::silu(activated.out(), gate.view()).ok()?;
+        let up = self.up_proj.forward(x)?;
+        let mut product = Tensor::empty(code::BF16, gate.sizes());
+        op::mul(product.out(), activated.view(), up.view()).ok()?;
+        self.down_proj.forward(product.view())
+    }
+}
+
+/// `Qwen2Decoder`.
+struct DecoderLayer {
+    self_attn: Attention,
+    mlp: Mlp,
+    input_layernorm: RmsNorm,
+    post_attention_layernorm: RmsNorm,
+}
+
+impl DecoderLayer {
+    fn forward(&self, rotary: &RotaryEmbedding, positions: View, hidden_states: Tensor, cache: &mut Cache,
+        metadata: &Metadata) -> Option<Tensor> {
+        let residual = hidden_states;
+        let normalized = self.input_layernorm.forward(residual.view())?;
+        let attended = self.self_attn.forward(rotary, positions, normalized.view(), cache, metadata)?;
+        let mut hidden = Tensor::empty(code::BF16, residual.sizes());
+        op::add(hidden.out(), residual.view(), attended.view(), 1.0).ok()?;
+        let residual = hidden;
+        let normalized = self.post_attention_layernorm.forward(residual.view())?;
+        let projected = self.mlp.forward(normalized.view())?;
+        let mut hidden = Tensor::empty(code::BF16, residual.sizes());
+        op::add(hidden.out(), residual.view(), projected.view(), 1.0).ok()?;
+        Some(hidden)
+    }
+}
+
+/// `Qwen2ForCausalLM` over the retained checkpoint.
 pub struct Model {
     pub tokenizer: OfficialTokenizer,
-    embedding: Weight,
-    head: Weight,
-    final_norm: Weight,
-    #[cfg(feature = "cpu-fast")]
-    final_norm_decoded: Box<[f32; WIDTH]>,
-    layers: Vec<Layer>,
+    config: Config,
+    embed_tokens: View,
+    layers: Vec<DecoderLayer>,
+    norm: RmsNorm,
+    lm_head: Linear,
+    rotary_emb: RotaryEmbedding,
 }
 
 static MODEL: AtomicPtr<Model> = AtomicPtr::new(ptr::null_mut());
@@ -181,253 +387,83 @@ pub fn held() -> Option<&'static Model> {
     if ptr.is_null() { None } else { Some(unsafe { &*ptr }) }
 }
 
-fn matrix<const RANK: usize>(index: &TensorIndex, name: &str, shape: [usize; RANK]) -> Option<Weight> {
-    let payload = index.tensor::<RANK>(name)?;
-    if payload.dimensions() != &shape { return None; }
-    Some(*payload.weights())
-}
-
-#[cfg(feature = "fused-projections")]
-fn append_bf16_matrix(target: &mut Vec<u8>, weight: &Weight, elements: usize) -> Option<()> {
-    let bytes = weight.bf16_bytes()?;
-    if bytes.len() != elements.checked_mul(2)? { return None; }
-    target.extend_from_slice(bytes);
-    Some(())
-}
-
 impl Model {
-    fn bind(index: &TensorIndex, tokenizer: OfficialTokenizer) -> Result<Self, &'static str> {
-        if index.len() != 291 { return Err("QWEN tensor count differed"); }
-        if OfficialTokenizer::token_count() != 151_665 { return Err("QWEN vocabulary size differed"); }
-        let head = matrix(index, "lm_head.weight", [VOCAB, WIDTH]).ok_or("QWEN lm_head.weight binding rejected")?;
-        let embedding = head;
-        let final_norm = matrix(index, "model.norm.weight", [WIDTH]).ok_or("QWEN model.norm.weight binding rejected")?;
-        #[cfg(feature = "cpu-fast")]
-        let mut final_norm_decoded = Box::new([0.0; WIDTH]);
-        #[cfg(feature = "cpu-fast")]
-        final_norm.decode_into(&mut *final_norm_decoded)
-            .ok_or("QWEN cached final norm decode rejected")?;
-        let rotary = matrix(index, "model.layers.0.self_attn.rotary_emb.cos_sin_cache", [CONTEXT, HEAD/2, 2, 2])
-            .ok_or("QWEN shared rotary cache binding rejected")?;
-        let mut layers = Vec::with_capacity(LAYERS);
-        for layer in 0..LAYERS {
-            let base = format!("model.layers.{layer}");
-            let attn = format!("{base}.self_attn");
-            let mlp = format!("{base}.mlp");
-            let mut bound = Layer {
-                input_norm: matrix(index, &format!("{base}.input_layernorm.weight"), [WIDTH]).ok_or("QWEN input norm binding rejected")?,
-                post_norm: matrix(index, &format!("{base}.post_attention_layernorm.weight"), [WIDTH]).ok_or("QWEN post-attention norm binding rejected")?,
-                query: matrix(index, &format!("{attn}.q_proj.weight"), [WIDTH, WIDTH]).ok_or("QWEN query weight binding rejected")?,
-                query_bias: matrix(index, &format!("{attn}.q_proj.bias"), [WIDTH]).ok_or("QWEN query bias binding rejected")?,
-                key: matrix(index, &format!("{attn}.k_proj.weight"), [K_HEADS * HEAD, WIDTH]).ok_or("QWEN key weight binding rejected")?,
-                key_bias: matrix(index, &format!("{attn}.k_proj.bias"), [K_HEADS * HEAD]).ok_or("QWEN key bias binding rejected")?,
-                value: matrix(index, &format!("{attn}.v_proj.weight"), [K_HEADS * HEAD, WIDTH]).ok_or("QWEN value weight binding rejected")?,
-                value_bias: matrix(index, &format!("{attn}.v_proj.bias"), [K_HEADS * HEAD]).ok_or("QWEN value bias binding rejected")?,
-                output: matrix(index, &format!("{attn}.o_proj.weight"), [WIDTH, WIDTH]).ok_or("QWEN attention output binding rejected")?,
-                gate: matrix(index, &format!("{mlp}.gate_proj.weight"), [HIDDEN, WIDTH]).ok_or("QWEN gate weight binding rejected")?,
-                up: matrix(index, &format!("{mlp}.up_proj.weight"), [HIDDEN, WIDTH]).ok_or("QWEN up weight binding rejected")?,
-                down: matrix(index, &format!("{mlp}.down_proj.weight"), [WIDTH, HIDDEN]).ok_or("QWEN down weight binding rejected")?,
-                rotary,
-                projections: Vec::new(),
-                #[cfg(feature = "cpu-fast")]
-                input_norm_decoded: Box::new([0.0; WIDTH]),
-                #[cfg(feature = "cpu-fast")]
-                post_norm_decoded: Box::new([0.0; WIDTH]),
-                #[cfg(feature = "cpu-fast")]
-                query_bias_decoded: Box::new([0.0; WIDTH]),
-                #[cfg(feature = "cpu-fast")]
-                key_bias_decoded: Box::new([0.0; K_HEADS * HEAD]),
-                #[cfg(feature = "cpu-fast")]
-                value_bias_decoded: Box::new([0.0; K_HEADS * HEAD]),
-                #[cfg(feature = "fused-projections")]
-                qkv_weights: Vec::new(),
-                #[cfg(feature = "fused-projections")]
-                gate_up_weights: Vec::new(),
-            };
-            #[cfg(feature = "cpu-fast")]
-            {
-                bound.input_norm.decode_into(&mut *bound.input_norm_decoded)
-                    .ok_or("QWEN cached input norm decode rejected")?;
-                bound.post_norm.decode_into(&mut *bound.post_norm_decoded)
-                    .ok_or("QWEN cached post norm decode rejected")?;
-                bound.query_bias.decode_into(&mut *bound.query_bias_decoded)
-                    .ok_or("QWEN cached query bias decode rejected")?;
-                bound.key_bias.decode_into(&mut *bound.key_bias_decoded)
-                    .ok_or("QWEN cached key bias decode rejected")?;
-                bound.value_bias.decode_into(&mut *bound.value_bias_decoded)
-                    .ok_or("QWEN cached value bias decode rejected")?;
-            }
-            #[cfg(feature = "fused-projections")]
-            {
-                bound.qkv_weights = Vec::with_capacity(QKV_ROWS * WIDTH * 2);
-                append_bf16_matrix(&mut bound.qkv_weights, &bound.query, WIDTH * WIDTH)
-                    .ok_or("QWEN fused query bytes rejected")?;
-                append_bf16_matrix(&mut bound.qkv_weights, &bound.key, K_HEADS * HEAD * WIDTH)
-                    .ok_or("QWEN fused key bytes rejected")?;
-                append_bf16_matrix(&mut bound.qkv_weights, &bound.value, K_HEADS * HEAD * WIDTH)
-                    .ok_or("QWEN fused value bytes rejected")?;
-                bound.gate_up_weights = Vec::with_capacity(GATE_UP_ROWS * WIDTH * 2);
-                append_bf16_matrix(&mut bound.gate_up_weights, &bound.gate, HIDDEN * WIDTH)
-                    .ok_or("QWEN fused gate bytes rejected")?;
-                append_bf16_matrix(&mut bound.gate_up_weights, &bound.up, HIDDEN * WIDTH)
-                    .ok_or("QWEN fused up bytes rejected")?;
-            }
-            layers.push(bound);
+    fn bind(index: &BTreeMap<String, View>, config: Config, tokenizer: OfficialTokenizer) -> Result<Self, &'static str> {
+        let norm = |name: &str| -> Result<RmsNorm, &'static str> {
+            Ok(RmsNorm { weight: parameter(index, name)?, variance_epsilon: config.rms_norm_eps })
+        };
+        let mut layers = Vec::with_capacity(config.num_hidden_layers);
+        for layer in 0..config.num_hidden_layers {
+            let base = alloc::format!("model.layers.{layer}");
+            layers.push(DecoderLayer {
+                self_attn: Attention {
+                    q_proj: Linear::bind(index, &alloc::format!("{base}.self_attn.q_proj"), true)?,
+                    k_proj: Linear::bind(index, &alloc::format!("{base}.self_attn.k_proj"), true)?,
+                    v_proj: Linear::bind(index, &alloc::format!("{base}.self_attn.v_proj"), true)?,
+                    o_proj: Linear::bind(index, &alloc::format!("{base}.self_attn.o_proj"), false)?,
+                    heads: config.num_attention_heads,
+                    key_value_heads: config.num_key_value_heads,
+                    head_dim: config.head_dim,
+                    scaling: 1.0 / core::f64::math::sqrt(config.head_dim as f64),
+                },
+                mlp: Mlp {
+                    gate_proj: Linear::bind(index, &alloc::format!("{base}.mlp.gate_proj"), false)?,
+                    up_proj: Linear::bind(index, &alloc::format!("{base}.mlp.up_proj"), false)?,
+                    down_proj: Linear::bind(index, &alloc::format!("{base}.mlp.down_proj"), false)?,
+                },
+                input_layernorm: norm(&alloc::format!("{base}.input_layernorm.weight"))?,
+                post_attention_layernorm: norm(&alloc::format!("{base}.post_attention_layernorm.weight"))?,
+            });
         }
-        Ok(Self { tokenizer, embedding, head, final_norm,
-            #[cfg(feature = "cpu-fast")]
-            final_norm_decoded,
-            layers })
+        // tie_word_embeddings: the embedding and the output head share one matrix.
+        let lm_head = Linear { weight: parameter(index, "lm_head.weight")?, bias: None };
+        let embed_tokens = index.get("model.embed_tokens.weight").copied().unwrap_or(lm_head.weight);
+        Ok(Self {
+            tokenizer,
+            embed_tokens,
+            layers,
+            norm: norm("model.norm.weight")?,
+            lm_head,
+            rotary_emb: RotaryEmbedding::new(&config).ok_or("QWEN rotary frequencies rejected")?,
+            config,
+        })
+    }
+
+    /// `Qwen2ForCausalLM.forward(input_ids, position_ids, kv_caches,
+    /// attention_metadata, attention_masks)` over flattened tokens: the logits
+    /// of every token, `[tokens, vocab]`.
+    fn forward(&self, input_ids: View, position_ids: View, caches: &mut [Cache], metadata: &Metadata) -> Option<Tensor> {
+        let tokens = input_ids.sizes()[0];
+        // hidden_states = self.embed_tokens(input_ids)
+        let mut hidden_states = Tensor::empty(code::BF16, &[tokens, self.config.hidden_size]);
+        op::embedding(hidden_states.out(), self.embed_tokens, input_ids).ok()?;
+        for (layer, cache) in self.layers.iter().zip(caches.iter_mut()) {
+            hidden_states = layer.forward(&self.rotary_emb, position_ids, hidden_states, cache, metadata)?;
+        }
+        let hidden_states = self.norm.forward(hidden_states.view())?;
+        // compute_logits: logits = self.lm_head(hidden_states)[..., :org_vocab_size]
+        self.lm_head.forward(hidden_states.view())
     }
 }
 
-#[cfg(feature = "diagnostic")]
-pub fn diagnostic(model: &Model, token: usize) -> Option<alloc::string::String> {
-    if token >= VOCAB { return None; }
-    let source = model.embedding.bf16_bytes()?;
-    let start = token.checked_mul(WIDTH)?.checked_mul(2)?;
-    let raw = source.get(start..start + WIDTH * 2)?;
-    let mut raw_count = 0;
-    let mut raw_first = [0_u16; 4];
-    for index in 0..WIDTH {
-        let value = u16::from_le_bytes([raw[index * 2], raw[index * 2 + 1]]);
-        if value & 0x7fff != 0 { raw_count += 1; }
-        if index < 4 { raw_first[index] = value; }
-    }
-    let mut hidden = [0.0_f32; WIDTH];
-    model.embedding.decode_range(token * WIDTH, &mut hidden)?;
-    let layer = model.layers.first()?;
-    let norm_bytes = layer.input_norm.bf16_bytes()?;
-    let mut norm_raw_count = 0;
-    let mut norm_raw_first = [0_u16; 4];
-    for index in 0..WIDTH {
-        let bits = u16::from_le_bytes([norm_bytes[index * 2], norm_bytes[index * 2 + 1]]);
-        if bits & 0x7fff != 0 { norm_raw_count += 1; }
-        if index < 4 { norm_raw_first[index] = bits; }
-    }
-    let mut norm = [0.0_f32; WIDTH];
-    layer.input_norm.decode_into(&mut norm)?;
-    let mut normalized = [0.0_f32; WIDTH];
-    let mut math = Portable;
-    rms_norm(&hidden, Some(&norm), &mut normalized, EPSILON, |value| math.sqrt(value))?;
-    let rms_first = core::array::from_fn::<_, 4, _>(|index| normalized[index].to_bits());
-    let rms_count = normalized.iter().filter(|value| **value != 0.0).count();
-    bf16_activation(&mut normalized)?;
-    let rounded_first = core::array::from_fn::<_, 4, _>(|index| normalized[index].to_bits());
-    let rounded_count = normalized.iter().filter(|value| **value != 0.0).count();
-    let input = crate::wide::input_bf16(&normalized)?;
-    Some(format!(
-        "{{\"token\":{token},\"raw_nonzero\":{raw_count},\"raw_first\":{raw_first:?},\"embedding_nonzero\":{},\"embedding_first\":{:?},\"norm_raw_nonzero\":{norm_raw_count},\"norm_raw_first\":{norm_raw_first:?},\"norm_nonzero\":{},\"norm_first\":{:?},\"rms_nonzero\":{rms_count},\"rms_first\":{rms_first:?},\"rounded_nonzero\":{rounded_count},\"rounded_first\":{rounded_first:?},\"input_nonzero\":{},\"input_first\":{:?}}}",
-        hidden.iter().filter(|value| **value != 0.0).count(),
-        core::array::from_fn::<_, 4, _>(|index| hidden[index].to_bits()),
-        norm.iter().filter(|value| **value != 0.0).count(),
-        core::array::from_fn::<_, 4, _>(|index| norm[index].to_bits()),
-        input.iter().filter(|value| **value & 0x7fff != 0).count(),
-        &input[..4],
-    ))
-}
-
-#[cfg(feature = "diagnostic")]
-fn trace_stage(trace: &mut String, name: &str, values: &[f32]) {
-    if !trace.ends_with('[') { trace.push(','); }
-    let first = core::array::from_fn::<_, 16, _>(|index| values.get(index).copied().unwrap_or(0.0).to_bits());
-    trace.push_str(&format!(
-        "{{\"stage\":\"{name}\",\"nonzero\":{},\"nonfinite\":{},\"first16_bits\":{first:?}}}",
-        values.iter().filter(|value| **value != 0.0).count(),
-        values.iter().filter(|value| !value.is_finite()).count(),
-    ));
-}
-
-#[cfg(feature = "diagnostic")]
-pub fn trace_layers(model: &Model, token: usize, limit: usize) -> Option<String> {
-    if token >= OfficialTokenizer::token_count() || limit == 0 || limit > LAYERS { return None; }
-    let mut decode = Decode::new(1)?;
-    let mut hidden = [0.0; WIDTH];
-    model.embedding.decode_range(token * WIDTH, &mut hidden)?;
-    let mut trace = format!("{{\"token\":{token},\"layers\":{limit},\"stages\":[");
-    trace_stage(&mut trace, "embedding", &hidden);
-    for layer_index in 0..limit {
-        let layer = model.layers.get(layer_index)?;
-        let cache = decode.caches.get_mut(layer_index)?;
-        if layer_index == 0 {
-            layer.forward(&mut hidden, cache, layer_index, Some(&mut trace))?;
-        } else {
-            layer.forward(&mut hidden, cache, layer_index, None)?;
-        }
-        trace_stage(&mut trace, &format!("layer{layer_index}.hidden"), &hidden);
-    }
-    trace.push(']');
-    if limit == LAYERS {
-        #[cfg(feature = "cpu-fast")]
-        let final_norm = model.final_norm_decoded.as_ref();
-        #[cfg(not(feature = "cpu-fast"))]
-        let mut final_norm_storage = [0.0; WIDTH];
-        #[cfg(not(feature = "cpu-fast"))]
-        model.final_norm.decode_into(&mut final_norm_storage)?;
-        #[cfg(not(feature = "cpu-fast"))]
-        let final_norm = &final_norm_storage;
-        let mut normalized = [0.0; WIDTH];
-        let mut math = Portable;
-        rms_norm(&hidden, Some(final_norm), &mut normalized, EPSILON, |x| math.sqrt(x))?;
-        bf16_activation(&mut normalized)?;
-        let mut logits = vec![0.0; VOCAB];
-        project(&model.head, &normalized, None, &mut logits)?;
-        let mut best = f32::NEG_INFINITY;
-        let mut best_index = 0;
-        for index in 0..OfficialTokenizer::token_count() {
-            let value = unsafe { core::ptr::read_volatile(logits.as_ptr().add(index)) };
-            if !value.is_finite() { return None; }
-            if value > best { best = value; best_index = index; }
-        }
-        trace.push_str(&format!(",\"next_token\":{best_index}"));
-    }
-    trace.push('}');
-    Some(trace)
+async fn read_file(path: &PathBuf) -> Result<Vec<u8>, &'static str> {
+    let file = File::open(path, FileOptions::default().read_only()).await.map_err(|_| "QWEN checkpoint file open failed")?;
+    let bytes = file.read().await.map_err(|_| "QWEN checkpoint file read failed");
+    file.close().await.map_err(|_| "QWEN checkpoint file close failed")?;
+    bytes
 }
 
 async fn load() -> Result<(), &'static str> {
     let directory = PathBuf::try_from(DIRECTORY).map_err(|_| "QWEN checkpoint directory path rejected")?;
     let tokenizer = OfficialTokenizer::load(&directory).await.map_err(|error| error.message())?;
-    let path = directory.join(WEIGHTS_FILE);
-    let file = File::open(&path, FileOptions::default().read_only()).await.map_err(|_| "QWEN model.safetensors open failed")?;
-    let result = async {
-        if file.metadata.size != WEIGHTS_BYTES { return Err("QWEN model.safetensors size differed"); }
-        let bytes = file.read().await.map_err(|_| "QWEN model.safetensors read failed")?;
-        if bytes.len() as u64 != WEIGHTS_BYTES { return Err("QWEN model.safetensors read length differed"); }
-        let retained: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-        let framed = Safetensors::new(retained).ok_or("QWEN safetensors framing rejected")?;
-        let index = framed.index::<300, 4>().ok_or("QWEN tensor index rejected")?;
-        let mut model = Model::bind(&index, tokenizer)?;
-        for layer in &mut model.layers {
-            layer.projections = join_projections(&file, retained, layer).await?;
-        }
-        MODEL.store(Box::into_raw(Box::new(model)), Ordering::Release);
-        Ok(())
-    }.await;
-    file.close().await.map_err(|_| "QWEN model.safetensors close failed")?;
-    result
-}
-
-/// The layer's Q, K and V weights read from the checkpoint file into one
-/// allocation, in that order; `retained` holds the whole file.
-async fn join_projections(file: &File, retained: &[u8], layer: &Layer) -> Result<Vec<u8>, &'static str> {
-    let parts = [&layer.query, &layer.key, &layer.value];
-    let mut total = 0;
-    for part in parts { total += part.bf16_bytes().ok_or("QWEN projection bytes rejected")?.len(); }
-    let mut joined = Vec::<u8>::with_capacity(total);
-    for part in parts {
-        let bytes = part.bf16_bytes().ok_or("QWEN projection bytes rejected")?;
-        let offset = bytes.as_ptr() as usize - retained.as_ptr() as usize;
-        let end = joined.len() + bytes.len();
-        while joined.len() < end {
-            let left = end - joined.len();
-            let at = offset + (bytes.len() - left);
-            let read = file.read_buf(&mut joined, at as i64, left as u64).await
-                .map_err(|_| "QWEN projection read failed")?;
-            if read == 0 { return Err("QWEN projection read ended early"); }
-        }
-    }
-    Ok(joined)
+    let config: Value = serde_json::from_slice(&read_file(&directory.join(CONFIG_FILE)).await?)
+        .map_err(|_| "QWEN config.json rejected")?;
+    let config = Config::parse(&config).ok_or("QWEN config.json fields rejected")?;
+    let retained: &'static [u8] = Box::leak(read_file(&directory.join(WEIGHTS_FILE)).await?.into_boxed_slice());
+    let index = tensors(retained).ok_or("QWEN safetensors framing rejected")?;
+    let model = Model::bind(&index, config, tokenizer)?;
+    MODEL.store(Box::into_raw(Box::new(model)), Ordering::Release);
+    Ok(())
 }
 
 pub async fn ensure_loaded() -> Result<&'static Model, &'static str> {
@@ -439,629 +475,141 @@ pub async fn ensure_loaded() -> Result<&'static Model, &'static str> {
     held().ok_or("QWEN checkpoint publication missing")
 }
 
+/// A BF16 tensor of zeros (`torch.zeros`, the static cache's storage): one
+/// `Fill` row writes every element of fresh storage.
+fn zeros(extents: &[usize]) -> Option<Tensor> {
+    let mut tensor = Tensor::empty(code::BF16, extents);
+    op::full(tensor.out(), 0.0).ok()?;
+    Some(tensor)
+}
+
+/// One conversation's decoding state: the paged key and value cache of
+/// every layer (block size one, one block per position), the logits of the
+/// last step and the report of its sample.
 pub struct Decode {
     caches: Vec<Cache>,
-    scratch: Box<TokenScratch>,
-    logits: Vec<f32>,
-    stages: stages::StageState,
-}
-
-struct TokenScratch {
-    hidden: [f32; WIDTH],
-    normalized: [f32; WIDTH],
-    norm_weight: [f32; WIDTH],
-    query_bias: [f32; WIDTH],
-    key_bias: [f32; K_HEADS * HEAD],
-    value_bias: [f32; K_HEADS * HEAD],
-    query_output: [f32; WIDTH],
-    key_output: [f32; K_HEADS * HEAD],
-    value_output: [f32; K_HEADS * HEAD],
-    query: [[f32; HEAD]; Q_HEADS],
-    token: KeyValue<K_HEADS, HEAD>,
-    attended: [[f32; HEAD]; Q_HEADS],
-    projected: [f32; WIDTH],
-    gate: [f32; HIDDEN],
-    up: [f32; HIDDEN],
-}
-
-impl TokenScratch {
-    fn new() -> Self {
-        Self {
-            hidden: [0.0; WIDTH],
-            normalized: [0.0; WIDTH],
-            norm_weight: [0.0; WIDTH],
-            query_bias: [0.0; WIDTH],
-            key_bias: [0.0; K_HEADS * HEAD],
-            value_bias: [0.0; K_HEADS * HEAD],
-            query_output: [0.0; WIDTH],
-            key_output: [0.0; K_HEADS * HEAD],
-            value_output: [0.0; K_HEADS * HEAD],
-            query: [[0.0; HEAD]; Q_HEADS],
-            token: KeyValue {
-                key: [[0.0; HEAD]; K_HEADS],
-                value: [[0.0; HEAD]; K_HEADS],
-            },
-            attended: [[0.0; HEAD]; Q_HEADS],
-            projected: [0.0; WIDTH],
-            gate: [0.0; HIDDEN],
-            up: [0.0; HIDDEN],
-        }
-    }
+    capacity: usize,
+    position: usize,
+    prepared: Option<usize>,
+    logits: Tensor,
+    pending: Option<Tensor>,
+    report: Bf16Table,
 }
 
 impl Decode {
-    pub fn new(capacity: usize) -> Option<Self> {
-        if capacity == 0 || capacity > CONTEXT { return None; }
-        let empty = [[Bfloat16::default(); HEAD]; K_HEADS];
-        let caches = (0..LAYERS)
-            .map(|_| Cache::new(vec![empty; capacity], vec![empty; capacity]))
+    pub fn new(model: &Model, capacity: usize) -> Option<Self> {
+        let config = &model.config;
+        if capacity == 0 || capacity > config.max_position_embeddings { return None; }
+        let shape = [capacity, 1, config.num_key_value_heads, config.head_dim];
+        let caches = (0..config.num_hidden_layers)
+            .map(|_| Some(Cache { keys: zeros(&shape)?, values: zeros(&shape)? }))
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
-            caches,
-            scratch: Box::new(TokenScratch::new()),
-            logits: vec![0.0; VOCAB],
-            stages: stages::StageState::new(capacity)?,
+            caches, capacity, position: 0, prepared: None, logits: zeros(&[config.vocab_size])?, pending: None,
+            report: Bf16Table::allocated(TOP_LOGPROBS),
         })
     }
 
-    #[cfg(feature = "repeat-prefix-cache")]
-    pub fn copy_prefix(&self, capacity: usize) -> Option<Self> {
-        let mut copied = Self::new(capacity)?;
-        copied.stages = self.stages.copy_prefix(capacity)?;
-        for (destination, source) in copied.caches.iter_mut().zip(&self.caches) {
-            if source.len() > capacity { return None; }
-            for (keys, values) in source.keys().iter().zip(source.values()) {
-                destination.push(keys, values)?;
-            }
-        }
-        Some(copied)
+    /// Runs the model over `tokens` at the next cache positions and holds
+    /// the logits of the last one as the pending row. The step's metadata is
+    /// what the serving scheduler hands the model: the input ids and position
+    /// ids, the blocks written (this step's positions) and loaded (every
+    /// position up to the last), and the causal boolean mask.
+    fn run(&mut self, model: &Model, tokens: &[usize]) -> Option<()> {
+        let past = self.position;
+        let end = past.checked_add(tokens.len())?;
+        if tokens.is_empty() || end > self.capacity { return None; }
+        if tokens.iter().any(|&token| token >= OfficialTokenizer::token_count()) { return None; }
+        let count = tokens.len();
+        let int32 = |values: &[i64]| -> Option<Tensor> {
+            let mut out = Tensor::empty(code::I32, &[values.len()]);
+            op::copy(out.out(), Tensor::from_i64(&[values.len()], values).view()).ok()?;
+            Some(out)
+        };
+        let ids = tokens.iter().map(|&token| token as i64).collect::<Vec<_>>();
+        let written = (past as i64..end as i64).collect::<Vec<_>>();
+        let loaded = (0..end as i64).collect::<Vec<_>>();
+        let input_ids = int32(&ids)?;
+        let position_ids = int32(&written)?;
+        // attention_mask[0, i, j] = j <= past + i
+        let causal = (0..count).flat_map(|row| (0..end).map(move |column| u8::from(column <= past + row)))
+            .collect::<Vec<_>>();
+        let mut mask = Tensor::empty(code::BOOL8, &[1, count, end]);
+        op::copy(mask.out(), View::of(&causal, code::BOOL8).view(&[1, count, end])).ok()?;
+        let metadata = Metadata { write_blocks: int32(&written)?, load_blocks: int32(&loaded)?, mask,
+            batch: 1, query_length: count };
+        let logits = model.forward(input_ids.view(), position_ids.view(), &mut self.caches, &metadata)?;
+        let mut last = Tensor::empty(code::BF16, &[model.config.vocab_size]);
+        op::copy(last.out(), logits.view().select(0, count - 1)).ok()?;
+        self.position = end;
+        self.pending = Some(last);
+        Some(())
     }
 
-    /// Runs the same portable model through independently callable tensor
-    /// stages. The compiler can place each call using its source effects.
-    fn forward_logits(&mut self, model: &Model, token: usize) -> Option<()> {
-        self.stages.forward_logits(model, token)
-    }
-
-    #[inline(never)]
-    fn first_tokenwise(&mut self, model: &Model, token: usize) -> Option<()> {
-        if token >= OfficialTokenizer::token_count() { return None; }
-        model.embedding.decode_range(token * WIDTH, &mut self.scratch.hidden)?;
-        let layer = model.layers.first()?;
-        let cache = self.caches.first_mut()?;
-        layer.prepare_attention(&mut self.scratch, cache)
-    }
-
-    #[inline(never)]
-    fn attention_stage(&mut self, layer_index: usize) -> Option<()> {
-        let cache = self.caches.get_mut(layer_index)?;
-        let scratch = &mut *self.scratch;
-        let mut math = Portable;
-        cache.attend_into(
-            &scratch.query, 0.125, &mut scratch.attended, |x| math.exp(x),
-        )
-    }
-
-    #[inline(never)]
-    fn middle_tokenwise(&mut self, model: &Model, layer_index: usize) -> Option<()> {
-        let next_index = layer_index.checked_add(1)?;
-        model.layers.get(layer_index)?.finish_attention(&mut self.scratch)?;
-        let cache = self.caches.get_mut(next_index)?;
-        model.layers.get(next_index)?.prepare_attention(&mut self.scratch, cache)
-    }
-
-    #[inline(never)]
-    fn last_tokenwise(&mut self, model: &Model, layer_index: usize) -> Option<()> {
-        model.layers.get(layer_index)?.finish_attention(&mut self.scratch)?;
-        let scratch = &mut *self.scratch;
-        model.final_norm.decode_into(&mut scratch.norm_weight)?;
-        let mut math = Portable;
-        rms_norm(
-            &scratch.hidden, Some(&scratch.norm_weight), &mut scratch.normalized,
-            EPSILON, |x| math.sqrt(x),
-        )?;
-        bf16_activation(&mut scratch.normalized)?;
-        let head = model.head.bf16_bytes()?;
-        if head.len() != VOCAB.checked_mul(WIDTH)?.checked_mul(2)? { return None; }
-        for index in 0..OfficialTokenizer::token_count() {
-            let mut value = bf16_row(head, &scratch.normalized, index);
-            #[cfg(feature = "bf16-output")]
-            bf16_activation(core::slice::from_mut(&mut value))?;
-            self.logits[index] = value;
+    /// Takes the pending logits row as the held one.
+    fn collect(&mut self) -> Option<()> {
+        if let Some(row) = self.pending.take() {
+            if row.halves().len() != self.logits.halves().len() { return None; }
+            self.logits = row;
         }
         Some(())
     }
 
-    /// Portable token selection runs after the model function returns.
-    pub fn select_token(&self) -> Option<usize> {
-        self.stages.select_token()
+    /// Feeds the whole prompt; its last token's logits stay held for the
+    /// first decode step.
+    pub fn prefill(&mut self, model: &Model, tokens: &[usize]) -> Option<()> {
+        if tokens.is_empty() { return Some(()); }
+        self.run(model, tokens)?;
+        self.collect()?;
+        self.prepared = tokens.last().copied();
+        Some(())
     }
 
-    pub fn sample(&mut self, selected: usize, count: usize)
-        -> Option<wasm_direct_service_ai_inference_protocol::sampling::Sample> {
-        self.stages.sample(selected, count)
+    fn forward_logits(&mut self, model: &Model, token: usize) -> Option<()> {
+        self.begin(model, token)?;
+        self.collect()
+    }
+
+    /// Greedy selection over the held logits of the tokenizer's vocabulary:
+    /// `next_tokens = torch.argmax(next_token_scores, dim=-1)`.
+    pub fn select_token(&self) -> Option<usize> {
+        let scores = View::of(self.logits.halves().get(..OfficialTokenizer::token_count())?, code::BF16);
+        let mut next_tokens = Tensor::empty(code::I64, &[]);
+        op::argmax(next_tokens.out(), scores, &[0], false).ok()?;
+        usize::try_from(*next_tokens.integers().first()?).ok()
+    }
+
+    pub fn sample(&mut self, selected: usize, count: usize) -> Option<Sample> {
+        self.report.greedy(self.logits.halves(), selected, count, OfficialTokenizer::token_count())
     }
 
     /// Starts the decode step of `token`; the logits of the previous step
     /// stay readable through `rank_sample` until `finish`.
     pub fn begin(&mut self, model: &Model, token: usize) -> Option<()> {
-        self.stages.begin(model, token)
+        if self.prepared.take() == Some(token) { return Some(()); }
+        self.collect()?;
+        self.run(model, core::slice::from_ref(&token))
     }
 
     /// Takes the logits of the step `begin` started and selects its token.
     pub fn finish(&mut self) -> Option<usize> {
-        self.stages.collect()?;
+        self.collect()?;
         self.select_token()
     }
 
     /// The report passes of `sample` over the held logits.
     pub fn rank_sample(&mut self, selected: usize, count: usize) -> Option<()> {
-        self.stages.rank_sample(selected, count)
+        self.report.rank(self.logits.halves(), selected, count, OfficialTokenizer::token_count())
     }
 
     /// The report the latest `rank_sample` holds.
-    pub fn take_sample(&mut self) -> Option<wasm_direct_service_ai_inference_protocol::sampling::Sample> {
-        self.stages.take_sample()
-    }
-
-    pub fn step(&mut self, model: &Model, token: usize, emit: bool) -> Option<Option<usize>> {
-        if emit {
-            self.forward_logits(model, token)?;
-            return self.select_token().map(Some);
-        }
-        self.forward_logits(model, token)?;
-        Some(None)
-    }
-
-    /// Advances a prompt by layer, keeping each bounded token window ready
-    /// for a matrix batch while retaining the causal KV order within a layer.
-    pub fn prefill(&mut self, model: &Model, tokens: &[usize]) -> Option<()> {
-        self.stages.prefill(model, tokens)
+    pub fn take_sample(&mut self) -> Option<Sample> {
+        self.report.take()
     }
 }
 
-/// Hardware-neutral model function over a loaded checkpoint and mutable KV state.
-#[inline(never)]
-pub fn forward_logits(model: &Model, state: &mut Decode, token: usize) -> Option<()> {
-    state.forward_logits(model, token)
-}
-
-/// One portable decode step updates KV/logits and selects a token.
-#[inline(never)]
+/// One decode step: the logits of `token` and the selected next token.
 pub fn decode_step(model: &Model, state: &mut Decode, token: usize) -> Option<usize> {
-    forward_logits(model, state, token)?;
+    state.forward_logits(model, token)?;
     state.select_token()
-}
-
-impl Layer {
-    /// Prepare a layer's query and newly appended KV state.
-    #[inline(never)]
-    fn prepare_attention(&self, scratch: &mut TokenScratch, cache: &mut Cache) -> Option<()> {
-        let mut math = Portable;
-        self.input_norm.decode_into(&mut scratch.norm_weight)?;
-        rms_norm(
-            &scratch.hidden, Some(&scratch.norm_weight), &mut scratch.normalized,
-            EPSILON, |x| math.sqrt(x),
-        )?;
-        bf16_activation(&mut scratch.normalized)?;
-
-        self.query_bias.decode_into(&mut scratch.query_bias)?;
-        self.key_bias.decode_into(&mut scratch.key_bias)?;
-        self.value_bias.decode_into(&mut scratch.value_bias)?;
-        project_bf16(
-            &self.query, &scratch.normalized, Some(&scratch.query_bias),
-            &mut scratch.query_output,
-        )?;
-        project_bf16(
-            &self.key, &scratch.normalized, Some(&scratch.key_bias),
-            &mut scratch.key_output,
-        )?;
-        project_bf16(
-            &self.value, &scratch.normalized, Some(&scratch.value_bias),
-            &mut scratch.value_output,
-        )?;
-        for head in 0..Q_HEADS {
-            for column in 0..HEAD {
-                scratch.query[head][column] = scratch.query_output[head * HEAD + column];
-            }
-        }
-        for head in 0..K_HEADS {
-            for column in 0..HEAD {
-                scratch.token.key[head][column] = scratch.key_output[head * HEAD + column];
-                scratch.token.value[head][column] = scratch.value_output[head * HEAD + column];
-            }
-        }
-        let position = cache.len();
-        self.rotate(&mut scratch.query, position)?;
-        self.rotate(&mut scratch.token.key, position)?;
-        cache.push_from_f32(&scratch.token)?;
-        Some(())
-    }
-
-    /// Complete one layer after its attention result is available.
-    #[inline(never)]
-    fn finish_attention(&self, scratch: &mut TokenScratch) -> Option<()> {
-        let mut math = Portable;
-        bf16_activation(scratch.attended.as_flattened_mut())?;
-        project_bf16(
-            &self.output, scratch.attended.as_flattened(), None,
-            &mut scratch.projected,
-        )?;
-        for (slot, value) in scratch.hidden.iter_mut().zip(&scratch.projected) {
-            *slot += *value;
-        }
-
-        self.post_norm.decode_into(&mut scratch.norm_weight)?;
-        rms_norm(
-            &scratch.hidden, Some(&scratch.norm_weight), &mut scratch.normalized,
-            EPSILON, |x| math.sqrt(x),
-        )?;
-        bf16_activation(&mut scratch.normalized)?;
-        project_bf16(&self.gate, &scratch.normalized, None, &mut scratch.gate)?;
-        project_bf16(&self.up, &scratch.normalized, None, &mut scratch.up)?;
-        #[cfg(feature = "fast-silu")]
-        for (gate, up) in scratch.gate.iter_mut().zip(&scratch.up) {
-            *gate = silu(*gate, fast_exp_nonpositive) * *up;
-        }
-        #[cfg(not(feature = "fast-silu"))]
-        for (gate, up) in scratch.gate.iter_mut().zip(&scratch.up) {
-            *gate = silu(*gate, |x| math.exp(x)) * *up;
-        }
-        bf16_activation(&mut scratch.gate)?;
-        project_bf16(&self.down, &scratch.gate, None, &mut scratch.projected)?;
-        for (slot, value) in scratch.hidden.iter_mut().zip(&scratch.projected) {
-            *slot += *value;
-        }
-        scratch.hidden.iter().all(|value| value.is_finite()).then_some(())
-    }
-
-    #[cfg(all(feature = "fused-projections", feature = "bf16-output", not(feature = "fused-gate-only")))]
-    fn batch_forward(&self, hidden: &mut [[f32; WIDTH]], cache: &mut Cache) -> Option<()> {
-        let tokens = hidden.len();
-        if tokens == 0 || tokens > 32 { return None; }
-        let qkv = self.batch_qkv(hidden)?;
-        let mut attended = Vec::with_capacity(tokens);
-        for (index, _) in hidden.iter().enumerate() {
-            attended.push(self.batch_attention(
-                cache,
-                &qkv[index * QKV_ROWS..(index + 1) * QKV_ROWS],
-            )?);
-        }
-        let mut attention_input = Vec::with_capacity(tokens * WIDTH);
-        for state in &attended {
-            attention_input.extend(crate::wide::input_bf16(state)?);
-        }
-        let mut attention_output = vec![0.0; tokens * WIDTH];
-        crate::wide::project_batch_bytes(
-            self.output.bf16_bytes()?, &attention_input, &mut attention_output,
-            tokens, WIDTH, WIDTH,
-        )?;
-        for (state, projected) in hidden.iter_mut().zip(attention_output.chunks_exact(WIDTH)) {
-            for (slot, value) in state.iter_mut().zip(projected) { *slot += *value; }
-        }
-
-        let mut post_input = Vec::with_capacity(tokens * WIDTH);
-        let mut math = Portable;
-        #[cfg(feature = "cpu-fast")]
-        let post_norm = self.post_norm_decoded.as_ref();
-        #[cfg(not(feature = "cpu-fast"))]
-        let mut post_norm_storage = [0.0; WIDTH];
-        #[cfg(not(feature = "cpu-fast"))]
-        self.post_norm.decode_into(&mut post_norm_storage)?;
-        #[cfg(not(feature = "cpu-fast"))]
-        let post_norm = &post_norm_storage;
-        for state in hidden.iter() {
-            let mut normalized = [0.0; WIDTH];
-            rms_norm(state, Some(post_norm), &mut normalized, EPSILON, |x| math.sqrt(x))?;
-            bf16_activation(&mut normalized)?;
-            post_input.extend(crate::wide::input_bf16(&normalized)?);
-        }
-        let mut gate_up = vec![0.0; tokens * GATE_UP_ROWS];
-        crate::wide::project_batch_bytes(
-            &self.gate_up_weights, &post_input, &mut gate_up,
-            tokens, GATE_UP_ROWS, WIDTH,
-        )?;
-        let mut down_input = Vec::with_capacity(tokens * HIDDEN);
-        for projected in gate_up.chunks_exact_mut(GATE_UP_ROWS) {
-            let (gate, up) = projected.split_at_mut(HIDDEN);
-            #[cfg(feature = "fast-silu")]
-            for (gate, up) in gate.iter_mut().zip(up.iter()) {
-                *gate = silu(*gate, fast_exp_nonpositive) * *up;
-            }
-            #[cfg(not(feature = "fast-silu"))]
-            for (gate, up) in gate.iter_mut().zip(up.iter()) {
-                *gate = silu(*gate, |x| math.exp(x)) * *up;
-            }
-            bf16_activation(gate)?;
-            down_input.extend(crate::wide::input_bf16(gate)?);
-        }
-        let mut down_output = vec![0.0; tokens * WIDTH];
-        crate::wide::project_batch_bytes(
-            self.down.bf16_bytes()?, &down_input, &mut down_output,
-            tokens, WIDTH, HIDDEN,
-        )?;
-        for (state, projected) in hidden.iter_mut().zip(down_output.chunks_exact(WIDTH)) {
-            for (slot, value) in state.iter_mut().zip(projected) { *slot += *value; }
-            if !state.iter().all(|value| value.is_finite()) { return None; }
-        }
-        Some(())
-    }
-
-    #[cfg(all(feature = "fused-projections", feature = "bf16-output", not(feature = "fused-gate-only")))]
-    fn batch_attention(&self, cache: &mut Cache, qkv: &[f32]) -> Option<[f32; WIDTH]> {
-        if qkv.len() != QKV_ROWS { return None; }
-        let mut query = [[0.0; HEAD]; Q_HEADS];
-        let mut token = KeyValue {
-            key: [[0.0; HEAD]; K_HEADS], value: [[0.0; HEAD]; K_HEADS],
-        };
-        #[cfg(feature = "cpu-fast")]
-        let (query_bias, key_bias, value_bias) = (
-            self.query_bias_decoded.as_ref(),
-            self.key_bias_decoded.as_ref(),
-            self.value_bias_decoded.as_ref(),
-        );
-        #[cfg(not(feature = "cpu-fast"))]
-        let (mut query_bias_storage, mut key_bias_storage, mut value_bias_storage) =
-            ([0.0; WIDTH], [0.0; K_HEADS * HEAD], [0.0; K_HEADS * HEAD]);
-        #[cfg(not(feature = "cpu-fast"))]
-        {
-            self.query_bias.decode_into(&mut query_bias_storage)?;
-            self.key_bias.decode_into(&mut key_bias_storage)?;
-            self.value_bias.decode_into(&mut value_bias_storage)?;
-        }
-        #[cfg(not(feature = "cpu-fast"))]
-        let (query_bias, key_bias, value_bias) =
-            (&query_bias_storage, &key_bias_storage, &value_bias_storage);
-        for head in 0..Q_HEADS {
-            for column in 0..HEAD {
-                let index = head * HEAD + column;
-                query[head][column] = qkv[index] + query_bias[index];
-            }
-        }
-        for head in 0..K_HEADS {
-            for column in 0..HEAD {
-                let index = head * HEAD + column;
-                token.key[head][column] = qkv[WIDTH + index] + key_bias[index];
-                token.value[head][column] = qkv[WIDTH + K_HEADS * HEAD + index] + value_bias[index];
-            }
-        }
-        let position = cache.len();
-        self.rotate(&mut query, position)?;
-        self.rotate(&mut token.key, position)?;
-        cache.push_from_f32(&token)?;
-        let mut attended = [[0.0; HEAD]; Q_HEADS];
-        let mut math = Portable;
-        cache.attend_into(&query, 0.125, &mut attended, |x| math.exp(x))?;
-        bf16_activation(attended.as_flattened_mut())?;
-        let mut result = [0.0; WIDTH];
-        result.copy_from_slice(attended.as_flattened());
-        Some(result)
-    }
-
-    #[cfg(all(feature = "fused-projections", feature = "bf16-output", not(feature = "fused-gate-only")))]
-    fn batch_qkv(&self, hidden: &[[f32; WIDTH]]) -> Option<Vec<f32>> {
-        if hidden.is_empty() || hidden.len() > 32 { return None; }
-        let mut input = Vec::with_capacity(hidden.len() * WIDTH);
-        let mut math = Portable;
-        #[cfg(feature = "cpu-fast")]
-        let input_norm = self.input_norm_decoded.as_ref();
-        #[cfg(not(feature = "cpu-fast"))]
-        let mut input_norm_storage = [0.0; WIDTH];
-        #[cfg(not(feature = "cpu-fast"))]
-        self.input_norm.decode_into(&mut input_norm_storage)?;
-        #[cfg(not(feature = "cpu-fast"))]
-        let input_norm = &input_norm_storage;
-        for state in hidden {
-            let mut normalized = [0.0; WIDTH];
-            rms_norm(state, Some(input_norm), &mut normalized, EPSILON, |x| math.sqrt(x))?;
-            bf16_activation(&mut normalized)?;
-            input.extend(crate::wide::input_bf16(&normalized)?);
-        }
-        let mut output = vec![0.0; hidden.len() * QKV_ROWS];
-        crate::wide::project_batch_bytes(
-            &self.qkv_weights, &input, &mut output,
-            hidden.len(), QKV_ROWS, WIDTH,
-        )?;
-        Some(output)
-    }
-
-    fn forward(&self, hidden: &mut [f32; WIDTH], cache: &mut Cache, _layer_index: usize, mut trace: Option<&mut String>) -> Option<()> {
-        self.forward_with_qkv(hidden, cache, _layer_index, None, trace)
-    }
-
-    fn forward_with_qkv(
-        &self,
-        hidden: &mut [f32; WIDTH],
-        cache: &mut Cache,
-        _layer_index: usize,
-        precomputed_qkv: Option<&[f32]>,
-        mut trace: Option<&mut String>,
-    ) -> Option<()> {
-        let mut math = Portable;
-        let mut normalized = [0.0; WIDTH];
-        #[cfg(feature = "cpu-fast")]
-        let input_norm = self.input_norm_decoded.as_ref();
-        #[cfg(not(feature = "cpu-fast"))]
-        let mut input_norm_storage = [0.0; WIDTH];
-        #[cfg(not(feature = "cpu-fast"))]
-        self.input_norm.decode_into(&mut input_norm_storage)?;
-        #[cfg(not(feature = "cpu-fast"))]
-        let input_norm = &input_norm_storage;
-        rms_norm(hidden, Some(input_norm), &mut normalized, EPSILON, |x| math.sqrt(x))?;
-        bf16_activation(&mut normalized)?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.input"), &normalized); }
-        let mut query = [[0.0; HEAD]; Q_HEADS];
-        let mut token = KeyValue { key: [[0.0; HEAD]; K_HEADS], value: [[0.0; HEAD]; K_HEADS] };
-        let mut query_output = vec![0.0; WIDTH];
-        let mut key_output = vec![0.0; K_HEADS * HEAD];
-        let mut value_output = vec![0.0; K_HEADS * HEAD];
-        #[cfg(feature = "cpu-fast")]
-        let (query_bias, key_bias, value_bias) = (
-            self.query_bias_decoded.as_ref(),
-            self.key_bias_decoded.as_ref(),
-            self.value_bias_decoded.as_ref(),
-        );
-        #[cfg(not(feature = "cpu-fast"))]
-        let (mut query_bias_storage, mut key_bias_storage, mut value_bias_storage) =
-            ([0.0; WIDTH], [0.0; K_HEADS * HEAD], [0.0; K_HEADS * HEAD]);
-        #[cfg(not(feature = "cpu-fast"))]
-        {
-            self.query_bias.decode_into(&mut query_bias_storage)?;
-            self.key_bias.decode_into(&mut key_bias_storage)?;
-            self.value_bias.decode_into(&mut value_bias_storage)?;
-        }
-        #[cfg(not(feature = "cpu-fast"))]
-        let (query_bias, key_bias, value_bias) =
-            (&query_bias_storage, &key_bias_storage, &value_bias_storage);
-        #[cfg(all(feature = "fused-projections", not(feature = "fused-gate-only")))]
-        {
-            let mut qkv_output = vec![0.0; QKV_ROWS];
-            if let Some(precomputed) = precomputed_qkv {
-                if precomputed.len() != QKV_ROWS { return None; }
-                qkv_output.copy_from_slice(precomputed);
-            } else {
-                crate::wide::project_bytes(&self.qkv_weights, &normalized, &mut qkv_output)?;
-            }
-            query_output.copy_from_slice(&qkv_output[..WIDTH]);
-            key_output.copy_from_slice(&qkv_output[WIDTH..WIDTH + K_HEADS * HEAD]);
-            value_output.copy_from_slice(&qkv_output[WIDTH + K_HEADS * HEAD..]);
-            for (value, bias) in query_output.iter_mut().zip(query_bias.iter()) { *value += *bias; }
-            for (value, bias) in key_output.iter_mut().zip(key_bias.iter()) { *value += *bias; }
-            for (value, bias) in value_output.iter_mut().zip(value_bias.iter()) { *value += *bias; }
-        }
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-gate-only"))]
-        let _ = precomputed_qkv;
-        #[cfg(all(feature = "hybrid-functional", any(not(feature = "fused-projections"), feature = "fused-gate-only")))]
-        if _layer_index == 0 {
-            crate::wide::project(&self.query, &normalized, Some(query_bias), &mut query_output)?;
-        } else {
-            project(&self.query, &normalized, Some(query_bias), &mut query_output)?;
-        }
-        #[cfg(all(not(feature = "hybrid-functional"), any(not(feature = "fused-projections"), feature = "fused-gate-only")))]
-        project(&self.query, &normalized, Some(query_bias), &mut query_output)?;
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-gate-only"))]
-        project(&self.key, &normalized, Some(key_bias), &mut key_output)?;
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-gate-only"))]
-        project(&self.value, &normalized, Some(value_bias), &mut value_output)?;
-        for head in 0..Q_HEADS {
-            for column in 0..HEAD { query[head][column] = query_output[head * HEAD + column]; }
-        }
-        for head in 0..K_HEADS {
-            for column in 0..HEAD {
-                token.key[head][column] = key_output[head * HEAD + column];
-                token.value[head][column] = value_output[head * HEAD + column];
-            }
-        }
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() {
-            trace_stage(out, &format!("layer{_layer_index}.query"), query.as_flattened());
-            trace_stage(out, &format!("layer{_layer_index}.key"), token.key.as_flattened());
-            trace_stage(out, &format!("layer{_layer_index}.value"), token.value.as_flattened());
-        }
-        let position = cache.len();
-        self.rotate(&mut query, position)?;
-        self.rotate(&mut token.key, position)?;
-        cache.push_from_f32(&token)?;
-        let mut attended = [[0.0; HEAD]; Q_HEADS];
-        cache.attend_into(&query, 0.125, &mut attended, |x| math.exp(x))?;
-        bf16_activation(attended.as_flattened_mut())?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.attended"), attended.as_flattened()); }
-        let mut projected = vec![0.0; WIDTH];
-        project(&self.output, attended.as_flattened(), None, &mut projected)?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.output"), &projected); }
-        for (slot, value) in hidden.iter_mut().zip(projected.iter()) { *slot += *value; }
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.attention_residual"), hidden); }
-        #[cfg(feature = "cpu-fast")]
-        let post_norm = self.post_norm_decoded.as_ref();
-        #[cfg(not(feature = "cpu-fast"))]
-        let mut post_norm_storage = [0.0; WIDTH];
-        #[cfg(not(feature = "cpu-fast"))]
-        self.post_norm.decode_into(&mut post_norm_storage)?;
-        #[cfg(not(feature = "cpu-fast"))]
-        let post_norm = &post_norm_storage;
-        rms_norm(hidden, Some(post_norm), &mut normalized, EPSILON, |x| math.sqrt(x))?;
-        bf16_activation(&mut normalized)?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.post_input"), &normalized); }
-        #[cfg(all(feature = "fused-projections", not(feature = "fused-qkv-only")))]
-        let mut gate_up_output = vec![0.0; GATE_UP_ROWS];
-        #[cfg(all(feature = "fused-projections", not(feature = "fused-qkv-only")))]
-        crate::wide::project_bytes(&self.gate_up_weights, &normalized, &mut gate_up_output)?;
-        #[cfg(all(feature = "fused-projections", not(feature = "fused-qkv-only")))]
-        let (gate, up) = gate_up_output.split_at_mut(HIDDEN);
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-qkv-only"))]
-        let mut gate_storage = vec![0.0; HIDDEN];
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-qkv-only"))]
-        let mut up_storage = vec![0.0; HIDDEN];
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-qkv-only"))]
-        let (gate, up) = (gate_storage.as_mut_slice(), up_storage.as_mut_slice());
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-qkv-only"))]
-        project(&self.gate, &normalized, None, gate)?;
-        #[cfg(any(not(feature = "fused-projections"), feature = "fused-qkv-only"))]
-        project(&self.up, &normalized, None, up)?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() {
-            trace_stage(out, &format!("layer{_layer_index}.gate"), gate);
-            trace_stage(out, &format!("layer{_layer_index}.up"), up);
-        }
-        #[cfg(feature = "fast-silu")]
-        for (gate, up) in gate.iter_mut().zip(up.iter()) { *gate = silu(*gate, fast_exp_nonpositive) * *up; }
-        #[cfg(not(feature = "fast-silu"))]
-        for (gate, up) in gate.iter_mut().zip(up.iter()) { *gate = silu(*gate, |x| math.exp(x)) * *up; }
-        bf16_activation(gate)?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.gate_product"), gate); }
-        self.project_down(gate, &mut projected)?;
-        #[cfg(feature = "diagnostic")]
-        if let Some(out) = trace.as_mut() { trace_stage(out, &format!("layer{_layer_index}.down"), &projected); }
-        for (slot, value) in hidden.iter_mut().zip(projected.iter()) { *slot += *value; }
-        hidden.iter().all(|value| value.is_finite()).then_some(())
-    }
-
-    fn rotate<const HEADS: usize>(&self, heads: &mut [[f32; HEAD]; HEADS], position: usize) -> Option<()> {
-        if position >= CONTEXT { return None; }
-        for head in heads {
-            for column in 0..HEAD/2 {
-                let base = (position * HEAD/2 + column) * 4;
-                let cos = self.rotary.get(base)?;
-                let minus_sin = self.rotary.get(base + 1)?;
-                let sin = self.rotary.get(base + 2)?;
-                let left = head[column];
-                let right = head[column + HEAD/2];
-                head[column] = left * cos + right * minus_sin;
-                head[column + HEAD/2] = left * sin + right * cos;
-            }
-        }
-        Some(())
-    }
-
-    fn project_down(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
-        if output.len() != WIDTH { return None; }
-        #[cfg(feature = "wide-window")]
-        return crate::wide::project_down(&self.down, input, output);
-
-        #[cfg(feature = "hybrid-functional")]
-        return crate::hybrid::project(&self.down, input, None, output);
-
-        #[cfg(not(any(feature = "wide-window", feature = "hybrid-functional")))]
-        {
-        if input.len() != HIDDEN { return None; }
-        for row in (0..WIDTH).step_by(128) {
-            let sums = &mut output[row..row + 128];
-            sums.fill(0.0);
-            for (first, columns) in [(0, 4096), (4096, HIDDEN - 4096)] {
-                let mut decoded = vec![0.0; 128 * columns];
-                for local in 0..128 {
-                    self.down.decode_range((row + local) * HIDDEN + first, &mut decoded[local * columns..(local + 1) * columns])?;
-                }
-                contracted(&decoded, &input[first..first + columns], sums)?;
-            }
-        }
-        Some(())
-        }
-    }
 }

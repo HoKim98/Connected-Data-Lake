@@ -1,65 +1,11 @@
 //! Intrinsics whose supported scalar form never enters another record.
 
 use inkwell::{
-    types::{AsTypeRef, BasicTypeEnum},
+    types::BasicTypeEnum,
     values::{AsValueRef, BasicValueEnum, InstructionOpcode, InstructionValue},
 };
 
 use super::BasicOperand;
-
-/// The scalar square-root width selected by the standard LLVM intrinsic.
-pub(super) fn scalar_sqrt(instruction: InstructionValue<'_>) -> Option<u32> {
-    scalar_unary(instruction, false)
-}
-
-/// The binary32 exponential selected by the standard LLVM intrinsic.
-pub(super) fn scalar_exp(instruction: InstructionValue<'_>) -> bool {
-    scalar_unary(instruction, true) == Some(32)
-}
-
-fn scalar_unary(instruction: InstructionValue<'_>, exponential: bool) -> Option<u32> {
-    if instruction.get_opcode() != InstructionOpcode::Call
-        || instruction.get_num_operands() != 2
-    {
-        return None;
-    }
-    let BasicTypeEnum::FloatType(result) =
-        BasicTypeEnum::try_from(instruction.get_type()).ok()?
-    else {
-        return None;
-    };
-    let Some(BasicValueEnum::FloatValue(value)) = instruction
-        .basic_operand(0)
-        .and_then(|operand| operand.value())
-    else {
-        return None;
-    };
-    if value.get_type() != result {
-        return None;
-    }
-    let Some(BasicValueEnum::PointerValue(callee)) = instruction
-        .basic_operand(1)
-        .and_then(|operand| operand.value())
-    else {
-        return None;
-    };
-    // SAFETY: both references belong to the instruction's live LLVM module.
-    let (kind, function) = unsafe {
-        (
-            llvm_sys::core::LLVMGetTypeKind(result.as_type_ref()),
-            llvm_sys::core::LLVMIsAFunction(callee.as_value_ref()),
-        )
-    };
-    if function.is_null() {
-        return None;
-    }
-    match (exponential, kind, callee.get_name().to_bytes()) {
-        (false, llvm_sys::LLVMTypeKind::LLVMFloatTypeKind, b"llvm.sqrt.f32") => Some(32),
-        (false, llvm_sys::LLVMTypeKind::LLVMDoubleTypeKind, b"llvm.sqrt.f64") => Some(64),
-        (true, llvm_sys::LLVMTypeKind::LLVMFloatTypeKind, b"llvm.exp.f32") => Some(32),
-        _ => None,
-    }
-}
 
 /// The exact word-sized min/max forms selected as a compare and a select.
 ///

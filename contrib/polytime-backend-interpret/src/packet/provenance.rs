@@ -461,6 +461,12 @@ impl State {
                         held(Some(*source));
                 }
             }
+            // The interpreter answers an operator row itself, and the
+            // answer word in `x0` carries no packet provenance.
+            ::polyasm_format::operator_rows!() => {
+                self.registers[usize::from(Register::R0.number())] =
+                    Snapshot::default();
+            }
             Opcode::CallIndirectHost => {
                 self.registers.fill(Snapshot::default());
                 self.memory_values.clear();

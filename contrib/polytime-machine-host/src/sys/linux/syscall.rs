@@ -139,3 +139,10 @@ mod tests {
         assert_eq!(decode(-4_096).unwrap(), (-4_096_isize).to_unsigned());
     }
 }
+
+#[cfg(target_arch = "arm")]
+pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
+    let [a, b, c, d, e, f] = arguments;
+    let result = unsafe { ::libc::syscall(number as ::libc::c_long, a, b, c, d, e, f) };
+    if result == -1 { unsafe { -(*::libc::__errno_location() as isize) } } else { result as isize }
+}

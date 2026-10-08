@@ -1232,6 +1232,46 @@ pub struct Directed<'a, P: ?Sized> {
     pub record: u32,
 }
 
+/// Forwards every operator row of a wrapping machine to the machine it
+/// wraps; expanded over `polyasm_format::operator_table`.
+macro_rules! operator_forwarders {
+    ($($method:ident => $row:ident;)+) => {$(
+        #[inline]
+        fn $method(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$row<'_>,
+        ) -> Result<()> {
+            (**self).$method(operands)
+        }
+    )+};
+}
+
+/// Writes the `Emitter` default of every operator row: the row's fallback.
+///
+/// The row's record is the portable body of the instruction's intrinsic
+/// (`core::polyasm::intrinsics`), which the compiler emits with every row it
+/// writes, and the default enters it with the descriptor address exactly as
+/// `Call1` enters a record. Every machine answers the row with zero lines of
+/// its own; a machine with engines for the operator (the NPU tensor, vector
+/// and DMA engines, BLAS-style CPU kernels, the interpreter's native answer)
+/// overrides the method and answers the descriptor itself. Expanded over
+/// `polyasm_format::operator_table`, one method per row, one-to-one with the
+/// operator table of `core::polyasm::intrinsics`.
+macro_rules! operator_fallbacks {
+    ($($method:ident => $row:ident;)+) => {$(
+        #[doc = concat!("Answers `", stringify!($row), "` with its fallback; see `operator_fallbacks!`.")]
+        #[inline]
+        fn $method(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$row<'_>,
+        ) -> Result<()> {
+            let ::polyasm_format::operands::carried::$row { argument0, record } = *operands;
+            self.emit_Call1(&::polyasm_format::operands::carried::Call1 { argument0, record })
+        }
+    )+};
+}
+
+
 /// Every instruction of PolyASM, one method each, and the directives around
 /// them.
 ///
@@ -4031,6 +4071,261 @@ pub trait Emitter: Environment {
     }
 
     #[inline]
+    fn emit_Fexp64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fexp64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fexp64"
+        )
+    }
+
+    #[inline]
+    fn emit_Flog32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Flog32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Flog32"
+        )
+    }
+
+    #[inline]
+    fn emit_Flog64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Flog64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Flog64"
+        )
+    }
+
+    #[inline]
+    fn emit_Fsin32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fsin32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fsin32"
+        )
+    }
+
+    #[inline]
+    fn emit_Fsin64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fsin64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fsin64"
+        )
+    }
+
+    #[inline]
+    fn emit_Fcos32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fcos32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fcos32"
+        )
+    }
+
+    #[inline]
+    fn emit_Fcos64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fcos64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fcos64"
+        )
+    }
+
+    #[inline]
+    fn emit_Ftanh32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Ftanh32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Ftanh32"
+        )
+    }
+
+    #[inline]
+    fn emit_Ftanh64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Ftanh64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Ftanh64"
+        )
+    }
+
+    #[inline]
+    fn emit_Ferf32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Ferf32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Ferf32"
+        )
+    }
+
+    #[inline]
+    fn emit_Ferf64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Ferf64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Ferf64"
+        )
+    }
+
+    #[inline]
+    fn emit_Fround32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fround32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fround32"
+        )
+    }
+
+    #[inline]
+    fn emit_Fround64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fround64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fround64"
+        )
+    }
+
+    #[inline]
+    fn emit_Fpow32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fpow32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fpow32"
+        )
+    }
+
+    #[inline]
+    fn emit_Fpow64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Fpow64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Fpow64"
+        )
+    }
+
+    #[inline]
+    fn emit_F32FromF16(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F32FromF16<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F32FromF16"
+        )
+    }
+
+    #[inline]
+    fn emit_F32FromBf16(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F32FromBf16<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F32FromBf16"
+        )
+    }
+
+    #[inline]
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F32FromF8E4m3"
+        )
+    }
+
+    #[inline]
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F32FromF8E5m2"
+        )
+    }
+
+    #[inline]
+    fn emit_F16FromF32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F16FromF32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F16FromF32"
+        )
+    }
+
+    #[inline]
+    fn emit_Bf16FromF32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for Bf16FromF32"
+        )
+    }
+
+    #[inline]
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F8E4m3FromF32"
+        )
+    }
+
+    #[inline]
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires an elementary unit for F8E5m2FromF32"
+        )
+    }
+
+    ::polyasm_format::operator_table!(operator_fallbacks);
+
+    #[inline]
     fn emit_Fneg32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fneg32<'_>,
@@ -6231,6 +6526,51 @@ pub trait Emitter: Environment {
             OpCode::Fnearest32(operands) => self.emit_Fnearest32(operands),
             OpCode::Fsqrt32(operands) => self.emit_Fsqrt32(operands),
             OpCode::Fexp32(operands) => self.emit_Fexp32(operands),
+            OpCode::Fexp64(operands) => self.emit_Fexp64(operands),
+            OpCode::Flog32(operands) => self.emit_Flog32(operands),
+            OpCode::Flog64(operands) => self.emit_Flog64(operands),
+            OpCode::Fsin32(operands) => self.emit_Fsin32(operands),
+            OpCode::Fsin64(operands) => self.emit_Fsin64(operands),
+            OpCode::Fcos32(operands) => self.emit_Fcos32(operands),
+            OpCode::Fcos64(operands) => self.emit_Fcos64(operands),
+            OpCode::Ftanh32(operands) => self.emit_Ftanh32(operands),
+            OpCode::Ftanh64(operands) => self.emit_Ftanh64(operands),
+            OpCode::Ferf32(operands) => self.emit_Ferf32(operands),
+            OpCode::Ferf64(operands) => self.emit_Ferf64(operands),
+            OpCode::Fround32(operands) => self.emit_Fround32(operands),
+            OpCode::Fround64(operands) => self.emit_Fround64(operands),
+            OpCode::Fpow32(operands) => self.emit_Fpow32(operands),
+            OpCode::Fpow64(operands) => self.emit_Fpow64(operands),
+            OpCode::F32FromF16(operands) => self.emit_F32FromF16(operands),
+            OpCode::F32FromBf16(operands) => self.emit_F32FromBf16(operands),
+            OpCode::F32FromF8E4m3(operands) => self.emit_F32FromF8E4m3(operands),
+            OpCode::F32FromF8E5m2(operands) => self.emit_F32FromF8E5m2(operands),
+            OpCode::F16FromF32(operands) => self.emit_F16FromF32(operands),
+            OpCode::Bf16FromF32(operands) => self.emit_Bf16FromF32(operands),
+            OpCode::F8E4m3FromF32(operands) => self.emit_F8E4m3FromF32(operands),
+            OpCode::F8E5m2FromF32(operands) => self.emit_F8E5m2FromF32(operands),
+            OpCode::Gemm(operands) => self.emit_Gemm(operands),
+            OpCode::GemmGrouped(operands) => self.emit_GemmGrouped(operands),
+            OpCode::Convolve(operands) => self.emit_Convolve(operands),
+            OpCode::Pool(operands) => self.emit_Pool(operands),
+            OpCode::MapUnary(operands) => self.emit_MapUnary(operands),
+            OpCode::MapBinary(operands) => self.emit_MapBinary(operands),
+            OpCode::Select(operands) => self.emit_Select(operands),
+            OpCode::Gated(operands) => self.emit_Gated(operands),
+            OpCode::Normalize(operands) => self.emit_Normalize(operands),
+            OpCode::Softmax(operands) => self.emit_Softmax(operands),
+            OpCode::Reduce(operands) => self.emit_Reduce(operands),
+            OpCode::TopK(operands) => self.emit_TopK(operands),
+            OpCode::Scan(operands) => self.emit_Scan(operands),
+            OpCode::Rotate(operands) => self.emit_Rotate(operands),
+            OpCode::Gather(operands) => self.emit_Gather(operands),
+            OpCode::Scatter(operands) => self.emit_Scatter(operands),
+            OpCode::Convert(operands) => self.emit_Convert(operands),
+            OpCode::Fill(operands) => self.emit_Fill(operands),
+            OpCode::Attend(operands) => self.emit_Attend(operands),
+            OpCode::MapTernary(operands) => self.emit_MapTernary(operands),
+            OpCode::Quantize(operands) => self.emit_Quantize(operands),
+            OpCode::Compact(operands) => self.emit_Compact(operands),
             OpCode::Fneg32(operands) => self.emit_Fneg32(operands),
             OpCode::Fabs32(operands) => self.emit_Fabs32(operands),
             OpCode::Fadd64(operands) => self.emit_Fadd64(operands),
@@ -9760,6 +10100,192 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     ) -> Result<()> {
         (**self).emit_Fexp32(operands)
     }
+
+    #[inline]
+    fn emit_Fexp64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fexp64(operands)
+    }
+
+    #[inline]
+    fn emit_Flog32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Flog32(operands)
+    }
+
+    #[inline]
+    fn emit_Flog64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Flog64(operands)
+    }
+
+    #[inline]
+    fn emit_Fsin32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fsin32(operands)
+    }
+
+    #[inline]
+    fn emit_Fsin64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fsin64(operands)
+    }
+
+    #[inline]
+    fn emit_Fcos32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fcos32(operands)
+    }
+
+    #[inline]
+    fn emit_Fcos64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fcos64(operands)
+    }
+
+    #[inline]
+    fn emit_Ftanh32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ftanh32(operands)
+    }
+
+    #[inline]
+    fn emit_Ftanh64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ftanh64(operands)
+    }
+
+    #[inline]
+    fn emit_Ferf32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ferf32(operands)
+    }
+
+    #[inline]
+    fn emit_Ferf64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ferf64(operands)
+    }
+
+    #[inline]
+    fn emit_Fround32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fround32(operands)
+    }
+
+    #[inline]
+    fn emit_Fround64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fround64(operands)
+    }
+
+    #[inline]
+    fn emit_Fpow32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fpow32(operands)
+    }
+
+    #[inline]
+    fn emit_Fpow64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fpow64(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF16<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromF16(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromBf16<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromBf16(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromF8E4m3(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromF8E5m2(operands)
+    }
+
+    #[inline]
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F16FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_F16FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Bf16FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_F8E4m3FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_F8E5m2FromF32(operands)
+    }
+
+    ::polyasm_format::operator_table!(operator_forwarders);
 
     #[inline]
     fn emit_Fneg32(
@@ -14955,6 +15481,192 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     ) -> Result<()> {
         (**self).emit_Fexp32(operands)
     }
+
+    #[inline]
+    fn emit_Fexp64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fexp64(operands)
+    }
+
+    #[inline]
+    fn emit_Flog32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Flog32(operands)
+    }
+
+    #[inline]
+    fn emit_Flog64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Flog64(operands)
+    }
+
+    #[inline]
+    fn emit_Fsin32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fsin32(operands)
+    }
+
+    #[inline]
+    fn emit_Fsin64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fsin64(operands)
+    }
+
+    #[inline]
+    fn emit_Fcos32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fcos32(operands)
+    }
+
+    #[inline]
+    fn emit_Fcos64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fcos64(operands)
+    }
+
+    #[inline]
+    fn emit_Ftanh32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ftanh32(operands)
+    }
+
+    #[inline]
+    fn emit_Ftanh64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ftanh64(operands)
+    }
+
+    #[inline]
+    fn emit_Ferf32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ferf32(operands)
+    }
+
+    #[inline]
+    fn emit_Ferf64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Ferf64(operands)
+    }
+
+    #[inline]
+    fn emit_Fround32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fround32(operands)
+    }
+
+    #[inline]
+    fn emit_Fround64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fround64(operands)
+    }
+
+    #[inline]
+    fn emit_Fpow32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fpow32(operands)
+    }
+
+    #[inline]
+    fn emit_Fpow64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Fpow64(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF16<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromF16(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromBf16<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromBf16(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromF8E4m3(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
+        (**self).emit_F32FromF8E5m2(operands)
+    }
+
+    #[inline]
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F16FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_F16FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Bf16FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_F8E4m3FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
+        (**self).emit_F8E5m2FromF32(operands)
+    }
+
+    ::polyasm_format::operator_table!(operator_forwarders);
 
     #[inline]
     fn emit_Fneg32(

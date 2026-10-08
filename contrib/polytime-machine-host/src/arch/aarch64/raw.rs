@@ -24,7 +24,10 @@ impl super::Machine<'_> {
         let appended = replacements.iter().map(|replacement|
             replacement.text.len() + replacement.alignment).sum::<usize>()
             + services.bulk_copy.map_or(0, |copy| copy.text.len() + copy.alignment)
-            + services.shared.iter().map(|body| body.text.len() + body.alignment).sum::<usize>();
+            + services.shared.iter().map(|body| body.text.len() + body.alignment).sum::<usize>()
+            + services.operators.iter().enumerate().filter(|&(index, routine)| !services.operators[..index].iter()
+                .any(|placed| core::ptr::eq(placed.text, routine.text)))
+                .map(|(_, routine)| routine.text.len() + routine.alignment).sum::<usize>();
         storage.code.resize(storage.code.len() + appended, 0);
         let functions: Vec<_> = plan.function_entries.iter().map(|function| (function.record, function.address)).collect();
         let mut machine = super::Machine::create(storage.input(Capabilities {
@@ -36,11 +39,17 @@ impl super::Machine<'_> {
         machine.bind_functions(&functions);
         machine.freestanding = true;
         machine.bulk_copy = services.bulk_copy.map(|copy| copy.threshold);
+        machine.operators = services.operators.iter().filter_map(|routine| ::polyasm_format::operator::ROWS
+            .iter().position(|row| *row == routine.row)).fold(0, |mask, index| mask | 1 << index);
         machine.assembler.written = STARTUP_BYTES;
         machine.assembler.page_log = page_log;
         let mut records = Vec::new();
+        // Each record's own frame, its callees, and the least extent it
+        // takes whatever its callees claim (a kept replacement's own stack).
         let mut native_frames = Vec::new();
         for &record in &plan.records {
+            let mut floor = 0;
+            let mut entry = None;
             if let Some(replacement) = replacements.iter()
                 .find(|replacement| replacement.record == record)
             {
@@ -52,13 +61,33 @@ impl super::Machine<'_> {
                 machine.assembler.into[start..end].copy_from_slice(replacement.text);
                 machine.assembler.written = end;
                 records.push((record, start));
-                native_frames.push((record, replacement.native_stack_bytes, Vec::new()));
-                continue;
+                let Some(kept) = services.kept.iter().find(|kept| kept.record == record) else {
+                    native_frames.push((record, replacement.native_stack_bytes, Vec::new(), 0));
+                    continue;
+                };
+                // The record's own body follows; every declared `B 0` of
+                // the replacement lands on it.
+                floor = replacement.native_stack_bytes
+                    .ok_or_else(|| error!(InvalidData, "kept replacement {record} requires a stack extent"))?;
+                entry = Some((start, kept.branches, replacement.text.len()));
             }
             executable::lower(Lowering { machine: &mut machine, plan, record })?;
             let offset = machine.output().record_offset
                 .ok_or_else(|| error!(InvalidData, "device callable requires an emitted entry"))?;
-            records.push((record, offset));
+            match entry {
+                Some((start, branches, length)) => for &branch in branches {
+                    let at = start + branch;
+                    let word = (branch % 4 == 0 && branch + 4 <= length).then(|| u32::from_le_bytes(
+                        [machine.assembler.into[at], machine.assembler.into[at + 1],
+                            machine.assembler.into[at + 2], machine.assembler.into[at + 3]]));
+                    if word != Some(0x1400_0000) {
+                        bail!(InvalidData, "kept replacement {record} declares a branch at {branch} that is no B 0");
+                    }
+                    let displacement = ((offset as i64 - at as i64) / 4) as u32 & 0x03ff_ffff;
+                    machine.assembler.into[at..at + 4].copy_from_slice(&(0x1400_0000 | displacement).to_le_bytes());
+                },
+                None => records.push((record, offset)),
+            }
             let mut frame = Some(machine.private.bytes() + super::private::FREESTANDING_SAVED_BYTES);
             let mut callees = Vec::new();
             // `Bodies` answers rows by body position.
@@ -78,7 +107,7 @@ impl super::Machine<'_> {
                     if !callees.contains(&callee) { callees.push(callee); }
                 }
             }
-            native_frames.push((record, frame, callees));
+            native_frames.push((record, frame, callees, floor));
         }
         machine.assembler.page_log = false;
         // Shared bodies follow the replacements that enter them; the `B`
@@ -114,28 +143,32 @@ impl super::Machine<'_> {
         let mut native_extents = alloc::vec![None; native_frames.len()];
         for _ in 0..native_frames.len() {
             let mut progressed = false;
-            for (index, (_, frame, callees)) in native_frames.iter().enumerate() {
+            for (index, (_, frame, callees, floor)) in native_frames.iter().enumerate() {
                 if native_extents[index].is_some() { continue; }
                 let Some(frame) = *frame else { continue; };
                 let mut children = Some(0_usize);
                 for callee in callees {
-                    let extent = native_frames.iter().position(|(record, _, _)| record == callee)
+                    let extent = native_frames.iter().position(|(record, _, _, _)| record == callee)
                         .and_then(|callee| native_extents[callee]);
                     children = children.zip(extent).map(|(largest, extent)| largest.max(extent));
                 }
                 if let Some(children) = children {
                     native_extents[index] = frame.checked_add(children)
-                        .and_then(|bytes| bytes.checked_add(if callees.is_empty() { 0 } else { 16 }));
+                        .and_then(|bytes| bytes.checked_add(if callees.is_empty() { 0 } else { 16 }))
+                        .map(|bytes| bytes.max(*floor));
                     progressed |= native_extents[index].is_some();
                 }
             }
             if !progressed { break; }
         }
-        // The bulk-copy routine runs below the deepest frame that copies.
-        let service_bytes = services.bulk_copy.map_or(0, |copy| copy.native_stack_bytes + 16);
+        // The bulk-copy and operator routines run below the deepest frame
+        // that enters them; a declined operator row keeps its descriptor
+        // and status on the native stack around its record and exit.
+        let service_bytes = services.operators.iter().map(|routine| routine.native_stack_bytes + 48)
+            .fold(services.bulk_copy.map_or(0, |copy| copy.native_stack_bytes + 16), usize::max);
         let roots = incoming.unwrap_or(core::slice::from_ref(&plan.entry));
         let native_stack_bytes = roots.iter().try_fold(0_usize, |widest, root|
-            native_frames.iter().position(|(record, _, _)| record == root)
+            native_frames.iter().position(|(record, _, _, _)| record == root)
                 .and_then(|entry| native_extents[entry]).map(|bytes| widest.max(bytes)))
             .and_then(|bytes| bytes.checked_add(48 + service_bytes))
             .and_then(|bytes| usize::try_from(caller_guest_bytes).ok()
@@ -153,11 +186,43 @@ impl super::Machine<'_> {
             }
             None => None,
         };
-        let pending: Vec<_> = machine.output().pending_relocations.iter().flatten().copied().collect();
+        let mut routines = Vec::new();
+        let mut texts: Vec<(&[u8], usize)> = Vec::new();
+        for routine in services.operators {
+            let start = match texts.iter().find(|(text, _)| core::ptr::eq(*text, routine.text)) {
+                Some(&(_, start)) => start,
+                None => {
+                    while machine.assembler.written % routine.alignment.max(4) != 0 {
+                        machine.assembler.nop()?;
+                    }
+                    let start = machine.assembler.written;
+                    let end = start + routine.text.len();
+                    machine.assembler.into[start..end].copy_from_slice(routine.text);
+                    machine.assembler.written = end;
+                    texts.push((routine.text, start));
+                    start
+                }
+            };
+            routines.push((routine.row, start + routine.entry));
+        }
+        let routine = |row| routines.iter().find(|(placed, _)| *placed == row).map(|(_, start)| *start);
+        let mut pending: Vec<_> = machine.output().pending_relocations.iter().flatten().copied().collect();
+        for routed in services.routed {
+            let Some(&(_, start)) = records.iter().find(|(record, _)| *record == routed.record) else { continue };
+            for &(offset, row) in routed.operators {
+                let patch = start + offset;
+                if machine.assembler.into.get(patch..patch + 4) != Some(&0x9400_0000_u32.to_le_bytes()[..]) {
+                    bail!(InvalidData, "routed replacement {} declares a call at {offset} that is no BL 0", routed.record);
+                }
+                pending.push(crate::native::Pending { transfer: crate::record::Transfer { patch, after: patch + 4 },
+                    entered: Entered::Operator(row), source_pc: None });
+            }
+        }
         let mut entered = Vec::new();
         for relocation in &pending {
             let record = match relocation.entered {
                 Entered::Record(record) => record,
+                Entered::Operator(row) if routine(row).is_some() => continue,
                 other => bail!(Unsupported, "device source requires target service {other:?}"),
             };
             if record == BULK_COPY_RECORD { continue; }
@@ -169,6 +234,12 @@ impl super::Machine<'_> {
             return Ok(Raw::Entered(entered));
         }
         for relocation in pending {
+            if let Entered::Operator(row) = relocation.entered {
+                let landing = routine(row)
+                    .ok_or_else(|| error!(InvalidData, "operator row {row:?} requires its routine"))?;
+                machine.assembler.resolve(Resolved { transfer: relocation.transfer, landing })?;
+                continue;
+            }
             let Entered::Record(record) = relocation.entered else { continue };
             let landing = if record == BULK_COPY_RECORD { service } else {
                 records.iter().find(|(id, _)| *id == record).map(|(_, offset)| *offset)

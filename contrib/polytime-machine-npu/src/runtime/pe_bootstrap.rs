@@ -250,8 +250,10 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.label("program_publish");
     // Scalar image tails reach the instruction and tensor engines through SPM.
     a.copy(8, 28); a.ldr(9, 24, 8, 4); a.add(9, 8, 9);
+    // Clean and invalidate: the scalar tail reaches memory, and no line a
+    // speculative fill took during the DMA copy outlives the copy.
     a.label("program_clean");
-    a.word(0xd50b_7a28); // DC CVAC, X8
+    a.word(0xd50b_7e28); // DC CIVAC, X8
     a.addi(8, 8, 64); a.cmp(8, 9); a.cond(3, "program_clean");
     a.dsb(); a.word(0xd508_751f); a.isb(); // IC IALLU after a fresh copy
     a.label("program_ready");
@@ -259,6 +261,12 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(8, STATE); a.str(25, 8, 0xc0, 8);
     a.bl("install_callbacks"); a.addi(0, 21, 24); a.ldr(1, 24, 12, 4);
     a.add(16, 1, 28); a.ldr(1, 21, 16, 4); a.mov(2, 0);
+    // Two argument words [ARGV_MARKER, count]: the words the frame's copies
+    // wrote at ARGV_AREA.
+    a.cmpi(1, 2); a.cond(1, "argv_ready");
+    a.ldr(8, 0, 0, 8); a.mov(9, wire::ARGV_MARKER); a.cmp(8, 9); a.cond(1, "argv_ready");
+    a.ldr(1, 0, 8, 8); a.mov(0, wire::ARGV_AREA);
+    a.label("argv_ready");
     a.word(0xd53b_e039); a.bl("enter_task");
     a.word(0xd53b_e03a); a.sub(25, 26, 25);
     a.mov(8, STATE); a.str(25, 8, 0xc8, 8); a.b("reply");
@@ -328,7 +336,7 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(12, TASKS); a.lsl(11, 10, 4); a.add(12, 12, 11);
     a.ldr(9, 12, 8, 4); a.add(9, 28, 9); a.copy(8, 28);
     a.label("place_clean");
-    a.word(0xd50b_7a28); // DC CVAC, X8
+    a.word(0xd50b_7e28); // DC CIVAC, X8
     a.addi(8, 8, 64); a.cmp(8, 9); a.cond(3, "place_clean"); a.dsb();
     a.str(28, 27, 0, 4); a.b("place_copy");
     a.label("place_done");

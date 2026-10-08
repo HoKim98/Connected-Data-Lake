@@ -1059,11 +1059,21 @@ pub(crate) const RET_PIPE_READ: &[Param] = &[
     Param::Scalar(I8_U),
 ];
 
-/// A return list for a sequential pipe operation: a status, a descriptor, a
-/// length, an address and a blocking flag.
-pub(crate) const RET_PIPE_SEQUENTIAL: &[Param] = &[
+/// A return list for a sequential pipe read: a status, the source descriptor,
+/// the destination buffer address, a length and a blocking flag.
+pub(crate) const RET_PIPE_READ_SEQUENTIAL: &[Param] = &[
     Param::Address,
     Param::Scalar(I32),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Scalar(I8_U),
+];
+
+/// A return list for a sequential pipe write: a status, the source buffer
+/// address, the destination descriptor, a length and a blocking flag.
+pub(crate) const RET_PIPE_WRITE_SEQUENTIAL: &[Param] = &[
+    Param::Address,
+    Param::Address,
     Param::Scalar(I32),
     Param::Scalar(I64),
     Param::Scalar(I8_U),

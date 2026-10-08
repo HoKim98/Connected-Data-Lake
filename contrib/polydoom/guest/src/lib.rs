@@ -106,7 +106,6 @@ const TIC_MS: i64 = 29;
 Mailbox) -> i32` shape that `marker` wraps and every backend calls, and \
 the backend hands a live mailbox for the whole run"
 )]
-#[inline(never)]
 pub extern "C" fn polydoom_boot(mailbox: *mut Mailbox) -> i32 {
     if mailbox.is_null() {
         return -1;
@@ -151,7 +150,6 @@ pub extern "C" fn polydoom_boot(mailbox: *mut Mailbox) -> i32 {
     clippy::not_unsafe_ptr_arg_deref,
     reason = "the entry shape of `polydoom_boot`"
 )]
-#[inline(never)]
 pub extern "C" fn polydoom_frame(mailbox: *mut Mailbox) -> i32 {
     let Some(state) = booted(mailbox) else {
         return STATUS_BOOT_FAILURE.to_signed();
@@ -168,7 +166,6 @@ pub extern "C" fn polydoom_frame(mailbox: *mut Mailbox) -> i32 {
     clippy::not_unsafe_ptr_arg_deref,
     reason = "the entry shape of `polydoom_boot`"
 )]
-#[inline(never)]
 pub extern "C" fn polydoom_tic(mailbox: *mut Mailbox) -> i32 {
     let Some(state) = booted(mailbox) else {
         return STATUS_BOOT_FAILURE.to_signed();
@@ -185,7 +182,6 @@ pub extern "C" fn polydoom_tic(mailbox: *mut Mailbox) -> i32 {
     clippy::not_unsafe_ptr_arg_deref,
     reason = "the entry shape of `polydoom_boot`"
 )]
-#[inline(never)]
 pub extern "C" fn polydoom_render(mailbox: *mut Mailbox) -> i32 {
     let Some(state) = booted(mailbox) else {
         return STATUS_BOOT_FAILURE.to_signed();
@@ -199,25 +195,21 @@ pub extern "C" fn polydoom_render(mailbox: *mut Mailbox) -> i32 {
 /// `marker::<Accelerator, arch::Npu, _>(entry)(mailbox)`, the shape every
 /// PolyASM driver reads the NPU placement request from; the async works call
 /// these helpers.
-#[inline(never)]
 pub fn boot_marked(mailbox: *mut Mailbox) -> i32 {
     marker::<Accelerator, arch::Npu, _>(polydoom_boot)(mailbox)
 }
 
 /// Marked [`polydoom_frame`] call site, see [`boot_marked`].
-#[inline(never)]
 pub fn frame_marked(mailbox: *mut Mailbox) -> i32 {
     marker::<Accelerator, arch::Npu, _>(polydoom_frame)(mailbox)
 }
 
 /// Marked [`polydoom_tic`] call site, see [`boot_marked`].
-#[inline(never)]
 pub fn tic_marked(mailbox: *mut Mailbox) -> i32 {
     marker::<Accelerator, arch::Npu, _>(polydoom_tic)(mailbox)
 }
 
 /// Marked [`polydoom_render`] call site, see [`boot_marked`].
-#[inline(never)]
 pub fn render_marked(mailbox: *mut Mailbox) -> i32 {
     marker::<Accelerator, arch::Npu, _>(polydoom_render)(mailbox)
 }

@@ -1,6 +1,6 @@
 # 입력 row TRF·weight 흐름 행렬 (streamed)
 
-`contrib/polytime-fxb-compiler/src/native_matmul/streamed.rs`는 한 row 호출을 맡는다. 공유 행렬 본문(`emit_callable_shared`)은 layout bucket이 한 row(`MatmulPlan.max_rows` 1)이고 K가 stationary panel 폭 1024를 넘는 폭(Qwen down, K=4864)에 이 형식을 싣고, 형식 밖 호출과 K≤1024 폭은 [STATIONARY_MATMUL.md](STATIONARY_MATMUL.md)·[CROSS_SLICE_MATMUL.md](CROSS_SLICE_MATMUL.md) 경로로 이어진다.
+`contrib/polytime-machine-npu/src/compiler/native_matmul/streamed.rs`는 한 row 호출을 맡는다. 공유 행렬 본문(`emit_callable_shared`)은 layout bucket이 한 row(`MatmulPlan.max_rows` 1)이고 K가 stationary panel 폭 1024를 넘는 폭(Qwen down, K=4864)에 이 형식을 싣고, 형식 밖 호출과 K≤1024 폭은 [STATIONARY_MATMUL.md](STATIONARY_MATMUL.md)·[CROSS_SLICE_MATMUL.md](CROSS_SLICE_MATMUL.md) 경로로 이어진다.
 
 | 단계 | 배치 |
 |---|---|
@@ -28,5 +28,5 @@ product root는 K 연속 16개를 더하고 accumulator는 root를 K 순서로 �
 | chunk마다 8 B fragment gather(S·CR개) | fragment당 21 ns로 weight DMA queue를 막는다: gate 98 µs. 그래서 gather는 끝에 한 번이다 |
 
 ```sh
-rg -n 'fn least_slices|fn weight_chunk|fn push_chunks|fn pack|pub\(super\) fn emit' contrib/polytime-fxb-compiler/src/native_matmul/streamed.rs
+rg -n 'fn least_slices|fn weight_chunk|fn push_chunks|fn pack|pub\(super\) fn emit' contrib/polytime-machine-npu/src/compiler/native_matmul/streamed.rs
 ```

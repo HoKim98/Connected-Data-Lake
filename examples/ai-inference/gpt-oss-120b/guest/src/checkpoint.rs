@@ -1,8 +1,8 @@
 //! The checkpoint this container decodes with.
 //!
 //! The first request that reaches the decoder places the published payload in
-//! this container's memory: every tensor is read whole, by one positioned
-//! read of its own byte range, and stays resident for the process lifetime.
+//! this container's memory: every tensor is read whole, by positioned reads
+//! of its own byte range, and stays resident for the process lifetime.
 //! [`held`] answers that placement to every later request, and nothing while
 //! it is being made. A request that arrives first answers `503` as a value.
 
@@ -14,21 +14,29 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicU8, Ordering},
 };
 
-use crate::{consts::SERVED_CONTEXT, engine::Refusal, stage_model, tokenizer::OfficialTokenizer};
+use serde_json::Value;
 use wasm_direct_core::fd::AsRawFd;
 use wasm_direct_core::fs::{File, FileOptions};
+use wasm_direct_core::math::{kernel::code, op::View};
 use wasm_direct_core::path::{Path, PathBuf};
 
-/// Checkpoint location mounted into the Linux VM serving the model.
-pub const CHECKPOINT_PATH: &str = "/mnt/build/models/furiosa-ai/gpt-oss-120b";
+use crate::{config::Config, consts::SERVED_CONTEXT, engine::Refusal, model, tokenizer::OfficialTokenizer};
+
+/// Checkpoint directory: the published release, or the directory the build
+/// names in `GPT_OSS_CHECKPOINT`.
+pub const CHECKPOINT_PATH: &str = match option_env!("GPT_OSS_CHECKPOINT") {
+    Some(path) => path,
+    None => "/mnt/build/models/furiosa-ai/gpt-oss-120b",
+};
+const CONFIG_FILE: &str = "config.json";
 
 // 0: unopened; 1: one request is loading; 2: placed; 3: failed.
 static INIT_STATE: AtomicU8 = AtomicU8::new(0);
 
 /// One placed checkpoint, shared read-only by serving requests.
 pub struct Placement {
-    /// The resident tensors the stages read.
-    pub model: stage_model::Model,
+    /// The decoder over the resident tensors.
+    pub model: model::Model,
     /// The checked official byte-level BPE vocabulary and merge ranks.
     pub tokenizer: OfficialTokenizer,
     /// Tokens one served conversation reaches.
@@ -53,6 +61,15 @@ async fn host_resident_budget() -> Option<u64> {
         value.split_whitespace().next()?.parse::<u64>().ok()
     })?;
     available_kib.checked_mul(1024)
+}
+
+/// The decoder shape of the checkpoint in `directory`.
+async fn read_config(directory: &Path) -> Option<Config> {
+    let path = directory.to_path_buf().join(CONFIG_FILE);
+    let file = File::open(&path, FileOptions::default().read_only()).await.ok()?;
+    let bytes = file.read().await;
+    file.close().await.ok()?;
+    Config::parse(&serde_json::from_slice::<Value>(&bytes.ok()?).ok()?)
 }
 
 /// The placement this container holds, and nothing before one is made.
@@ -85,18 +102,28 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
     if host_resident_budget().await.is_none_or(|budget| budget < required) {
         return Err(Refusal::CheckpointAbsent);
     }
-    let mut placed: BTreeMap<String, (u64, usize)> = BTreeMap::new();
+    let config = read_config(directory).await.ok_or(Refusal::CheckpointRejected)?;
+    let mut placed: model::Tensors = BTreeMap::new();
     let names: Vec<String> = inventory.names().map(String::from).collect();
     for name in names {
+        let tensor = inventory.tensor(&name).ok_or(Refusal::CheckpointRejected)?;
+        let encoding = match tensor.dtype.as_str() {
+            "BF16" => code::BF16,
+            "F16" => code::F16,
+            "F32" => code::F32,
+            "U8" => code::U8,
+            "I64" => code::I64,
+            _ => continue,
+        };
+        let shape = tensor.shape.clone();
         let bytes = inventory.read_tensor(&name).await
             .map_err(|_| Refusal::CheckpointRejected)?;
         // The resident payload lives as long as the published placement.
         let resident: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-        placed.insert(name, (resident.as_ptr() as usize as u64, resident.len()));
+        placed.insert(name, View::dense(resident.as_ptr() as usize as u64, encoding, &shape));
     }
     inventory.close().await.map_err(|_| Refusal::CheckpointRejected)?;
-    let model = stage_model::Model::bind(|name| placed.get(name).copied(), SERVED_CONTEXT)
-        .ok_or(Refusal::CheckpointRejected)?;
+    let model = model::Model::bind(&placed, config).ok_or(Refusal::CheckpointRejected)?;
     let raw = Box::into_raw(Box::new(Placement { model, tokenizer, context: SERVED_CONTEXT }));
     if HELD.compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire).is_err() {
         // SAFETY: the failed publication leaves this allocation private.

@@ -20,6 +20,16 @@ pub const BATCH_LIMIT: usize = (1000 - 24) / 8;
 /// before each run. From the first PLACE on, the host owns every placement.
 pub const PLACE: u16 = 8;
 pub const COMMAND_CACHE_BYTES: usize = 256 * 1024;
+/// Argument words one RUN frame carries in place.
+pub const FRAME_ARGV: usize = 122;
+/// A RUN frame whose two argument words are `[ARGV_MARKER, count]` hands the
+/// task `count` words at [`ARGV_AREA`]: the frame's copy records write them
+/// there before the task enters.
+pub const ARGV_MARKER: u64 = 0x5344_524f_5756_4752;
+/// PE SPM bytes past the reply frame that hold a task's argument words.
+pub const ARGV_AREA: u64 = 0x2a_1000;
+/// Argument words [`ARGV_AREA`] holds.
+pub const ARGV_LIMIT: usize = (0x2b_0000 - 0x2a_1000) / 8;
 pub const TASK_LIMIT: u32 = 4096;
 
 fn frame(op: u16, task: u32, body: &[u8]) -> Vec<u8> {
@@ -96,7 +106,7 @@ pub fn place(entries: &[(u32, u32)]) -> io::Result<Vec<u8>> {
 }
 
 pub fn run_copies(task: u32, argv: &[u64], transfers: &[(u64, u64, u64)]) -> io::Result<Vec<u8>> {
-    if task == 0 || task >= TASK_LIMIT || argv.len() > 122 {
+    if task == 0 || task >= TASK_LIMIT || argv.len() > FRAME_ARGV {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "resident PE invocation geometry"));
     }
     let extent = 24 + argv.len() * 8 + transfers.len() * 24;

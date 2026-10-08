@@ -1557,7 +1557,12 @@ fn verify(image: &Image) -> Result<()> {
 fn direct_call_opcode(opcode: Opcode) -> bool {
     matches!(
         opcode,
-        Opcode::Call | Opcode::Call1 | Opcode::Call2 | Opcode::Call3 | Opcode::Call4
+        Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::Call4
+            | crate::operator_rows!()
     )
 }
 

@@ -1,6 +1,6 @@
 # 자체 attention leaf 본문
 
-`contrib/polytime-fxb-compiler/src/device_separate_attention.rs`는 Qwen `serving.rs`의 `attention_separate`·`scatter_key_value` record를 PE AArch64·ASIMD 본문으로 대체한다. marked closure마다 `native_codegen/composite.rs`의 구조 규칙(`Composite::Attention`·`KeyValueScatter`)으로 record를 고른다.
+`contrib/polytime-machine-npu/src/compiler/device_separate_attention.rs`는 Qwen `serving.rs`의 `attention_separate`·`scatter_key_value` record를 PE AArch64·ASIMD 본문으로 대체한다. marked closure마다 `native_codegen/composite.rs`의 구조 규칙(`Composite::Attention`·`KeyValueScatter`)으로 record를 고른다.
 
 | 항목 | 규칙 |
 |---|---|
@@ -73,5 +73,5 @@ decode row(batch 1, query 1, key·value 공용 gather list, 32 B 경계 mask·qu
 stage key `dense_attention`이 있으면 본문 앞의 `dense_dispatch`가 행렬 곱·slice 확률 경로를 고른다([ATTENTION_TENSOR_UNIT.md](ATTENTION_TENSOR_UNIT.md)).
 
 ```sh
-rg -n 'fn emit_attention|fn scan|fn keyed|fn uniform|fn stage_windows|fn stage_rows|fn stage_gathers|fn stage_cache|fn dense_' contrib/polytime-fxb-compiler/src/device_separate_attention.rs
+rg -n 'fn emit_attention|fn scan|fn keyed|fn uniform|fn stage_windows|fn stage_rows|fn stage_gathers|fn stage_cache|fn dense_' contrib/polytime-machine-npu/src/compiler/device_separate_attention.rs
 ```

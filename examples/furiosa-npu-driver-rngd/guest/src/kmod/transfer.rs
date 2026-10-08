@@ -42,8 +42,8 @@ unsafe extern "C" {
         attrs: usize,
     );
     fn msleep(msecs: u32);
-    fn usleep_range_state(min: usize, max: usize, state: u32);
     fn ktime_get_mono_fast_ns() -> u64;
+    fn __cond_resched() -> i32;
     fn furiosa_user_map_create(
         dev: *mut c_void,
         user: usize,
@@ -68,6 +68,7 @@ unsafe extern "C" {
     fn furiosa_user_map_matches(map: *mut c_void) -> i32;
     fn furiosa_user_map_sync_for_device(map: *mut c_void) -> i32;
     fn furiosa_user_map_sync_for_cpu(map: *mut c_void) -> i32;
+    fn furiosa_user_map_copy(map: *mut c_void, offset: usize, target: *mut c_void, length: usize) -> i32;
 }
 
 const DMA_CHUNK: usize = 1024 * 1024;
@@ -77,11 +78,19 @@ const USER_BOUNCE_CHUNK: usize = 4 * 1024 * 1024;
 const DIRECT_DMA_CHUNK: usize = 32 * 1024 * 1024;
 const DIRECT_DMA_MINIMUM: usize = 16 * 1024 * 1024;
 const DIRECT_DOWNLOAD_MINIMUM: usize = 256 * 1024;
-const DIRECT_DMA_SPIN_NS: u64 = 1_000_000;
 const DMA_TIMEOUT_MS: usize = 1000;
 const DMA_TIMEOUT_NS: u64 = 1_000_000_000;
-const TASK_UNINTERRUPTIBLE: u32 = 2;
 static DIRECT_DMA_LOGS: AtomicU32 = AtomicU32::new(0);
+
+/// Paces one completion poll as the reference driver's
+/// `npu_dma_completion_poll` does: the next status read follows at once, and
+/// the processor passes to another task only when the scheduler asks for it,
+/// so a completion is observed within one register read of its arrival.
+pub(crate) fn poll_pause() {
+    core::hint::spin_loop();
+    // SAFETY: every completion wait runs in sleepable process context.
+    unsafe { __cond_resched() };
+}
 static DIRECT_DMA_HIT_LOGS: AtomicU32 = AtomicU32::new(0);
 
 // Both the SDK channel path and the resident channel path enter this SG
@@ -163,7 +172,7 @@ static IO_METRICS_PARAMETER: IoMetricsParameter = IoMetricsParameter(bindings::k
 });
 
 /// One allocation mapped for this PCI function until its transfer settles.
-struct Coherent {
+pub(crate) struct Coherent {
     dev: *mut c_void,
     address: *mut c_void,
     bus: u64,
@@ -171,7 +180,13 @@ struct Coherent {
 }
 
 impl Coherent {
-    unsafe fn allocate(dev: *mut c_void, size: usize) -> Result<Self, i32> {
+    /// The allocation's bus address.
+    pub(crate) fn bus(&self) -> u64 { self.bus }
+
+    /// # Safety
+    ///
+    /// `dev` is a live PCI device's `struct device` with a 47-bit DMA mask.
+    pub(crate) unsafe fn allocate(dev: *mut c_void, size: usize) -> Result<Self, i32> {
         let mut bus = 0;
         // SAFETY: the caller holds a live PCI device with a 47-bit DMA mask.
         let address = unsafe {
@@ -272,6 +287,15 @@ pub(crate) struct UserRegion {
 
 impl UserRegion {
     pub(crate) fn count(&self) -> usize { self.segments }
+
+    /// Copies `target.len()` bytes from `offset` of the pinned region.
+    pub(crate) fn copy(&self, offset: usize, target: &mut [u8]) -> Result<(), i32> {
+        // SAFETY: the map pins its pages until this region drops, and the
+        // helper writes `target.len()` bytes at most.
+        let code = unsafe { furiosa_user_map_copy(self.map.0, offset, target.as_mut_ptr().cast(), target.len()) };
+        if code != 0 { return Err(code); }
+        Ok(())
+    }
 
     pub(crate) fn segment(&self, index: usize) -> Result<(u64, u32), i32> {
         let mut address = 0;
@@ -462,9 +486,13 @@ impl Bridge {
     }
 
     /// Releases a quiescent request pin after device writes reach its CPU map.
-    pub(crate) unsafe fn release_user_region(&self, _channel: usize, region: UserRegion) -> Result<(), i32> {
+    /// `seen` reads the region's bytes after they reach the CPU's view.
+    pub(crate) unsafe fn release_user_region(
+        &self, _channel: usize, region: UserRegion, seen: impl FnOnce(&UserRegion),
+    ) -> Result<(), i32> {
         let synced = unsafe { furiosa_user_map_sync_for_cpu(region.map.0) };
         if synced != 0 { return Err(synced); }
+        seen(&region);
         drop(region);
         Ok(())
     }
@@ -535,10 +563,9 @@ impl Bridge {
         Ok(())
     }
 
-    pub(crate) unsafe fn wait_sg_chain(&self, channel: usize, chain: &SgChain, spin_ns: u64) -> Result<(), i32> {
+    pub(crate) unsafe fn wait_sg_chain(&self, channel: usize, chain: &SgChain) -> Result<(), i32> {
         let started = unsafe { ktime_get_mono_fast_ns() };
         let deadline = started.saturating_add(DMA_TIMEOUT_NS);
-        let spin_deadline = started.saturating_add(spin_ns);
         loop {
             let status = unsafe { self.status(channel)? };
             // STATUS holds terminal/error flags for one channel operation.
@@ -552,13 +579,8 @@ impl Bridge {
                     chain.total, chain.count);
                 return Err(-5);
             }
-            let now = unsafe { ktime_get_mono_fast_ns() };
-            if now >= deadline { return Err(-110); }
-            if now < spin_deadline {
-                for _ in 0..256 { core::hint::spin_loop(); }
-            } else {
-                unsafe { usleep_range_state(100, 200, TASK_UNINTERRUPTIBLE) };
-            }
+            if unsafe { ktime_get_mono_fast_ns() } >= deadline { return Err(-110); }
+            poll_pause();
         }
     }
 
@@ -584,43 +606,21 @@ impl Bridge {
         unsafe { self.wait_complete_n(channel, 1) }
     }
 
-    /// Short inference transfers use the same one-millisecond completion
-    /// window as the direct VFIO path before yielding the processor.
-    unsafe fn wait_complete_short(&self, channel: usize) -> Result<(), i32> {
-        unsafe { self.wait_complete_n_spin(channel, 1, 1_000_000) }
-    }
-
     /// Waits until the PLDA engine reaches the end of a descriptor chain.
     unsafe fn wait_complete_n(&self, channel: usize, descriptors: usize) -> Result<(), i32> {
-        unsafe { self.wait_complete_n_spin(channel, descriptors, 0) }
-    }
-
-    unsafe fn wait_complete_n_spin(
-        &self,
-        channel: usize,
-        descriptors: usize,
-        spin_ns: u64,
-    ) -> Result<(), i32> {
         let register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
         let started = unsafe { ktime_get_mono_fast_ns() };
         let deadline = started.saturating_add(DMA_TIMEOUT_NS);
-        let spin_deadline = started.saturating_add(spin_ns);
         loop {
             let control = unsafe { self.read(register)? };
             let status = unsafe { self.status(channel)? };
             let completed = unsafe { rngd_transfer_complete(channel, status, descriptors) };
             if completed < 0 { return Err(completed); }
             if control & 1 == 0 && completed == descriptors as i32 { return Ok(()); }
-            let now = unsafe { ktime_get_mono_fast_ns() };
-            if now >= deadline {
+            if unsafe { ktime_get_mono_fast_ns() } >= deadline {
                 return Err(-110);
             }
-            if now < spin_deadline {
-                for _ in 0..256 { core::hint::spin_loop(); }
-                continue;
-            }
-            // SAFETY: transfer callers run in sleepable process context.
-            unsafe { usleep_range_state(100, 200, TASK_UNINTERRUPTIBLE) };
+            poll_pause();
         }
     }
 
@@ -936,9 +936,7 @@ impl Bridge {
             }
             return Err(code);
         }
-        // Large SG packets use the direct VFIO path's short completion
-        // polling window before the kernel scheduler takes over.
-        let outcome = unsafe { self.wait_complete_n_spin(channel, entry.segments, DIRECT_DMA_SPIN_NS) };
+        let outcome = unsafe { self.wait_complete_n(channel, entry.segments) };
         if outcome.is_err() {
             if unsafe { self.quiesce(channel) }.is_err() {
                 let _ = KBox::into_raw(entry);
@@ -1089,7 +1087,7 @@ impl Bridge {
                 }
                 return Err(code);
             }
-            let outcome = unsafe { self.wait_complete_short(channel) };
+            let outcome = unsafe { self.wait_complete(channel) };
             if outcome.is_err() {
                 // SAFETY: this bridge owns the channel under the slot lock.
                 if unsafe { self.quiesce(channel) }.is_err() {
@@ -1212,8 +1210,11 @@ impl Bridge {
     }
 
     /// Clears the end and error latches a function reset leaves in the HOST
-    /// status word, once every channel stands idle; a channel that runs at
-    /// attach refuses the function with `-EBUSY`.
+    /// status word, once every channel stands idle; a running channel
+    /// refuses the function with `-EBUSY`. Attach and release both run it:
+    /// the vendor module reads a set end latch as the completion of its own
+    /// first transfer (`npu_pdma_copy_pe_fw`), so the bridge goes back with
+    /// the latches it was found with.
     ///
     /// # Safety
     ///
@@ -1227,7 +1228,7 @@ impl Bridge {
             let register = unsafe { rngd_transfer_register(channel, CONTROL_REGISTER) };
             // SAFETY: this bridge owns the BAR0 mapping.
             if unsafe { self.read(register)? } & 1 != 0 {
-                pr_err!("transfer: ch{channel} runs at attach\n");
+                pr_err!("transfer: ch{channel} runs\n");
                 return Err(-16);
             }
             owned |= (1_u32 << channel) | (1_u32 << (channel + 8));
@@ -1449,6 +1450,10 @@ impl Bridge {
         // SAFETY: this object holds the vectors `attach` allocated.
         unsafe { bindings::pci_free_irq_vectors(self.device) };
         if !self.bar0.is_null() {
+            // SAFETY: the BAR0 mapping is still held and no transfer runs.
+            if let Err(code) = unsafe { self.quiesce_latches() } {
+                pr_err!("transfer: release leaves the HOST latches ({code})\n");
+            }
             // SAFETY: `bar0` is the mapping `pci_iomap` answered.
             unsafe { bindings::pci_iounmap(self.device, self.bar0) };
             self.bar0 = core::ptr::null_mut();

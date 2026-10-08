@@ -202,9 +202,6 @@ fn spelled_at(
 pub(crate) struct Linked {
     /// The initialized linear-memory image.
     pub(crate) data: ::alloc::vec::Vec<u8>,
-    /// The actual linker placement of every symbolic data record.
-    pub(crate) data_placements:
-        ::alloc::vec::Vec<::polytime_core::portable::link::DataPlacement>,
     /// The work table, naming the record behind each lifecycle role.
     pub(crate) lifecycle: ::polyasm_format::work::Table,
     /// The compiler-visible name of every record, by record.
@@ -278,7 +275,6 @@ pub(crate) fn linked_program(
 ) -> ::wasm_direct_core::result::Result<Linked> {
     let linked = self::linked_image(bytes, heap_end)?;
     let data = linked.data;
-    let data_placements = linked.data_placements;
     let pointer_width = linked.pointer_width;
     let Some(lifecycle) = linked.lifecycle else {
         refuse!(
@@ -297,7 +293,6 @@ pub(crate) fn linked_program(
     )?;
     Ok(Linked {
         data,
-        data_placements,
         lifecycle,
         names,
         pointer_width,
@@ -364,6 +359,7 @@ pub(crate) fn compile_shared_object(
     compile_with_offloads(poly, out, shape, &[])
 }
 
+#[cfg(not(target_arch = "arm"))]
 pub(crate) fn compile_with_offloads(
     poly: &::std::path::Path,
     out: &::std::path::Path,
@@ -430,7 +426,8 @@ pub(crate) fn compile_with_offloads(
     let records = bodies.bodies().len();
     let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
     if progress {
-        ::std::eprintln!("Polytime AOT shaped records={records}");
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime AOT shaped records={records}");
     }
     let lent = records.max(1);
 
@@ -484,7 +481,8 @@ pub(crate) fn compile_with_offloads(
     let mut refused: Vec<(::alloc::string::String, usize)> = Vec::new();
     for (ordinal, body) in bodies.bodies().iter().enumerate() {
         if progress && ordinal % 1000 == 0 {
-            ::std::eprintln!("Polytime AOT emitted {ordinal}/{records} records");
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime AOT emitted {ordinal}/{records} records");
         }
         let mut counting = ::polytime_backend_jit::Counting {
             capabilities: Capabilities::NATIVE,
@@ -656,7 +654,7 @@ pub(crate) fn compile_with_offloads(
 
     #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
     let emitted = {
-        if progress { ::std::eprintln!("Polytime AOT writes shared object"); }
+        if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT writes shared object"); }; }
         crate::object::write_with_offloads(
         crate::object::Image {
             code: emitted_code,
@@ -672,7 +670,7 @@ pub(crate) fn compile_with_offloads(
         offloads,
     )?
     };
-    if progress { ::std::eprintln!("Polytime AOT shared object ready"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT shared object ready"); }; }
 
     #[cfg(feature = "tracing")]
     ::tracing::info!(
@@ -690,4 +688,14 @@ pub(crate) fn compile_with_offloads(
         out.display(),
     );
     Ok(())
+}
+
+#[cfg(target_arch = "arm")]
+pub(crate) fn compile_with_offloads(
+    _poly: &::std::path::Path,
+    _out: &::std::path::Path,
+    _shape: &::polytime_backend_jit::analysis::ShapeOptions,
+    _offloads: &[crate::object::OffloadBinding],
+) -> ::wasm_direct_core::result::Result<()> {
+    Err(::wasm_direct_core::error::Error::from_kind(::wasm_direct_core::error::ErrorKind::Unsupported))
 }

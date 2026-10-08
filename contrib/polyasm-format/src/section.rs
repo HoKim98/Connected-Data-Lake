@@ -16,7 +16,8 @@ stable_enum! {
         NativeAarch64 = 3,
         NativeRiscv64 = 4,
         WorkLifecycle = 5,
-        PolytimeExecutable = 6
+        PolytimeExecutable = 6,
+        Port = 7
     }
     from_number(u16), "Decodes a standardized section number.",
     to_number() -> u16, "Encodes a standardized section number."

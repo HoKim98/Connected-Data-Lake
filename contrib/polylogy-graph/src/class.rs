@@ -9,7 +9,10 @@ use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use crate::vertex::{KubeDevice, LinkState, PciInfo};
+use crate::{
+    lease::Form,
+    vertex::{KubeDevice, LinkState, PciInfo},
+};
 
 /// One kind of accelerator card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +79,21 @@ pub struct AcceleratorClass {
     /// DRA DeviceClass names that select the class.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub device_classes: Vec<String>,
+    /// The runtime backend that drives the class (`rngd`, `ptx`, `host`);
+    /// the planner places work on the classes that name one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The forms a group of the class runs in; empty takes every form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<Form>,
+    /// The most devices one peer group holds; a larger group splits into
+    /// peer groups that exchange through the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_group_limit: Option<u32>,
+    /// The management-device attributes the driver publishes as the device
+    /// record a lease snapshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_attributes: Vec<String>,
 }
 
 impl AcceleratorClass {
@@ -105,6 +123,11 @@ impl AcceleratorClass {
         resource || driver
     }
 
+    /// Whether a group of the class runs in one form.
+    pub fn runs_in(&self, form: Form) -> bool {
+        self.forms.is_empty() || self.forms.contains(&form)
+    }
+
     /// The cards a footprint needs at least.
     pub fn cards_for(&self, footprint_bytes: u64) -> u32 {
         if self.device_bytes == 0 || footprint_bytes == 0 {
@@ -129,6 +152,11 @@ pub struct ModuleSpec {
     /// `name=value` parameters given at load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<String>,
+    /// The kernel release the module file builds for (the release word of
+    /// its `vermagic`); a machine running another release takes the class
+    /// in a VM alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vermagic: Option<String>,
 }
 
 /// A lock another tool takes on the class's cards.

@@ -126,6 +126,16 @@ pub struct PolytimeLaneBuilder {
         )
     )]
     mode: PolytimeMode,
+
+    /// Where a stepped run writes its warm-up record: dynamic steps per
+    /// program step, calls per record and the captured calls a lifted region
+    /// is admitted against
+    #[cfg(feature = "runtime-interpreter")]
+    #[cfg_attr(
+        feature = "clap",
+        arg(long = "polytime-observe", value_name = "DIR")
+    )]
+    observe: Option<::std::path::PathBuf>,
 }
 
 impl Default for PolytimeLaneBuilder {
@@ -134,6 +144,8 @@ impl Default for PolytimeLaneBuilder {
         Self {
             engine: PolytimeEngineBuilder::default(),
             mode: PolytimeMode::default(),
+            #[cfg(feature = "runtime-interpreter")]
+            observe: None,
         }
     }
 }
@@ -155,6 +167,12 @@ impl PolytimeLaneBuilder {
     pub fn build(&self) -> Result<PolytimeLane> {
         let mode = self.mode;
         let engine = self.engine.build()?;
+        #[cfg(feature = "runtime-interpreter")]
+        if let Some(directory) = &self.observe {
+            ::polytime::observe(::polytime_machine_npu::lift::observe::recorder(
+                directory.clone(),
+            ));
+        }
 
         let images = match mode {
             PolytimeMode::Aot => Some(::tempfile::TempDir::new()?),
@@ -253,18 +271,33 @@ impl PolytimeLane {
     pub fn open(&self, poly: &Path) -> Result<PolytimeModule> {
         let (held, mut works) = match self.mode {
             PolytimeMode::Aot => {
+                // A width-unfixed image becomes the fixed-width image of this
+                // engine's instance width here, and every stage below reads
+                // that image by its path.
+                let poly = &match self.images.as_ref() {
+                    Some(images) => self.engine.port_file(
+                        poly,
+                        &images.path().join("ports").join(
+                            self.emitted.fetch_add(1, Ordering::Relaxed).to_string(),
+                        ),
+                    )?,
+                    None => poly.to_owned(),
+                };
                 let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
                 if progress {
-                    ::std::eprintln!("Polytime AOT reads work declarations");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT reads work declarations");
                 }
                 let bytes = fs::read(poly)?;
                 let works = self::aot_works(&bytes)?;
                 if progress {
-                    ::std::eprintln!("Polytime AOT found {} named works", works.len());
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT found {} named works", works.len());
                 }
                 let (object, offloads) = self.emit(poly, &bytes)?;
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT opens shared object {}", object.display());
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT opens shared object {}", object.display());
                 }
                 // SAFETY: the object is the one this call just emitted from
                 // the container it was handed, so its initialization routines
@@ -277,7 +310,8 @@ impl PolytimeLane {
                     self::fill_offload_slots(&object, resident.bindings())?;
                 }
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT opened shared object");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT opened shared object");
                 }
                 (Held::Aot {
                     module,
@@ -286,9 +320,10 @@ impl PolytimeLane {
                 }, works)
             }
             PolytimeMode::Jit => {
-                let bytes = fs::read(poly)?;
-                self::refuse_unowned_bytes(&bytes)?;
-                let decoded = self.engine.load_bytes(&bytes)?;
+                let read = fs::read(poly)?;
+                let bytes = self.engine.port(&read)?;
+                self::refuse_unowned_bytes(bytes)?;
+                let decoded = self.engine.load_bytes(bytes)?;
                 let mut works = Vec::new();
                 for id in decoded.ids() {
                     let template = decoded.get(id)?;
@@ -331,17 +366,21 @@ impl PolytimeLane {
         let nth = self.emitted.fetch_add(1, Ordering::Relaxed);
         let dir = images.path().join(nth.to_string());
         fs::create_dir_all(&dir)?;
-        // NPU-hinted call sites bind to the offload module here; their EDFs
-        // compile from the calls the guest makes during warm-up, and a
+        // NPU-hinted call sites bind to the offload module here; their device
+        // stages compile from the calls the guest makes during warm-up, and a
         // container without one emits its plain image. Outputs stay on the
-        // device until a guest access or a later call reads them.
+        // device until a guest access or a later call reads them;
+        // `POLYTIME_LAZY=0` brings every output back as its call returns.
         // The linear class needs the LLVM lane's linear call protocol.
         let linear = matches!(self.engine.emitter(), crate::Emitter::Llvm);
-        let offloads = match crate::offload::open(bytes, &dir.join("model.fxb"), true, linear) {
+        let lazy = std::env::var("POLYTIME_LAZY").map_or(true, |value| value != "0");
+        let offloads = match crate::offload::open(bytes, lazy, linear) {
             Ok(module) => module.map(Arc::new),
             Err(error) => {
-                ::std::eprintln!("Polytime offload of {}: {error}; hinted calls use their source bodies",
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime offload of {}: {error}; hinted calls use their source bodies",
                     poly.display());
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
                 None
             }
         };
@@ -360,7 +399,8 @@ impl PolytimeLane {
                     { refuse!(Unsupported, "resident LLVM emission requires the llvm build feature") }
                 }
             }
-            ::std::eprintln!("Polytime prepared {} resident call sites", resident.call_count());
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime prepared {} resident call sites", resident.call_count());
             object
         } else { self::emit_into(&self.engine, poly, &dir)? };
 
@@ -509,8 +549,9 @@ impl PolytimeEngine {
         source: &Path,
         destination: &Path,
     ) -> Result<()> {
+        let ports = ::tempfile::TempDir::new()?;
         crate::compile_shared_object(
-            source,
+            &self.port_file(source, ports.path())?,
             destination,
             self.emitter(),
             self.shape(),
@@ -523,7 +564,12 @@ impl PolytimeEngine {
         source: &Path,
         destination: &Path,
     ) -> Result<()> {
-        crate::compile_wasm_module(source, destination, self.shape())
+        let ports = ::tempfile::TempDir::new()?;
+        crate::compile_wasm_module(
+            &self.port_file(source, ports.path())?,
+            destination,
+            self.shape(),
+        )
     }
 
     /// Leaves an emitted image for every container, in a directory a caller
@@ -540,11 +586,16 @@ impl PolytimeEngine {
         err(Display),
     ))]
     pub fn precompile(&self, files: &[PathBuf], dir: &Path) -> Result<()> {
+        let ports = ::tempfile::TempDir::new()?;
         for source in files {
             if source.extension().is_none_or(|ext| ext != "poly") {
                 continue;
             }
-            let destination = self::emit_into(self, source, dir)?;
+            let destination = self::emit_into(
+                self,
+                &self.port_file(source, ports.path())?,
+                dir,
+            )?;
 
             #[cfg(feature = "tracing")]
             ::tracing::debug!(
@@ -682,9 +733,9 @@ pub unsafe fn open_native(object: &Path) -> Result<NativeWorkModule> {
 ))]
 unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
     let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
-    if progress { ::std::eprintln!("Polytime AOT inspects imports"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT inspects imports"); }; }
     let missing = crate::unresolved_imports(object)?;
-    if progress { ::std::eprintln!("Polytime AOT inspected imports"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT inspected imports"); }; }
     if !missing.is_empty() {
         refuse!(
             InvalidInput,
@@ -696,11 +747,11 @@ unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
     }
     let path: ::wasm_direct_core::path::PathBuf =
         object.to_owned().try_into()?;
-    if progress { ::std::eprintln!("Polytime AOT loads native module"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT loads native module"); }; }
     // SAFETY: the obligation is forwarded whole to this caller.
     match unsafe { NativeWorkModule::new(&path) } {
         Ok(module) => {
-            if progress { ::std::eprintln!("Polytime AOT loaded native module"); }
+            if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT loaded native module"); }; }
             Ok(module)
         },
         Err(error) => refuse!(
@@ -819,6 +870,14 @@ fn reserve(poly: &Path) -> Result<Arc<AotMemory>> {
     })
 }
 
+/// Device placement observed at a completed guest work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResidentPhase {
+    Cpu,
+    Warming,
+    Serving,
+}
+
 /// One container, opened on the lane a caller declared.
 ///
 /// The two lanes are two ways of reaching the same published works, so what a
@@ -856,6 +915,14 @@ enum Held {
 }
 
 impl PolytimeModule {
+    /// Device placement behind this emitted module.
+    pub fn resident_phase(&self) -> ResidentPhase {
+        match &self.held {
+            Held::Aot { offloads: Some(offloads), .. } => offloads.resident_phase(),
+            _ => ResidentPhase::Cpu,
+        }
+    }
+
     /// Returns the numeric identities addressable on this lane.
     /// The emitted lane exposes works with published native entry points.
     #[must_use]
@@ -934,7 +1001,8 @@ impl PolytimeModule {
         let held = match &self.held {
             Held::Aot { module, poly, offloads } => {
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT gets work {}::{}", symbol.namespace, symbol.name);
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT gets work {}::{}", symbol.namespace, symbol.name);
                 }
                 // SAFETY: the object is the one this lane emitted from the
                 // container this table was read off, so a symbol it publishes
@@ -1016,20 +1084,25 @@ impl PolytimeTemplate {
         let mut held = match &self.held {
             TemplateHeld::Aot { poly, template, offloads, .. } => {
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT instantiates work");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT instantiates work");
                 }
                 let reserved = self::reserve(poly)?;
+                crate::offload::reback::wait_settled(reserved.base() as usize);
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT reservation obtained");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT reservation obtained");
                 }
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT native work allocator enter");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT native work allocator enter");
                 }
                 let work = template.clone().holding(reserved.clone()).instantiate()?;
                 if ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some() {
-                    ::std::eprintln!("Polytime AOT native work allocator returned");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime AOT native work allocator returned");
                 }
-                WorkHeld::Aot { work, offloads: offloads.clone(), memory: reserved }
+                WorkHeld::Aot { work, offloads: offloads.clone(), memory: reserved, poly: poly.clone() }
             }
             TemplateHeld::Jit(template) => {
                 WorkHeld::Jit(template.instantiate()?)
@@ -1066,9 +1139,32 @@ pub struct PolytimeWork {
 impl Drop for PolytimeWork {
     fn drop(&mut self) {
         if let WorkHeld::Aot { memory, offloads: Some(offloads), .. } = &self.held {
-            if let Err(error) = offloads.release_guest_memory(memory.base(), memory.len()) {
-                ::std::eprintln!("resident guest release: {error}");
+            // The thread's reservation, this work (twice) and its allocations
+            // hold the mapping; no other holder means the memory leaves.
+            let last = Arc::strong_count(memory) <= 3 + self.allocations.len();
+            if let Err(error) = offloads.release_guest_memory(memory.base(), memory.len(), last) {
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("resident guest release: {error}");
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
             }
+        }
+        self.settle();
+    }
+}
+
+impl PolytimeWork {
+    /// Settles the guest memory of this finished work when no other work
+    /// runs on it: the copies of the objects it read take the objects' pages.
+    fn settle(&self) {
+        // The thread's reservation, this work (twice: here and in its native
+        // work) and its allocations hold the mapping; any other holder is
+        // another work on it.
+        if let WorkHeld::Aot { memory, poly, .. } = &self.held
+            && Arc::strong_count(memory) <= 3 + self.allocations.len()
+            && crate::offload::origin::is_loading(memory.base() as usize)
+        {
+            let module = poly.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+            crate::offload::reback::settle_later(memory.base(), memory.len(), module);
         }
     }
 }
@@ -1104,6 +1200,9 @@ enum WorkHeld {
         work: NativeWork,
         memory: Arc<AotMemory>,
         offloads: Option<Arc<crate::offload::OffloadModule>>,
+        /// The container the work's module came from; its stem names the
+        /// module in telemetry.
+        poly: PathBuf,
     },
     /// A work of the decoded container.
     Jit(JitWork),
@@ -1163,18 +1262,22 @@ impl GuestWorkHandle for PolytimeWork {
 
     #[inline]
     fn start(&mut self) -> GuestPoll {
-        match &mut self.held {
+        let polled = match &mut self.held {
             WorkHeld::Aot { work, offloads, .. } => self::answered(work.start(), offloads.as_deref()),
             WorkHeld::Jit(work) => work.start(),
-        }
+        };
+        if let GuestPoll::Ready = polled { self.settle(); }
+        polled
     }
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        match &mut self.held {
+        let polled = match &mut self.held {
             WorkHeld::Aot { work, offloads, .. } => self::answered(work.poll(), offloads.as_deref()),
             WorkHeld::Jit(work) => work.poll(),
-        }
+        };
+        if let GuestPoll::Ready = polled { self.settle(); }
+        polled
     }
 
     #[inline]

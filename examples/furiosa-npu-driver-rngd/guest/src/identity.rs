@@ -46,9 +46,12 @@ pub const SUBSYSTEM_DEVICE: u16 = 0x0001;
 /// regions, so vendor userspace finds the same string this driver publishes.
 pub const DRIVER_NAME: &str = "furiosa_rngd";
 
-/// Functions one host holds at most. `MAX_NPU_IN_GROUP` bounds a peer group
-/// at eight, and the accelerator host carries four.
-pub const FUNCTIONS: u32 = 8;
+/// Function indices one host holds: the PCI segment's whole function space,
+/// so a host binds every function it carries. `MAX_NPU_IN_GROUP` bounds a
+/// peer group, which is a different count.
+pub const FUNCTIONS: u32 = 1 << 16;
+
+const _: () = assert!(FUNCTIONS as usize == crate::table::SPAN);
 
 /// The BAR index carrying the PLDA bridge, the MSI-X source block and the
 /// doorbell window.
@@ -329,7 +332,7 @@ const TEMPERATURE_LABELS: [&str; TEMPERATURES] = [
     "temp12_label",
 ];
 
-/// The hwmon chip name of each function this driver holds.
+/// The hwmon chip name prefix of every function this driver holds.
 ///
 /// `npu_mgmt_ctrl_init` writes the name with `snprintf(mctrl->name,
 /// sizeof(mctrl->name), "rngd%u", mctrl->npu_id)` at `npu_mgmt.c:901`, so the
@@ -337,9 +340,7 @@ const TEMPERATURE_LABELS: [&str; TEMPERATURES] = [
 /// `npu_pdma_id_alloc` assigns at `npu_pdma.c:1087`. That allocator walks the
 /// bus in domain and BDF order, so the first RNGD function on the host takes
 /// instance zero and names its chip `rngd0`.
-const CHIPS: [&str; 8] = [
-    "rngd0", "rngd1", "rngd2", "rngd3", "rngd4", "rngd5", "rngd6", "rngd7",
-];
+const CHIP_PREFIX: &str = "rngd";
 
 /// One step of the bring-up this driver performs after a function matches.
 ///
@@ -504,19 +505,29 @@ pub const fn boot_failure(word: u32) -> Answer<u32> {
     Ok(word)
 }
 
-/// The hwmon chip name one function publishes, `rngd0` on the first.
-pub const fn hwmon_name(chip: u32) -> Answer<&'static str> {
-    match chip {
-        0 => Ok(CHIPS[0]),
-        1 => Ok(CHIPS[1]),
-        2 => Ok(CHIPS[2]),
-        3 => Ok(CHIPS[3]),
-        4 => Ok(CHIPS[4]),
-        5 => Ok(CHIPS[5]),
-        6 => Ok(CHIPS[6]),
-        7 => Ok(CHIPS[7]),
-        _ => Err(Unserved::new("hwmon chip beyond the driver's table")),
+/// Renders the hwmon chip name one function publishes, `rngd0` on the
+/// first, into `buffer`, and answers the bytes written.
+pub fn hwmon_name(chip: u32, buffer: &mut [u8]) -> Answer<usize> {
+    if chip >= FUNCTIONS {
+        return Err(Unserved::new("hwmon chip beyond the driver's table"));
     }
+    let mut digits = [0u8; 10];
+    let mut at = digits.len();
+    let mut rest = chip;
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    let prefix = CHIP_PREFIX.as_bytes();
+    let length = prefix.len() + digits.len() - at;
+    let room = buffer.get_mut(..length).ok_or(Unserved::new("hwmon chip name room"))?;
+    room[..prefix.len()].copy_from_slice(prefix);
+    room[prefix.len()..].copy_from_slice(&digits[at..]);
+    Ok(length)
 }
 
 /// The number of hwmon channels one function publishes.
@@ -854,9 +865,16 @@ pub unsafe extern "C" fn rngd_hwmon_name(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
+    if buffer.is_null() {
+        return crate::REFUSED;
+    }
     // SAFETY: the caller states that `buffer` addresses `capacity` writable
-    // bytes, and `place` writes no more than that.
-    unsafe { place(hwmon_name(chip), buffer, capacity) }
+    // bytes held by no other thread.
+    let room = unsafe { core::slice::from_raw_parts_mut(buffer, capacity) };
+    match hwmon_name(chip, room) {
+        Ok(written) => i32::try_from(written).unwrap_or(crate::NO_ROOM),
+        Err(_) => crate::NO_ROOM,
+    }
 }
 
 /// Carries [`channels`] to the kernel half.

@@ -27,6 +27,7 @@ use crate::{
     edge::EdgeBody,
     graph::{Graph, View, redirects},
     lease::{Demand, KubeRef, PlacedDevice, Placement},
+    path::Path,
     vertex::{Body, Kind, LinkState, PortRole, Vertex},
 };
 
@@ -71,6 +72,11 @@ pub struct PathClass {
 }
 
 /// Measured corrections to the link model (`<state>/calibration.json`).
+///
+/// Besides the turn classes, `classes` keys the plan's measurements:
+/// `network`, `cxl` and `storage` (GB/s and latency of those tiers),
+/// `launch_<form>` (the latency of setting up one group in a form) and
+/// `form_<form>` (the latency each call adds in a form).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Calibration {
     /// Bytes of framing per TLP; absent means the PCIe 4-DW header framing.
@@ -136,6 +142,25 @@ pub fn to_f64(value: u64) -> f64 {
     f64::from(high) * 4_294_967_296.0 + f64::from(low)
 }
 
+/// The integer part of a non-negative `f64`, saturating at both ends.
+pub fn from_f64(value: f64) -> u64 {
+    if value.is_nan() || value < 1.0 {
+        return 0;
+    }
+    if value >= 18_446_744_073_709_551_615.0 {
+        return u64::MAX;
+    }
+    let bits = value.to_bits();
+    let exponent = i64::try_from((bits >> 52) & 0x7ff).unwrap_or(0) - 1075;
+    let mantissa = (bits & ((1_u64 << 52) - 1)) | (1_u64 << 52);
+    let shift = u32::try_from(exponent.unsigned_abs()).unwrap_or(u32::MAX);
+    if exponent >= 0 {
+        mantissa.checked_shl(shift).unwrap_or(u64::MAX)
+    } else {
+        mantissa.checked_shr(shift).unwrap_or(0)
+    }
+}
+
 fn count_f64(value: usize) -> f64 {
     to_f64(u64::try_from(value).unwrap_or(u64::MAX))
 }
@@ -180,11 +205,59 @@ pub struct Route<'g> {
     pub hops: Vec<Hop<'g>>,
 }
 
+/// The class of a route between two machines.
+pub const NETWORK: &str = "network";
+
+/// What one route moves: its rate, its latency and where it narrows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    /// GB/s; `None` leaves the route unbounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gbps: Option<f64>,
+    pub latency_seconds: f64,
+    pub class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottleneck: Option<String>,
+}
+
+impl Link {
+    /// Seconds one transfer of `bytes` takes.
+    pub fn seconds(&self, bytes: f64) -> f64 {
+        if bytes <= 0.0 {
+            return 0.0;
+        }
+        let wire = self
+            .gbps
+            .filter(|gbps| *gbps > 0.0)
+            .map_or(0.0, |gbps| bytes / (gbps * 1e9));
+        wire + self.latency_seconds
+    }
+}
+
 impl<'g> View<'g> {
-    /// The ACS-aware route from `a` to `b`.
+    /// The ACS-aware route from `a` to `b`. Between two machines the route
+    /// takes class `network`: up the tree to the first machine, across the
+    /// network, down from the second machine.
     pub fn route(&self, a: &str, b: &str, translated: bool) -> Option<Route<'g>> {
         let up_a = self.ancestors(a);
         let up_b = self.ancestors(b);
+        let machines = (self.machine_of(a), self.machine_of(b));
+        if let (Some(machine_a), Some(machine_b)) = machines
+            && machine_a.id != machine_b.id
+        {
+            let at_a = up_a.iter().position(|vertex| *vertex == machine_a.id)?;
+            let at_b = up_b.iter().position(|vertex| *vertex == machine_b.id)?;
+            let mut hops = Vec::with_capacity(at_a + at_b);
+            hops.extend(up_a[..at_a].iter().map(|&child| Hop { child, up: true }));
+            hops.extend(up_b[..at_b].iter().rev().map(|&child| Hop { child, up: false }));
+            return Some(Route {
+                from: up_a.first().copied()?,
+                to: up_b.first().copied()?,
+                turn: self.lca(&machine_a.id, &machine_b.id).unwrap_or(up_a[at_a]),
+                class: String::from(NETWORK),
+                hops,
+            });
+        }
         let above_b: BTreeSet<&str> = up_b.iter().copied().collect();
         let lca_at = up_a.iter().position(|vertex| above_b.contains(vertex))?;
         let lca = up_a[lca_at];
@@ -243,6 +316,103 @@ impl<'g> View<'g> {
             class,
             hops,
         })
+    }
+
+    /// The rate and latency of one route: the slowest hop, capped by what
+    /// calibration measured for the route's class; a network route also
+    /// takes the slowest interface along the network path between its
+    /// machines, and the round trips that path measured.
+    pub fn link(&self, route: &Route<'g>, calibration: &Calibration) -> Link {
+        let mut gbps: Option<f64> = None;
+        let mut bottleneck = None;
+        for &hop in &route.hops {
+            if let Some(rate) = self.hop_gbps(hop, calibration)
+                && gbps.is_none_or(|known| rate < known)
+            {
+                gbps = Some(rate);
+                bottleneck = Some(self.hop_name(hop));
+            }
+        }
+        let class = calibration.classes.get(&route.class);
+        let mut latency_us = class.and_then(|class| class.latency_us);
+        if route.class == NETWORK
+            && let (Some(a), Some(b)) = (self.machine_of(route.from), self.machine_of(route.to))
+            && let Some(path) = self.path(&a.id, &b.id)
+        {
+            let (nic, rtt) = self.network_path(&path);
+            if let Some(nic) = nic
+                && gbps.is_none_or(|known| nic < known)
+            {
+                gbps = Some(nic);
+                bottleneck = Some(format!("{}>{}", a.id, b.id));
+            }
+            if latency_us.is_none() && rtt > 0.0 {
+                latency_us = Some(rtt);
+            }
+        }
+        if let Some(cap) = class.and_then(|class| class.gbps).filter(|gbps| *gbps > 0.0)
+            && gbps.is_none_or(|known| cap < known)
+        {
+            gbps = Some(cap);
+            bottleneck = Some(route.class.clone());
+        }
+        let latency_us = latency_us.unwrap_or_else(|| {
+            calibration.hop_latency_us.unwrap_or(0.0) * count_f64(route.hops.len())
+        });
+        Link {
+            gbps,
+            latency_seconds: latency_us * 1e-6,
+            class: route.class.clone(),
+            bottleneck,
+        }
+    }
+
+    /// The slowest interface (GB/s) along a network path and the sum of the
+    /// round trips its hops measured (microseconds).
+    fn network_path(&self, path: &Path) -> (Option<f64>, f64) {
+        let mut gbps: Option<f64> = None;
+        let mut rtt = 0.0_f64;
+        for hop in &path.hops {
+            if let Some(us) = hop.rtt_us {
+                rtt += to_f64(us);
+            }
+            for id in [hop.from.as_str(), hop.to.as_str()] {
+                let speed = self.vertex(id).and_then(|vertex| match &vertex.body {
+                    Body::NetInterface(interface) => interface.speed_mbps,
+                    Body::SwitchPort(port) => port.speed_mbps,
+                    _ => None,
+                });
+                if let Some(mbps) = speed.filter(|mbps| *mbps > 0) {
+                    let rate = to_f64(mbps) / 8000.0;
+                    if gbps.is_none_or(|known| rate < known) {
+                        gbps = Some(rate);
+                    }
+                }
+            }
+        }
+        (gbps, rtt)
+    }
+
+    /// The links host memory reaches a device over: down (host to device)
+    /// and up (device to host), each capped by the `host_<class>`
+    /// calibration.
+    pub fn host_links(
+        &self,
+        device: &str,
+        host_numa: Option<u32>,
+        calibration: &Calibration,
+    ) -> Option<(Link, Link)> {
+        let host = self.host_vertex(device, host_numa)?;
+        let down = self.route(host, device, false)?;
+        let up = self.route(device, host, false)?;
+        let host_class = |mut route: Route<'g>| {
+            route.class = format!("host_{}", route.class);
+            route
+        };
+        Some((
+            self.link(&host_class(down), calibration),
+            self.link(&host_class(up), calibration),
+        ))
     }
 
     /// `<from>><to>` of one hop, the key calibration names an edge by.
@@ -697,6 +867,76 @@ fn evaluate<'g>(
     }
 }
 
+/// One ring-ordered card set as rates: what one collective of a call costs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ring {
+    pub k: u32,
+    /// Seconds per byte each card sends to its successor: the busiest
+    /// directed edge, capped by what calibration measured for the turns.
+    pub seconds_per_byte: f64,
+    /// Latency of one phase: the slowest hop's route latency.
+    pub phase_seconds: f64,
+}
+
+impl Ring {
+    /// Seconds the collectives of one call take on the ring.
+    pub fn seconds(&self, workload: &Workload) -> f64 {
+        if self.k < 2 {
+            return 0.0;
+        }
+        let k = f64::from(self.k);
+        let bytes = (2.0 * to_f64(workload.allreduce_bytes) + to_f64(workload.allgather_bytes)) * (k - 1.0) / k;
+        let mut phases = 0.0;
+        if workload.allreduce_bytes > 0 {
+            phases += 2.0 * (k - 1.0);
+        }
+        if workload.allgather_bytes > 0 {
+            phases += k - 1.0;
+        }
+        bytes * self.seconds_per_byte + phases * self.phase_seconds
+    }
+}
+
+/// The rates of one ring order (`devices` in ring order).
+pub fn ring(view: &View<'_>, devices: &[&str], calibration: &Calibration, translated: bool) -> Ring {
+    let k = devices.len();
+    let mut loads: Vec<(Hop<'_>, f64)> = Vec::new();
+    let mut cap = 0.0_f64;
+    let mut latency_us = 0.0_f64;
+    if k > 1 {
+        for (index, from) in devices.iter().enumerate() {
+            let to = devices[(index + 1) % k];
+            let Some(route) = view.route(from, to, translated) else { continue };
+            for &hop in &route.hops {
+                match loads.iter_mut().find(|(known, _)| *known == hop) {
+                    Some((_, load)) => *load += 1.0,
+                    None => loads.push((hop, 1.0)),
+                }
+            }
+            let class = calibration.classes.get(&route.class);
+            if let Some(gbps) = class.and_then(|class| class.gbps).filter(|gbps| *gbps > 0.0) {
+                cap = cap.max(1.0 / (gbps * 1e9));
+            }
+            let latency = class.and_then(|class| class.latency_us).unwrap_or_else(|| {
+                calibration.hop_latency_us.unwrap_or(0.0) * count_f64(route.hops.len())
+            });
+            latency_us = latency_us.max(latency);
+        }
+    }
+    let edge = loads
+        .iter()
+        .filter_map(|(hop, load)| {
+            let gbps = view.hop_gbps(*hop, calibration).filter(|gbps| *gbps > 0.0)?;
+            Some(load / (gbps * 1e9))
+        })
+        .fold(0.0_f64, f64::max);
+    Ring {
+        k: u32::try_from(k).unwrap_or(u32::MAX),
+        seconds_per_byte: edge.max(cap),
+        phase_seconds: latency_us * 1e-6,
+    }
+}
+
 /// The NUMA identity a device's locality names: its NUMA vertex, or the
 /// node a Kubernetes device's attributes give on its node.
 fn numa_key(view: &View<'_>, vertex: &Vertex) -> Option<String> {
@@ -739,7 +979,7 @@ fn direct(candidate: &Candidate) -> bool {
 }
 
 /// One card of a placement with what the graph names about it.
-fn placed_device(view: &View<'_>, machine: &str, id: &str, ordinal: usize) -> PlacedDevice {
+pub(crate) fn placed_device(view: &View<'_>, machine: &str, id: &str, ordinal: usize) -> PlacedDevice {
     let vertex = view.vertex(id);
     let pci = vertex.and_then(Vertex::pci);
     let kube = vertex.and_then(|vertex| match &vertex.body {
@@ -869,6 +1109,7 @@ pub fn place(
             devices: placed,
             score,
             alternatives: ranked,
+            form: demand.forms.first().copied().unwrap_or_default(),
         };
         let better = best.as_ref().is_none_or(|known| {
             placement.k > known.k

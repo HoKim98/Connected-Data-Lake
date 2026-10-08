@@ -11,7 +11,7 @@
 
 Row (t, h)의 확률은 `P[t·QH + h, g·A + p]`(g = h·KV/QH)에 놓이고 같은 row의 다른 KV block은 +0이므로 PV 결과 row가 출력 `[T, QH, H]`의 row다.
 
-Prefill attention의 word 17은 dense workspace byte 수다(layout `{"u64": dense}`, CPU runner는 0으로 row path를 쓴다). `--fxb` entry `sequence_attention`은 attention leaf 경로만 쓴다. layout role의 `inner_widths`가 K=KV·A를 matmul dispatch에 더한다. Workspace는 `min(A,128)` row 기준이다: A≤128 bucket은 dense path, 큰 bucket은 `attention_separate`다.
+Prefill attention의 word 17은 dense workspace byte 수다(layout `{"u64": dense}`, CPU runner는 0으로 row path를 쓴다). layout role의 `inner_widths`가 K=KV·A를 matmul dispatch에 더한다. Workspace는 `min(A,128)` row 기준이다: A≤128 bucket은 dense path, 큰 bucket은 `attention_separate`다.
 
 ## softmax 본문
 
@@ -29,5 +29,5 @@ prefill attention stage: A 128은 48 token 409 µs·68 token 474 µs, A 64(48 to
 
 ```sh
 rg -n 'fn dense_prefill|fn softmax_rows|fn transpose_bf16' examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs
-rg -n 'pub fn emit_softmax_rows|pub fn emit_transpose_bf16|fn token' contrib/polytime-fxb-compiler/src/native_softmax.rs
+rg -n 'pub fn emit_softmax_rows|pub fn emit_transpose_bf16|fn token' contrib/polytime-machine-npu/src/compiler/native_softmax.rs
 ```

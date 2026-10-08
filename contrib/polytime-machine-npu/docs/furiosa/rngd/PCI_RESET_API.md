@@ -5,7 +5,7 @@ Linux PCI core는 BDF 함수 reset과 `/sys/bus/pci/devices/<BDF>/reset`을 소�
 | 접점 | 입력 | 작동 범위 |
 |---|---|---|
 | PCI sysfs `reset` | BDF, 값1 | PCI core가 선택한 function reset 방식 |
-| `runtime/claim.rs::DeviceClaim` | 자체 모듈 해제 상태의 선택 함수 | reset, PLDA HOST W1C, 적재·bind([DEVICE_CLAIM.md](DEVICE_CLAIM.md)) |
+| `runtime/backend.rs::deploy` | 자체 모듈 해제 상태의 plan group 함수 | reset, PLDA HOST W1C, 적재·bind([DEVICE_CLAIM.md](DEVICE_CLAIM.md)) |
 | 관리 명령121 | 관리 SQE | 관리 firmware의 device restart |
 | 관리 명령102/103 | 정식 PE image·mask | 정식 PE group 실행·종료 |
 | `native_boot::start/stop` | chip·physical PE mask | 자체 image의 core·NEC 제어 |

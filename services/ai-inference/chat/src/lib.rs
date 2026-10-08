@@ -9,6 +9,7 @@ mod model;
 
 use alloc::{string::String, vec::Vec};
 use consts::*;
+use dynmodel::consts::QWEN_GENERATION_CAPACITY;
 use core::fmt::Write;
 use wasm_direct_core::{
     builtins::clock, error::ErrorKind, export, math::consts::*, result::Result,

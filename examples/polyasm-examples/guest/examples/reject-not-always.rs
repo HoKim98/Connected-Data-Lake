@@ -9,7 +9,6 @@ use wasm_direct_core as _;
 use polyasm::property::{EBPF, arch, require_not_always};
 
 #[cfg(not(feature = "std"))]
-#[inline(never)]
 fn universal() -> u32 {
     42_u32
 }

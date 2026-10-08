@@ -55,6 +55,8 @@
 extern crate alloc;
 extern crate std;
 
+#[cfg(feature = "kernels")]
+pub mod kernels;
 pub mod consts;
 pub mod global;
 

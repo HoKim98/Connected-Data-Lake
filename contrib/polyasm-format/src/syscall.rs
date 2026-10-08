@@ -5,7 +5,8 @@ use crate::{
         EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, RET, RET_ADDR, RET_FD,
         RET_FD_BACKLOG, RET_FD_OPERATION, RET_HANDLE, RET_HANDLE_DEADLINE,
         RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PATH_PAIR,
-        RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE,
+        RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_READ_SEQUENTIAL,
+        RET_PIPE_WRITE, RET_PIPE_WRITE_SEQUENTIAL,
         RET_PROCESS_SPAWN, RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ,
         RET_SOCKET_WRITE, THREE_I64,
     },
@@ -94,12 +95,18 @@ crate::stable_enum! {
     ::num_enum::TryFromPrimitive,
 )]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
 #[repr(u8)]
 pub enum PointerWidth {
-    /// Thirty-two-bit addresses, as `polyasm32-unknown-unknown` and
-    /// `polyasm-unknown-unknown` compile them.
+    /// Thirty-two-bit addresses, as `polyasm32-unknown-unknown` compiles them
+    /// and as the 32-bit port of a `polyasm-unknown-unknown` image carries
+    /// them.
+    #[cfg_attr(feature = "clap", value(name = "32"))]
     Bits32 = 32,
-    /// Sixty-four-bit addresses, as `polyasm64-unknown-unknown` compiles them.
+    /// Sixty-four-bit addresses, as `polyasm64-unknown-unknown` compiles them
+    /// and as the 64-bit port of a `polyasm-unknown-unknown` image carries
+    /// them.
+    #[cfg_attr(feature = "clap", value(name = "64"))]
     Bits64 = 64,
 }
 
@@ -246,8 +253,8 @@ descriptors! {
     PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT;
     PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT;
     PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT;
-    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
-    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
+    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_READ_SEQUENTIAL, I32_RESULT;
+    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_WRITE_SEQUENTIAL, I32_RESULT;
     SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT;
     SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT;
     SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT;

@@ -10,6 +10,9 @@
 //! - [`agent`]: the node agent, the kubelet role over the polylogy-kube store.
 //! - [`namespace`]: the global topology namespace: [`Namespace::claim`]
 //!   answers a [`Demand`] with a [`Claim`] whose drop returns the devices,
+//!   [`Namespace::plan`] places the tasks of a work over every class with a
+//!   runtime target and [`Namespace::deploy`] holds the plan's groups as a
+//!   [`Deployment`],
 //!   [`Namespace::path`] the way between two vertices with the [`Line`] of
 //!   every hop, and [`Namespace::render`] the graph as Graphviz text.
 //! - the works (namespace `polylogy`): `discover`, `status`, `network`,
@@ -29,6 +32,7 @@ extern crate std;
 
 pub mod agent;
 pub mod api;
+pub mod deploy;
 pub mod io;
 pub mod namespace;
 pub mod node;
@@ -43,7 +47,10 @@ pub use polylogy_graph::{
     Realm, Workload,
 };
 
-pub use self::namespace::{Claim, Device, Namespace};
+pub use self::{
+    deploy::{Deployment, Endpoint, Held},
+    namespace::{Claim, Device, Namespace},
+};
 
 /// The result of every polylogy call.
 pub type Result<T, E = Fault> = core::result::Result<T, E>;

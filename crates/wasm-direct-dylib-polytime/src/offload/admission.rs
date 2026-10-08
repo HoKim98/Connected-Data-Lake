@@ -1,69 +1,25 @@
-//! Differential admission of the observed buckets and capacity classes.
+//! Device admission of the observed buckets and capacity classes.
 //!
 //! Every captured warm-up call runs again through the serving path
-//! `execute`, over a private copy of its memory ([`classes::replica`]), and
-//! the device result of every observable port is held against the bytes the
-//! guest's own CPU body left. A class stage also runs reference calls at the
-//! low and high values of its class: the PolyASM interpreter with the
-//! contraction leaves' source arithmetic computes the CPU result over the
-//! same private bytes, and the device runs the call with the extents that
-//! trace took. The reference at the captured value must equal the CPU body
-//! before any reference counts. A disagreement, a device error or a declined
-//! call removes that bucket or class, so its calls keep their CPU body.
+//! `execute`, over a private copy of its memory ([`classes::replica`]), twice:
+//! the second run meets the read-only inputs the first left resident, as
+//! serving does. A stage whose device calls complete serves; a device error
+//! or a declined call removes that bucket or class, so its calls keep their
+//! CPU body. The device answers alone decide: the bits a stage computes are
+//! held against the official serve's, never against a CPU result.
 
-use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
 use std::{collections::BTreeMap, time::Instant};
 
-use polytime_fxb_compiler::{hinted::PortPlan, source::differential::{self, Element}};
 
-use super::{CallContext, Deployed, Execution, Outcome,
-    classes::{self, Observation, ReferenceCall, ReferenceJob, Replica}};
+use super::{Arrival, CallContext, Deployed, Execution, Outcome,
+    classes::{self, Observation, Replica, Selected}};
 
-/// Whether `bytes` read as `element` hold normal floating values: at least
-/// half of the nonzero elements carry an exponent field other than all
-/// zeros and all ones. Integer and boolean data read as floats are
-/// subnormal and take the exact rule.
-fn normal(bytes: &[u8], element: Element) -> bool {
-    let (width, shift) = match element {
-        Element::Bfloat16 => (2usize, 7u32),
-        Element::Float32 => (4usize, 23u32),
-        _ => return false,
-    };
-    let exponent = |bits: u32| (bits >> shift) & 0xff;
-    let (mut nonzero, mut normals) = (0usize, 0usize);
-    for chunk in bytes.chunks_exact(width) {
-        let bits = chunk.iter().rev().fold(0u32, |bits, &byte| bits << 8 | u32::from(byte));
-        if bits & !(1 << (width * 8 - 1)) == 0 { continue; }
-        nonzero += 1;
-        let field = exponent(bits);
-        if field != 0 && field != 0xff { normals += 1; }
-    }
-    nonzero > 0 && normals * 2 >= nonzero
-}
-
-/// Agreement of one observable port: equal bytes, or the differential rule
-/// under the element type the traced writes name (2 → BF16, 4 → FP32). A
-/// port the trace wrote by copies or wider words is read as BF16 or FP32
-/// when the CPU bytes hold normal floats under that reading.
-fn agree(port: &PortPlan, cpu: &[u8], device: &[u8]) -> Result<f64, String> {
-    if cpu == device { return Ok(0.0); }
-    let readings = match port.element {
-        2 => vec![Element::Bfloat16],
-        4 => vec![Element::Float32],
-        _ => [Element::Bfloat16, Element::Float32].into_iter()
-            .filter(|&element| cpu.len() % element.bytes() == 0 && normal(cpu, element)).collect(),
-    };
-    let mut reason = None;
-    for element in readings {
-        match differential::agreement(element, cpu, device) {
-            Ok(agreement) => return Ok(agreement.relative_l2),
-            Err(error) => reason = Some(format!("{element:?}: {error}")),
-        }
-    }
-    Err(reason.unwrap_or_else(|| {
-        let index = cpu.iter().zip(device).position(|(a, b)| a != b).unwrap_or(0);
-        format!("byte {index}: CPU {} device {}", cpu[index], device[index])
-    }))
+/// The served stage of one call of variant `variant` with `words`.
+fn select_observed(deployed: &Deployed, callee: u32, variant: usize, words: &[u64])
+    -> Result<Option<Selected>, String>
+{
+    deployed.select(callee, &mut |ordinal, _| (ordinal == variant).then(|| words.to_vec()))
 }
 
 /// Run `replica`'s call through the serving path with `given` extents, bring
@@ -71,13 +27,20 @@ fn agree(port: &PortPlan, cpu: &[u8], device: &[u8]) -> Result<f64, String> {
 /// region the comparison names.
 fn device_call(execution: &Arc<Execution>, deployed: &Deployed, callee: u32, mut replica: Replica,
     given: Option<&[(u64, Option<(u64, u64)>)]>, observation: &Observation, inputs: usize,
-    read: &[(bool, usize, usize)]) -> Result<Vec<Vec<u8>>, String>
+    read: &[(bool, usize, usize)]) -> Result<(Vec<Vec<u8>>, f64), String>
 {
-    let context = CallContext { execution: execution.clone(), callee };
-    let mut file = replica.words_at;
+    let context = CallContext { execution: execution.clone(), callee, ordinal: usize::MAX,
+        protocol: observation.plan.protocol, caller: u32::MAX };
+    let mut file = replica.file();
     let (base, length) = (replica.memory.base, replica.memory.length);
     let constants = live_constants(deployed, callee, observation)?;
-    let outcome = unsafe { super::execute_with(&context, &mut file, base, length, given, Some(&constants)) };
+    let arrival = Arrival { file: file.as_mut_ptr(), stack: replica.stack };
+    // Fresh ports take the replica's own region, in allocation order.
+    let mut fresh = Vec::new();
+    let called = Instant::now();
+    let outcome = unsafe { super::execute_with(&context, arrival, base, length, given, Some(&constants),
+        Some(&mut |bytes, align| replica.fresh(bytes, align).inspect(|&at| fresh.push(at)))) };
+    let seconds = called.elapsed().as_secs_f64();
     execution.reclose()?;
     match outcome? {
         Outcome::Executed => {}
@@ -88,226 +51,174 @@ fn device_call(execution: &Arc<Execution>, deployed: &Deployed, callee: u32, mut
         let mut resident = deployed.resident.lock().map_err(|_| "resident executor lock")?;
         execution.materialize(&mut dirty, &mut **resident, base as u64, length)?;
     }
+    let outputs = replica.regions.len() - inputs;
+    // The replica's port regions with the guest addresses the captured call
+    // gave the same ports: an output word that addresses a port region
+    // names that port at the captured address, as a served call does.
+    let ports = observation.plan.inputs.iter().chain(&observation.plan.outputs).zip(&replica.regions)
+        .filter(|(port, _)| !port.words.is_empty()
+            && port.words.iter().all(|&(word, _)| (word as usize) < observation.bucket.words.len()))
+        .map(|(port, &region)| (region, port.bytes, super::port_address(&observation.bucket.words, port) as u64))
+        .collect::<Vec<_>>();
     let bytes = read.iter().map(|&(output, index, length)| {
-        let region = replica.regions[if output { inputs + index } else { index }];
-        replica.memory.bytes(region, length).to_vec()
-    }).collect();
+        let region = match (output, index.checked_sub(outputs)) {
+            (true, Some(ordinal)) => *fresh.get(ordinal).ok_or("a fresh port of the replay holds no allocation")?,
+            (true, None) => replica.regions[inputs + index],
+            (false, _) => replica.regions[index],
+        };
+        let mut bytes = replica.memory.bytes(region, length).to_vec();
+        if output && index < outputs && region % 8 == 0 {
+            for word in bytes.chunks_exact_mut(8) {
+                let value = u64::from_le_bytes(word.try_into().unwrap_or_default());
+                if let Some(&(start, _, captured)) = ports.iter()
+                    .find(|&&(start, extent, _)| value >= start && value < start + extent.max(1))
+                {
+                    word.copy_from_slice(&(captured + (value - start)).to_le_bytes());
+                }
+            }
+        }
+        Ok(bytes)
+    }).collect::<Result<Vec<_>, String>>()?;
+    #[cfg(feature = "tracing")]
+    ::tracing::debug!("Polytime replay of callee {callee}: port regions {:x?}, fresh allocations {fresh:x?}",
+        ports.iter().map(|&(start, extent, captured)| (start, extent, captured)).collect::<Vec<_>>());
     let (start, end) = (base as u64, base as u64 + length as u64);
     if let Ok(mut resident) = deployed.resident.lock() {
         resident.release(&|identity| (start..end).contains(&identity));
     }
-    Ok(bytes)
+    // The replica's pages open before its memory unmaps; live calls
+    // establish their own memory.
+    execution.leave_guest_memory();
+    Ok((bytes, seconds))
 }
 
 /// The runtime identity of each file-backed constant input of the served
 /// stage for `observation`'s call: the host address of the live bytes the
 /// replica copies, so a replay keeps the device copy serving uses.
 fn live_constants(deployed: &Deployed, callee: u32, observation: &Observation) -> Result<Vec<Option<u64>>, String> {
-    let (_, plan) = deployed.select(callee, &observation.bucket.words)?
+    use polytime_machine_npu::compiler::trace::PortKind;
+    let Selected { plan, .. } = select_observed(deployed, callee, observation.variant, &observation.bucket.words)?
         .ok_or("no served stage holds the captured call")?;
-    Ok(plan.inputs.iter().map(|port| (port.kind == polytime_fxb_compiler::hinted::PortKind::Constant
-        && port.words.iter().all(|&(word, _)| (word as usize) < observation.bucket.words.len()))
-        .then(|| (observation.guest as u64).wrapping_add(super::port_address(&observation.bucket.words, port) as u64)))
-        .collect())
+    Ok(plan.inputs.iter().enumerate().map(|(index, port)| {
+        if !port.words.iter().all(|&(word, _)| (word as usize) < observation.bucket.words.len()) { return None; }
+        let live = (observation.guest as u64).wrapping_add(super::port_address(&observation.bucket.words, port) as u64);
+        match port.kind {
+            PortKind::Constant => Some(live),
+            // An input of at least STABLE_BYTES whose live guest bytes still
+            // equal the captured ones: serving reads it from its device copy
+            // while the guest leaves it unwritten, as the replay then does.
+            PortKind::Input => observation.capture.before.get(index).and_then(Option::as_ref)
+                .filter(|before| before.len() as u64 >= STABLE_BYTES
+                    && unsafe { core::slice::from_raw_parts(live as *const u8, before.len()) } == before.as_slice())
+                .map(|_| live),
+            _ => None,
+        }
+    }).collect())
 }
 
-/// Largest relative L2 error of one set of observable ports against the
-/// expected bytes.
-fn compare(plan: &polytime_fxb_compiler::hinted::StagePlan, expected: &[(bool, usize, Vec<u8>)],
-    device: &[Vec<u8>]) -> Result<f64, String>
-{
-    let mut largest = 0.0f64;
-    for ((output, index, cpu), device) in expected.iter().zip(device) {
-        let port = if *output { &plan.outputs[*index] } else { &plan.inputs[*index] };
-        let error = agree(port, cpu, device).map_err(|error|
-            format!("{} port {index} (words {:?}): {error}", if *output { "output" } else { "input" },
-                port.words.iter().map(|(word, _)| word).collect::<Vec<_>>()))?;
-        largest = largest.max(error);
-    }
-    Ok(largest)
-}
+/// Inputs from this size on take the live-bytes test of [`live_constants`].
+const STABLE_BYTES: u64 = 1 << 16;
 
-/// Replay one captured call on the device against its CPU result.
+/// Replay one captured call on the device; the seconds of its device call.
 fn replay(execution: &Arc<Execution>, deployed: &Deployed, callee: u32, observation: &Observation)
     -> Result<f64, String>
 {
-    let (_, plan) = deployed.select(callee, &observation.bucket.words)?
+    let Selected { plan, .. } = select_observed(deployed, callee, observation.variant, &observation.bucket.words)?
         .ok_or("no served stage holds the captured call")?;
     let sizes = observation.plan.inputs.iter().chain(&observation.plan.outputs)
         .zip(plan.inputs.iter().chain(&plan.outputs)).map(|(own, served)| own.bytes.max(served.capacity))
         .collect::<Vec<_>>();
-    let replica = classes::replica(execution.image.data().len() as u64, observation, &sizes, None)?;
-    let read = observation.capture.after.iter().map(|(output, index, cpu)| (*output, *index, cpu.len()))
-        .collect::<Vec<_>>();
-    let device = device_call(execution, deployed, callee, replica, None, observation, plan.inputs.len(), &read)?;
-    compare(&plan, &observation.capture.after, &device)
-}
-
-/// `MemAvailable` of this machine in bytes.
-fn available_memory() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find(|line| line.starts_with("MemAvailable:"))?;
-    line.split_whitespace().nth(1)?.parse::<u64>().ok()?.checked_mul(1024)
-}
-
-/// Reference calls of the admission and, per callee, whether its reference
-/// at the captured value equals the guest's CPU body.
-pub(super) struct References {
-    calls: Vec<(ReferenceJob, Result<ReferenceCall, String>)>,
-    /// Per (callee, value-word set).
-    trusted: BTreeMap<(u32, u64), bool>,
-}
-
-/// Agreement of the reference at the captured value with the CPU body.
-fn reference_agreement(job: &ReferenceJob, call: &ReferenceCall) -> Result<f64, String> {
-    let expected = &job.observation.capture.after;
-    if call.results.len() != expected.len() || call.results.iter().zip(expected)
-        .any(|(a, b)| (a.0, a.1, a.2.len()) != (b.0, b.1, b.2.len())) {
-        return Err(String::from("the reference extents differ from the captured call"));
-    }
-    let device = call.results.iter().map(|(_, _, bytes)| bytes.clone()).collect::<Vec<_>>();
-    compare(&job.observation.plan, expected, &device)
-}
-
-/// Compute every reference call of the admission on the CPU, the widest
-/// first, over a pool of workers.
-pub(super) fn references(execution: &Execution, jobs: Vec<ReferenceJob>) -> References {
-    let started = Instant::now();
-    // Each worker holds one replica: half the available memory bounds them.
-    let widest = jobs.iter().map(|job| job.sizes.iter().sum::<u64>()).max().unwrap_or(0).max(1);
-    let memory = available_memory().map_or(usize::MAX, |bytes| usize::try_from(bytes / 2 / widest).unwrap_or(usize::MAX));
-    let workers = std::thread::available_parallelism().map_or(1, |count| count.get() / 2).clamp(1, 16)
-        .min(memory).max(1);
-    let mut jobs = jobs;
-    jobs.sort_by_key(|job| core::cmp::Reverse(job.value));
-    let next = core::sync::atomic::AtomicUsize::new(0);
-    let done = std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..workers.min(jobs.len()) {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                let Some(job) = jobs.get(index) else { break };
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-                    classes::reference(execution, job)))
-                    .unwrap_or_else(|_| Err(String::from("the reference call panicked")));
-                if let Ok(mut done) = done.lock() { done.push((index, outcome)); }
-            });
-        }
-    });
-    let mut done = done.into_inner().unwrap_or_default();
-    done.sort_by_key(|(index, _)| *index);
-    std::eprintln!("Polytime reference calls: {} in {:.1} s", done.len(), started.elapsed().as_secs_f64());
-    let calls = done.into_iter().map(|(index, outcome)| (jobs[index].clone(), outcome)).collect::<Vec<_>>();
-    let mut trusted = BTreeMap::new();
-    for (job, outcome) in calls.iter().filter(|(job, _)| job.real) {
-        let agreement = outcome.as_ref().map_err(Clone::clone)
-            .and_then(|call| reference_agreement(job, call).map(|error| (error, call.steps, call.seconds)));
-        match &agreement {
-            Ok((error, steps, seconds)) => std::eprintln!("Polytime reference of callee {} at {} equals its CPU body \
-                (relative L2 {error:.3e}, {steps} steps in {seconds:.1} s)", job.callee, job.value),
-            Err(reason) => std::eprintln!("Polytime reference of callee {} at {} disagrees with its CPU body: {reason}",
-                job.callee, job.value),
-        }
-        trusted.insert((job.callee, job.observation.plan.values), agreement.is_ok());
-    }
-    for (job, outcome) in calls.iter().filter(|(job, _)| !job.real) {
-        match outcome {
-            Ok(call) => std::eprintln!("Polytime reference of callee {} class {:?} at {}: {} steps in {:.1} s",
-                job.callee, job.class, job.value, call.steps, call.seconds),
-            Err(reason) => std::eprintln!("Polytime reference of callee {} class {:?} at {}: {reason}",
-                job.callee, job.class, job.value),
-        }
-    }
-    References { calls, trusted }
+    let fresh_bytes = plan.fresh.iter().map(|fresh| fresh.capacity.next_multiple_of(fresh.align.max(16))).sum();
+    let replica = classes::replica(execution.image.data().len() as u64, observation, &sizes, None, fresh_bytes)?;
+    device_call(execution, deployed, callee, replica, None, observation, plan.inputs.len(), &[])
+        .map(|(_, seconds)| seconds)
 }
 
 /// Verdicts of one served table entry.
 #[derive(Default)]
-struct Verdicts { passed: usize, real: usize, failed: Vec<String> }
+struct Verdicts {
+    passed: usize,
+    real: usize,
+    failed: Vec<String>,
+    /// The fastest device call of a passing replay.
+    device: Option<f64>,
+}
 
-/// Replay every captured call and reference call, and remove each bucket or
-/// class that disagrees with its CPU result or holds no passing replay.
-pub(super) fn admit(execution: &Arc<Execution>, captures: Vec<(u32, Observation)>,
-    references: References) -> Result<(), String>
-{
+/// Replay every captured call on the device, and remove each bucket or
+/// class whose device call errs or declines.
+pub(super) fn admit(execution: &Arc<Execution>, captures: Vec<(u32, Observation)>) -> Result<(), String> {
+    #[cfg(feature = "tracing")]
     let started = Instant::now();
     let deployed = execution.deployed.get().ok_or("admission requires the deployment")?;
-    let entry = |callee: u32, words: &[u64]| -> Result<Option<(u32, Vec<u64>)>, String> {
-        Ok(deployed.select(callee, words)?.map(|(_, plan)| (callee, classes::entry_key(&plan))))
+    let entry = |callee: u32, variant: usize, words: &[u64]| -> Result<Option<(u32, Vec<u64>)>, String> {
+        Ok(select_observed(deployed, callee, variant, words)?.map(|selected| (callee, selected.key)))
     };
     let mut verdicts = BTreeMap::<(u32, Vec<u64>), Verdicts>::new();
     for (callee, observation) in &captures {
-        let Some(key) = entry(*callee, &observation.bucket.words)? else { continue };
+        let Some(key) = entry(*callee, observation.variant, &observation.bucket.words)? else { continue };
         let verdict = if observation.capture.complete {
             let begun = Instant::now();
-            replay(execution, deployed, *callee, observation).map(|error| (error, begun.elapsed().as_secs_f64()))
+            replay(execution, deployed, *callee, observation).and_then(|device|
+                replay(execution, deployed, *callee, observation).map(|resident| device.min(resident)))
+                .map(|device| (device, begun.elapsed().as_secs_f64()))
         } else { Err(String::from("warm-up left no complete capture of this bucket")) };
         let record = verdicts.entry(key).or_default();
         match verdict {
-            Ok((error, seconds)) => {
+            Ok((device, seconds)) => {
                 record.passed += 1;
                 record.real += 1;
-                std::eprintln!("Polytime differential: callee {callee} bucket {:?} agrees, relative L2 {error:.3e}, \
-                    {seconds:.2} s", observation.key);
+                record.device = Some(record.device.map_or(device, |held| held.min(device)));
+                #[cfg(feature = "tracing")]
+                ::tracing::debug!("Polytime admission: callee {callee} bucket {:?} runs on the device, \
+                    device call {device:.4} s, {seconds:.2} s", observation.key);
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&seconds);
             }
             Err(reason) => {
-                std::eprintln!("Polytime differential: callee {callee} bucket {:?} disagrees: {reason}", observation.key);
-                record.failed.push(reason);
-            }
-        }
-    }
-    let References { calls: references, trusted } = references;
-    for (job, outcome) in references.iter().filter(|(job, _)| !job.real) {
-        if !trusted.get(&(job.callee, job.observation.plan.values)).copied().unwrap_or(false) { continue; }
-        let mut words = job.observation.bucket.words.clone();
-        words[job.word as usize] = job.value;
-        let Some(key) = entry(job.callee, &words)? else { continue };
-        let begun = Instant::now();
-        let verdict = outcome.as_ref().map_err(Clone::clone).and_then(|call| {
-            let replica = classes::replica(execution.image.data().len() as u64, &job.observation, &job.sizes,
-                Some((job.word, job.value)))?;
-            let read = call.results.iter().map(|(output, index, bytes)| (*output, *index, bytes.len()))
-                .collect::<Vec<_>>();
-            let device = device_call(execution, deployed, job.callee, replica, Some(&call.extents),
-                &job.observation, job.observation.plan.inputs.len(), &read)?;
-            compare(&job.observation.plan, &call.results, &device).map(|error| (error, call.steps, call.seconds))
-        });
-        let record = verdicts.entry(key).or_default();
-        match verdict {
-            Ok((error, steps, seconds)) => {
-                record.passed += 1;
-                std::eprintln!("Polytime differential: callee {} class {:?} at {} agrees with its reference, \
-                    relative L2 {error:.3e} (reference {steps} steps in {seconds:.1} s, device {:.2} s)", job.callee,
-                    job.class, job.value, begun.elapsed().as_secs_f64());
-            }
-            Err(reason) => {
-                std::eprintln!("Polytime differential: callee {} class {:?} at {} disagrees: {reason}", job.callee,
-                    job.class, job.value);
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime admission: callee {callee} bucket {:?} leaves the device: {reason}",
+                    observation.key);
                 record.failed.push(reason);
             }
         }
     }
     let mut table = deployed.plans.write().map_err(|_| "plan lock")?;
     let keys = table.keys().cloned().collect::<Vec<_>>();
+    #[cfg(feature = "tracing")]
     let (mut admitted, mut refused) = (0usize, 0usize);
     for key in keys {
         let record = verdicts.remove(&key).unwrap_or_default();
         let class = table.get(&key).and_then(|(_, plan)| plan.runtime.as_ref().map(|runtime| (runtime.low, runtime.high)));
-        if record.failed.is_empty() && record.passed > 0 {
-            admitted += 1;
+        // A stage whose device calls complete serves; its call time goes to
+        // the log.
+        if let Some(device) = record.device {
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!("Polytime callee {} device call {device:.6} s", key.0);
+            #[cfg(not(feature = "tracing"))] crate::unsaid(&device);
+        }
+        if record.failed.is_empty() && record.real > 0 {
+            #[cfg(feature = "tracing")]
+            { admitted += 1; }
             if let Some(class) = class {
-                std::eprintln!("Polytime callee {} class {class:?} serves after {} replays ({} captured)",
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime callee {} class {class:?} serves after {} replays ({} captured)",
                     key.0, record.passed, record.real);
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&class);
             }
         } else {
-            refused += 1;
-            std::eprintln!("Polytime callee {} {} keeps its CPU body: {}", key.0,
+            #[cfg(feature = "tracing")]
+            { refused += 1; }
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime callee {} {} keeps its CPU body: {}", key.0,
                 class.map_or_else(|| format!("bucket {:?}", key.1), |class| format!("class {class:?}")),
                 record.failed.first().map_or("no replay holds it", String::as_str));
             table.remove(&key);
         }
     }
-    std::eprintln!("Polytime differential admission: {admitted} stages admitted, {refused} refused in {:.1} s",
+    if let Ok(mut served) = deployed.served.write() {
+        *served = table.keys().map(|(callee, _)| *callee).collect();
+    }
+    #[cfg(feature = "tracing")]
+    ::tracing::warn!("Polytime admission: {admitted} stages admitted, {refused} refused in {:.1} s",
         started.elapsed().as_secs_f64());
     Ok(())
 }

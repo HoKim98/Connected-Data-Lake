@@ -21,6 +21,10 @@ rustflags = [
     "-Cpanic=abort",
 ]
 
+[target.armv7-unknown-linux-gnueabihf]
+linker = "arm-linux-gnueabihf-gcc"
+rustflags = ["-Ctarget-feature=+crt-static", "-Zexport-executable-symbols"]
+
 [target.wasm32-wasip2]
 runner = "wasmtime"
 rustflags = ["--cfg=tokio_unstable"]

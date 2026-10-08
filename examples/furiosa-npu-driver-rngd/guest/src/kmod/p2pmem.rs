@@ -14,7 +14,6 @@ use kernel::bindings;
 use kernel::ffi::{c_int, c_long, c_ulong, c_void};
 use kernel::prelude::*;
 
-const FUNCTIONS: usize = 8;
 const BAR: c_int = 4;
 const NO_DEVICE: c_int = -19;
 const NO_MEMORY: c_int = -12;
@@ -81,12 +80,18 @@ struct Pool {
     bdf: [u8; 16],
 }
 
-static POOLS: [AtomicPtr<Pool>; FUNCTIONS] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; FUNCTIONS];
+/// Every function's provider pool, by management index.
+static POOLS: crate::table::Table<AtomicPtr<Pool>> =
+    crate::table::Table::new(|| AtomicPtr::new(ptr::null_mut()));
 
 fn slot(chip: u32) -> Option<&'static AtomicPtr<Pool>> {
-    let index = usize::try_from(chip).ok()?;
-    POOLS.get(index)
+    POOLS.get(chip)
+}
+
+/// Frees every pool page at module unload.
+pub(crate) fn release() {
+    // SAFETY: the module root calls this after every function detached.
+    unsafe { POOLS.release() };
 }
 
 /// Publishes the PCI function as a P2PDMA provider. Failure is local to this
@@ -96,7 +101,7 @@ pub(crate) fn attach(chip: u32, provider: *mut bindings::pci_dev) -> c_int {
     if provider.is_null() {
         return 0;
     }
-    let Some(slot) = slot(chip) else {
+    let Ok(slot) = POOLS.ensure(chip) else {
         return OUTSIDE;
     };
     if !slot.load(Ordering::Acquire).is_null() {

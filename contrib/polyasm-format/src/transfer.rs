@@ -302,6 +302,10 @@ pub const fn steps_and_branches(opcode: Opcode) -> bool {
 /// guest computes it, but that they are calls is what decides whether a
 /// selection spells a call at all, and
 /// [`crate::ir::Program::callee`] is what answers the ones that can be known.
+///
+/// Every operator row is included as well: it executes what `Call1`
+/// executes, entering the portable body its record names, and a machine that
+/// answers the row with its own engines answers that same call.
 #[inline]
 pub const fn calls(opcode: Opcode) -> bool {
     matches!(
@@ -313,6 +317,7 @@ pub const fn calls(opcode: Opcode) -> bool {
             | Opcode::Call4
             | Opcode::CallIndirect
             | Opcode::CallIndirectHost
+            | crate::operator_rows!()
     )
 }
 
@@ -330,6 +335,7 @@ pub const fn calls_direct(opcode: Opcode) -> bool {
             | Opcode::Call2
             | Opcode::Call3
             | Opcode::Call4
+            | crate::operator_rows!()
     )
 }
 

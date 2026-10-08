@@ -4,7 +4,7 @@
 //! This stream owns the `/dev/rngd` directory and every character device
 //! inside it: the management node, the three BAR nodes, the sixteen channel
 //! nodes, the mapping node, the peer-memory node and the processing-element
-//! nodes including the two fusion nodes. It owns their open, their release
+//! nodes including the fusion nodes. It owns their open, their release
 //! and their mmap, and the ioctl framing each node validates.
 //!
 //! An open of a processing-element node claims what that node covers and its
@@ -68,15 +68,17 @@
 //! A function this stream serves prints `FUNCTION <name> OK` once it works
 //! inside the guest, and the runner's report reads that marker.
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use kernel::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
 
 use kernel::bindings;
 use kernel::alloc::KVVec;
 use kernel::prelude::*;
 
-/// Character devices one function publishes.
-const NODES: usize = 33;
+/// Character devices one function publishes: the freestanding half's
+/// twenty-two fixed nodes and its fourteen element nodes, one per aligned
+/// group of one, two or four of a function's eight elements.
+const NODES: usize = 36;
 
 /// Name of the management character-device region. Its class is the
 /// `rngd_mgmt` class owned by the management attribute stream.
@@ -89,9 +91,6 @@ const CLASS_CHANNEL: &[u8] = b"rngd_pdma\0";
 /// The name the freestanding half's node table gives the vendor class of a
 /// management-side node, which selects [`MANAGEMENT`] here.
 const TABLE_MANAGEMENT: &[u8] = b"rngd_mgmt";
-
-/// Functions this module carries node state for.
-const FUNCTIONS: usize = 8;
 
 /// The longest device name the table produces plus room for a terminator.
 const NAME_BYTES: usize = 32;
@@ -181,10 +180,11 @@ struct ChannelRequest {
     total: u64,
     direction: u32,
     iopoll: bool,
-    spin_ns: u64,
     _snapshot: KVVec<PdmaScatterDesc>,
     _parts: KVVec<crate::transfer::SgPart>,
     users: KVVec<crate::transfer::UserRegion>,
+    /// The element address and the bytes of each user region, in order.
+    spans: KVVec<(u64, u64)>,
     mapping: Option<DmaBufMap>,
     chain: Option<crate::transfer::SgChain>,
     lease: Option<crate::admin::BridgeLease>,
@@ -277,7 +277,6 @@ const _: () = assert!(core::mem::size_of::<PdmaScatterDesc>() == 24);
 const _: () = assert!(core::mem::size_of::<PdmaDmabufIo>() == 16);
 const URING_NONBLOCK: u32 = 1 << 31;
 const URING_UNLOCKED: u32 = 2;
-const URING_IOWQ: u32 = 8;
 const URING_CANCEL: u32 = 1 << 11;
 const URING_IOPOLL: u32 = 1 << 10;
 const URING_QUEUED: i32 = -529;
@@ -285,16 +284,6 @@ const HBM_BASE: u64 = 0xc0_0000_0000;
 const HBM_USABLE: u64 = (48u64 << 30) - (512u64 << 20);
 const PF_HBM_OFFSET: u64 = 256u64 << 20;
 static CHANNEL_URING_LOGS: AtomicU32 = AtomicU32::new(0);
-const CHANNEL_PROGRESS_BYTES: u64 = 256 * 1024 * 1024;
-// Local opcodes 0–2 occupy columns 0–2; remote opcode 0 occupies column 3.
-// Count only commands whose entire descriptor list completed. These counters
-// continue after the first-64 per-command log cap and expose model-load rate.
-static CHANNEL_COMPLETED_BYTES: [[AtomicU64; 4]; 8] =
-    [const { [const { AtomicU64::new(0) }; 4] }; 8];
-static CHANNEL_COMPLETED_COMMANDS: [[AtomicU64; 4]; 8] =
-    [const { [const { AtomicU64::new(0) }; 4] }; 8];
-static CHANNEL_PROGRESS_BUCKET: [[AtomicU64; 4]; 8] =
-    [const { [const { AtomicU64::new(0) }; 4] }; 8];
 
 /// The page-attribute value a non-cached mapping adds.
 ///
@@ -353,7 +342,6 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn furiosa_pdma_work_schedule(work: *mut c_void);
     fn furiosa_pdma_work_free(work: *mut c_void);
-    fn ktime_get_mono_fast_ns() -> u64;
 }
 
 /// One published character device.
@@ -430,8 +418,8 @@ static MANAGEMENT: Registration = Registration::new();
 static CHANNEL: Registration = Registration::new();
 
 /// Every published device, by function and by node index.
-static PUBLISHED: [[AtomicPtr<Device>; NODES]; FUNCTIONS] =
-    [const { [const { AtomicPtr::new(ptr::null_mut()) }; NODES] }; FUNCTIONS];
+static PUBLISHED: crate::table::Table<[AtomicPtr<Device>; NODES]> =
+    crate::table::Table::new(|| [const { AtomicPtr::new(ptr::null_mut()) }; NODES]);
 
 /// Detached `cdev` allocations stay live through the module's file lifetime.
 /// The module owner reference makes its unload path run after the final file
@@ -957,11 +945,6 @@ unsafe extern "C" fn node_uring_cmd(
         }
         if (*device).role == ROLE_CHANNEL || (*device).role == ROLE_REMOTE_CHANNEL {
             if (*device).role == ROLE_CHANNEL && matches!(view.cmd_op, 0 | 1 | 3 | 4) {
-                if issue_flags & (URING_UNLOCKED | URING_IOWQ) == (URING_UNLOCKED | URING_IOWQ)
-                    && issue_flags & URING_IOPOLL == 0
-                {
-                    return channel_dma_iowq(device, view, command, issue_flags);
-                }
                 return channel_dma_async(device, view, command, issue_flags);
             }
             if issue_flags & URING_IOPOLL != 0 { return -95; }
@@ -1007,6 +990,9 @@ unsafe extern "C" fn node_uring_cmd(
             return NO_ACCESS;
         }
         let cap = output_len.min(crate::pe::MAX_REPLY_BYTES);
+        let request = &input[..input_len];
+        crate::capture::record((*device).chip, crate::capture::REQUEST, 0, u64::from((*device).elements),
+            input_len as u64, |target| { target.copy_from_slice(request); Ok(()) });
         match crate::pe::send_uring_async(
             (*device).pe,
             &input[..input_len],
@@ -1046,41 +1032,15 @@ unsafe extern "C" fn node_uring_iopoll(
     1
 }
 
-/// Owns one full SG request through STOP inside the core's io-wq task.
-unsafe fn channel_dma_iowq(
-    device: *mut Device, view: &UringCmdView,
-    command: *mut bindings::io_uring_cmd, issue_flags: u32,
-) -> c_int {
-    let mut progress = AdmissionProgress {
-        stage: "header", descriptor: 0, region_bytes: 0, parts: 0, total: 0,
-    };
-    let owned = match unsafe { channel_dma_prepare(device, view, command, issue_flags, false, &mut progress) } {
-        Ok(Some(request)) => request,
-        Ok(None) => return 0,
-        Err(code) => {
-            pr_err!("channel: npu{} io-wq admission opcode={} stage={} descriptor={} region_bytes={} parts={} total={} result={code}\n",
-                unsafe { (*device).chip }, view.cmd_op, progress.stage, progress.descriptor,
-                progress.region_bytes, progress.parts, progress.total);
-            return code;
-        }
-    };
-    let request = &*owned;
-    let lease = request.lease.as_ref().unwrap();
-    if let Err(code) = unsafe {
-        lease.bridge().start_sg_chain(lease.channel(), request.direction, request.chain.as_ref().unwrap())
-    } {
-        if unsafe { lease.bridge().finish_sg_chain(lease.channel()) }.is_err() {
-            pr_err!("channel: npu{} owned SG retained after io-wq START/STOP code={code}\n", request.chip);
-            let _ = KBox::into_raw(owned);
-            return -5;
-        }
-        drop(owned);
-        return code;
-    }
-    unsafe { channel_dma_finish(owned) }
-}
-
 /// Admits a complete local SG request and leaves hardware waiting to its queue.
+///
+/// The io-wq worker that issues the request returns at START, as the vendor
+/// worker sleeps in `wait_for_completion_io` while its channel's work item
+/// polls (`npu_pdma.c:414-438,700-720`). io-wq then issues the ring's next
+/// queued command, which leases the next free channel, so a ring's transfers
+/// run side by side on the function's channels; a worker held through the
+/// hardware wait keeps io-wq from starting another and puts every transfer
+/// of a ring on one channel in turn.
 unsafe fn channel_dma_async(
     device: *mut Device, view: &UringCmdView,
     command: *mut bindings::io_uring_cmd, issue_flags: u32,
@@ -1178,6 +1138,7 @@ unsafe fn channel_dma_prepare(
         Some(unsafe { DmaBufMap::acquire(fd, (*device).function, dma_direction)? })
     } else { None };
     let mut users = KVVec::new();
+    let mut spans = KVVec::new();
     let mut parts = KVVec::new();
     let channel = lease.channel();
     let bridge = lease.bridge();
@@ -1243,6 +1204,8 @@ unsafe fn channel_dma_prepare(
                 if consumed != size as u64 { return Err(-5); }
                 progress.stage = "user_owner_alloc";
                 users.push(region, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+                spans.push((local.checked_add(offset).ok_or(OUTSIDE)?, size as u64), GFP_KERNEL)
+                    .map_err(|_| NO_MEMORY)?;
                 offset += size as u64;
             }
         }
@@ -1251,8 +1214,7 @@ unsafe fn channel_dma_prepare(
     progress.stage = "request_box";
     KBox::new(ChannelRequest {
         command, issue_flags, chip, opcode: view.cmd_op, total, direction, iopoll,
-        spin_ns: if dmabuf { 0 } else { 1_000_000 },
-        _snapshot: snapshot, _parts: parts, users, mapping: mapping.take(),
+        _snapshot: snapshot, _parts: parts, users, spans, mapping: mapping.take(),
         chain: Some(chain), lease: Some(lease),
     }, GFP_KERNEL).map(Some).map_err(|_| NO_MEMORY)
 }
@@ -1285,7 +1247,7 @@ unsafe fn channel_dma_finish(mut owned: KBox<ChannelRequest>) -> i32 {
     let request = &mut *owned;
     let lease = request.lease.as_ref().unwrap();
     let mut result = unsafe {
-        lease.bridge().wait_sg_chain(lease.channel(), request.chain.as_ref().unwrap(), request.spin_ns)
+        lease.bridge().wait_sg_chain(lease.channel(), request.chain.as_ref().unwrap())
     }.err().unwrap_or(0);
     if unsafe { lease.bridge().finish_sg_chain(lease.channel()) }.is_err() {
         pr_err!("channel: npu{} owned SG retained after completion/STOP\n", request.chip);
@@ -1295,28 +1257,22 @@ unsafe fn channel_dma_finish(mut owned: KBox<ChannelRequest>) -> i32 {
     if let Some(chain) = request.chain.take() {
         unsafe { lease.bridge().release_sg_chain(lease.channel(), chain) };
     }
+    let recording = result == 0 && crate::capture::armed(request.chip);
+    let (chip, direction) = (request.chip, request.direction);
     while let Some(region) = request.users.pop() {
-        if let Err(code) = unsafe { lease.bridge().release_user_region(lease.channel(), region) } {
+        let span = request.spans.pop();
+        let seen = |region: &crate::transfer::UserRegion| {
+            let Some((device, bytes)) = span.filter(|_| recording) else { return };
+            crate::capture::record(chip, crate::capture::TRANSFER, direction, device, bytes,
+                |target| region.copy(0, target));
+        };
+        if let Err(code) = unsafe { lease.bridge().release_user_region(lease.channel(), region, seen) } {
             if result == 0 { result = code; }
         }
     }
     request.mapping = None;
     request.lease = None;
-    if result == 0 {
-        let column = if request.opcode <= 1 { request.opcode as usize }
-            else if request.opcode == 3 { 0 } else { 1 };
-        let completed = CHANNEL_COMPLETED_BYTES[request.chip as usize][column]
-            .fetch_add(request.total, Ordering::AcqRel) + request.total;
-        let commands = CHANNEL_COMPLETED_COMMANDS[request.chip as usize][column]
-            .fetch_add(1, Ordering::AcqRel) + 1;
-        let bucket = &CHANNEL_PROGRESS_BUCKET[request.chip as usize][column];
-        let reached = completed / CHANNEL_PROGRESS_BYTES;
-        let previous = bucket.fetch_max(reached, Ordering::AcqRel);
-        if reached > previous {
-            pr_info!("channel: progress npu{} remote=false opcode={} completed_bytes={completed} completed_commands={commands} quantum_bytes={CHANNEL_PROGRESS_BYTES}\n",
-                request.chip, request.opcode);
-        }
-    } else {
+    if result != 0 {
         pr_err!("channel: npu{} async opcode={} bytes={} result={result}\n", request.chip, request.opcode, request.total);
     }
     drop(owned);
@@ -1569,40 +1525,6 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
     if event < 64 {
         pr_info!("channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} complete bytes={total}\n");
     }
-    let column = if remote { 3 } else { opcode as usize };
-    if let Some(((bytes, commands), bucket)) = CHANNEL_COMPLETED_BYTES
-        .get(chip as usize)
-        .and_then(|row| row.get(column))
-        .zip(
-            CHANNEL_COMPLETED_COMMANDS
-                .get(chip as usize)
-                .and_then(|row| row.get(column)),
-        )
-        .zip(
-            CHANNEL_PROGRESS_BUCKET
-                .get(chip as usize)
-                .and_then(|row| row.get(column)),
-        )
-    {
-        let completed = bytes.fetch_add(total, Ordering::AcqRel) + total;
-        let count = commands.fetch_add(1, Ordering::AcqRel) + 1;
-        let reached = completed / CHANNEL_PROGRESS_BYTES;
-        let mut old = bucket.load(Ordering::Acquire);
-        while reached > old {
-            match bucket.compare_exchange_weak(
-                old,
-                reached,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    pr_info!("channel: progress npu{chip} remote={remote} opcode={opcode} completed_bytes={completed} completed_commands={count} quantum_bytes={CHANNEL_PROGRESS_BYTES}\n");
-                    break;
-                }
-                Err(value) => old = value,
-            }
-        }
-    }
     0
 }
 
@@ -1656,7 +1578,7 @@ unsafe fn remote_sg_cmd(chip: u32, header: &PdmaScatterIo, ats: bool) -> Result<
     let chain = unsafe { bridge.prepare_sg_chain(channel, 1, &parts, &mut stage)? };
     let mut result = unsafe { bridge.start_sg_chain_as(channel, 1, &chain, ats, 2) };
     if result.is_ok() {
-        result = unsafe { bridge.wait_sg_chain(channel, &chain, 0) };
+        result = unsafe { bridge.wait_sg_chain(channel, &chain) };
     }
     if unsafe { bridge.finish_sg_chain(channel) }.is_err() {
         // STOP left DMA ownership open: the chain pages and peer IOVAs stay.
@@ -2411,9 +2333,7 @@ pub(crate) fn publish(chip: u32, function: *mut bindings::pci_dev) -> c_int {
 
 /// Device number whose cdev backs the management sysfs device.
 pub(crate) fn management_devt(chip: u32) -> bindings::dev_t {
-    let Some(device) = usize::try_from(chip)
-        .ok()
-        .and_then(|chip| PUBLISHED.get(chip))
+    let Some(device) = PUBLISHED.get(chip)
         .and_then(|nodes| nodes.first())
         .map(|slot| slot.load(Ordering::Acquire))
     else {
@@ -2428,10 +2348,7 @@ pub(crate) fn management_devt(chip: u32) -> bindings::dev_t {
 
 /// Withdraws every character device one function owns.
 pub(crate) fn withdraw(chip: u32) {
-    let Ok(slot) = usize::try_from(chip) else {
-        return;
-    };
-    let Some(published) = PUBLISHED.get(slot) else {
+    let Some(published) = PUBLISHED.get(chip) else {
         return;
     };
     for entry in published.iter().rev() {
@@ -2605,10 +2522,7 @@ fn create(chip: u32, index: usize, function: *mut bindings::pci_dev) -> c_int {
             }
         }
     }
-    let Ok(slot) = usize::try_from(chip) else {
-        return NO_ADDRESS;
-    };
-    let Some(entry) = PUBLISHED.get(slot).and_then(|slots| slots.get(index))
+    let Some(entry) = PUBLISHED.ensure(chip).ok().and_then(|slots| slots.get(index))
     else {
         return NO_ADDRESS;
     };
@@ -2669,12 +2583,7 @@ pub(crate) fn report() {
 /// take it for write, so the unloading task blocked on itself and the
 /// `rmmod` never returned. The exit path holds no lock this call takes.
 pub(crate) fn stop() {
-    for chip in 0..FUNCTIONS {
-        let Ok(chip) = u32::try_from(chip) else {
-            continue;
-        };
-        withdraw(chip);
-    }
+    PUBLISHED.each(|chip, _| withdraw(chip));
     unregister();
     // The .owner module reference holds code and retired allocations until
     // every open file and its VFS callback has finished. Module exit follows
@@ -2692,5 +2601,7 @@ pub(crate) fn stop() {
             retired = next;
         }
     }
+    // SAFETY: every function withdrew above and no file callback remains.
+    unsafe { PUBLISHED.release() };
     pr_info!("node: /dev/rngd withdrawn\n");
 }

@@ -3,8 +3,8 @@
 //!
 //! This file is the crate root Ubuntu's `rustc 1.91.1` compiles against the
 //! kernel module tree. It is data to the workspace build: no cargo target
-//! names it, and the eight modules it
-//! declares, into the work directory before kbuild reads them.
+//! names it, and the runner copies it with the modules it declares into the
+//! work directory before kbuild reads them.
 //!
 //! The freestanding half of the driver arrives as one relocatable object the
 //! module links, and every call into it crosses a C boundary. The crate root
@@ -32,6 +32,7 @@ core::arch::global_asm!(
 );
 
 mod admin;
+mod capture;
 mod identity;
 mod manage;
 mod native_boot;
@@ -40,7 +41,8 @@ mod p2pmem;
 mod pe;
 mod peer;
 mod peer_pdma;
-mod serve;
+mod record;
+mod table;
 mod transfer;
 
 /// The management window the RNGD contract states, as a device address.
@@ -85,7 +87,6 @@ impl kernel::Module for FuriosaRngd {
         node::report();
         transfer::report();
         manage::report();
-        serve::report();
         let queue = unsafe { furiosa_pdma_async_init() };
         if queue != 0 { return Err(Error::from_errno(queue)); }
         // The PCI driver record leaves this file and returns to it. The PCI
@@ -134,11 +135,17 @@ impl Drop for FuriosaRngd {
 fn teardown() {
     identity::furiosa_rngd_unregister();
     // Synthetic management devices may remain when no PCI function bound.
-    // Remove their devtmpfs nodes before freeing the cdev number region.
-    for chip in 0..8 {
-        manage::detach(chip);
-    }
+    // Remove them before the node stream frees the cdev number region.
+    manage::detach_all();
     node::stop();
     manage::stop();
     unsafe { furiosa_pdma_async_stop() };
+    // Every function left and every completion joined: the per-function
+    // tables free their pages.
+    capture::release();
+    native_boot::release_tables();
+    pe::release();
+    peer::release();
+    p2pmem::release();
+    admin::release();
 }

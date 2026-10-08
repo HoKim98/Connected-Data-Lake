@@ -1148,7 +1148,7 @@ fn report(answers: &[Answer]) {
 }
 
 /// Marks a file executable for everyone.
-fn set_executable(path: &Path) -> Outcome<()> {
+pub(crate) fn set_executable(path: &Path) -> Outcome<()> {
     use std::os::unix::fs::PermissionsExt;
     let permissions = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(path, permissions)
@@ -1156,7 +1156,7 @@ fn set_executable(path: &Path) -> Outcome<()> {
 }
 
 /// Packs a directory as a newc cpio image.
-fn pack(root: &Path) -> Outcome<Vec<u8>> {
+pub(crate) fn pack(root: &Path) -> Outcome<Vec<u8>> {
     let mut archive = Vec::new();
     let mut entries = Vec::new();
     collect_all(root, &mut entries)?;

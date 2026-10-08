@@ -26,7 +26,6 @@ use crate::{
 ///
 /// `indices` covers 64000 bytes, `palette` 256 entries and `frame` the
 /// 65032-byte frame image.
-#[inline(never)]
 pub unsafe fn polydoom_blit(
     indices: *const u8,
     palette: *const u32,

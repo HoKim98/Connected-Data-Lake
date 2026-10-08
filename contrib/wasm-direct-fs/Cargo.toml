@@ -34,6 +34,9 @@ std = [
     "sha2/std",
     "wasm-direct-core/std",
 ]
+# `store`: a blocking handle on one root for host code (`store::Store`) and
+# the root a host process attaches (`store::attach`, `store::attached`).
+store = ["std", "wasm-direct-core/edma-blocking", "wasm-direct-core/runtime"]
 # The works (`put`, `read`, `read-range`, `list`, `metadata`, `columns`,
 # `rename`, `remove`, `import`, `collect`) read one JSON request from standard input and answer
 # on standard output; a cdylib build of the library carries them

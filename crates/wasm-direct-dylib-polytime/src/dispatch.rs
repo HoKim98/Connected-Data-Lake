@@ -202,13 +202,23 @@ pub unsafe fn host_call<const NAMED: u8>(
             // writes guest memory.
             #[cfg(feature = "std")]
             let gated = crate::offload::gate_host_call(id, args, memory).map_err(|error| {
-                ::std::eprintln!("resident host call {id:?}: {error}");
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("resident host call {id:?}: {error}");
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
                 ::polytime_core::portable::error::Error::in_module(
                     ::polytime_core::portable::error::ErrorKind::InvalidArgument)
             });
             #[cfg(not(feature = "std"))]
             let gated = Ok(());
-            gated.and_then(|()| CoreAbi::call(&mut abi, id, args, &mut window, None))
+            gated.and_then(|()| {
+                // A read of a stored object completes here, its whole pages
+                // mapped from the object.
+                #[cfg(feature = "std")]
+                if let Some(answer) = crate::offload::origin::host_call(id, args, memory, bytes) {
+                    return Ok(answer);
+                }
+                CoreAbi::call(&mut abi, id, args, &mut window, None)
+            })
         }
         None => Err(::polytime_core::portable::error::Error::in_module(
             ::polytime_core::portable::error::ErrorKind::InvalidArgument,

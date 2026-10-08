@@ -1,6 +1,6 @@
 # Qwen projection GAT coordinates
 
-The Qwen checkpoint supplies row-major BF16 matrices. `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs` expresses `[M,K] × [N,K] → [M,N]` projections. The PE objects in `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/binary_bundle.zip` supply grouped result routing. [QWEN_MATMUL.md](QWEN_MATMUL.md) maps matrix dimensions; [VECTOR_FIELDS.md](VECTOR_FIELDS.md) defines register structure.
+The Qwen checkpoint supplies row-major BF16 matrices. `examples/ai-inference/qwen2.5-0.5b/guest/src/model.rs` expresses `[M,K] × [N,K] → [M,N]` projections as `Gemm` rows. The PE objects in `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/binary_bundle.zip` supply grouped result routing. [QWEN_MATMUL.md](QWEN_MATMUL.md) maps matrix dimensions; [VECTOR_FIELDS.md](VECTOR_FIELDS.md) defines register structure.
 
 | EDF member | PE payload start | PE bytes | Main SPM images |
 |---|---:|---:|---|
@@ -54,7 +54,7 @@ The installed lowerer `0x3af0125` calls `0x792bf20→0x7909e70`. The latter deri
 
 `0x82f3731` reads DPE structure `+0x63`, which maps to main `+0xeb`; formatter `0x82f3aa3..3abd` names it `mac_rows`. The supplied Q/K/O/UP/down/head images use eight MAC rows. `0x3afe771→0x79b0f20` multiplies MAC row axes and stores the extent. `0x3afec47→0x79b1750` supplies `pop_dim`; `0x3afec61→0x79b1600` supplies `shift_dim`. Q/UP use `2/2`; K/O/down use `1/1`. Renegade configuration RO `0x9ed698` gives 64 slices, MAC width 64, MAC height 8, RF 65536B, SRAM 524288B, `gat_data_width=8`, and `ve_max_access_width=8`.
 
-The owned compiler maps the same logical matrix call through `contrib/polytime-fxb-compiler/src/native_matmul/device.rs::Tile::new`. It chooses a K-leaf group from `[16,4,64,8,1]`, assigns `logical_leaf=ceil(K/G)`, pads each leaf to BF16 flits and uses `mac_rows=1`. G4/G16 leaves place eight active products in each sixteen-product root; `native_matmul.rs::pack_k_leaves` fills remaining positions with zero bits. `native_matmul/group_sum.rs::emit` accumulates leaf FP32 partials in ascending group order and converts the final BF16 result. The supplied MAC8 route and owned MAC1 plus FP32 fold have distinct packet layouts and shared public matrix dimensions.
+The owned compiler maps the same logical matrix call through `contrib/polytime-machine-npu/src/compiler/native_matmul/device.rs::Tile::new`. It chooses a K-leaf group from `[16,4,64,8,1]`, assigns `logical_leaf=ceil(K/G)`, pads each leaf to BF16 flits and uses `mac_rows=1`. G4/G16 leaves place eight active products in each sixteen-product root; `native_matmul.rs::pack_k_leaves` fills remaining positions with zero bits. `native_matmul/group_sum.rs::emit` accumulates leaf FP32 partials in ascending group order and converts the final BF16 result. The supplied MAC8 route and owned MAC1 plus FP32 fold have distinct packet layouts and shared public matrix dimensions.
 
 ```sh
 objdump -d -Mintel --start-address=0x3af05c1 --stop-address=0x3af05d7 "$ELF"

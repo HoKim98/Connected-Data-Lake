@@ -72,6 +72,21 @@ pub trait CoreAbi {
 
     /// Returns whether this provider implements one numeric core call.
     fn supports(&self, id: Id) -> bool;
+
+    /// Performs one runtime-work row against the runtime this provider
+    /// drives; a provider that drives none refuses it.
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        _opcode: ::polyasm_format::executable::Opcode,
+        _operand: u64,
+        site: Option<::polytime_core::portable::site::Site>,
+    ) -> ::polytime_core::portable::error::Result<u64> {
+        Err(failure(
+            ::polytime_core::portable::error::ErrorKind::UnsupportedSyscall,
+            site,
+        ))
+    }
 }
 
 /// A core provider that deliberately exposes no optional host functionality.
@@ -158,6 +173,16 @@ where
     #[inline]
     fn supports(&self, id: Id) -> bool {
         Self::is_core_id(id) && self.abi.supports(id)
+    }
+
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+        site: Option<::polytime_core::portable::site::Site>,
+    ) -> ::polytime_core::portable::error::Result<u64> {
+        self.abi.runtime_work(opcode, operand, site)
     }
 
     #[inline(always)]

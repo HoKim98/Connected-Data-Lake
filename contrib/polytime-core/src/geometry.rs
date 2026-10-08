@@ -74,7 +74,7 @@ pub fn guest_address_bytes() -> u64 {
 #[inline]
 pub const fn guest_address_bytes_for(width: PointerWidth) -> u64 {
     match width {
-        PointerWidth::Bits32 => 1_u64 << u32::BITS,
+        PointerWidth::Bits32 => if cfg!(target_pointer_width = "32") { 1_u64 << 25 } else { 1_u64 << u32::BITS },
         PointerWidth::Bits64 => 1_u64 << 40,
     }
 }

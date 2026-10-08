@@ -158,7 +158,8 @@ pub(crate) struct Image<'image, 'machine> {
     pub(crate) stack: u64,
 }
 
-/// Writes one compiled image out as a shared object.
+/// Writes one compiled image out as a shared object, its call sites bound
+/// to `offloads`.
 ///
 /// The order is the one the object writer requires: a relocation may only name
 /// a symbol that stands defined, so every body, every stub and the register
@@ -166,17 +167,9 @@ pub(crate) struct Image<'image, 'machine> {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "polytime_write_object",
     level = tracing::Level::INFO,
-    skip(image, names),
+    skip(image, names, offloads),
     err(Display),
 ))]
-pub(crate) fn write(
-    image: Image<'_, '_>,
-    names: &[(u32, u32, String)],
-    out: &Path,
-) -> Result<Emitted> {
-    write_with_offloads(image, names, out, &[])
-}
-
 pub(crate) fn write_with_offloads(
     image: Image<'_, '_>,
     names: &[(u32, u32, String)],
@@ -492,6 +485,48 @@ pub(crate) fn write_with_offloads(
         flags: SymbolFlags::None,
     });
 
+    // One undefined symbol per elementary row, declared whether or not this
+    // image enters it, for the reason the host operations above are: the
+    // set a library imports is the tree's contract and not its guest's.
+    let elementary: Vec<(::polyasm_format::executable::Opcode, SymbolId)> =
+        ::polytime_core::elementary::ROWS
+            .iter()
+            .map(|&row| {
+                let symbol = object.add_symbol(Symbol {
+                    name: ::polytime_machine_host::library::elementary_symbol(row)
+                        .into_bytes(),
+                    value: 0,
+                    size: 0,
+                    kind: SymbolKind::Text,
+                    scope: SymbolScope::Dynamic,
+                    weak: false,
+                    section: SymbolSection::Undefined,
+                    flags: SymbolFlags::None,
+                });
+                (row, symbol)
+            })
+            .collect();
+
+    // One undefined symbol per operator row, for the same reason.
+    let operators: Vec<(::polyasm_format::executable::Opcode, SymbolId)> =
+        ::polyasm_format::operator::ROWS
+            .iter()
+            .map(|&row| {
+                let symbol = object.add_symbol(Symbol {
+                    name: ::polytime_machine_host::library::operator_symbol(row)
+                        .into_bytes(),
+                    value: 0,
+                    size: 0,
+                    kind: SymbolKind::Text,
+                    scope: SymbolScope::Dynamic,
+                    weak: false,
+                    section: SymbolSection::Undefined,
+                    flags: SymbolFlags::None,
+                });
+                (row, symbol)
+            })
+            .collect();
+
     let mut accelerator_symbols = Vec::with_capacity(offloads.len());
     for (ordinal, binding) in offloads.iter().enumerate() {
         #[cfg(target_arch = "x86_64")]
@@ -606,6 +641,38 @@ pub(crate) fn write_with_offloads(
                         "a body enters host operation {}, which the closed \
                          table does not register",
                         named.to_byte(),
+                    )
+                };
+                Bound {
+                    addend: stub_abi.relative_relocation_addend,
+                    binding: Binding::ExternalEntry,
+                    symbol,
+                }
+            }
+            Entered::Elementary(row) => {
+                let Some((_, symbol)) =
+                    elementary.iter().find(|(held, _)| *held == row).copied()
+                else {
+                    refuse!(
+                        NotFound,
+                        "a body enters elementary row {row:?}, which the \
+                         registry does not answer through a host entry",
+                    )
+                };
+                Bound {
+                    addend: stub_abi.relative_relocation_addend,
+                    binding: Binding::ExternalEntry,
+                    symbol,
+                }
+            }
+            Entered::Operator(row) => {
+                let Some((_, symbol)) =
+                    operators.iter().find(|(held, _)| *held == row).copied()
+                else {
+                    refuse!(
+                        NotFound,
+                        "a body enters operator row {row:?}, which the \
+                         registry does not answer through a host entry",
                     )
                 };
                 Bound {

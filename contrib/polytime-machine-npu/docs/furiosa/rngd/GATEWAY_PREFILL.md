@@ -31,5 +31,5 @@ T=64 prompt는 head 폭 64와 같은 값이라 후보가 둘이다. `classes.rs:
 
 ```sh
 rg -n 'fn runtime_words|fn derive' crates/wasm-direct-dylib-polytime/src/offload/classes.rs
-rg -n 'dense_attention' contrib/polytime-fxb-compiler/src/hinted.rs
+rg -n 'dense_attention' contrib/polytime-machine-npu/src/compiler/device_separate_attention.rs
 ```

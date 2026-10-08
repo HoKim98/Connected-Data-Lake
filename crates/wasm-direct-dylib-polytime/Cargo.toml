@@ -31,7 +31,7 @@ std = [
     "dep:ring",
     "dep:sha2",
     "dep:tempfile",
-    "dep:polytime-fxb-compiler",
+    "dep:wasm-direct-fs",
     "polytime-machine-npu/std",
     "polyasm/std",
     "polyasm-format/std",
@@ -44,10 +44,8 @@ std = [
     "wasm-direct-core/std",
 ]
 
-clap = ["dep:clap", "polytime/clap", "std", "wasm-direct-core/clap"]
+clap = ["dep:clap", "polyasm-format/clap", "polytime/clap", "std","wasm-direct-core/clap"]
 npu = ["std", "polytime-machine-npu/linux"]
-# `POLYTIME_NPU=emulate` runs linear-class offloads on the emulated RNGD PE.
-npu-emulate = ["npu", "dep:polytime-pe-emulate"]
 # `--polytime-emitter llvm` 이 LLVM 21 AOT 방출기를 고른다.
 llvm = ["dep:polytime-llvm-aot"]
 
@@ -101,18 +99,16 @@ wasm-direct-core = { workspace = true, features = ["alloc", "dylib-native"] }
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
 libc = { workspace = true, optional = true }
 object = { workspace = true, features = ["elf", "read", "write_std"] }
-# sha256 of the `.poly` bytes names the compiled FXB cache directory.
+# sha256 of the `.poly` bytes names the compiled stage cache directory.
 ring = { workspace = true, optional = true, features = ["std"] }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-backend-aot = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
-polytime-machine-host = { workspace = true }
+polytime-machine-host = { workspace = true, features = ["kernels"] }
 polytime-machine-wasm = { workspace = true }
 polytime-machine-npu = { workspace = true }
-polytime-pe-emulate = { workspace = true, optional = true }
-polytime-fxb-compiler = { path = "../../contrib/polytime-fxb-compiler", optional = true }
 polytime-llvm-aot = { path = "../../contrib/polytime-llvm-aot", optional = true }
 polytime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
@@ -122,3 +118,6 @@ serde-json = { workspace = true, features = ["alloc"] }
 sha2 = { workspace = true, optional = true, features = ["compress"] }
 tempfile = { workspace = true, optional = true }
 tracing = { workspace = true, features = ["attributes", "std"], optional = true }
+# The root a gateway attaches: object reads, re-backing, telemetry rows and
+# the artifact stores.
+wasm-direct-fs = { workspace = true, optional = true, features = ["std", "store"] }

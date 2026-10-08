@@ -12,7 +12,7 @@ use alloc::{borrow::ToOwned, string::String, sync::Arc, vec, vec::Vec};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use polyasm_format::{ir::Architecture, syscall::PointerWidth};
-use polytime_fxb_compiler::{native_scan::q6::{self, BOUNDS_BYTES as Q6_BOUNDS, Bounds as Q6Bounds,
+use polytime_machine_npu::compiler::{native_scan::q6::{self, BOUNDS_BYTES as Q6_BOUNDS, Bounds as Q6Bounds,
     TOTAL_BYTES as Q6_TOTAL}, source::{SourcePlan, differential::CpuReference}};
 use polytime_machine_host::consts::HOST_CALL_WIDTH;
 
@@ -238,9 +238,9 @@ impl NativeModule {
 /// Bind the host-hinted call sites of one image and start the admission of
 /// their callees; an image whose calls carry host hints answers a module.
 pub(crate) fn open(bytes: &[u8], image: &polytime::RuntimeImage) -> Option<NativeModule> {
-    if !polytime_fxb_compiler::hinted::carries_hint(image, Architecture::Host) { return None; }
+    if !polytime_machine_npu::compiler::trace::carries_hint(image, Architecture::Host) { return None; }
     let plan = SourcePlan::discover_for(image, Architecture::Host)
-        .inspect_err(|error| std::eprintln!("Polytime host hints: {error}")).ok()?;
+        .inspect_err(|error| { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime host hints: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }).ok()?;
     let mask = match image.pointer_width() {
         PointerWidth::Bits32 => u64::from(u32::MAX),
         PointerWidth::Bits64 => u64::MAX,
@@ -269,7 +269,9 @@ pub(crate) fn open(bytes: &[u8], image: &polytime::RuntimeImage) -> Option<Nativ
     let bytes = bytes.to_vec();
     if let Err(error) = std::thread::Builder::new().name("polytime-host-admission".into())
         .spawn(move || admit(&bytes, &callees)) {
-        std::eprintln!("Polytime host admission thread: {error}; host-hinted calls run their bodies");
+        #[cfg(feature = "tracing")]
+        ::tracing::warn!("Polytime host admission thread: {error}; host-hinted calls run their bodies");
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
     }
     Some(NativeModule { _contexts: contexts, bindings })
 }
@@ -277,11 +279,14 @@ pub(crate) fn open(bytes: &[u8], image: &polytime::RuntimeImage) -> Option<Nativ
 /// Hold every callee against the kernels on the interpreter and publish the
 /// first kernel that agrees.
 fn admit(bytes: &[u8], callees: &[(u32, String, Arc<NativeContext>)]) {
+    #[cfg(feature = "tracing")]
     let started = std::time::Instant::now();
     let mut reference = match CpuReference::open(bytes) {
         Ok(reference) => reference,
         Err(error) => {
-            std::eprintln!("Polytime host admission: {error}; host-hinted calls run their bodies");
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime host admission: {error}; host-hinted calls run their bodies");
+            #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
             for (_, _, context) in callees { context.kernel.store(REFUSED, Ordering::Release); }
             return;
         }
@@ -298,12 +303,17 @@ fn admit(bytes: &[u8], callees: &[(u32, String, Arc<NativeContext>)]) {
         match agreed {
             Some((index, kernel, probes)) => {
                 context.kernel.store(index as u8 + 1, Ordering::Release);
-                std::eprintln!("Polytime host-hinted callee {record} ({name}) agrees with the native {kernel:?} \
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime host-hinted callee {record} ({name}) agrees with the native {kernel:?} \
                     kernel on {probes} interpreter probes after {:.3} s and runs it", started.elapsed().as_secs_f64());
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&probes);
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&kernel);
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&name);
             }
             None => {
                 context.kernel.store(REFUSED, Ordering::Release);
-                std::eprintln!("Polytime host-hinted callee {record} ({name}) keeps its body: {reasons:?}");
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime host-hinted callee {record} ({name}) keeps its body: {reasons:?}");
             }
         }
     }
@@ -357,7 +367,7 @@ impl NativeContext {
         let kernel = self.kernel()?;
         let words = unsafe { self.words(kernel, file) };
         Some(unsafe { kernel.run(&words, memory, capacity) }
-            .inspect_err(|reason| std::eprintln!("Polytime native {kernel:?} call: {reason}")))
+            .inspect_err(|reason| { #[cfg(feature = "tracing")] ::tracing::info!("Polytime native {kernel:?} call: {reason}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&reason); }))
     }
 }
 
@@ -383,7 +393,9 @@ pub(crate) fn standby(bytes: &[u8], image: &polytime::RuntimeImage, callees: &[(
     let bytes = bytes.to_vec();
     if let Err(error) = std::thread::Builder::new().name("polytime-standby-admission".into())
         .spawn(move || admit(&bytes, &held)) {
-        std::eprintln!("Polytime standby admission thread: {error}; NPU-hinted calls keep the host kernels off");
+        #[cfg(feature = "tracing")]
+        ::tracing::warn!("Polytime standby admission thread: {error}; NPU-hinted calls keep the host kernels off");
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
     }
     standby
 }

@@ -40,7 +40,7 @@ Last head `0x117c0`은 `acc_info=0x1004001c`, iteration `[4,2,7,4,32]`, register
 
 ## 자체 leaf의 packet 구성
 
-`contrib/polytime-fxb-compiler/src/device.rs::NativeGroupedBf16Gemv::configuration`은 `F=P/16` reduction flit과 channel group 2개를 사용한다. TRF fetch 한도는 `8*F`개 8B word, network flit은 `2*F`, words/packet은 `8*F`, writer는 MAC row 1개 × `2*F` RF row다. Network와 writer의 byte 수는 `2*F*32=64*F`로 같다. Input/weight Direct DMA descriptor limits `[1,64,2,F]`은 32B BF16 packet을 64개 physical slice에 배포하고 slice stride `0x400000`B를 쓴다. Weight source row stride는 `2*G*P`B다. `src/native_matmul/device.rs::Tile`은 register read log 4와 `acc_info=0x10020000|F`를 설정한다. Partial packet과 group fold는 [DPE_TILING.md](DPE_TILING.md)에 있다.
+`contrib/polytime-machine-npu/src/compiler/device.rs::NativeGroupedBf16Gemv::configuration`은 `F=P/16` reduction flit과 channel group 2개를 사용한다. TRF fetch 한도는 `8*F`개 8B word, network flit은 `2*F`, words/packet은 `8*F`, writer는 MAC row 1개 × `2*F` RF row다. Network와 writer의 byte 수는 `2*F*32=64*F`로 같다. Input/weight Direct DMA descriptor limits `[1,64,2,F]`은 32B BF16 packet을 64개 physical slice에 배포하고 slice stride `0x400000`B를 쓴다. Weight source row stride는 `2*G*P`B다. `src/native_matmul/device.rs::Tile`은 register read log 4와 `acc_info=0x10020000|F`를 설정한다. Partial packet과 group fold는 [DPE_TILING.md](DPE_TILING.md)에 있다.
 
 ## 입력 row TRF·weight pair 배치의 성질
 

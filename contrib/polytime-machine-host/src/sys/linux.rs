@@ -90,6 +90,14 @@ cfg_select! {
         /// The `write` system call number.
         pub const WRITE: usize = 64;
     },
+    target_arch = "arm" => {
+        pub const CLOCK_GET_TIME: usize = 403;
+        pub const CLOSE: usize = 6;
+        pub const EXIT_GROUP: usize = 248;
+        pub const OPEN_AT: usize = 322;
+        pub const READ: usize = 3;
+        pub const WRITE: usize = 4;
+    },
     _ => {
         ::core::compile_error!(
             "this crate carries no system call table for this target"

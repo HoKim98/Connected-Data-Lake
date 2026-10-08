@@ -28,6 +28,7 @@ pub mod id;
 pub mod lease;
 pub mod model;
 pub mod path;
+pub mod plan;
 pub mod render;
 pub mod vertex;
 #[cfg(feature = "works")]
@@ -38,13 +39,18 @@ pub use self::{
     edge::{Edge, EdgeBody, EdgeKind, Line},
     graph::{DomainNode, Graph, Summary, View},
     lease::{
-        Availability, Cards, Demand, Holder, KubeRef, Lease, LeaseMode,
+        Availability, Cards, Demand, Form, Holder, KubeRef, Lease, LeaseMode,
         LeasedDevice, PlacedDevice, Placement, PreviousBinding, VmHandle,
+        Window,
     },
     model::{
-        Calibration, Candidate, Hop, KRange, Offload, OffloadEstimate,
-        PathClass, Route, Workload, k_range, link_gbps, offload_efficiency,
-        place, rank,
+        Calibration, Candidate, Hop, KRange, Link, Offload, OffloadEstimate,
+        PathClass, Ring, Route, Workload, k_range, link_gbps, offload_efficiency,
+        place, rank, ring,
+    },
+    plan::{
+        Alternative, Assignment, Cost, Costs, Group, Objective, PathKind, Plan,
+        PlanDemand, Row, Shape, Table, TableCosts, Task, Tier, Transfer,
     },
     path::{Path, PathHop},
     render::Format,

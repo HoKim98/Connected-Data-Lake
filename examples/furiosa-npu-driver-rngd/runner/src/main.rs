@@ -11,11 +11,14 @@
 //! compiles. The example carries no shell and no makefile of its own.
 //!
 //! The commands are `toolchain`, `shim`, `module`, `build`, `vm` and
-//! `report`. `build` runs the first three, which is what the default run
+//! `experiment`. `build` runs the first three, which is what the default run
 //! does. `vm` boots a QEMU guest and loads the module there, because a
 //! module load on the build host collides with whatever else that host
-//! carries.
+//! carries. `experiment` is every measurement on the NPU node: the arm a
+//! goal names against the official arm on leased cards, answers compared bit
+//! for bit (`--goal`, `--npus`, `--available`).
 
+mod experiment;
 mod kbuild;
 mod shim;
 mod toolchain;
@@ -239,7 +242,7 @@ struct Arguments {
 }
 
 /// One unit of work this runner performs.
-#[derive(Clone, Copy, Debug, Subcommand)]
+#[derive(Clone, Debug, Subcommand)]
 enum Work {
     /// Unpacks the kernel rustc and builds the private objtree mirror.
     Toolchain,
@@ -251,6 +254,9 @@ enum Work {
     Build,
     /// Boots a guest and loads the module there.
     Vm,
+    /// One experiment on the NPU node: the goal's arm against the official
+    /// arm on the same cards, answers compared bit for bit.
+    Experiment(experiment::Experiment),
 }
 
 fn main() -> ExitCode {
@@ -267,12 +273,13 @@ fn main() -> ExitCode {
         target: arguments.target_dir.clone(),
         release: arguments.kernel_release.clone(),
     };
-    let answer = match arguments.command.unwrap_or(Work::Build) {
+    let answer = match arguments.command.clone().unwrap_or(Work::Build) {
         Work::Toolchain => toolchain::prepare(&layout).map(|_| ()),
         Work::Shim => shim::fold(&layout).map(|_| ()),
         Work::Module => kbuild::build(&layout).map(|_| ()),
         Work::Build => build(&layout),
         Work::Vm => guest(&layout, &arguments),
+        Work::Experiment(experiment) => experiment::experiment(&layout, &experiment),
     };
     match answer {
         Ok(()) => ExitCode::SUCCESS,

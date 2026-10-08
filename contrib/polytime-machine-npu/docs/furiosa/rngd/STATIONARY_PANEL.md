@@ -20,5 +20,5 @@
 모든 channel이 slice S≤32개를 채우면 PE마다 panel 전체를 들고 PE끼리 row를 나눈다. 사본 g=p·C+c(C=64/S)가 row g·Q..g·Q+Q를 맡아 Y row run 하나로 쓴다. pass 하나는 row 수가 같은 사본만 돌리고 나머지 row는 다음 pass(사본당 1 row, lead부터)가 맡는다: lead slot이 빈 transfer의 WAIT는 다른 PE의 row 도착보다 먼저 끝난다. PE 몫 channel이 S≤32개를 채우면 PE끼리 channel을 나눈다.
 
 ```sh
-rg -n 'PASS_ROWS|FULL_COPIES|fn ' contrib/polytime-fxb-compiler/src/native_matmul/row_copies.rs
+rg -n 'PASS_ROWS|FULL_COPIES|fn ' contrib/polytime-machine-npu/src/compiler/native_matmul/row_copies.rs
 ```

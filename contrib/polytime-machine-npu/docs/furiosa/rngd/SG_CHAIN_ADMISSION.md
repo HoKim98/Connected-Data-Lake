@@ -18,5 +18,5 @@ descriptor bit 구조는 [PDMA_DESCRIPTOR.md](PDMA_DESCRIPTOR.md), CQE 문맥은
 
 ```sh
 rg -n 'DescriptorPages|prepare_sg_chain|start_sg_chain|wait_sg_chain|finish_sg_chain|release_sg_chain' examples/furiosa-npu-driver-rngd/guest/src/kmod/transfer.rs
-rg -n 'channel_dma_prepare|channel_dma_iowq|channel_dma_finish' examples/furiosa-npu-driver-rngd/guest/src/kmod/node.rs
+rg -n 'channel_dma_prepare|channel_dma_async|channel_dma_finish' examples/furiosa-npu-driver-rngd/guest/src/kmod/node.rs
 ```

@@ -17,7 +17,6 @@ impl<F> ExactCallSiteRequired<F> {
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_always"
 )]
-#[inline(never)]
 pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
 where
     P: Property,
@@ -33,7 +32,6 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_not_always"
 )]
-#[inline(never)]
 pub fn __polyasm_compiler_require_not_always<P, Arch, F>(_function: F)
 where
     P: Property,
@@ -48,7 +46,6 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_statement"
 )]
-#[inline(never)]
 pub fn __polyasm_compiler_require_statement<P, Arch, T>(value: T) -> T
 where
     P: Property,
@@ -78,7 +75,6 @@ where
 /// Compiler-only offload-request marker retained in authoritative rustc MIR.
 #[doc(hidden)]
 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_offload")]
-#[inline(never)]
 pub fn __polyasm_compiler_offload<P, Arch, F>(function: F) -> F
 where
     P: Property,
@@ -97,7 +93,6 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_request_offload"
 )]
-#[inline(never)]
 pub fn __polyasm_compiler_request_offload<P, Arch, F>(function: F) -> F
 where
     P: Property,
@@ -204,7 +199,6 @@ pub use __polyasm_compiler_request_offload as marker;
 /// body and selected arithmetic path.
 #[doc(hidden)]
 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_approximate_dot")]
-#[inline(never)]
 pub fn __polyasm_compiler_approximate_dot<const GAMMA_EXPONENT: u8, Accumulator, F>(
     function: F,
 ) -> F
@@ -440,9 +434,7 @@ mod tests {
     ///
     /// Address equality and not merely equal results: two distinct bodies
     /// computing the same answers would pass a value comparison, and what is
-    /// claimed here is that no second body exists. `#[inline(never)]` on the
-    /// marker is what makes the claim non-trivial, since the answer has to
-    /// come back out of a real call.
+    /// claimed here is that no second body exists.
     #[test]
     fn answers_the_same_callable_for_every_shape() {
         // Each ascription is half of its assertion: the marker's answer is

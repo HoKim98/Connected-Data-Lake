@@ -73,7 +73,7 @@
 //! inside the guest, and the runner's report reads that marker. Every marker
 //! here is printed from a path userspace drove: a `show` prints its marker when
 //! a reader read the attribute, and a claim prints its marker when a process
-//! claimed an element. No marker is printed by a self-exercise.
+//! claimed an element.
 //!
 //! This stream holds no reference on this module, and a module that attached
 //! every function unloads. What has to be true at unload is that no kernel
@@ -184,9 +184,6 @@ const CLASS_NAME: &[u8] = b"rngd_mgmt\0";
 /// one argument so no number is promoted through the variadic boundary.
 const NAME_FORMAT: &[u8] = b"%s\0";
 
-/// The number of functions this module carries management devices for.
-const FUNCTIONS: usize = 8;
-
 /// The number of processing elements one function carries.
 ///
 /// This is `manage::ELEMENTS`, and `rngd_manage_elements` answers the same
@@ -249,14 +246,22 @@ const UNIDENTIFIED: u64 = 0;
 /// The class this module registered, or null before it registered one.
 static CLASS: AtomicPtr<bindings::class> = AtomicPtr::new(ptr::null_mut());
 
-/// The management device of each function, or null where none is attached.
-static DEVICES: [AtomicPtr<bindings::device>; FUNCTIONS] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; FUNCTIONS];
-
-/// The PCI parent retained for `busname`; the published class device itself
+/// One function's management device, or null where none is attached, and
+/// the PCI parent retained for `busname`; the published class device itself
 /// is virtual, as in the vendor driver's `npu_mgmt_cdev_create`.
-static PARENTS: [AtomicPtr<bindings::device>; FUNCTIONS] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; FUNCTIONS];
+struct Managed {
+    device: AtomicPtr<bindings::device>,
+    parent: AtomicPtr<bindings::device>,
+}
+
+impl Managed {
+    fn new() -> Self {
+        Self { device: AtomicPtr::new(ptr::null_mut()), parent: AtomicPtr::new(ptr::null_mut()) }
+    }
+}
+
+/// Every function's management device, by management index.
+static MANAGED: crate::table::Table<Managed> = crate::table::Table::new(Managed::new);
 
 /// The code the class registration answered, or zero before it answered one.
 ///
@@ -372,7 +377,7 @@ impl Attribute {
 
 /// The attribute list one management device publishes.
 #[repr(transparent)]
-struct Attributes([*const bindings::attribute; 15]);
+struct Attributes([*const bindings::attribute; 21]);
 
 // SAFETY: as for `Attribute`; the kernel reads this list and never writes it.
 unsafe impl Sync for Attributes {}
@@ -426,6 +431,113 @@ static FW_VERSION: Attribute = Attribute::read_only(b"fw_version\0", show_fw_ver
 static NPU_CLOCKS: Attribute = Attribute::read_only(b"npu_clocks\0", show_npu_clocks);
 static NPU_GOVERNOR: Attribute = Attribute::read_only(b"npu_governor\0", show_npu_governor);
 
+/// The device record the compiler, the runtime and polylogy read: device
+/// memory, element count, peer windows, the windows this module programmed
+/// and the firmware call cells an image loader stores (`record.rs`).
+static HBM_BYTES: Attribute = Attribute::read_only(b"hbm_bytes\0", show_hbm_bytes);
+static PE_COUNT: Attribute = Attribute::read_only(b"pe_count\0", show_pe_count);
+static PEER_WINDOWS: Attribute = Attribute::read_only(b"peer_windows\0", show_peer_windows);
+static ATU_STATE: Attribute = Attribute::read_only(b"atu_state\0", show_atu_state);
+static FIRMWARE_SLOTS: Attribute =
+    Attribute::read_write(b"firmware_slots\0", show_firmware_slots, store_firmware_slots);
+
+/// `boot_layout`, the release descriptor of the management firmware's PE
+/// control tables an image loader writes (`native_boot.rs`).
+static BOOT_LAYOUT: Attribute =
+    Attribute::read_write(b"boot_layout\0", show_boot_layout, store_boot_layout);
+
+/// One binary sysfs attribute of a management device.
+#[repr(transparent)]
+struct BinAttribute(bindings::bin_attribute);
+
+// SAFETY: as for `Attribute`; the kernel reads this record and never writes it.
+unsafe impl Sync for BinAttribute {}
+
+/// The binary attribute list one management device publishes.
+#[repr(transparent)]
+struct BinAttributes([*const bindings::bin_attribute; 2]);
+
+// SAFETY: as for `Attributes`.
+unsafe impl Sync for BinAttributes {}
+
+/// `capture`, the function's recording (`capture.rs`): `arm <bytes>` and
+/// `disarm` written, records read from any offset.
+static CAPTURE: BinAttribute = BinAttribute(bindings::bin_attribute {
+    attr: bindings::attribute { name: b"capture\0".as_ptr().cast(), mode: 0o600 },
+    size: 0,
+    private: ptr::null_mut(),
+    f_mapping: None,
+    read: Some(read_capture),
+    write: Some(write_capture),
+    llseek: None,
+    mmap: None,
+});
+
+/// The binary attributes, terminated by null.
+static BIN_ATTRIBUTES: BinAttributes = BinAttributes([&CAPTURE.0, ptr::null()]);
+
+/// The function a management device's kobject carries.
+fn chip_of_object(object: *mut bindings::kobject) -> Option<u32> {
+    if object.is_null() {
+        return None;
+    }
+    // SAFETY: sysfs hands a binary attribute the kobject embedded in a live
+    // device of this class.
+    let device = unsafe { object.cast::<u8>().sub(core::mem::offset_of!(bindings::device, kobj)) };
+    chip_of(device.cast())
+}
+
+/// Answers recorded bytes from `offset`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live kobject and `count` writable bytes.
+unsafe extern "C" fn read_capture(
+    _file: *mut bindings::file,
+    object: *mut bindings::kobject,
+    _attribute: *const bindings::bin_attribute,
+    buffer: *mut c_char,
+    offset: bindings::loff_t,
+    count: usize,
+) -> isize {
+    let (Some(chip), Ok(offset)) = (chip_of_object(object), usize::try_from(offset)) else {
+        return ABSENT_ANSWER;
+    };
+    if buffer.is_null() {
+        return ABSENT_ANSWER;
+    }
+    // SAFETY: the kernel states that `buffer` addresses `count` writable bytes.
+    let target = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), count) };
+    isize::try_from(crate::capture::read(chip, offset, target)).unwrap_or(ABSENT_ANSWER)
+}
+
+/// Carries one recorder request.
+///
+/// # Safety
+///
+/// The kernel calls this with a live kobject and `count` readable bytes.
+unsafe extern "C" fn write_capture(
+    _file: *mut bindings::file,
+    object: *mut bindings::kobject,
+    _attribute: *const bindings::bin_attribute,
+    buffer: *mut c_char,
+    _offset: bindings::loff_t,
+    count: usize,
+) -> isize {
+    let Some(chip) = chip_of_object(object) else {
+        return ABSENT_ANSWER;
+    };
+    if buffer.is_null() {
+        return ABSENT_ANSWER;
+    }
+    // SAFETY: the kernel states that `buffer` addresses `count` readable bytes.
+    let text = unsafe { core::slice::from_raw_parts(buffer.cast::<u8>(), count) };
+    match crate::capture::command(chip, text) {
+        Ok(()) => isize::try_from(count).unwrap_or(ABSENT_ANSWER),
+        Err(code) => answer(code),
+    }
+}
+
 /// Every attribute one management device publishes, terminated by null.
 ///
 /// What this driver publishes and what a listing of the device's directory
@@ -448,6 +560,12 @@ static ATTRIBUTES: Attributes = Attributes([
     &FW_VERSION.0.attr,
     &NPU_CLOCKS.0.attr,
     &NPU_GOVERNOR.0.attr,
+    &HBM_BYTES.0.attr,
+    &PE_COUNT.0.attr,
+    &PEER_WINDOWS.0.attr,
+    &ATU_STATE.0.attr,
+    &FIRMWARE_SLOTS.0.attr,
+    &BOOT_LAYOUT.0.attr,
     ptr::null(),
 ]);
 
@@ -460,7 +578,7 @@ static GROUP: Group = Group(bindings::attribute_group {
     __bindgen_anon_2: bindings::attribute_group__bindgen_ty_2 {
         attrs_const: ATTRIBUTES.0.as_ptr(),
     },
-    bin_attrs: ptr::null(),
+    bin_attrs: BIN_ATTRIBUTES.0.as_ptr(),
 });
 
 /// The group list, terminated by null.
@@ -740,17 +858,16 @@ fn error_code<T>(pointer: *mut T) -> c_int {
     }
 }
 
-/// The function one management device carries.
+/// The function one management device carries: its driver data holds the
+/// management index plus one, which [`attach`] wrote at creation.
 fn chip_of(device: *mut bindings::device) -> Option<u32> {
     if device.is_null() {
         return None;
     }
-    for (index, slot) in DEVICES.iter().enumerate() {
-        if slot.load(Ordering::Acquire) == device {
-            return u32::try_from(index).ok();
-        }
-    }
-    None
+    // SAFETY: sysfs hands a `show` or `store` a live device of this class.
+    let data = unsafe { bindings::dev_get_drvdata(device) };
+    let chip = u32::try_from(data.addr().checked_sub(1)?).ok()?;
+    (MANAGED.get(chip)?.device.load(Ordering::Acquire) == device).then_some(chip)
 }
 
 /// The answer one `show` carries, as sysfs spells it.
@@ -806,6 +923,168 @@ unsafe fn show_text(
     // bytes, and `render` writes no more than the capacity named here.
     let written = unsafe { render(buffer.cast::<u8>(), page()) };
     answer(written)
+}
+
+/// Renders one device-record attribute into the page sysfs supplied.
+///
+/// # Safety
+///
+/// `buffer` addresses one page of writable bytes, which is what sysfs hands a
+/// `show`.
+unsafe fn show_record(
+    device: *mut bindings::device,
+    buffer: *mut c_char,
+    render: fn(u32, &mut crate::record::Text<'_>) -> Result<(), i32>,
+) -> isize {
+    let Some(chip) = chip_of(device) else {
+        return ABSENT_ANSWER;
+    };
+    if buffer.is_null() {
+        return ABSENT_ANSWER;
+    }
+    // SAFETY: the caller states that `buffer` addresses one writable page.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), page()) };
+    let mut text = crate::record::Text::new(bytes);
+    match render(chip, &mut text) {
+        Ok(()) => answer(i32::try_from(text.end()).unwrap_or(i32::MAX)),
+        Err(code) => answer(code),
+    }
+}
+
+/// Publishes `hbm_bytes`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and one page of writable bytes.
+unsafe extern "C" fn show_hbm_bytes(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *mut c_char,
+) -> isize {
+    // SAFETY: the kernel states the buffer contract this call passes on.
+    unsafe { show_record(device, buffer, crate::record::hbm_bytes) }
+}
+
+/// Publishes `pe_count`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and one page of writable bytes.
+unsafe extern "C" fn show_pe_count(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *mut c_char,
+) -> isize {
+    // SAFETY: the kernel states the buffer contract this call passes on.
+    unsafe { show_record(device, buffer, crate::record::pe_count) }
+}
+
+/// Publishes `peer_windows`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and one page of writable bytes.
+unsafe extern "C" fn show_peer_windows(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *mut c_char,
+) -> isize {
+    // SAFETY: the kernel states the buffer contract this call passes on.
+    unsafe { show_record(device, buffer, crate::record::peer_windows) }
+}
+
+/// Publishes `atu_state`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and one page of writable bytes.
+unsafe extern "C" fn show_atu_state(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *mut c_char,
+) -> isize {
+    // SAFETY: the kernel states the buffer contract this call passes on.
+    unsafe { show_record(device, buffer, crate::record::atu_state) }
+}
+
+/// Publishes `firmware_slots`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and one page of writable bytes.
+unsafe extern "C" fn show_firmware_slots(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *mut c_char,
+) -> isize {
+    // SAFETY: the kernel states the buffer contract this call passes on.
+    unsafe { show_record(device, buffer, crate::record::firmware_slots) }
+}
+
+/// Stores the `firmware_slots` line an image loader writes.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and `count` readable bytes at
+/// `buffer`.
+unsafe extern "C" fn store_firmware_slots(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *const c_char,
+    count: usize,
+) -> isize {
+    let Some(chip) = chip_of(device) else {
+        return ABSENT_ANSWER;
+    };
+    if buffer.is_null() {
+        return ABSENT_ANSWER;
+    }
+    // SAFETY: the kernel states that `buffer` addresses `count` readable bytes.
+    let text = unsafe { core::slice::from_raw_parts(buffer.cast::<u8>(), count) };
+    match crate::record::store_firmware_slots(chip, text) {
+        Ok(()) => isize::try_from(count).unwrap_or(ABSENT_ANSWER),
+        Err(code) => answer(code),
+    }
+}
+
+/// Publishes `boot_layout`.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and one page of writable bytes.
+unsafe extern "C" fn show_boot_layout(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *mut c_char,
+) -> isize {
+    // SAFETY: the kernel states the buffer contract this call passes on.
+    unsafe { show_record(device, buffer, crate::native_boot::render_layout) }
+}
+
+/// Stores the `boot_layout` line an image loader writes.
+///
+/// # Safety
+///
+/// The kernel calls this with a live device and `count` readable bytes at
+/// `buffer`.
+unsafe extern "C" fn store_boot_layout(
+    device: *mut bindings::device,
+    _attribute: *mut bindings::device_attribute,
+    buffer: *const c_char,
+    count: usize,
+) -> isize {
+    let Some(chip) = chip_of(device) else {
+        return ABSENT_ANSWER;
+    };
+    if buffer.is_null() {
+        return ABSENT_ANSWER;
+    }
+    // SAFETY: the kernel states that `buffer` addresses `count` readable bytes.
+    let text = unsafe { core::slice::from_raw_parts(buffer.cast::<u8>(), count) };
+    match crate::native_boot::store_layout(chip, text) {
+        Ok(()) => isize::try_from(count).unwrap_or(ABSENT_ANSWER),
+        Err(code) => answer(code),
+    }
 }
 
 /// Publishes `pe_occupancy`, after freeing every element whose holder left.
@@ -1213,9 +1492,8 @@ unsafe extern "C" fn show_busname(
         return ABSENT_ANSWER;
     }
     let Some(chip) = chip_of(device) else { return ABSENT_ANSWER };
-    let Some(parent) = usize::try_from(chip).ok()
-        .and_then(|index| PARENTS.get(index))
-        .map(|slot| slot.load(Ordering::Acquire)) else {
+    let Some(parent) = MANAGED.get(chip)
+        .map(|slot| slot.parent.load(Ordering::Acquire)) else {
         return ABSENT_ANSWER;
     };
     if parent.is_null() {
@@ -1623,13 +1901,13 @@ pub(crate) fn class() -> Result<*mut bindings::class, c_int> {
 /// `parent` is the device the function is behind, or null when no device is.
 /// The device number is zero, so the device publishes sysfs and no node.
 pub(crate) fn attach(chip: u32, parent: *mut bindings::device) -> c_int {
-    let Ok(index) = usize::try_from(chip) else {
+    let Ok(slot) = MANAGED.ensure(chip) else {
         return ABSENT;
     };
-    let Some(slot) = DEVICES.get(index) else {
+    let Some(data) = usize::try_from(chip).ok().and_then(|chip| chip.checked_add(1)) else {
         return ABSENT;
     };
-    if !slot.load(Ordering::Acquire).is_null() {
+    if !slot.device.load(Ordering::Acquire).is_null() {
         return PRESENT;
     }
     let class = match class() {
@@ -1649,7 +1927,7 @@ pub(crate) fn attach(chip: u32, parent: *mut bindings::device) -> c_int {
     if written <= 0 {
         return ABSENT;
     }
-    PARENTS[index].store(parent, Ordering::Release);
+    slot.parent.store(parent, Ordering::Release);
     let created = {
         // SAFETY: the class is one this module registered, the name is a string
         // this module owns and terminates, and the group list outlives every
@@ -1659,7 +1937,7 @@ pub(crate) fn attach(chip: u32, parent: *mut bindings::device) -> c_int {
                 class,
                 ptr::null_mut(),
                 devt,
-                ptr::null_mut(),
+                ptr::without_provenance_mut(data),
                 GROUPS.0.get().cast::<*const bindings::attribute_group>(),
                 NAME_FORMAT.as_ptr().cast(),
                 name.as_ptr(),
@@ -1667,10 +1945,10 @@ pub(crate) fn attach(chip: u32, parent: *mut bindings::device) -> c_int {
         }
     };
     if is_error(created) {
-        PARENTS[index].store(ptr::null_mut(), Ordering::Release);
+        slot.parent.store(ptr::null_mut(), Ordering::Release);
         return error_code(created);
     }
-    slot.store(created, Ordering::Release);
+    slot.device.store(created, Ordering::Release);
     health(chip, parent);
     0
 }
@@ -1736,20 +2014,20 @@ fn health(chip: u32, parent: *mut bindings::device) {
 /// something reads that function's window, which is what
 /// `rngd_manage_forget_health` exists for.
 pub(crate) fn detach(chip: u32) {
-    let Ok(index) = usize::try_from(chip) else {
+    let Some(slot) = MANAGED.get(chip) else {
         return;
     };
-    let Some(slot) = DEVICES.get(index) else {
-        return;
-    };
-    let device = slot.swap(ptr::null_mut(), Ordering::AcqRel);
+    let device = slot.device.swap(ptr::null_mut(), Ordering::AcqRel);
     if device.is_null() {
         return;
     }
     // SAFETY: this module created the device it removes here, and the swap
     // above makes this the only call that can remove it.
     unsafe { bindings::device_unregister(device) };
-    PARENTS[index].store(ptr::null_mut(), Ordering::Release);
+    slot.parent.store(ptr::null_mut(), Ordering::Release);
+    crate::record::forget(chip);
+    crate::native_boot::forget(chip);
+    crate::capture::disarm(chip);
     // SAFETY: the symbol is defined by the relocatable object kbuild links
     // beside this file, it takes and answers plain integers and reads no
     // memory the caller owns.
@@ -1778,53 +2056,22 @@ pub(crate) fn detach(chip: u32) {
 /// Calling it twice is calling it once: every swap below takes its pointer out
 /// before it uses it, so the second call finds null and touches the kernel not
 /// at all.
+/// Removes every management device.
+pub(crate) fn detach_all() {
+    MANAGED.each(|chip, _| detach(chip));
+}
+
 pub(crate) fn stop() {
-    for chip in 0..FUNCTIONS {
-        if let Ok(chip) = u32::try_from(chip) {
-            detach(chip);
-        }
-    }
+    detach_all();
     let class = CLASS.swap(ptr::null_mut(), Ordering::AcqRel);
     if !class.is_null() {
         // SAFETY: this module registered the class it destroys here, and every
         // device it carried was removed above.
         unsafe { bindings::class_destroy(class) };
     }
-}
-
-/// Reads the occupancy of one function into a short buffer and prints it.
-///
-/// This is a self-exercise and not a test: it proves the rendering runs in
-/// kernel context and proves nothing about a reader. No marker is printed here.
-fn exercise() {
-    let mut idle_buffer = [0u8; OCCUPANCY_BYTES];
-    let mut held_buffer = [0u8; OCCUPANCY_BYTES];
-    // SAFETY: the buffer addresses `OCCUPANCY_BYTES` writable bytes on this
-    // frame, which no other thread reads or writes while this call runs.
-    let idle = unsafe {
-        rngd_manage_occupancy(0, idle_buffer.as_mut_ptr(), idle_buffer.len())
-    };
-    let idle_text = compact_occupancy(&mut idle_buffer, idle);
-    let command = b"selfcheck";
-    // SAFETY: `command` addresses nine readable bytes this module owns.
-    let claimed = unsafe {
-        rngd_manage_claim_named(0, 0, 1, command.as_ptr(), command.len())
-    };
-    // SAFETY: as for the first call.
-    let held = unsafe {
-        rngd_manage_occupancy(0, held_buffer.as_mut_ptr(), held_buffer.len())
-    };
-    let held_text = compact_occupancy(&mut held_buffer, held);
-    // SAFETY: the symbols are defined by the relocatable object kbuild links
-    // beside this file, and they read no memory the caller owns.
-    let released = unsafe { rngd_manage_release(0, 0, 1) };
-    pr_info!(
-        "manage: self-exercise idle={} claim={} held={} release={}\n",
-        idle_text,
-        claimed,
-        held_text,
-        released
-    );
+    crate::record::stop();
+    // SAFETY: every management device left above.
+    unsafe { MANAGED.release() };
 }
 
 /// The [`ELEMENTS`] flags one `pe_occupancy` rendering carries, or none.
@@ -1940,7 +2187,6 @@ pub(crate) fn report() {
         source,
         fields
     );
-    exercise();
     // The class stands from the load, as `npu_mgmt_module_init:1132` stands
     // the vendor's, so `/sys/class/rngd_mgmt` is a directory a reader can
     // enumerate from the moment the module is in, empty while no function has

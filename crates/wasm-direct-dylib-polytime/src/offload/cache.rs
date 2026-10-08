@@ -1,25 +1,37 @@
-//! Compiled FXB cache keyed by the sha256 of the `.poly` bytes and of the
-//! derived stages.
+//! Warm-up records, stage plans, compiled device stages and linear programs in
+//! the wasm-direct-fs root of this process, keyed by the `.poly` object key
+//! (the SHA-256 of its bytes) and by the SHA-256 of the derived stages.
 //!
-//! `<root>/<poly sha256>/<stages sha256>/` holds `model.fxb`, the stage
-//! bindings `stages.json` and `record.json`, which names this executable. A
-//! deployment whose record matches reuses the FXB and skips lowering; any
-//! other compiles into the same directory and writes the record last.
+//! `artifacts/stages/<poly key>/` holds `profile.json`, the warm-up profile of
+//! the image's candidates that ranks them at the next open, `observed.json`,
+//! the plan of every bucket the warm-up traced, `outcome.json`, what the
+//! latest deployment served and which executable ran it, and `phase.json`,
+//! the lifecycle phases the latest deployment entered with its served-work
+//! counters.
+//! `artifacts/stages/<poly key>/<stages key>/` holds `plans.json`, the derived
+//! stage plans a deployment compiles, then `device.json`, the device stage
+//! set, the stage bindings `stages.json` and `record.json`, which names this
+//! executable. A deployment whose record matches reuses the device stages
+//! and skips lowering; any other compiles into the same directory and writes
+//! the record last.
 
-use alloc::{borrow::ToOwned, format, string::{String, ToString}, vec::Vec};
-use std::{collections::BTreeMap, path::{Path, PathBuf}, time::{Instant, UNIX_EPOCH}};
+use alloc::{borrow::ToOwned, format, string::{String, ToString}, sync::Arc, vec::Vec};
+#[cfg(feature = "tracing")]
+use std::time::Instant;
+use std::{path::Path, time::UNIX_EPOCH};
 
-use polytime_fxb_compiler::{compile::{PreparedOffloads, PreparedStage, prepare_stage_offloads,
-    restore_offloads}, manifest::ManifestIdentity};
-use polytime_machine_npu::model_binary::JsonValue;
+use polytime_machine_npu::compiler::{compile::{PreparedOffloads, PreparedStage, StagePlacement, prepare_stage_offloads,
+    restore_offloads}, store::{FsStore, Store}};
 use serde_json::{Value, json};
 
-/// `POLYTIME_FXB_CACHE`, else `$XDG_CACHE_HOME/polytime-fxb`, else
-/// `$HOME/.cache/polytime-fxb`.
-fn root() -> Option<PathBuf> {
-    std::env::var_os("POLYTIME_FXB_CACHE").map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(|home| PathBuf::from(home).join("polytime-fxb")))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/polytime-fxb")))
+/// Where the compiled artifacts of this process live.
+const AREA: &str = "artifacts/stages";
+
+/// The root this process attached, else the root of the user's cache
+/// directory.
+fn store() -> Result<Arc<dyn Store>, String> {
+    FsStore::attached_or_default().map(|store| Arc::new(store) as Arc<dyn Store>)
+        .ok_or_else(|| String::from("the compiled stages need a wasm-direct-fs root"))
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -36,60 +48,24 @@ fn file_record(path: &Path) -> Value {
     }
 }
 
-fn to_json(value: &JsonValue) -> Value {
-    match value {
-        JsonValue::Null => Value::Null,
-        JsonValue::Bool(value) => Value::Bool(*value),
-        JsonValue::Integer(value) => json!({"i": value}),
-        JsonValue::Unsigned(value) => json!({"u": value}),
-        JsonValue::Decimal(value) => json!({"f": value.to_bits()}),
-        JsonValue::String(value) => Value::String(value.clone()),
-        JsonValue::Array(values) => Value::Array(values.iter().map(to_json).collect()),
-        JsonValue::Object(values) => json!({"o": values.iter()
-            .map(|(key, value)| (key.clone(), to_json(value))).collect::<serde_json::Map<_, _>>()}),
-    }
-}
-
-fn from_json(value: &Value) -> Result<JsonValue, String> {
-    Ok(match value {
-        Value::Null => JsonValue::Null,
-        Value::Bool(value) => JsonValue::Bool(*value),
-        Value::String(value) => JsonValue::String(value.clone()),
-        Value::Array(values) => JsonValue::Array(values.iter().map(from_json).collect::<Result<_, _>>()?),
-        Value::Object(fields) => match fields.iter().next() {
-            Some((key, value)) if fields.len() == 1 => match key.as_str() {
-                "i" => JsonValue::Integer(value.as_i64().ok_or("cached integer")?),
-                "u" => JsonValue::Unsigned(value.as_u64().ok_or("cached unsigned")?),
-                "f" => JsonValue::Decimal(f64::from_bits(value.as_u64().ok_or("cached decimal")?)),
-                "o" => JsonValue::Object(value.as_object().ok_or("cached object")?.iter()
-                    .map(|(key, value)| Ok((key.clone(), from_json(value)?)))
-                    .collect::<Result<BTreeMap<_, _>, String>>()?),
-                _ => return Err(format!("cached value {value}")),
-            },
-            _ => return Err(format!("cached value {value}")),
-        },
-        Value::Number(_) => return Err(format!("cached value {value}")),
-    })
-}
-
 fn stage_json(stage: &PreparedStage) -> Value {
     json!({"ordinal": stage.ordinal, "root_record": stage.root_record, "entry": stage.entry,
-        "role": stage.role, "bucket": to_json(&stage.bucket), "edf_path": stage.edf_path,
-        "arguments": to_json(&stage.arguments), "inputs": to_json(&stage.inputs),
-        "outputs": to_json(&stage.outputs), "guarded_outputs": stage.guarded_outputs,
-        "source_conditions": to_json(&stage.source_conditions)})
+        "role": stage.role, "bucket": stage.bucket, "name": stage.name,
+        "arguments": stage.arguments, "inputs": stage.inputs,
+        "outputs": stage.outputs, "guarded_outputs": stage.guarded_outputs,
+        "source_conditions": stage.source_conditions})
 }
 
 fn stage_from(value: &Value) -> Result<PreparedStage, String> {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned)
         .ok_or_else(|| format!("cached stage {key}"));
-    let tree = |key: &str| from_json(value.get(key).ok_or_else(|| format!("cached stage {key}"))?);
+    let tree = |key: &str| value.get(key).cloned().ok_or_else(|| format!("cached stage {key}"));
     Ok(PreparedStage {
         ordinal: value.get("ordinal").and_then(Value::as_u64).and_then(|value| usize::try_from(value).ok())
             .ok_or("cached stage ordinal")?,
         root_record: value.get("root_record").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok())
             .ok_or("cached stage record")?,
-        entry: text("entry")?, role: text("role")?, bucket: tree("bucket")?, edf_path: text("edf_path")?,
+        entry: text("entry")?, role: text("role")?, bucket: tree("bucket")?, name: text("name")?,
         arguments: tree("arguments")?, inputs: tree("inputs")?, outputs: tree("outputs")?,
         guarded_outputs: value.get("guarded_outputs").and_then(Value::as_array)
             .ok_or("cached guarded outputs")?.iter().map(|value| value.as_bool()
@@ -98,88 +74,154 @@ fn stage_from(value: &Value) -> Result<PreparedStage, String> {
     })
 }
 
-/// Compile the derived stages of one `.poly`, reusing a cached FXB when the
-/// record matches. `PreparedOffloads::output` names the FXB the runtime
-/// loads. Without a cache directory the FXB goes to `output`.
-pub(crate) fn prepare_stages(bytes: &[u8], output: &Path, stages: &[Value], identity: &ManifestIdentity)
+/// The record that names this executable.
+pub(crate) fn executable() -> Value {
+    std::env::current_exe().map(|path| file_record(&path)).unwrap_or(Value::Null)
+}
+
+/// The stored outcome of the latest deployment of one `.poly`.
+pub(crate) fn read_outcome(bytes: &[u8]) -> Option<Value> {
+    let store = store().ok()?;
+    serde_json::from_slice(&store.read(&format!("{AREA}/{}/outcome.json", sha256(bytes))).ok()?).ok()
+}
+
+/// Store the outcome of a deployment of one `.poly`: the executable, the
+/// buckets it served and the reason it served none.
+pub(crate) fn store_outcome(bytes: &[u8], outcome: &Value) {
+    let name = format!("{AREA}/{}/outcome.json", sha256(bytes));
+    match store().and_then(|store| write_json(&*store, &name, outcome)) {
+        Ok(()) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime deployment outcome stores {name}"); },
+        Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime deployment outcome stays unstored: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+    }
+}
+
+/// Store the phase record of one `.poly`: the lifecycle phases its
+/// deployment entered and the served-work counters.
+pub(crate) fn store_phase(bytes: &[u8], phase: &Value) {
+    let name = format!("{AREA}/{}/phase.json", sha256(bytes));
+    if let Err(error) = store().and_then(|store| write_json(&*store, &name, phase)) {
+        #[cfg(feature = "tracing")]
+        ::tracing::warn!("Polytime phase record stays unstored: {error}");
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
+    }
+}
+
+/// The stored warm-up profile of one `.poly`.
+pub(crate) fn read_profile(bytes: &[u8]) -> Option<Value> {
+    let store = store().ok()?;
+    serde_json::from_slice(&store.read(&format!("{AREA}/{}/profile.json", sha256(bytes))).ok()?).ok()
+}
+
+fn write_json(store: &dyn Store, name: &str, value: &Value) -> Result<(), String> {
+    serde_json::to_vec_pretty(value).map_err(|error| error.to_string()).and_then(|bytes| store.write(name, bytes))
+        .map(|_| ())
+}
+
+/// Store the warm-up profile of one `.poly`.
+pub(crate) fn store_profile(bytes: &[u8], profile: &Value) {
+    let name = format!("{AREA}/{}/profile.json", sha256(bytes));
+    match store().and_then(|store| write_json(&*store, &name, profile)) {
+        Ok(()) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime warm-up profile stores {name}"); },
+        Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime warm-up profile stays unstored: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+    }
+}
+
+/// Store the bucket plans the warm-up of one `.poly` traced, and its
+/// profile.
+pub(crate) fn store_warm_up(bytes: &[u8], observed: &Value, profile: &Value) {
+    let key = sha256(bytes);
+    let name = format!("{AREA}/{key}/observed.json");
+    let stored = store().and_then(|store| write_json(&*store, &name, observed)
+        .and_then(|()| write_json(&*store, &format!("{AREA}/{key}/profile.json"), profile)));
+    match stored {
+        Ok(()) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime warm-up stores {name} and its profile"); },
+        Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime warm-up plans stay unstored: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+    }
+}
+
+/// Compile the derived stages of one `.poly`, reusing stored device stages
+/// when the record matches. `PreparedOffloads::output` names the device stage
+/// set the runtime loads.
+pub(crate) fn prepare_stages(bytes: &[u8], stages: &[Value], placement: &StagePlacement)
     -> Result<PreparedOffloads, String>
 {
-    let Some(root) = root() else { return prepare_stage_offloads(bytes, output, stages, identity) };
+    let store = store()?;
     let layout = serde_json::to_vec(stages).map_err(|error| error.to_string())?;
-    let directory = root.join(sha256(bytes)).join(sha256(&layout));
-    if let Err(error) = std::fs::create_dir_all(&directory) {
-        std::eprintln!("Polytime offload compiles into {} because the cache directory {} is unavailable: {error}",
-            output.display(), directory.display());
-        return prepare_stage_offloads(bytes, output, stages, identity);
-    }
-    let fxb = directory.join("model.fxb");
-    let stages_path = directory.join("stages.json");
-    let record_path = directory.join("record.json");
+    let directory = format!("{AREA}/{}/{}", sha256(bytes), sha256(&layout));
+    let device = format!("{directory}/device.json");
+    let stages_name = format!("{directory}/stages.json");
+    let record_name = format!("{directory}/record.json");
     let expected = json!({"executable": std::env::current_exe().map(|path| file_record(&path))
         .unwrap_or(Value::Null)});
-    let held = std::fs::read(&record_path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if held.as_ref() == Some(&expected) && fxb.is_file() {
+    let held = store.read(&record_name).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if held.as_ref() == Some(&expected)
+        && let Ok(path) = store.stat(&device).and_then(|(key, _)| store.object_path(&key))
+    {
+        #[cfg(feature = "tracing")]
         let started = Instant::now();
-        let cached = std::fs::read(&stages_path).map_err(|error| format!("{}: {error}", stages_path.display()))
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string()))?
-            .as_array().ok_or("cached stages require an array")?.iter().map(stage_from)
+        let cached = serde_json::from_slice::<Value>(&store.read(&stages_name)?).map_err(|error| error.to_string())?
+            .as_array().ok_or("stored stages require an array")?.iter().map(stage_from)
             .collect::<Result<Vec<_>, _>>()?;
-        let restored = restore_offloads(bytes, &fxb, cached)?;
-        std::eprintln!("Polytime offload reuses {}: {} stages in {:.1} s", fxb.display(),
+        let restored = restore_offloads(bytes, &path, cached)?;
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime offload reuses {device}: {} stages in {:.1} s",
             restored.stages.len(), started.elapsed().as_secs_f64());
         return Ok(restored);
     }
-    let _ = std::fs::remove_file(&record_path);
-    let prepared = prepare_stage_offloads(bytes, &fxb, stages, identity)?;
+    let _ = store.delete(&record_name);
+    let plans_name = format!("{directory}/plans.json");
+    match write_json(&*store, &plans_name, &Value::Array(stages.to_vec())) {
+        Ok(()) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime offload stores the stage plans {plans_name}"); },
+        Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime offload keeps the stage plans for this process: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+    }
+    let prepared = prepare_stage_offloads(store.clone(), bytes, &directory, stages, placement)?;
     if prepared.stages.is_empty() { return Ok(prepared); }
     let compiled = Value::Array(prepared.stages.iter().map(stage_json).collect());
     let stored = serde_json::to_vec(&compiled).map_err(|error| error.to_string())
-        .and_then(|bytes| std::fs::write(&stages_path, bytes).map_err(|error| error.to_string()))
-        .and_then(|()| serde_json::to_vec_pretty(&expected).map_err(|error| error.to_string()))
-        .and_then(|bytes| std::fs::write(&record_path, bytes).map_err(|error| error.to_string()));
+        .and_then(|bytes| store.write(&stages_name, bytes))
+        .and_then(|_| serde_json::to_vec_pretty(&expected).map_err(|error| error.to_string()))
+        .and_then(|bytes| store.write(&record_name, bytes));
     match stored {
-        Ok(()) => std::eprintln!("Polytime offload stores {}", fxb.display()),
-        Err(error) => std::eprintln!("Polytime offload keeps {} for this process: {error}", fxb.display()),
+        Ok(_) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime offload stores {device}"); },
+        Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime offload keeps {device} for this process: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
     }
     Ok(prepared)
 }
 
-/// The linear program of `records`, reusing a cached one when its record
-/// matches. The key is the `.poly` sha256, the records, the heap end the
+/// The linear program of `records`, reusing a stored one when its record
+/// matches. The key is the `.poly` object key, the records, the heap end the
 /// image links against and the lowering options (incoming frames, page log).
 pub(crate) fn prepare_linear(bytes: &[u8], records: &[u32], heap_end: u64)
-    -> Result<polytime_fxb_compiler::linear::LinearProgram, String>
+    -> Result<polytime_machine_npu::compiler::linear::LinearProgram, String>
 {
-    use polytime_fxb_compiler::linear::{LinearProgram, compile};
-    let Some(root) = root() else { return compile(bytes, records, heap_end) };
+    use polytime_machine_npu::compiler::linear::{LinearProgram, compile};
+    let Ok(store) = store() else { return compile(bytes, records, heap_end) };
     let named = records.iter().map(u32::to_string).collect::<Vec<_>>().join("-");
-    let directory = root.join(sha256(bytes)).join(format!("linear-{named}-heap{heap_end:x}-incoming-pagelog"));
-    if let Err(error) = std::fs::create_dir_all(&directory) {
-        std::eprintln!("Polytime linear program compiles uncached: {}: {error}", directory.display());
-        return compile(bytes, records, heap_end);
-    }
-    let program_path = directory.join("linear.bin");
-    let record_path = directory.join("record.json");
+    let directory = format!("{AREA}/{}/linear-{named}-heap{heap_end:x}-incoming-pagelog", sha256(bytes));
+    let program_name = format!("{directory}/linear.bin");
+    let record_name = format!("{directory}/record.json");
     let expected = json!({"executable": std::env::current_exe().map(|path| file_record(&path))
         .unwrap_or(Value::Null)});
-    let held = std::fs::read(&record_path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if held.as_ref() == Some(&expected) {
-        if let Ok(program) = std::fs::read(&program_path).map_err(|error| error.to_string())
-            .and_then(|bytes| LinearProgram::from_bytes(&bytes)) {
-            std::eprintln!("Polytime linear program reuses {}", program_path.display());
-            return Ok(program);
-        }
+    let held = store.read(&record_name).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if held.as_ref() == Some(&expected)
+        && let Ok(program) = store.read(&program_name).and_then(|bytes| LinearProgram::from_bytes(&bytes))
+    {
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime linear program reuses {program_name}");
+        return Ok(program);
     }
-    let _ = std::fs::remove_file(&record_path);
+    let _ = store.delete(&record_name);
+    #[cfg(feature = "tracing")]
     let started = Instant::now();
     let program = compile(bytes, records, heap_end)?;
-    std::eprintln!("Polytime linear program compiled in {:.1} s", started.elapsed().as_secs_f64());
-    let stored = std::fs::write(&program_path, program.to_bytes()).map_err(|error| error.to_string())
-        .and_then(|()| serde_json::to_vec_pretty(&expected).map_err(|error| error.to_string()))
-        .and_then(|bytes| std::fs::write(&record_path, bytes).map_err(|error| error.to_string()));
+    #[cfg(feature = "tracing")]
+    ::tracing::info!("Polytime linear program compiled in {:.1} s", started.elapsed().as_secs_f64());
+    let stored = store.write(&program_name, program.to_bytes())
+        .and_then(|_| serde_json::to_vec_pretty(&expected).map_err(|error| error.to_string()))
+        .and_then(|bytes| store.write(&record_name, bytes));
     match stored {
-        Ok(()) => std::eprintln!("Polytime linear program stores {}", program_path.display()),
-        Err(error) => std::eprintln!("Polytime linear program stays uncached: {error}"),
+        Ok(_) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime linear program stores {program_name}"); },
+        Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime linear program stays unstored: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
     }
     Ok(program)
 }

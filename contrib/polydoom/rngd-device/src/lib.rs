@@ -36,7 +36,7 @@ use std::{io, path::PathBuf};
 
 use polydoom_pure::{mailbox::OFF_FRAME_SEQ, protocol::FRAME_BYTES};
 use polytime_machine_npu::runtime::{
-    ClaimRequest, DeviceBuffer, DeviceClaim, DriverConfig, RngdSession,
+    DeviceBuffer, DriverConfig, RngdSession, backend,
     driver::{HBM_BASE, PE_MEMORY_BASE},
     pe_bootstrap,
 };
@@ -176,25 +176,14 @@ impl CallBlock {
     }
 }
 
-/// One session on a card a polylogy lease grants, narrowed to `pe_mask`
-/// counted from the first PE of the leased cluster. The session holds the
+/// One session on a card a polylogy plan deploys, narrowed to `pe_mask`
+/// counted from the first PE of the deployed cluster. The session holds the
 /// lease and releases it when it closes.
 fn leased(pe_mask: u8) -> io::Result<RngdSession> {
-    let claim = DeviceClaim::acquire(ClaimRequest { chips: 1, clusters_per_chip: 1 })?;
-    let function = claim.functions().first().ok_or_else(|| other("polylogy lease grants zero RNGD cards"))?;
-    let cluster = function.pe_mask;
-    let mask = pe_mask.checked_shl(cluster.trailing_zeros()).unwrap_or(0) & cluster;
-    if mask == 0 {
-        return Err(other(format!("PE mask {pe_mask:#04x} lies outside the leased cluster {cluster:#04x}")));
-    }
-    let mut driver = DriverConfig::default();
-    driver.devfs = claim.devfs().to_path_buf();
-    driver.chip = function.chip;
-    driver.pe_mask = mask;
-    eprintln!("polydoom-rngd: lease {} card {} chip {} PE mask {mask:#04x}", claim.lease().id, function.address,
-        function.chip);
-    let mut session = RngdSession::open(driver)?;
-    session.retain_claim(claim);
+    let (sessions, _, lease) = backend::sessions(1, 1, 0, &DriverConfig::default(), pe_mask)?;
+    let session = sessions.into_iter().next().ok_or_else(|| other("polylogy deployment holds zero RNGD cards"))?;
+    eprintln!("polydoom-rngd: lease {} card {} chip {} PE mask {:#04x}", lease.id, lease.bdfs().join(" "),
+        session.config().chip, session.config().pe_mask);
     Ok(session)
 }
 

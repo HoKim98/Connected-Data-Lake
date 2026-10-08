@@ -1,6 +1,6 @@
 # PE 코어 SIMD 본문
 
-`contrib/polytime-fxb-compiler/src/native_core.rs`는 source leaf record를 lead PE 코어(Cortex-A55, MIDR `0x412fd050`, ISAR1 `0x100001`: BF16 필드 0)의 Advanced SIMD 본문으로 대체한다. layout `core_elementwise`(기본 true)가 `descriptor.rs`의 배치를 켠다.
+`contrib/polytime-machine-npu/src/compiler/native_core.rs`는 source leaf record를 lead PE 코어(Cortex-A55, MIDR `0x412fd050`, ISAR1 `0x100001`: BF16 필드 0)의 Advanced SIMD 본문으로 대체한다. layout `core_elementwise`(기본 true)가 `descriptor.rs`의 배치를 켠다.
 
 | source leaf | 본문 | 값 |
 |---|---|---|
@@ -35,5 +35,5 @@ HBM 피연산자는 4096원소 chunk로 SCM에서 계산한다. 256B 정렬 배�
 | SCM 줄 채움 | 약 20 ns, `prfm` 512B 앞이 겹친다 |
 
 ```sh
-rg -n 'fn (emit_elementwise|pipeline|emit_rms_norm_rows|ranged_lanes|exp8|narrow8)\b' contrib/polytime-fxb-compiler/src/native_core.rs
+rg -n 'fn (emit_elementwise|pipeline|emit_rms_norm_rows|ranged_lanes|exp8|narrow8)\b' contrib/polytime-machine-npu/src/compiler/native_core.rs
 ```

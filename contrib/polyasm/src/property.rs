@@ -1,6 +1,5 @@
 mod callable;
 mod function;
-mod tile;
 
 use core::{cmp::Ordering, marker::PhantomData, num::NonZeroU64};
 
@@ -20,7 +19,6 @@ pub use self::{
         approximate_dot, bind_static_clock, lower_marked_call_site, marker, offload, request_offload,
         require_always, require_not_always, require_statement,
     },
-    tile::bf16_tile_8x16,
 };
 
 /// A marker implemented by verified code properties.

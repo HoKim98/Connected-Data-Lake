@@ -1,0 +1,21 @@
+//! Select BF16 first-maximum searches from record dataflow.
+
+use polytime::RuntimeImage;
+
+use super::{Kernel, kernels};
+use crate::compiler::native_argmax::ArgmaxArguments;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ArgmaxCallable {
+    pub record: u32,
+    pub arguments: ArgmaxArguments,
+}
+
+/// Select records answering the earliest index of the strict BF16 maximum.
+pub fn find_argmax_functions(image: &RuntimeImage) -> Vec<ArgmaxCallable> {
+    kernels(image).into_iter().filter_map(|(record, kernel)| match kernel {
+        Kernel::Argmax { input, length } => Some(ArgmaxCallable { record,
+            arguments: ArgmaxArguments { input: input.into(), length: length.into(), output: 0 } }),
+        _ => None,
+    }).collect()
+}

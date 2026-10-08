@@ -228,6 +228,7 @@ macro_rules! polyasm_supported_host {
             [
                 target_os = "linux",
                 any(
+                    target_arch = "arm",
                     target_arch = "aarch64",
                     target_arch = "riscv64",
                     target_arch = "x86_64"
@@ -326,13 +327,16 @@ mod global;
 pub mod idle;
 pub mod immediate;
 pub mod ir;
+pub mod library;
 pub mod limits;
 pub mod operands;
+pub mod operator;
 pub mod options;
 pub mod packed;
 pub mod packet;
 pub mod place;
 pub mod plugin;
+pub mod port;
 pub mod record;
 pub mod register;
 pub mod saved;

@@ -33,6 +33,11 @@ pub use wasm_direct_core::math;
 use wasm_direct_core::{path::PathBuf, result::Result};
 
 async fn execute(arguments: &[&str]) -> Result<()> {
+    use dynmodel::consts::{
+        QWEN_GENERATION_CAPACITY, QWEN_RMS_EPSILON, QWEN_ROPE_BASE, QWEN_SMALL_HEAD,
+        QWEN_SMALL_HIDDEN, QWEN_SMALL_KEYS, QWEN_SMALL_LAYERS, QWEN_SMALL_QUERIES,
+        QWEN_SMALL_VOCABULARY, QWEN_SMALL_WIDTH, QWEN_STOP_TOKEN,
+    };
     use math::consts::*;
     let invalid =
         || wasm_direct_core::error::Error::from_kind(ErrorKind::InvalidData);

@@ -374,8 +374,7 @@ where
 /// exact cycle evidence. All timing inputs are const generics, so the slower
 /// callable is dropped during monomorphization, without constructing runtime
 /// evidence wrappers and without reaching code generation at all.
-#[cfg_attr(target_abi = "polyasm", inline(never))]
-#[cfg_attr(not(target_abi = "polyasm"), inline(always))]
+#[inline(always)]
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_exact"
@@ -451,7 +450,6 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
 )]
-#[inline(never)]
 pub fn invoke_static_faster_on<Lhs, Rhs, Arch, Output>(
     _lhs: Lhs,
     _rhs: Rhs,

@@ -34,6 +34,11 @@ use ::std::{
 use ::clap::Parser;
 use ::inkwell::{
     context::Context, memory_buffer::MemoryBuffer, module::Module,
+    targets::TargetData,
+};
+use ::polyasm_format::{
+    port::{self, Port},
+    syscall::PointerWidth,
 };
 use ::polytime_frontend_llvm::{
     LlvmFrontend, Result, options::LlvmFrontendOptions,
@@ -120,6 +125,12 @@ struct Arguments {
     #[arg(long)]
     quiet: bool,
 
+    /// The image a companion compilation of the same crate produced at
+    /// another pointer width, as `<bits>=<path>`; the written container then
+    /// carries this lowering and that image as one port per width.
+    #[arg(long, value_name = "BITS=PATH")]
+    port: Option<String>,
+
     /// How the lowering is tuned.
     #[command(flatten)]
     options: LlvmFrontendOptions,
@@ -177,12 +188,58 @@ fn parsed<'ctx>(
     }
 }
 
+/// Answers the pointer width the merged module's own data layout declares.
+fn own_width(
+    context: &Context,
+    bytes: &[u8],
+    path: &PathBuf,
+) -> Result<PointerWidth> {
+    let module = parsed(context, bytes, path)?;
+    let layout = module.get_data_layout();
+    let Ok(text) = layout.as_str().to_str() else {
+        bail!(InvalidData, "{} spells its data layout outside UTF-8", path.display());
+    };
+    match TargetData::create(text).get_pointer_byte_size(None) {
+        4 => Ok(PointerWidth::Bits32),
+        8 => Ok(PointerWidth::Bits64),
+        bytes => bail!(Unsupported, "a PolyASM address spans 4 or 8 bytes, and this layout names {bytes}"),
+    }
+}
+
+/// Bundles this lowering with the image named by `port` (`<bits>=<path>`).
+fn bundled(image: &[u8], width: PointerWidth, port: &str) -> Result<Vec<u8>> {
+    let Some((bits, path)) = port.split_once('=') else {
+        bail!(InvalidInput, "--port takes <bits>=<path>, and reads {port}");
+    };
+    let Some(other) = bits.parse::<u8>().ok().and_then(|bits| PointerWidth::try_from(bits).ok()) else {
+        bail!(InvalidInput, "--port names the PolyASM widths 32 and 64, and reads {bits}");
+    };
+    let companion = match fs::read(path) {
+        Err(error) => bail!(NotFound, "{path} does not read: {error}"),
+        Ok(bytes) => bytes,
+    };
+    match port::bundle(&[
+        Port { width, image },
+        Port { width: other, image: &companion },
+    ]) {
+        Err(error) => bail!(InvalidData, "the ports of {path} bundle with a refusal: {error}"),
+        Ok(bundle) => Ok(bundle),
+    }
+}
+
 /// Lowers what is named and leaves the container where it is asked for.
 fn emit(arguments: &Arguments) -> Result<usize> {
     let context = Context::create();
     let bytes = merged(&context, &arguments.modules)?;
     let frontend = LlvmFrontend::new(arguments.options.clone());
     let image = frontend.image(&bytes)?;
+    let image = match &arguments.port {
+        Some(port) => {
+            let path = arguments.modules.first().cloned().unwrap_or_default();
+            bundled(&image, own_width(&context, &bytes, &path)?, port)?
+        }
+        None => image,
+    };
     if let Some(parent) = arguments.output.parent()
         && !parent.as_os_str().is_empty()
         && let Err(error) = fs::create_dir_all(parent)

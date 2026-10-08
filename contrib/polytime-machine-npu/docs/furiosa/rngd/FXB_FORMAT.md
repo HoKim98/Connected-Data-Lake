@@ -5,8 +5,6 @@ FXB는 `manifest.json`과 역할별 EDF를 담는 ZIP 컨테이너다. EDF 한 �
 Qwen 공급 파일은 `artifact.json`과 `binary_bundle.zip`으로 같은 EDF를 지정한다.
 모델별 파일명과 포트는 [Qwen 구조](QWEN2_5_0_5B_FXB.md),
 [GPT 구조](GPT_OSS_120B_FXB.md)에 둔다. 작성 코드는
-`contrib/polytime-machine-npu/src/model_binary/mod.rs`와
-`contrib/polytime-fxb-compiler/src/{edf,artifact_export}.rs`, EDF 판독 함수 `read_edf`다.
 
 ## 1. ZIP 컨테이너
 
@@ -150,7 +148,6 @@ PE의 X0 주소 표는 `[0]` weight block, `[1]` 예약, `[2,2+stack_count)` DRA
 | `model.model_metadata.hf_configs` | `model` |
 | `metadata.furiosa_compiler_version` | `versions.furiosa_compiler` |
 | `pipelines[0].devices {"0": "npu:0:0-3"}` | `binary_shape` 앞 두 값 + serve 인자 |
-| `tasks[].inputs` → `tensors[].value.name` (`param_files`) | `artifact_export.rs::export_kernelwise_artifact`가 그 이름·형상을 checkpoint catalog 항목에 연결하고 `model.safetensors` 경로를 `param_files`에 기록 |
 
 ## 9. 바이트 접근 절차
 
@@ -164,5 +161,4 @@ EDF 0–7B를 LE u64 `L`로 해석하고 8..`8+L`을 CBOR로 읽는다. 최상�
 map에서 `nodes[*].Npu.task_binaries_map`을 고른다. `binaries`를
 `binary_shape[3]` 바이트씩 칩·클러스터 순으로 나누고 각 조각의
 `binary_info.chip<c>_cluster<k>[0].actual_binary_size` 바이트를 AArch64 입력으로 읽는다.
-`contrib/polytime-fxb-compiler/src`의 `read_edf`는 동일한 CBOR 필드를
 typed block·port 구조로 읽는다.

@@ -2,7 +2,7 @@
 
 Gateway는 PolyASM의 NPU 힌트와 warm-up에서 guest가 하는 일만으로 EDF·FXB를 만든다. 경로: `lane.rs::emit` → `offload.rs::open`(binding) → warm-up 관측 → 힌트 호출을 거친 첫 work 응답(`lane.rs::answered` → `OffloadModule::answered`) → `offload.rs::deployment` → `compile.rs::prepare_stage_offloads`.
 
-## 인자 word 분류 (`hinted.rs::Tracer::trace`)
+## 인자 word 분류 (`trace.rs::Tracer::run`)
 
 port 클래스 콜리는 매개변수 하나로 인자 word 배열의 guest 주소를 받는다. 인자를 레지스터로 받는 콜리는 linear 클래스로 간다(`hinted_callees`).
 
@@ -18,7 +18,7 @@ bucket의 첫 호출에서 callee를 PolyASM interpreter로 실제 guest memory 
 
 ## 파일 (`FileRegion`, `file_backing`)
 
-`dispatch.rs::host_call`이 guest `pread`(fd, offset, guest 주소, 길이)를 `offload.rs::observe_host_call`로 넘긴다. 읽기 전용 주소 word의 범위가 파일 영역 안이면 safetensors header의 tensor 전체 범위와 dtype을 port에 준다.
+`dispatch.rs::host_call`이 guest `pread`(fd, offset, guest 주소, 길이)를 `offload.rs::observe_host_call`로 넘긴다. 읽기 전용 주소 word의 범위가 파일 영역 안이면 safetensors header의 tensor 전체 범위와 dtype을 port에 준다. 그 word 범위의 처음·가운데·끝 64 byte가 파일 byte와 같을 때만 파일 영역을 따른다(`file_bytes_held`): guest가 읽기 buffer를 해제하고 다시 할당한 자리(이전 forward가 돌려준 KV cache 등)는 다른 byte를 담고, 그 word는 자기 범위만으로 port를 이룬다. 낡은 파일 영역을 따르는 KV word는 범위가 수백 KB 넓어져 이웃 KV word와 한 port로 묶이고, 서빙의 다른 할당 배치에서 그 호출은 `address words alias differently than the bucket`으로 CPU 본문을 실행한다.
 
 | 항목 | 내용 |
 |---|---|

@@ -530,6 +530,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
         if let Some(start) = function_starts.get(record).copied().flatten() {
             let mut code = function.code().to_vec();
             let mut data_address_frames = Vec::new();
+            let mut wide_immediates = Vec::new();
             let mut address_frames = Vec::new();
             let mut frame_start = 0;
             let mut counter = 0_u32;
@@ -538,6 +539,9 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
                 let operand_start = operands.as_ptr().addr() - function.code().as_ptr().addr();
                 if instruction.opcode() == executable::Opcode::DataAddress {
                     data_address_frames.push((operand_start + 1, frame_start));
+                }
+                if instruction.opcode() == executable::Opcode::Xconst64 {
+                    wide_immediates.push(operand_start + 1);
                 }
                 if let Some(target) = address_namespace(instruction.opcode()) {
                     address_frames.push(AddressFrame {
@@ -558,6 +562,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
                 base: u64::from(start),
                 bytes: &mut code,
                 data_address_frames: &data_address_frames,
+                wide_immediates: &wide_immediates,
                 data_reach: &data_reach,
                 function_reach: &function_reach,
                 origin: 0,
@@ -618,6 +623,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
             base: start,
             bytes: placed,
             data_address_frames: &[],
+            wide_immediates: &[],
             data_reach: &data_reach,
             function_reach: &function_reach,
             origin: u32::try_from(start).map_err(|_| overflow(record))?,
@@ -912,6 +918,14 @@ struct Relocating<'a> {
     /// The carrier's placed bytes, written in place.
     bytes: &'a mut [u8],
     data_address_frames: &'a [(usize, usize)],
+    /// The operand offset of every `Xconst64` immediate in the carrier.
+    ///
+    /// A 64-bit relocation in code fills four bytes wherever the translation
+    /// inlet narrowed its operand, and the full eight bytes where it lands on
+    /// the eight-byte immediate of an `Xconst64`: the address a 64-bit image
+    /// forms there spans the whole immediate, beyond four gigabytes
+    /// included.
+    wide_immediates: &'a [usize],
     /// Every address a reference to each data record may form, by ordinal.
     data_reach: &'a [Reach],
     /// Every address a reference to each function record may form, absent
@@ -935,6 +949,7 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
         base,
         bytes,
         data_address_frames,
+        wide_immediates,
         data_reach,
         function_reach,
         origin,
@@ -947,10 +962,10 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
     for relocation in relocations {
         let offset =
             usize::try_from(relocation.offset).map_err(|_| overflow(record))?;
-        let width = relocation_width(RelocationWidth {
-            kind: relocation.kind,
-            site,
-        });
+        let width = match relocation.kind {
+            RelocationKind::Absolute64 if wide_immediates.contains(&offset) => 8,
+            kind => relocation_width(RelocationWidth { kind, site }),
+        };
         let end = offset
             .checked_add(width)
             .filter(|end| *end <= bytes.len() && offset >= previous_end)
@@ -1042,6 +1057,7 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
             return Err(invalid(record));
         }
         if target > u64::from(u32::MAX)
+            && width == 4
             && site == RelocationSite::Code
             && relocation.target == RelocationTarget::Data
             && matches!(relocation.kind, RelocationKind::Absolute32 | RelocationKind::Absolute64)

@@ -2,6 +2,10 @@
 
 use alloc::{vec, vec::Vec};
 use wasm_direct_core::math::{self, consts::*, elementary::Portable};
+use dynmodel::consts::{
+    QWEN_RMS_EPSILON, QWEN_ROPE_BASE, QWEN_SMALL_HEAD, QWEN_SMALL_HIDDEN, QWEN_SMALL_KEYS,
+    QWEN_SMALL_LAYERS, QWEN_SMALL_QUERIES, QWEN_SMALL_VOCABULARY, QWEN_SMALL_WIDTH, QWEN_STOP_TOKEN,
+};
 
 pub fn generate<const CAPACITY: usize>(
     bytes: &[u8],

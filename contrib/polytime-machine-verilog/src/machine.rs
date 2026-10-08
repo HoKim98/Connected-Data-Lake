@@ -875,10 +875,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             | Opcode::Call1
             | Opcode::Call2
             | Opcode::Call3
-            | Opcode::Call4) => {
+            | Opcode::Call4
+            | ::polyasm_format::operator_rows!()) => {
                 let count = match opcode {
                     Opcode::Call => 0,
-                    Opcode::Call1 => 1,
+                    Opcode::Call1 | ::polyasm_format::operator_rows!() => 1,
                     Opcode::Call2 => 2,
                     Opcode::Call3 => 3,
                     Opcode::Call4 => 4,

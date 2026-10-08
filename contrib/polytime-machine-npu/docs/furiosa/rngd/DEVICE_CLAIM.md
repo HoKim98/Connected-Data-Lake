@@ -1,15 +1,15 @@
-# RNGD 카드의 runtime claim
+# RNGD 카드의 plan 배치
 
-`runtime/claim.rs::DeviceClaim::acquire_for(ClaimRequest, Workload)`가 `polylogy::Namespace::local(&[class]).claim_for`로 카드를 받고 `polylogy::Claim`을 쥔다. Gateway는 가장 작은 EDF의 `chip_count`·`clusters_per_chip`과 모든 stage의 port 바이트(`claim::program_workload`)를, `polydoom-rngd`는 `--chip` 생략 시 카드 1장을 요청한다. 하드웨어 변경은 polylogy-control host build가 기본 eDMA(io-uring) runtime thread에서 집행한다([POLYLOGY_LEASE.md](POLYLOGY_LEASE.md)).
+`runtime/backend.rs::deploy`가 `Namespace::with_classes(classes).plan(PlanDemand, Costs)`로 task를 group에 놓고 `Namespace::deploy`로 group마다 `polylogy::Claim`을 쥔다. class는 `claim::rngd_class`(target `rngd`, `peer_group_limit`, record 속성, 모듈 `vermagic`)다. Gateway는 EDF의 `chip_count`·`clusters_per_chip` shape를, `LinearResident`·`polydoom-rngd`·`polytime-npu-claim`은 `backend::sessions(k, units, ..)` 한 행 표를 준다. 하드웨어 변경은 polylogy-control host build가 집행한다([POLYLOGY_LEASE.md](POLYLOGY_LEASE.md)).
 
 | 단계 | 집행 |
 |---|---|
-| 배치 | namespace 그래프(probe + ledger lease) + `polylogy_graph::place`(ring 순서), 수·기계 고정 demand |
-| 획득 | `Ledger::acquire`: unbind → `reset` → `insmod`(`drivers_autoprobe=0`) → bind → 관리 device 대기 |
-| PLDA latch | 자체 모듈 `transfer.rs::Bridge::attach`가 bind 때 HOST end·error latch를 W1C, 실행 중 channel은 `-EBUSY` |
+| 배치 | namespace 그래프 + `polylogy_graph::plan`(shape pool, ring 순서, 구간 DP), group마다 수·기계·form 고정 demand |
+| 획득 | `Ledger::acquire`: unbind → `reset` → `insmod`(`drivers_autoprobe=0`) → bind → 관리 device 대기 → record·BAR window 기록 |
+| PLDA latch | 자체 모듈 `transfer.rs::Bridge::attach`(bind)와 `Bridge::release`(unbind)가 HOST end·error latch를 W1C, 실행 중 channel은 `-EBUSY`. 공식 모듈은 남은 end latch를 첫 PDMA(`npu_pdma_copy_pe_fw`)의 완료로 읽어 `DMA for copying PE FW failed`로 끝난다 |
 | 반납 | `Ledger::release`: unbind → `refcnt=0`이면 `rmmod` → 이전 binding 복원 |
 
-`DeviceClaim`은 config `sysfs`를 읽어 관리 device(`busname`)의 index N, `pe_occupancy` 줄 수, class `cluster_width`로 빈 cluster mask를 고른다. `open_sessions`가 ring 순서로 session을 열고 peer-group ordinal·EDF chip 번호가 그 순서를 따른다. 마지막 session의 `Drop`이 lease를 반납하고, holder pid가 사라진 lease는 TTL 뒤 다음 polylogy 호출이 회수한다. class의 `/run/polytime-rngd-claim.lock` flock이 같은 lock의 runtime과 직렬화한다. 모듈은 실행 파일 옆 → `/lib/modules/<release>` 순서로 `author`·`vermagic`이 맞는 `furiosa_rngd.ko`다.
+`RngdBackend::open(lease, shape, hold, template)`은 관리 device(`busname`) index N, `pe_occupancy`, `cluster_width`로 `shape.units`개 빈 cluster(`claim::select_mask`)를 골라 ring 순서로 session을 연다. peer-group ordinal·EDF chip 번호가 그 순서를 따른다. session마다 held group을 쥐고 마지막 session의 `Drop`이 lease를 반납한다. 모듈은 실행 파일 옆 → `/lib/modules/<release>` 순서로 `author`·`vermagic`이 맞는 `furiosa_rngd.ko`다.
 
 ## PE bring-up 경로
 

@@ -16,19 +16,18 @@ struct FirmwareFields {
     spm: u64,
     /// Per-PE PEC base pointers.
     pec: u64,
-    /// Per-PE TUC and tensor-DMA register mappings.
-    tuc: u64,
+    /// Per-PE tensor-DMA register mappings.
     tdma: u64,
 }
 
 const FIELDS_2026_2: FirmwareFields = FirmwareFields {
     mailbox: 0x834260, silicon: 0x834250, pe_config: 0x834210, nec: 0x834268, state: 0x838178,
-    spm: 0x836e00, pec: 0x836d70, tuc: 0x8380d8, tdma: 0x838120,
+    spm: 0x836e00, pec: 0x836d70, tdma: 0x838120,
 };
 
 const FIELDS_2026_3: FirmwareFields = FirmwareFields {
     mailbox: 0x833260, silicon: 0x833250, pe_config: 0x833210, nec: 0x833268, state: 0x8370d0,
-    spm: 0x835d58, pec: 0x835cb8, tuc: 0x837030, tdma: 0x837078,
+    spm: 0x835d58, pec: 0x835cb8, tdma: 0x837078,
 };
 
 fn input(message: &'static str) -> io::Error {
@@ -142,14 +141,13 @@ impl<'a> ManagementBus<'a> {
         Ok(line)
     }
 
-    /// The nonzero words of each selected PE's TUC and tensor-DMA register
-    /// blocks (0x400 B each), read through the management mappings.
-    pub fn engines(&self, mask: u8, tuc: bool) -> io::Result<String> {
+    /// The nonzero words of each selected PE's tensor-DMA register block
+    /// (0x400 B), read through the management mapping.
+    pub fn engines(&self, mask: u8) -> io::Result<String> {
         let fields = self.firmware_fields()?;
         let mut line = String::new();
         for pe in (0..8u64).filter(|pe| mask >> pe & 1 == 1) {
-            for (name, table) in [("tdma", fields.tdma), ("tuc", fields.tuc)] {
-                if name == "tuc" && !tuc { continue; }
+            for (name, table) in [("tdma", fields.tdma)] {
                 let base = self.pointer(ManagementAddress::new(IMAGE_BASE + table + pe * 8)?)?;
                 line.push_str(&format!(" pe{pe} {name}"));
                 for offset in (0..0x400u64).step_by(4) {

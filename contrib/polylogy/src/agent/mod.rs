@@ -914,6 +914,7 @@ impl Agent {
                     devices,
                     score: Candidate::default(),
                     alternatives: Vec::new(),
+                    form: polylogy_graph::Form::default(),
                 }),
                 labels,
                 class: None,

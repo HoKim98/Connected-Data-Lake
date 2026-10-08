@@ -19,6 +19,10 @@ workspace = true
 
 [features]
 default = []
+# BLAS/LAPACK-style host answers of the operator rows (`kernels`). The host
+# links `std`, which owns `panic_impl` and the global allocator, so
+# `wasm-direct-core` hands both over.
+kernels = ["wasm-direct-core/foreign-lang-items"]
 
 # `std` gates no item: the options struct is a `clap` one, so the crate reads
 # `std` whether or not this is on. It stays for the workspace's sake, and
@@ -33,6 +37,7 @@ std = ["polytime-core/std", "wasm-direct-core/std"]
 tracing = ["dep:tracing"]
 
 [dependencies]
+libc = { workspace = true }
 clap = { workspace = true, features = ["derive", "env", "std"] }
 num_enum = { workspace = true }
 polyasm = { workspace = true }

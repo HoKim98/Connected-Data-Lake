@@ -1,6 +1,6 @@
 # GPT sampler public ABI and PE arithmetic
 
-The licensed GPT sampler is `edfs/random_sample_samplerN.edf` in `/mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb`. Its manifest gives `role=random_sample`, sampler buckets `N=4,8,16,32,64,128,256,512,1024,2048,4096`, TP32/PP1 and 372 EDF members. The model directory's `LICENSE` supplies Apache-2.0 terms. `examples/ai-inference/gpt-oss-120b/serving/src/model.rs::gpt_random_sample` expresses its public operation as ordinary Rust through 17 source words; `serving/src/lib.rs::invoke` marks that callable at stage four. `contrib/polytime-fxb-compiler/src/pe_object.rs::lower_stage` binds this marked source closure to the object's public ports and private program.
+The licensed GPT sampler is `edfs/random_sample_samplerN.edf` in `/mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb`. Its manifest gives `role=random_sample`, sampler buckets `N=4,8,16,32,64,128,256,512,1024,2048,4096`, TP32/PP1 and 372 EDF members. The model directory's `LICENSE` supplies Apache-2.0 terms. `examples/ai-inference/gpt-oss-120b/serving/src/model.rs::gpt_random_sample` expresses its public operation as ordinary Rust through 17 source words; `serving/src/lib.rs::invoke` marks that callable at stage four.
 
 ## Public tensor and argument table
 
@@ -71,4 +71,4 @@ Main `0x26c28` uses Logic `0x0011000010020231`, scalar `204800` and Branch Great
 python3 examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py /mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb --entry edfs/random_sample_sampler4.edf --depth 8
 ```
 
-The supplied EDF stores PE bytes in `Edf.nodes[0].Npu.task_binaries_map.binaries`; `binary_info.chip0_cluster0[0].backtraces.inner` relates phase IDs to tensor IDs and source operations. The PE byte address of an SPM field is `60+SPM+field`. `read_edf` in `contrib/polytime-fxb-compiler/src` reads the public signatures, private task bindings and Copy fragments directly from the same EDF.
+The supplied EDF stores PE bytes in `Edf.nodes[0].Npu.task_binaries_map.binaries`; `binary_info.chip0_cluster0[0].backtraces.inner` relates phase IDs to tensor IDs and source operations. The PE byte address of an SPM field is `60+SPM+field`.

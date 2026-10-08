@@ -51,7 +51,7 @@ pub fn rms_norm<const WIDTH: usize>(
     Some(())
 }
 
-/// Applies RoPE using the split-half convention used by Qwen3.
+/// Applies RoPE over split-half pairs, the `Rotate` row's `SplitHalf` layout.
 ///
 /// Pair `i` connects components `i` and `i + WIDTH/2`. Its angle is
 /// `position * base^(-2*i/WIDTH)`. This differs from adjacent-pair storage.

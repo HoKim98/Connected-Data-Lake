@@ -227,7 +227,7 @@ where
             .host
             .call(id, arguments, self.memory, None)
             .map_err(|failure| {
-                error!(InvalidData, "a host operation refused: {failure}")
+                error!(InvalidData, "host operation {id:?} with {arguments:?} refused: {failure}")
             })?;
         *slot = answered;
         Ok(1)
@@ -255,6 +255,19 @@ where
     }
 
     #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+    ) -> Result<u64> {
+        self.host.runtime_work(opcode, operand, None).map_err(|refused| {
+            ::wasm_direct_core::error::error!(
+                Unsupported,
+                "`{opcode:?}` is refused by the host: {refused:?}"
+            )
+        })
+    }
+
     fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
         match self.offloader.as_mut() {
             Some(offloader) => offloader(record, source_pc, self.memory, &mut self.registers),

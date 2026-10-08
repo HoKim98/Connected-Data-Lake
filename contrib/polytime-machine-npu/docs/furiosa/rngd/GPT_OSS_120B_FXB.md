@@ -19,7 +19,6 @@ PE 이미지·메모리 블록·공개 포트를 지정한다. 프레임과 공�
 같은 디렉터리의 `LICENSE`(11357 B)는 Apache-2.0 전문이고 README의
 `license` 필드는 `apache-2.0`이다. PE 객체를 담은 배포물에는 LICENSE 사본과
 변경 표기가 따른다. `USAGE_POLICY`는 모델 사용 조건을 함께 제공한다.
-객체 연결의 범위는 [PE 객체 연결](PE_OBJECT_LINK.md)에 둔다.
 
 `parallel_config={tensor_parallel_size:32,pipeline_parallel_size:1}`은
 4칩×2클러스터×4PE 배치와 대응한다.

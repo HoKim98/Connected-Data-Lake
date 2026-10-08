@@ -1,25 +1,20 @@
 # Runtime word·capacity class
 
-EDF가 힌트 콜리의 값 word 하나를 실행 시 읽어 class 안의 모든 길이를 처리한다(`offload/classes.rs`, `hinted.rs::StagePlan::derive_classes`).
+EDF가 힌트 콜리의 값 word 하나를 실행 시 읽어 class 안의 모든 길이를 처리한다(`offload/classes.rs`, `trace.rs::StagePlan::derive_classes`).
 
 ## Runtime word (`classes.rs::runtime_words`)
 
 | warm-up 관측 | runtime word |
 |---|---|
 | bucket마다 값이 다른 값 word 하나 | 그 word |
+| 변형 사이 다른 word 여럿, 변형 안에서 다른 word 하나 | 그 word |
 | 값 집합 하나 | 바로 앞 다른 콜리 호출의 runtime word 값과 같은 값 word; 여럿이면(T=64·head 폭 64) word 순서로 법칙이 서는 첫 word |
 
 나머지 값 word는 즉시값이고 표 key다.
 
 ## 법칙 (`ExtentLaw`)
 
-port의 이동 byte와 쓰기 시작·끝은 `(t[v mod p] + b·v + a·v²)/d`다. 주기 1·2·…·64, 차수 0·1·2 순으로 미지수보다 점이 하나 이상 많은 첫 법칙을 고른다. 점은 guest 호출과, 가장 넓은 포착 호출의 사본(`Replica`)에서 v만 바꿔 leaf 결과까지 trace하는 호출이다. 같은 v에서 두 값이 다른 bound는 호출 data(index 배열)를 따르며 guest 호출만으로 맞춘다(`Bound::data`).
-
-| 콜리 | 법칙 |
-|---|---|
-| decode attention (v=A) | KV `256v`, 쓰기 `[256v−256, 256v)`(data), mask `v`, gather `4v−4`, scratch `305v+t[v mod 32]` |
-| prefill attention (v=T) | Q `1792v`, KV 출력 `256v`, mask `v²`, scratch `305v+t[v mod 32]` |
-| tokenwise (v=T) | 행 `1792v`·`3584v`·`29184v`, logits `303872v` |
+port의 이동 byte와 쓰기 시작·끝은 `(t[v mod p] + b·v + a·v²)/d`다. 주기 1·2·…·64, 차수 0·1·2 순으로 미지수보다 점이 하나 이상 많은 첫 법칙을 고른다. 점은 guest 호출과, 가장 넓은 포착 호출의 사본(`Replica`)에서 v만 바꿔 leaf 결과까지 trace하는 호출이다. 인자 word가 같고 어느 trace든 값으로 읽은 word(v 제외)가 같은 값이면 같은 경로다(`trace::same_path`). 같은 v에서 두 값이 다른 bound는 호출 data(index 배열)를 따르며 guest 호출만으로 맞춘다(`Bound::data`).
 
 ## Class·runtime port
 

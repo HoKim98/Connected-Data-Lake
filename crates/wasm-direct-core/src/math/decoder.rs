@@ -20,8 +20,7 @@ pub trait Math {
 
 /// Output-major projections for grouped-query attention. A missing Q/K norm
 /// disables that normalization; a present norm is shared by all corresponding
-/// heads, as in Qwen3. Head count and head width need not multiply to model
-/// width.
+/// heads. Head count and head width need not multiply to model width.
 pub struct Attention<
     'a,
     const WIDTH: usize,

@@ -1,6 +1,6 @@
 # Q6 호출 배치
 
-`examples/lakehouse-q6` `/q6-fs`의 `q6_scan`(`marker::<Accelerator, arch::Npu, _>`)을 한 gateway build가 `POLYTIME_PLACEMENT`마다 답한다(`benchmarks/q6-placement-*`, 카드 1장은 polylogy claim). 파일 50개, 6.0M 행(열 168 MB)과 60M 행(1.68 GB).
+`examples/lakehouse-q6` `/q6-fs`의 `q6_scan`(`marker::<Accelerator, arch::Npu, _>`)을 한 gateway build가 배치 정책마다 답한다(`benchmarks/q6-placement-*`, 카드 1장은 polylogy claim). 파일 50개, 6.0M 행(열 168 MB)과 60M 행(1.68 GB).
 
 | 호출 1회 | 6.0M | 60M |
 |---|---|---|
@@ -17,4 +17,4 @@
 - 카드가 가진 page는 쓰기 보호되어, evict 뒤 다시 읽는 열이 page마다 쓰기 fault를 낸다(read 67 ms, 316 ms; host 배치 21 ms, 87 ms).
 - upload 1회가 host kernel 호출보다 길어서, 카드에 없는 열의 E는 카드 본문 속도가 얼마든 0.23 이하다. 상주 열의 E가 1.1을 넘으려면 카드 본문이 operand를 47–66 GB/s로 읽어야 한다: PE 코어 본문의 29–43배, PE DMA(약 102 GB/s)의 범위 안이다.
 - transfer 항은 카드에 없는 열을 호출마다 센다(질의당 169 MB, 1681 MB). host가 답한 열은 host 메모리에 머물므로, 빠른 카드 본문에서 결정이 카드로 옮겨 가려면 객체 key의 재사용 횟수로 upload를 나누는 항이 필요하다.
-- `POLYTIME_PLACEMENT_REPORT=<호출 수>`는 그 호출 수마다 tally 한 줄(측별 호출, 올린·내린 byte, E 최소·평균·최대, pending byte)을 낸다.
+- 배치는 polylogy의 `E > 1` 승인을 따르고, 2의 거듭제곱 호출과 256 호출마다 측별 호출 수와 직전 E 한 줄을 낸다.

@@ -1,11 +1,11 @@
 //! Linear-class offload: hinted callees whose closures run over the whole
 //! guest linear block of a 32-bit image at the addresses the CPU uses
-//! (`polytime_fxb_compiler::linear`).
+//! (`polytime_machine_npu::compiler::linear`).
 //!
 //! - Start: [`open`] binds every call site and starts the deployment at
 //!   once, since the lowering reads the image alone: one compile (cached by
 //!   the image's sha256, the heap end and the lowering options), a device
-//!   (`POLYTIME_NPU=device`, the default, or `emulate`), the text, the page
+//!   (the RNGD PE), the text, the page
 //!   log and the launcher. Until it serves, every call runs its CPU body;
 //!   `POLYTIME_NPU_WAIT=1` holds each call until the deployment serves.
 //! - Coherence: the device block mirrors the guest memory. The first call
@@ -30,10 +30,10 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Condvar, Mutex, Weak,
     atomic::{AtomicU8, AtomicU64, Ordering}}};
 
-use polytime_fxb_compiler::linear::{self as program, LinearProgram, LinearReference, word};
+use polytime_machine_npu::compiler::linear::{self as program, LinearProgram, LinearReference, word};
 use polytime_machine_npu::runtime::{efficiency::OffloadRoute, write_watch::WriteWatch};
 
-use polytime_fxb_compiler::native_scan::q6;
+use polytime_machine_npu::compiler::native_scan::q6;
 
 use super::{native::Standby, placement::{Choice, DeviceCall, Pending, Placement, Reuse}};
 use crate::object::OffloadBinding;
@@ -173,66 +173,11 @@ impl LinearDevice for polytime_machine_npu::runtime::linear::LinearResident {
     }
 }
 
-/// The emulated PE: flat memory, so the launcher's cache maintenance stays
-/// off.
-#[cfg(feature = "npu-emulate")]
-struct Emulated {
-    pe: polytime_pe_emulate::PeEmulator,
-    launcher: Vec<u8>,
-}
-
-// The engine runs on one thread at a time, behind the state lock.
-#[cfg(feature = "npu-emulate")]
-unsafe impl Send for Emulated {}
-
-#[cfg(feature = "npu-emulate")]
-impl LinearDevice for Emulated {
-    fn name(&self) -> &'static str { "emulate" }
-    fn alias(&self) -> u64 { polytime_pe_emulate::HBM_ALIAS }
-    fn cached(&self) -> bool { false }
-    fn upload(&mut self, offset: u64, bytes: &[u8]) -> Result<(), String> {
-        self.pe.write(polytime_pe_emulate::HBM_BASE + offset, bytes)
-    }
-    fn download(&mut self, offset: u64, out: &mut [u8]) -> Result<(), String> {
-        self.pe.read(polytime_pe_emulate::HBM_BASE + offset, out)
-    }
-    fn zero(&mut self, offset: u64, bytes: u64) -> Result<(), String> {
-        let zeros = vec![0_u8; (1 << 20).min(bytes as usize)];
-        let mut done = 0;
-        while done < bytes {
-            let amount = (bytes - done).min(zeros.len() as u64) as usize;
-            self.upload(offset + done, &zeros[..amount])?;
-            done += amount as u64;
-        }
-        Ok(())
-    }
-    fn load_launcher(&mut self, launcher: &[u8]) -> Result<(), String> {
-        self.launcher = launcher.to_vec();
-        Ok(())
-    }
-    fn launch(&mut self, words: &[u64]) -> Result<(), String> {
-        let exit = self.pe.launch(&self.launcher, 0, words, 0)?;
-        if exit.reason == "exit" { return Ok(()); }
-        Err(format!("emulated PE stops: {} at pc {:#x}, data address {:#x}, after {} instructions", exit.reason,
-            exit.pc, exit.fault_address, exit.instructions))
-    }
-}
-
-/// Opens the PE `POLYTIME_NPU` selects for a region of `bytes`.
+/// Opens the RNGD PE for a region of `bytes`.
 fn open_device(bytes: u64) -> Result<Box<dyn LinearDevice>, String> {
-    let selected = std::env::var("POLYTIME_NPU").unwrap_or_else(|_| String::from("device"));
-    match selected.as_str() {
-        "device" => polytime_machine_npu::runtime::linear::LinearResident::open(bytes, 60_000)
-            .map(|resident| Box::new(resident) as Box<dyn LinearDevice>)
-            .map_err(|error| format!("RNGD device: {error}")),
-        #[cfg(feature = "npu-emulate")]
-        "emulate" => polytime_pe_emulate::PeEmulator::with_hooks(bytes,
-            polytime_pe_emulate::Hooks { device: false, alias: false })
-            .map(|pe| Box::new(Emulated { pe, launcher: Vec::new() }) as Box<dyn LinearDevice>),
-        #[cfg(not(feature = "npu-emulate"))]
-        "emulate" => Err(String::from("POLYTIME_NPU=emulate requires the npu-emulate build feature")),
-        other => Err(format!("POLYTIME_NPU={other} names neither device nor emulate")),
-    }
+    polytime_machine_npu::runtime::linear::LinearResident::open(bytes, 60_000)
+        .map(|resident| Box::new(resident) as Box<dyn LinearDevice>)
+        .map_err(|error| format!("RNGD device: {error}"))
 }
 
 /// The compiled program on its device.
@@ -375,6 +320,7 @@ const OBJECT_LIMIT: usize = 1 << 16;
 pub(crate) struct LinearExecution {
     poly: Vec<u8>,
     callees: Vec<u32>,
+    #[cfg(feature = "tracing")]
     names: BTreeMap<u32, String>,
     /// Callees whose signature answers a value in R0; the R0 every other
     /// callee leaves stays unread.
@@ -414,13 +360,15 @@ static REGISTERED: Mutex<Vec<Weak<LinearExecution>>> = Mutex::new(Vec::new());
 
 /// Binds the call sites of `callees` and starts their deployment.
 pub(crate) fn open(poly: &[u8], image: &polytime::RuntimeImage,
-    callees: &[polytime_fxb_compiler::hinted::HintedCallee]) -> Result<LinearModule, String>
+    callees: &[polytime_machine_npu::compiler::trace::Candidate]) -> Result<LinearModule, String>
 {
     let heap_end = polytime_core::geometry::stack_base_for(image.pointer_width())
         .ok_or("the linear class needs the guest stack geometry")?;
     let execution = Arc::new(LinearExecution {
         poly: poly.to_vec(), callees: callees.iter().map(|callee| callee.record).collect(),
-        names: callees.iter().map(|callee| (callee.record, callee.entry.clone())).collect(), heap_end,
+        #[cfg(feature = "tracing")]
+        names: callees.iter().map(|callee| (callee.record, callee.entry.clone())).collect(),
+        heap_end,
         answering: callees.iter().map(|callee| callee.record).filter(|&record| image.program()
             .function_by_record(record).is_none_or(|function| !function.returns.is_empty())).collect(),
         phase: AtomicU8::new(DEPLOYING), wait: std::env::var_os("POLYTIME_NPU_WAIT").is_some_and(|value| value != "0"),
@@ -429,7 +377,7 @@ pub(crate) fn open(poly: &[u8], image: &polytime::RuntimeImage,
         started: AtomicU64::new(0),
         standby: super::native::standby(poly, image, &callees.iter()
             .map(|callee| (callee.record, callee.entry.clone())).collect::<Vec<_>>()),
-        placement: Mutex::new(Placement::from_environment()),
+        placement: Mutex::new(Placement::new()),
     });
     if let Ok(mut registered) = REGISTERED.lock() {
         registered.retain(|held| held.strong_count() > 0);
@@ -449,7 +397,8 @@ pub(crate) fn open(poly: &[u8], image: &polytime::RuntimeImage,
             });
             contexts.push(context);
         }
-        std::eprintln!("Polytime linear callee {} ({}) binds {} call sites", callee.record, callee.entry,
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime linear callee {} ({}) binds {} call sites", callee.record, callee.entry,
             callee.sites.len());
     }
     let deploying = execution.clone();
@@ -480,6 +429,14 @@ pub(crate) fn note_host_call(id: polyasm_format::syscall::Id, args: &[u64], memo
 
 impl LinearModule {
     pub fn bindings(&self) -> &[OffloadBinding] { &self.bindings }
+
+    pub(crate) fn resident_phase(&self) -> crate::ResidentPhase {
+        match self.execution.phase.load(Ordering::Acquire) {
+            SERVING => crate::ResidentPhase::Serving,
+            CPU_ONLY => crate::ResidentPhase::Cpu,
+            _ => crate::ResidentPhase::Warming,
+        }
+    }
 
     /// The guest answered one work: its host operations have finished.
     pub fn answered(&self) {
@@ -622,16 +579,21 @@ fn without_range(ranges: &[(u64, u64)], cut: (u64, u64)) -> Vec<(u64, u64)> {
 
 impl LinearExecution {
     fn deploy(self: Arc<Self>) {
+        #[cfg(feature = "tracing")]
         let started = std::time::Instant::now();
         match self.deployment() {
             Ok(name) => {
                 self.phase.store(SERVING, Ordering::Release);
-                std::eprintln!("Polytime linear deployment serves {} callees on the {name} PE after {:.1} s",
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime linear deployment serves {} callees on the {name} PE after {:.1} s",
                     self.callees.len(), started.elapsed().as_secs_f64());
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&name);
             }
             Err(reason) => {
                 self.phase.store(CPU_ONLY, Ordering::Release);
-                std::eprintln!("Polytime linear deployment: {reason}; linear callees keep their CPU bodies");
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime linear deployment: {reason}; linear callees keep their CPU bodies");
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&reason);
             }
         }
         let (lock, ready) = &self.deployed;
@@ -640,9 +602,11 @@ impl LinearExecution {
     }
 
     fn deployment(&self) -> Result<&'static str, String> {
+        #[cfg(feature = "tracing")]
         let compiled = std::time::Instant::now();
         let program = super::cache::prepare_linear(&self.poly, &self.callees, self.heap_end)?;
-        std::eprintln!("Polytime linear program: {} callees, text {} bytes, register file {} bytes, guest frames \
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime linear program: {} callees, text {} bytes, register file {} bytes, guest frames \
             {} bytes, native stack {}, {} host stubs, in {:.1} s", program.entries.len(), program.text.len(),
             program.register_file_bytes, program.frame_bytes, match program.native_stack_bytes {
                 0 => String::from("dynamic"), bytes => format!("{bytes} bytes") },
@@ -654,19 +618,21 @@ impl LinearExecution {
         }
         let reference = LinearReference::new(&self.poly, self.heap_end)?;
         let layout = Layout::new(program.text.len() as u64);
+        #[cfg(feature = "tracing")]
         let opened = std::time::Instant::now();
         let mut device = open_device(layout.total)?;
         if device.cached() { device.zero(0, GUEST_BLOCK)?; }
         device.upload(layout.text, &program.text)?;
         device.upload(layout.log, &vec![0xff; program::PAGE_LOG_BYTES as usize])?;
-        device.load_launcher(&program::launcher_bytes())?;
+        device.load_launcher(&program::launcher(&polytime_machine_npu::compiler::target::firmware()?)?)?;
         let name = device.name();
-        std::eprintln!("Polytime linear {name} PE holds a region of {} bytes after {:.1} s", layout.total,
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime linear {name} PE holds a region of {} bytes after {:.1} s", layout.total,
             opened.elapsed().as_secs_f64());
         if let Some(vertex) = device.vertex() {
             match OffloadRoute::open(&vertex) {
                 Ok(route) => if let Ok(mut placement) = self.placement.lock() { placement.attach(route); },
-                Err(error) => std::eprintln!("Polytime placement: {error}; the efficiency leaves the transfer out"),
+                Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime placement: {error}; the efficiency leaves the transfer out"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
             }
         }
         let mut state = self.state.lock().map_err(|_| "linear state lock")?;
@@ -809,8 +775,10 @@ impl LinearExecution {
                 // keeps its CPU body and the next call mirrors anew.
                 state.admitted.insert(callee, Admission::Refused);
                 state.base = 0;
-                std::eprintln!("Polytime linear callee {callee} ({}): {error}; it keeps its CPU body",
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime linear callee {callee} ({}): {error}; it keeps its CPU body",
                     self.names.get(&callee).map_or("", String::as_str));
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
                 return Ok(None);
             }
         };
@@ -821,7 +789,8 @@ impl LinearExecution {
             state.counters.traps += 1;
             self.restore(state, &granules, memory, capacity)?;
             if state.counters.traps.is_power_of_two() {
-                std::eprintln!("Polytime linear callee {callee} traps on the device (status {status}, R0 {answer:#x}); \
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime linear callee {callee} traps on the device (status {status}, R0 {answer:#x}); \
                     {} traps, the CPU body answers", state.counters.traps);
             }
             return Ok(None);
@@ -882,7 +851,8 @@ impl LinearExecution {
         let counters = &mut state.counters;
         if counters.served.is_power_of_two() && counters.served != counters.reported {
             counters.reported = counters.served;
-            std::eprintln!("Polytime linear: {} device calls in {:.3} s on the device side, {} bytes up, {} bytes \
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime linear: {} device calls in {:.3} s on the device side, {} bytes up, {} bytes \
                 down, {} traps, {} declined", counters.served, counters.device_nanos as f64 / 1e9, counters.uploaded,
                 counters.downloaded, counters.traps, counters.declined);
         }
@@ -1014,7 +984,8 @@ impl LinearExecution {
             end_objects(state);
             if state.fault_seconds.is_none() {
                 state.fault_seconds = fault_seconds();
-                std::eprintln!("Polytime linear leaf write fault: {:.3} us per protected page",
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime linear leaf write fault: {:.3} us per protected page",
                     state.fault_seconds.unwrap_or(0.0) * 1e6);
             }
             self.base.store(memory, Ordering::Release);
@@ -1062,8 +1033,10 @@ impl LinearExecution {
             Err(error) => {
                 state.admitted.insert(callee, Admission::Refused);
                 state.base = 0;
-                std::eprintln!("Polytime linear callee {callee} ({}): {error}; it keeps its CPU body",
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime linear callee {callee} ({}): {error}; it keeps its CPU body",
                     self.names.get(&callee).map_or("", String::as_str));
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
                 return Ok(None);
             }
         };
@@ -1081,6 +1054,7 @@ impl LinearExecution {
         state.loaded.as_mut().ok_or("linear program")?.device.download(total, &mut result)?;
         let admission = !state.admitted.contains_key(&callee);
         if admission {
+            #[cfg(feature = "tracing")]
             let name = self.names.get(&callee).map_or("", String::as_str);
             let mut replica = super::classes::GuestMemory::new(capacity as usize)?;
             let reference = state.reference.as_ref().ok_or("linear reference")?;
@@ -1100,12 +1074,15 @@ impl LinearExecution {
             match checked {
                 Ok(()) => {
                     state.admitted.insert(callee, Admission::Admitted);
-                    std::eprintln!("Polytime linear leaf callee {callee} ({name}) is admitted: the device and the \
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime linear leaf callee {callee} ({name}) is admitted: the device and the \
                         PolyASM interpreter write equal totals");
                 }
                 Err(reason) => {
                     state.admitted.insert(callee, Admission::Refused);
-                    std::eprintln!("Polytime linear leaf callee {callee} ({name}) keeps its CPU body: {reason}");
+                    #[cfg(feature = "tracing")]
+                    ::tracing::warn!("Polytime linear leaf callee {callee} ({name}) keeps its CPU body: {reason}");
+                    #[cfg(not(feature = "tracing"))] crate::unsaid(&reason);
                     return Ok(None);
                 }
             }
@@ -1116,7 +1093,8 @@ impl LinearExecution {
         let counters = &mut state.counters;
         if counters.served.is_power_of_two() && counters.served != counters.reported {
             counters.reported = counters.served;
-            std::eprintln!("Polytime linear: {} device calls in {:.3} s on the device side, {} bytes up, {} bytes \
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime linear: {} device calls in {:.3} s on the device side, {} bytes up, {} bytes \
                 down, {} traps, {} declined", counters.served, counters.device_nanos as f64 / 1e9, counters.uploaded,
                 counters.downloaded, counters.traps, counters.declined);
         }
@@ -1134,7 +1112,9 @@ impl LinearExecution {
     fn admit(&self, state: &mut State, callee: u32, arguments: &[u64], (answer, written): (u64, &[u32]),
         memory: u64, capacity: u64, stack: u64) -> Result<bool, String>
     {
+        #[cfg(feature = "tracing")]
         let name = self.names.get(&callee).map_or("", String::as_str);
+        #[cfg(feature = "tracing")]
         let started = std::time::Instant::now();
         let mut replica = super::classes::GuestMemory::new(capacity as usize)?;
         let reference = state.reference.as_ref().ok_or("linear reference")?;
@@ -1143,7 +1123,7 @@ impl LinearExecution {
         let dead = (self.heap_end, stack);
         let mut differing = Vec::new();
         let called = called.inspect_err(|error|
-            std::eprintln!("Polytime linear admission of callee {callee} ({name}): {error}")).ok();
+            { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime linear admission of callee {callee} ({name}): {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }).ok();
         let reference_answer = called.as_ref().map(|call| call.answer);
         let pages = called.as_ref().map_or(&[][..], |call| &call.pages[..]);
         // The copy holds the pages the reference touched; every other byte
@@ -1181,14 +1161,16 @@ impl LinearExecution {
             expected == answer || !self.answering.contains(&callee));
         if answered && differing.is_empty() {
             state.admitted.insert(callee, Admission::Admitted);
-            std::eprintln!("Polytime linear callee {callee} ({name}) is admitted: the device and the PolyASM \
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime linear callee {callee} ({name}) is admitted: the device and the PolyASM \
                 interpreter leave equal bytes over {} written granules and {} written pages, answer {answer:#x}, \
                 reference in {:.2} s", written.len(), pages.len(), started.elapsed().as_secs_f64());
             return Ok(true);
         }
         state.admitted.insert(callee, Admission::Refused);
         if !differing.is_empty() {
-            std::eprintln!("Polytime linear admission of callee {callee}: {} bytes differ (offset, device, \
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime linear admission of callee {callee}: {} bytes differ (offset, device, \
                 interpreter), first {:x?}", differing.len(), &differing[..differing.len().min(24)]);
         }
         // POLYTIME_NPU_DUMP=<dir> keeps the device and interpreter bytes of
@@ -1203,14 +1185,14 @@ impl LinearExecution {
                 .and_then(|()| std::fs::write(directory.join(format!("{callee}-device.bin")), &device_bytes))
                 .and_then(|()| std::fs::write(directory.join(format!("{callee}-interpreter.bin")), &expected))
                 .and_then(|()| std::fs::write(directory.join(format!("{callee}-granules.txt")), granule_text));
-            if let Err(error) = stored { std::eprintln!("Polytime linear dump {}: {error}", directory.display()); }
+            if let Err(error) = stored { { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime linear dump {}: {error}", directory.display()); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }; }
         }
         match (reference_answer, differing.first()) {
-            (_, Some(&(offset, device, expected))) => std::eprintln!("Polytime linear callee {callee} ({name}) keeps \
-                its CPU body: guest byte {offset:#x} differs (device {device:#x}, interpreter {expected:#x})"),
-            (Some(expected), None) if !answered => std::eprintln!("Polytime linear callee {callee} ({name}) keeps its CPU body: \
-                answer {answer:#x} on the device, {expected:#x} in the interpreter"),
-            _ => std::eprintln!("Polytime linear callee {callee} ({name}) keeps its CPU body"),
+            (_, Some(&(offset, device, expected))) => { #[cfg(feature = "tracing")] ::tracing::info!("Polytime linear callee {callee} ({name}) keeps \
+                its CPU body: guest byte {offset:#x} differs (device {device:#x}, interpreter {expected:#x})"); #[cfg(not(feature = "tracing"))] crate::unsaid(&expected); #[cfg(not(feature = "tracing"))] crate::unsaid(&device); #[cfg(not(feature = "tracing"))] crate::unsaid(&offset); },
+            (Some(expected), None) if !answered => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime linear callee {callee} ({name}) keeps its CPU body: \
+                answer {answer:#x} on the device, {expected:#x} in the interpreter"); #[cfg(not(feature = "tracing"))] crate::unsaid(&expected); },
+            _ => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime linear callee {callee} ({name}) keeps its CPU body"); },
         }
         self.restore(state, written, memory, capacity)?;
         Ok(false)
@@ -1230,7 +1212,8 @@ unsafe extern "C" fn linear_call(file: *mut u64, memory: *mut u8, context: *cons
     let execution = &context.execution;
     let callee = context.callee;
     if execution.started.fetch_add(1, Ordering::Relaxed) == 0 && execution.wait {
-        std::eprintln!("Polytime linear calls wait for the deployment (POLYTIME_NPU_WAIT)");
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime linear calls wait for the deployment (POLYTIME_NPU_WAIT)");
     }
     if execution.wait { execution.await_deployment(); }
     let operand = unsafe { execution.standby.operand_bytes(callee, file) };
@@ -1282,13 +1265,16 @@ fn serve(execution: &LinearExecution, choice: Choice, callee: u32, operand: Opti
                 Ok(Ok(None)) => declined,
                 Ok(Err(error)) => {
                     execution.phase.store(CPU_ONLY, Ordering::Release);
-                    std::eprintln!("Polytime linear call of callee {callee}: {error}; linear callees keep their CPU \
+                    #[cfg(feature = "tracing")]
+                    ::tracing::warn!("Polytime linear call of callee {callee}: {error}; linear callees keep their CPU \
                         bodies");
+                    #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
                     declined
                 }
                 Err(_) => {
                     execution.phase.store(CPU_ONLY, Ordering::Release);
-                    std::eprintln!("Polytime linear call of callee {callee} panicked; linear callees keep their CPU \
+                    #[cfg(feature = "tracing")]
+                    ::tracing::warn!("Polytime linear call of callee {callee} panicked; linear callees keep their CPU \
                         bodies");
                     declined
                 }

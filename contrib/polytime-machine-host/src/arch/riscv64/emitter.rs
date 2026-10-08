@@ -38,6 +38,15 @@ use crate::{
     record::{Resolved, Waiting},
 };
 
+/// Which file one elementary operand or answer word sits in.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Seat {
+    /// An integer guest register.
+    Integer(::polyasm_format::register::Register),
+    /// A floating guest register.
+    Float(::polyasm_format::register::Register),
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Opened {
     record: u32,
@@ -139,6 +148,132 @@ impl<'lent> Emission<'lent> {
         })
     }
 
+    /// Answers one elementary row by entering its host entry.
+    ///
+    /// The operand words are read whole out of their slots into `a0` and
+    /// `a1`, the return address is kept across the call as a runtime-work
+    /// entry keeps it, and the answer word in `a0` is written whole into the
+    /// answering slot.
+    fn elementary(
+        &mut self,
+        row: Opcode,
+        into: Seat,
+        left: Seat,
+        right: Option<Seat>,
+    ) -> Result<()> {
+        for (argument, seat) in [(Register::A0, Some(left)), (Register::A1, right)] {
+            match seat {
+                None => {}
+                Some(Seat::Integer(register)) => self.assembler.load_guest(GuestLoad {
+                    destination: argument,
+                    source: register,
+                    width: Width::Doubleword,
+                })?,
+                Some(Seat::Float(register)) => self.assembler.ld(IntegerLoad {
+                    destination: argument,
+                    base: register_file(),
+                    offset: floating_offset(register)?,
+                })?,
+            }
+        }
+        self.assembler.addi(IntegerImmediate {
+            destination: Register::Sp,
+            source: Register::Sp,
+            immediate: -16,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: Register::Ra,
+            base: Register::Sp,
+            offset: 0,
+        })?;
+        let transfer = self.assembler.pending_external_call()?;
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(OutOfMemory, "no relocation slot remains for a host entry")
+        };
+        *cell = Some(Pending {
+            source_pc: None,
+            transfer,
+            entered: Entered::Elementary(row),
+        });
+        self.assembler.ld(IntegerLoad {
+            destination: Register::Ra,
+            base: Register::Sp,
+            offset: 0,
+        })?;
+        self.assembler.addi(IntegerImmediate {
+            destination: Register::Sp,
+            source: Register::Sp,
+            immediate: 16,
+        })?;
+        match into {
+            Seat::Integer(register) => self.assembler.store_guest(GuestStore {
+                destination: register,
+                source: Register::A0,
+                width: Width::Doubleword,
+            }),
+            Seat::Float(register) => self.assembler.sd(IntegerStore {
+                source: Register::A0,
+                base: register_file(),
+                offset: floating_offset(register)?,
+            }),
+        }
+    }
+
+    /// Answers one operator row by entering its host entry
+    /// `fn(descriptor, memory) -> u64` with the descriptor address the row's
+    /// register holds in `a0` and a memory word of zero in `a1`, which the
+    /// entry reads as the linear memory this thread publishes, and writes the
+    /// status word in `a0` into guest register zero exactly where the call
+    /// the row is answers.
+    fn operator(&mut self, row: Opcode, descriptor: ::polyasm_format::register::Register) -> Result<()> {
+        self.assembler.load_guest(GuestLoad {
+            destination: Register::A0,
+            source: descriptor,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.addi(IntegerImmediate {
+            destination: Register::A1,
+            source: Register::Zero,
+            immediate: 0,
+        })?;
+        self.assembler.addi(IntegerImmediate {
+            destination: Register::Sp,
+            source: Register::Sp,
+            immediate: -16,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: Register::Ra,
+            base: Register::Sp,
+            offset: 0,
+        })?;
+        let transfer = self.assembler.pending_external_call()?;
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(OutOfMemory, "no relocation slot remains for a host entry")
+        };
+        *cell = Some(Pending {
+            source_pc: None,
+            transfer,
+            entered: Entered::Operator(row),
+        });
+        self.assembler.ld(IntegerLoad {
+            destination: Register::Ra,
+            base: Register::Sp,
+            offset: 0,
+        })?;
+        self.assembler.addi(IntegerImmediate {
+            destination: Register::Sp,
+            source: Register::Sp,
+            immediate: 16,
+        })?;
+        self.assembler.store_guest(GuestStore {
+            destination: ::polyasm_format::register::Register::R0,
+            source: Register::A0,
+            width: Width::Doubleword,
+        })
+    }
+
     /// Returns all RV64GC products written so far.
     #[inline]
     #[must_use]
@@ -185,6 +320,18 @@ impl Environment for Emission<'_> {
             calling.ordinal
         )
     }
+}
+
+/// Answers every operator row through its operator host entry; expanded
+/// over `polyasm_format::operator_table`.
+macro_rules! host_operators {
+    ($($method:ident => $row:ident;)+) => {$(
+        #[doc = concat!("Answers `", stringify!($row), "` through its operator host entry.")]
+        #[inline]
+        fn $method(&mut self, operands: &carried::$row<'_>) -> Result<()> {
+            self.operator(Opcode::$row, operands.argument0.register)
+        }
+    )+};
 }
 
 impl Emitter for Emission<'_> {
@@ -43260,6 +43407,169 @@ impl Emitter for Emission<'_> {
             source: Register::A0,
             width: Width::Doubleword,
         })
+    }
+
+    /// Answers `Fexp64` through its elementary host entry.
+    #[inline]
+    fn emit_Fexp64(&mut self, operands: &carried::Fexp64<'_>) -> Result<()> {
+        let carried::Fexp64 { into, from } = *operands;
+        self.elementary(Opcode::Fexp64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Flog32` through its elementary host entry.
+    #[inline]
+    fn emit_Flog32(&mut self, operands: &carried::Flog32<'_>) -> Result<()> {
+        let carried::Flog32 { into, from } = *operands;
+        self.elementary(Opcode::Flog32, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Flog64` through its elementary host entry.
+    #[inline]
+    fn emit_Flog64(&mut self, operands: &carried::Flog64<'_>) -> Result<()> {
+        let carried::Flog64 { into, from } = *operands;
+        self.elementary(Opcode::Flog64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fsin32` through its elementary host entry.
+    #[inline]
+    fn emit_Fsin32(&mut self, operands: &carried::Fsin32<'_>) -> Result<()> {
+        let carried::Fsin32 { into, from } = *operands;
+        self.elementary(Opcode::Fsin32, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fsin64` through its elementary host entry.
+    #[inline]
+    fn emit_Fsin64(&mut self, operands: &carried::Fsin64<'_>) -> Result<()> {
+        let carried::Fsin64 { into, from } = *operands;
+        self.elementary(Opcode::Fsin64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fcos32` through its elementary host entry.
+    #[inline]
+    fn emit_Fcos32(&mut self, operands: &carried::Fcos32<'_>) -> Result<()> {
+        let carried::Fcos32 { into, from } = *operands;
+        self.elementary(Opcode::Fcos32, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fcos64` through its elementary host entry.
+    #[inline]
+    fn emit_Fcos64(&mut self, operands: &carried::Fcos64<'_>) -> Result<()> {
+        let carried::Fcos64 { into, from } = *operands;
+        self.elementary(Opcode::Fcos64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    ::polyasm_format::operator_table!(host_operators);
+
+    /// Answers `Ftanh32` through its elementary host entry.
+    #[inline]
+    fn emit_Ftanh32(&mut self, operands: &carried::Ftanh32<'_>) -> Result<()> {
+        let carried::Ftanh32 { into, from } = *operands;
+        self.elementary(Opcode::Ftanh32, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Ftanh64` through its elementary host entry.
+    #[inline]
+    fn emit_Ftanh64(&mut self, operands: &carried::Ftanh64<'_>) -> Result<()> {
+        let carried::Ftanh64 { into, from } = *operands;
+        self.elementary(Opcode::Ftanh64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Ferf32` through its elementary host entry.
+    #[inline]
+    fn emit_Ferf32(&mut self, operands: &carried::Ferf32<'_>) -> Result<()> {
+        let carried::Ferf32 { into, from } = *operands;
+        self.elementary(Opcode::Ferf32, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Ferf64` through its elementary host entry.
+    #[inline]
+    fn emit_Ferf64(&mut self, operands: &carried::Ferf64<'_>) -> Result<()> {
+        let carried::Ferf64 { into, from } = *operands;
+        self.elementary(Opcode::Ferf64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fround32` through its elementary host entry.
+    #[inline]
+    fn emit_Fround32(&mut self, operands: &carried::Fround32<'_>) -> Result<()> {
+        let carried::Fround32 { into, from } = *operands;
+        self.elementary(Opcode::Fround32, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fround64` through its elementary host entry.
+    #[inline]
+    fn emit_Fround64(&mut self, operands: &carried::Fround64<'_>) -> Result<()> {
+        let carried::Fround64 { into, from } = *operands;
+        self.elementary(Opcode::Fround64, Seat::Float(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Fpow32` through its elementary host entry.
+    #[inline]
+    fn emit_Fpow32(&mut self, operands: &carried::Fpow32<'_>) -> Result<()> {
+        let carried::Fpow32 { into, lhs, rhs } = *operands;
+        self.elementary(Opcode::Fpow32, Seat::Float(into.register), Seat::Float(lhs.register), Some(Seat::Float(rhs.register)))
+    }
+
+    /// Answers `Fpow64` through its elementary host entry.
+    #[inline]
+    fn emit_Fpow64(&mut self, operands: &carried::Fpow64<'_>) -> Result<()> {
+        let carried::Fpow64 { into, lhs, rhs } = *operands;
+        self.elementary(Opcode::Fpow64, Seat::Float(into.register), Seat::Float(lhs.register), Some(Seat::Float(rhs.register)))
+    }
+
+    /// Answers `F32FromF16` through its elementary host entry.
+    #[inline]
+    fn emit_F32FromF16(&mut self, operands: &carried::F32FromF16<'_>) -> Result<()> {
+        let carried::F32FromF16 { into, from } = *operands;
+        self.elementary(Opcode::F32FromF16, Seat::Float(into.register), Seat::Integer(from.register), None)
+    }
+
+    /// Answers `F32FromBf16` through its elementary host entry.
+    #[inline]
+    fn emit_F32FromBf16(&mut self, operands: &carried::F32FromBf16<'_>) -> Result<()> {
+        let carried::F32FromBf16 { into, from } = *operands;
+        self.elementary(Opcode::F32FromBf16, Seat::Float(into.register), Seat::Integer(from.register), None)
+    }
+
+    /// Answers `F32FromF8E4m3` through its elementary host entry.
+    #[inline]
+    fn emit_F32FromF8E4m3(&mut self, operands: &carried::F32FromF8E4m3<'_>) -> Result<()> {
+        let carried::F32FromF8E4m3 { into, from } = *operands;
+        self.elementary(Opcode::F32FromF8E4m3, Seat::Float(into.register), Seat::Integer(from.register), None)
+    }
+
+    /// Answers `F32FromF8E5m2` through its elementary host entry.
+    #[inline]
+    fn emit_F32FromF8E5m2(&mut self, operands: &carried::F32FromF8E5m2<'_>) -> Result<()> {
+        let carried::F32FromF8E5m2 { into, from } = *operands;
+        self.elementary(Opcode::F32FromF8E5m2, Seat::Float(into.register), Seat::Integer(from.register), None)
+    }
+
+    /// Answers `F16FromF32` through its elementary host entry.
+    #[inline]
+    fn emit_F16FromF32(&mut self, operands: &carried::F16FromF32<'_>) -> Result<()> {
+        let carried::F16FromF32 { into, from } = *operands;
+        self.elementary(Opcode::F16FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `Bf16FromF32` through its elementary host entry.
+    #[inline]
+    fn emit_Bf16FromF32(&mut self, operands: &carried::Bf16FromF32<'_>) -> Result<()> {
+        let carried::Bf16FromF32 { into, from } = *operands;
+        self.elementary(Opcode::Bf16FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `F8E4m3FromF32` through its elementary host entry.
+    #[inline]
+    fn emit_F8E4m3FromF32(&mut self, operands: &carried::F8E4m3FromF32<'_>) -> Result<()> {
+        let carried::F8E4m3FromF32 { into, from } = *operands;
+        self.elementary(Opcode::F8E4m3FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+    }
+
+    /// Answers `F8E5m2FromF32` through its elementary host entry.
+    #[inline]
+    fn emit_F8E5m2FromF32(&mut self, operands: &carried::F8E5m2FromF32<'_>) -> Result<()> {
+        let carried::F8E5m2FromF32 { into, from } = *operands;
+        self.elementary(Opcode::F8E5m2FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
     }
 
     #[inline]

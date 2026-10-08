@@ -1,6 +1,6 @@
 # 자체 elementwise·reduce·RoPE·argmax·구성 leaf 선택
 
-`contrib/polytime-fxb-compiler/src/native_codegen/structure.rs`는 PolyASM record 하나를 dataflow 요약으로 읽고, `native_codegen/kernel.rs::kernels`가 요약에서 장치 kernel을 고른다. `find_binary_functions`·`find_silu_functions`·`find_scalar_array_functions`·`find_array_functions`·`find_reduction_functions`·`find_square_sum_functions`·`find_pairwise_functions`·`find_argmax_functions`·`find_array_comparison_functions`·`find_scalar_expression_functions`가 이 목록을 읽어 `descriptor.rs`에 callable을 넘긴다. 선택 기준은 계산 구조이고, register 배정·unroll 폭·나머지 루프·pointer/index induction·frame spill이 달라도 선택 결과는 같다.
+`contrib/polytime-machine-npu/src/compiler/native_codegen/structure.rs`는 PolyASM record 하나를 dataflow 요약으로 읽고, `native_codegen/kernel.rs::kernels`가 요약에서 장치 kernel을 고른다. `find_binary_functions`·`find_silu_functions`·`find_scalar_array_functions`·`find_array_functions`·`find_reduction_functions`·`find_square_sum_functions`·`find_pairwise_functions`·`find_argmax_functions`·`find_array_comparison_functions`·`find_scalar_expression_functions`가 이 목록을 읽어 `descriptor.rs`에 callable을 넘긴다. 선택 기준은 계산 구조이고, register 배정·unroll 폭·나머지 루프·pointer/index induction·frame spill이 달라도 선택 결과는 같다.
 
 ## Dataflow 요약
 
@@ -78,13 +78,12 @@ Stage entry는 marker 호출의 callee다(`source.rs::EntrySelector`). `{"case":
 
 ## 수치 경계
 
-- Native EDF 서빙의 하드웨어 수치는 [OWN_EDF_SERVE.md](OWN_EDF_SERVE.md)에 있다.
 - 장치 reduction은 네 값 tree 순서로 더하고, source는 원소 순서로 더한다. RMS 역수의 BF16 결과는 Qwen 서빙에서 두 순서의 token id를 같게 유지한다.
 - SigmoidMul의 BF16 출력은 Add 계열 cast 설정(`+0x100`, `+0x10d`)을 쓰고, Mul·Div는 `+0x1c2 = 0x16` cast를 쓴다.
 - `project_with_bias`·`normalize`의 bias 덧셈과 row 복사는 stage 본문에 inline된 루프로 PE AArch64에서 실행된다.
 
 ```sh
-rg -n 'fn summarize|fn run_loop|fn specialize|fn fill' contrib/polytime-fxb-compiler/src/native_codegen/structure.rs
-rg -n 'fn elementwise|fn reduction|fn reduced_expression|fn argmax|fn pairwise' contrib/polytime-fxb-compiler/src/native_codegen/kernel.rs
-rg -n 'fn row_moves|fn transpose|fn pair_rows|fn norm_rows|fn softmax|fn attention' contrib/polytime-fxb-compiler/src/native_codegen/composite.rs
+rg -n 'fn summarize|fn run_loop|fn specialize|fn fill' contrib/polytime-machine-npu/src/compiler/native_codegen/structure.rs
+rg -n 'fn elementwise|fn reduction|fn reduced_expression|fn argmax|fn pairwise' contrib/polytime-machine-npu/src/compiler/native_codegen/kernel.rs
+rg -n 'fn row_moves|fn transpose|fn pair_rows|fn norm_rows|fn softmax|fn attention' contrib/polytime-machine-npu/src/compiler/native_codegen/composite.rs
 ```

@@ -27,9 +27,12 @@ mod layout;
 mod lock;
 mod object;
 mod parquet;
+mod rows;
 mod side;
 mod stage;
 mod stats;
+#[cfg(feature = "store")]
+pub mod store;
 mod table;
 mod thrift;
 #[cfg(feature = "works")]
@@ -55,6 +58,7 @@ use wasm_direct_core::{
 
 pub use crate::{
     parquet::{ColumnExtent, Physical},
+    rows::Values,
     side::Ordered,
 };
 use crate::{
@@ -153,6 +157,70 @@ impl Filesystem {
     /// Opens the filesystem stored under `root`.
     pub const fn new(root: &'static str) -> Self {
         Self { root }
+    }
+
+    /// The directory this filesystem lives under.
+    pub const fn root(&self) -> &'static str {
+        self.root
+    }
+
+    /// The object key a host path names when the path is a published object
+    /// of this root, `<root>/objects/<first two key digits>/<key>`.
+    pub fn object_key<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let rest = path.strip_prefix(self.root)?.strip_prefix("/objects/")?;
+        let (shard, key) = rest.split_once('/')?;
+        (object::is_key(key) && key.get(..2) == Some(shard)).then_some(key)
+    }
+
+    /// The host directory of the table rows of the fs directory `directory`,
+    /// each name segment inside its bucket: what a host watcher of that
+    /// directory's rows watches.
+    pub fn table_path(&self, directory: &str) -> String {
+        layout::table(self.root, directory)
+    }
+
+    /// Whether a host path names a table row of this root.
+    pub fn is_row(&self, path: &str) -> bool {
+        path.strip_prefix(self.root).is_some_and(|rest| rest.starts_with("/table/") && rest.ends_with(layout::SUFFIX))
+    }
+
+    /// The host path of the published object `key`: an immutable file whose
+    /// bytes hash to `key`, for `dlopen`, file mappings and the edge to a
+    /// host tool. `None` when no object stands under `key`, which includes
+    /// contents a table row carries itself.
+    #[cfg(feature = "std")]
+    pub fn object_path(&self, key: &str) -> Option<String> {
+        if !object::is_key(key) {
+            return None;
+        }
+        let path = layout::object(self.root, key);
+        std::path::Path::new(&path).is_file().then_some(path)
+    }
+
+    /// Publishes the contents behind `name` as an immutable object for a
+    /// host loader, and answers the captured row with its object path.
+    /// Contents carried by the row use the same staged publication as a
+    /// larger object. The row keeps its existing representation.
+    pub async fn materialize(&self, name: &str) -> Result<(Stat, String)> {
+        let started = clock::micros().await?;
+        let mut note = Note::new("materialize", name);
+        let result = async {
+            let row = table::load(self.root, layout::file(name)?, true).await?;
+            note.object.clone_from(&row.object);
+            note.length = row.size;
+            if let Some(contents) = &row.contents {
+                let token = clock::token().await?;
+                let stem = stage::stem(&token, 'o', 0);
+                let pending = object::prepare(self.root, row.object.clone(), contents,
+                    started, &stem, stage::Hold::Open).await?;
+                object::commit(self.root, pending.into_iter().collect(), Vec::new()).await?;
+            }
+            let path = layout::object(self.root, &row.object);
+            Ok((Stat { object: row.object, size: row.size,
+                created: row.created, modified: row.modified }, path))
+        }.await;
+        self.finish(started, note, &result, false).await;
+        result
     }
 
     async fn finish<T>(&self, started: i64, note: Note<'_>, result: &Result<T>, mutation: bool) {
@@ -309,7 +377,7 @@ impl Filesystem {
         let mut note = Note::new("read_object", "");
         note.object = key.to_string();
         let result = async {
-            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            if !object::is_key(key) {
                 bail!(InvalidInput, "invalid object key");
             }
             note.length = object::read_parts(self.root, key, visit).await?;
@@ -537,7 +605,7 @@ impl Filesystem {
         note.object = key.to_string();
         note.offset = offset;
         let result = async {
-            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            if !object::is_key(key) {
                 bail!(InvalidInput, "invalid object key");
             }
             object::read_into(self.root, key, offset, length, buffer).await

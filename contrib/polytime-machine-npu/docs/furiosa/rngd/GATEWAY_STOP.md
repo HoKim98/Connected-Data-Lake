@@ -1,6 +1,6 @@
 # Gateway 종료와 장치 반환
 
-`wasm-direct gateway`의 NPU 배치는 `OffloadModule`의 `Arc<Execution>`이 소유한다. 마지막 소유자가 내려가면 `Execution`, `Deployed`, `ResidentProgram`, `RngdSession`, `DeviceClaim::drop` 순서로 해제되고, `DeviceClaim::release`가 모듈 refcnt 0에서 `delete_module`로 자체 모듈을 내린다([DEVICE_CLAIM.md](DEVICE_CLAIM.md)).
+`wasm-direct gateway`의 NPU 배치는 `OffloadModule`의 `Arc<Execution>`이 소유한다. 마지막 소유자가 내려가면 `Execution`, `Deployed`, `ResidentProgram`, `RngdSession`, held group의 `polylogy::Claim::drop` 순서로 해제되고, 그 release가 모듈 refcnt 0에서 `delete_module`로 자체 모듈을 내린다([DEVICE_CLAIM.md](DEVICE_CLAIM.md)).
 
 ## 처리기 해제
 

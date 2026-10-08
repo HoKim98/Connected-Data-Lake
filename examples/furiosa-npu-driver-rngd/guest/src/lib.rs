@@ -21,7 +21,7 @@
 pub mod identity;
 pub mod manage;
 pub mod node;
-pub mod serve;
+pub mod table;
 pub mod transfer;
 
 /// The code the kernel boundary carries for a contract this crate does not

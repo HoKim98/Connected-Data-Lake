@@ -25,7 +25,8 @@ use crate::{
         FloatAccess, IntegerAccess, Packing, Run,
         RunExtent::{Counted, Fixed},
         Span::{Eight, Four, One, Sixteen, SixtyFour, ThirtyTwo, Two},
-        Touch, atomic, compares, copies, fills, float, integer, vector,
+        Touch, atomic, compares, copies, described, fills, float, integer,
+        vector,
     },
     bank::Banks,
     executable::{AtomicOperation, ByteOrder},
@@ -208,7 +209,7 @@ macro_rules! define_opcodes {
             pub const fn access(self) -> Option<Access> {
                 match self.touch() {
                     Some(Touch::Access(access)) => Some(access),
-                    Some(Touch::Run(_)) | None => None,
+                    Some(Touch::Run(_) | Touch::Described) | None => None,
                 }
             }
 
@@ -225,7 +226,7 @@ macro_rules! define_opcodes {
             pub const fn run(self) -> Option<Run> {
                 match self.touch() {
                     Some(Touch::Run(run)) => Some(run),
-                    Some(Touch::Access(_)) | None => None,
+                    Some(Touch::Access(_) | Touch::Described) | None => None,
                 }
             }
 
@@ -2504,6 +2505,83 @@ macro_rules! opcode_registry {
                 XRestore64 = 5152 => IntegerRestore => [Integer] => None;
                 Bswap16 = 5153 => TwoRegisters => [Integer Integer] => None;
                 Fexp32 = 5154 => TwoRegisters => [Float Float] => None;
+                // The elementary functions of ISO C `<math.h>` and the
+                // narrow float formats, one row each. Every machine answers
+                // them with the one reference in `polytime-core`'s
+                // `elementary` module, so all lanes agree bit for bit.
+                Fexp64 = 5155 => TwoRegisters => [Float Float] => None;
+                Flog32 = 5156 => TwoRegisters => [Float Float] => None;
+                Flog64 = 5157 => TwoRegisters => [Float Float] => None;
+                Fsin32 = 5158 => TwoRegisters => [Float Float] => None;
+                Fsin64 = 5159 => TwoRegisters => [Float Float] => None;
+                Fcos32 = 5160 => TwoRegisters => [Float Float] => None;
+                Fcos64 = 5161 => TwoRegisters => [Float Float] => None;
+                Ftanh32 = 5162 => TwoRegisters => [Float Float] => None;
+                Ftanh64 = 5163 => TwoRegisters => [Float Float] => None;
+                Ferf32 = 5164 => TwoRegisters => [Float Float] => None;
+                Ferf64 = 5165 => TwoRegisters => [Float Float] => None;
+                Fround32 = 5166 => TwoRegisters => [Float Float] => None;
+                Fround64 = 5167 => TwoRegisters => [Float Float] => None;
+                Fpow32 = 5168 => ThreeRegisters => [Float Float Float] => None;
+                Fpow64 = 5169 => ThreeRegisters => [Float Float Float] => None;
+                F32FromF16 = 5170 => TwoRegisters => [Float Integer] => None;
+                F16FromF32 = 5171 => TwoRegisters => [Integer Float] => None;
+                F32FromBf16 = 5172 => TwoRegisters => [Float Integer] => None;
+                Bf16FromF32 = 5173 => TwoRegisters => [Integer Float] => None;
+                F32FromF8E4m3 = 5174 => TwoRegisters => [Float Integer] => None;
+                F8E4m3FromF32 = 5175 => TwoRegisters => [Integer Float] => None;
+                F32FromF8E5m2 = 5176 => TwoRegisters => [Float Integer] => None;
+                F8E5m2FromF32 = 5177 => TwoRegisters => [Integer Float] => None;
+                // The common operations, one row each. The register holds the
+                // guest address of the row's descriptor and the record is the
+                // portable body the guest called, so a row executes what
+                // `Call1 descriptor, record` executes and states by its tag
+                // which operator that body computes. `crate::operator` holds
+                // the descriptor layout, the encodings and the op codes.
+                Gemm = 5184 => OneRegisterRecord => [Integer] => None
+                    => described();
+                GemmGrouped = 5185 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Convolve = 5186 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Pool = 5187 => OneRegisterRecord => [Integer] => None
+                    => described();
+                MapUnary = 5188 => OneRegisterRecord => [Integer] => None
+                    => described();
+                MapBinary = 5189 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Select = 5190 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Gated = 5191 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Normalize = 5192 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Softmax = 5193 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Reduce = 5194 => OneRegisterRecord => [Integer] => None
+                    => described();
+                TopK = 5195 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Scan = 5196 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Rotate = 5197 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Gather = 5198 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Scatter = 5199 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Convert = 5200 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Fill = 5201 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Attend = 5202 => OneRegisterRecord => [Integer] => None
+                    => described();
+                MapTernary = 5203 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Quantize = 5204 => OneRegisterRecord => [Integer] => None
+                    => described();
+                Compact = 5205 => OneRegisterRecord => [Integer] => None
+                    => described();
                 PacketDataLoad8Abs = 5376 => PacketAbsolute
                     => [Integer Integer] => Some(Signed);
                 PacketDataLoad16BeAbs = 5377 => PacketAbsolute

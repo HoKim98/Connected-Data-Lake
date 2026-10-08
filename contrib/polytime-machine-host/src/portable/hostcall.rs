@@ -26,6 +26,19 @@ pub trait PortableHost {
     /// Returns whether this provider implements `id`.
     fn supports(&self, id: Id) -> bool;
 
+    /// Performs one runtime-work row: `operand` is the work identity the row
+    /// names, where it names one, and the answer is the identity a reading
+    /// row writes. A provider that drives no runtime work refuses it.
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        _opcode: ::polyasm_format::executable::Opcode,
+        _operand: u64,
+        site: Option<Site>,
+    ) -> Result<u64> {
+        Err(failure(ErrorKind::UnsupportedSyscall, site))
+    }
+
     /// Executes one operation the caller admits.
     ///
     /// The default forwards to [`Self::call`], which checks everything
@@ -213,6 +226,16 @@ where
     #[inline]
     fn supports(&self, id: Id) -> bool {
         T::supports(*self, id)
+    }
+
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+        site: Option<Site>,
+    ) -> Result<u64> {
+        T::runtime_work(*self, opcode, operand, site)
     }
 
     #[inline(always)]

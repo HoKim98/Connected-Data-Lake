@@ -17,7 +17,7 @@ use core::time::Duration;
 
 use polylogy_graph::{
     AcceleratorClass, Demand, Lease, LeaseMode, LeasedDevice, Placement,
-    PreviousBinding, VmHandle, id,
+    PreviousBinding, VmHandle, Window, id,
 };
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{builtins, error::ErrorKind};
@@ -323,6 +323,8 @@ impl<'a> Ledger<'a> {
                     .and_then(|g| g.parse().ok()),
                 numa_node: survey.function.numa,
                 kube: None,
+                record: BTreeMap::new(),
+                windows: Vec::new(),
             })
             .collect();
         let mut lease = Lease {
@@ -331,6 +333,7 @@ impl<'a> Ledger<'a> {
             machine,
             holder: request.holder.clone(),
             mode: demand.mode,
+            form: demand.forms.first().copied().unwrap_or_default(),
             devices,
             acquired_unix_ms: now,
             renewed_unix_ms: now,
@@ -370,6 +373,7 @@ impl<'a> Ledger<'a> {
             lock::release_all(external).await;
             return Err(error);
         }
+        self.snapshot(&mut lease, &class).await?;
         self.store(&lease).await?;
         lock::release_all(external).await;
         Ok(Report { lease, outcomes })
@@ -428,6 +432,7 @@ impl<'a> Ledger<'a> {
             machine: String::from(machine),
             holder: request.holder.clone(),
             mode: request.demand.mode,
+            form: request.demand.forms.first().copied().unwrap_or_default(),
             devices,
             acquired_unix_ms: now,
             renewed_unix_ms: now,
@@ -542,6 +547,29 @@ impl<'a> Ledger<'a> {
                 .unwrap_or_else(|| self.config.ready_secs.saturating_mul(1000));
             for bdf in &fresh {
                 self.ready(class, bdf, wait).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The device record (the class's `record_attributes` under each
+    /// function's management device) and the BAR windows of every leased
+    /// function, as the grant brought them up.
+    async fn snapshot(&self, lease: &mut Lease, class: &AcceleratorClass) -> Result<()> {
+        for device in lease.devices.iter_mut().filter(|device| !device.bdf.is_empty()) {
+            if let Some(management) = &class.management_class
+                && !class.record_attributes.is_empty()
+                && let Some(name) = management_device(self.config, class, &device.bdf).await?
+            {
+                for attribute in &class.record_attributes {
+                    let path = format!("{}/class/{management}/{name}/{attribute}", self.config.sysfs);
+                    if let Some(text) = attr::text_opt(&path).await? {
+                        device.record.insert(attribute.clone(), text);
+                    }
+                }
+            }
+            if let Some(text) = attr::text_opt(&format!("{}/resource", self.config.device(&device.bdf))).await? {
+                device.windows = windows(&text);
             }
         }
         Ok(())
@@ -869,6 +897,22 @@ pub async fn standing(
             by: format!("driver {driver}"),
         },
     })
+}
+
+/// The memory BARs of a function's sysfs `resource` file: one
+/// `start end flags` line per BAR, the six BARs first.
+fn windows(text: &str) -> Vec<Window> {
+    let hex = |word: &str| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok();
+    text.lines()
+        .take(6)
+        .zip(0_u32..)
+        .filter_map(|(line, bar)| {
+            let mut words = line.split_whitespace();
+            let start = hex(words.next()?)?;
+            let end = hex(words.next()?)?;
+            (start != 0 && end > start).then(|| Window { bar, bus_address: start, bytes: end - start + 1 })
+        })
+        .collect()
 }
 
 /// The management class device that names a function: the class's

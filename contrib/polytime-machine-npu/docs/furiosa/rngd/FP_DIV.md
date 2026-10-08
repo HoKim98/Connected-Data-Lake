@@ -22,10 +22,10 @@ exponent = E_left - E_right + 127 - (q < 2^25)
 
 보유 quotient bit와 remainder는 nearest-even 반올림을 구성한다. `0x7dac8bc..958`은 subnormal 입력을 부호 있는 0으로, NaN을 `0x7fc00000`으로 정규화한다. `0x7daca99..ad6`은 출력 class를 적용한다. `FloatOp::DivF` formatter `0x7906ba5`와 `FpDivOp::DivF` formatter `0x7906240`는 BinaryArgMode payload를 사용한다.
 
-자체 `contrib/polytime-fxb-compiler/src/native_scalar.rs`는 `ScalarOperation::Div`를 `device_vector::BinaryOperation::Div`에 연결한다. `device_vector.rs::binary_configuration`은 Main `+0x360`에 FPU mode1을, RF reader에 우항을, FP32 packet 변환에 입출력 폭을 배치한다. Standalone divider와 FPU route의 전체 Main offset은 [VECTOR_FIELDS.md](VECTOR_FIELDS.md)에 있다.
+자체 `contrib/polytime-machine-npu/src/compiler/native_scalar.rs`는 `ScalarOperation::Div`를 `device_vector::BinaryOperation::Div`에 연결한다. `device_vector.rs::binary_configuration`은 Main `+0x360`에 FPU mode1을, RF reader에 우항을, FP32 packet 변환에 입출력 폭을 배치한다. Standalone divider와 FPU route의 전체 Main offset은 [VECTOR_FIELDS.md](VECTOR_FIELDS.md)에 있다.
 
 ```sh
 RNGD_ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so
 objdump -d -Mintel --start-address=0x7dac8a0 --stop-address=0x7dacad7 "$RNGD_ELF"
-rg -n 'ScalarOperation::Div|BinaryOperation::Div|0x360' contrib/polytime-fxb-compiler/src/{native_scalar,device_vector}.rs
+rg -n 'ScalarOperation::Div|BinaryOperation::Div|0x360' contrib/polytime-machine-npu/src/compiler/{native_scalar,device_vector}.rs
 ```

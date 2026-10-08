@@ -22,5 +22,5 @@
 serve profile(µs): mid T=112 stage당 BF16 합 6회 39.5, SiLU·곱 18.0(따로 25.3), RoPE 48; 구간 RMSNorm 43; T=1 SiLU·곱 7.1(따로 8.4). 정지한 batch는 TUC head·tail을 `0x40ffe0`에 쓰고 status 37이다. `POLYTIME_NORM_PHASES` 주소에 구간 본문이 phase 0..4(setup, 역수, descriptor, batch, 출력)와 제곱합 phase 8..12의 `{count, ticks}`를 쌓는다.
 
 ```sh
-rg -n 'fn pair_main|fn silu_main|fn narrow_main|pub fn emit_rms_norm|pub fn emit_shared|RUN_SET' contrib/polytime-fxb-compiler/src/native_stream.rs
+rg -n 'fn pair_main|fn silu_main|fn narrow_main|pub fn emit_rms_norm|pub fn emit_shared|RUN_SET' contrib/polytime-machine-npu/src/compiler/native_stream.rs
 ```

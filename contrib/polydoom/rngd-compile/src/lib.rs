@@ -170,6 +170,7 @@ fn call_opcode(opcode: Opcode) -> bool {
             | Opcode::Call2
             | Opcode::Call3
             | Opcode::Call4
+            | polyasm_format::operator_rows!()
     )
 }
 

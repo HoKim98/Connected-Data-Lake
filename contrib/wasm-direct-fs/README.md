@@ -88,7 +88,12 @@ type is `Filesystem`, rooted at one host directory; `Stat`, `Columns`,
   passes `RETAIN` (`object.rs`), each under its shard lock.
 - Reads take the object size from the table row: one `open`, one `pread`
   per 1 MiB part and one `close`, with zero `statx` calls
-  (`object::read_known`, `object::read_into`).
+  (`object::read_known`, `object::read_into`). A whole read reserves the
+  row's size once, so every part lands in place.
+- `object_key(path)` answers the key a host path of `objects/` names,
+  `is_row(path)` whether a host path is a table row, and, with `std`,
+  `object_path(key)` the host path of a published object: the file a loader
+  maps or `dlopen`s and a runtime classifies guest reads by.
 
 ### stats
 
@@ -176,6 +181,29 @@ type is `Filesystem`, rooted at one host directory; `Stat`, `Columns`,
 - Every host read moves at most 1 MiB at a time.
 - `Filesystem::side_by_side(futures, width)` awaits futures in order with at
   most `width` in flight, all under the awaiting task's own waker.
+- `publish_rows(area, columns)` writes one Parquet row file
+  `<area>/date=YYYY-MM-DD/<HHMMSS>-<micros>-<token>.parquet` from
+  `Values` columns (texts, integers, microsecond instants): the
+  `telemetry/` and `usage/` rows a runtime records beside `stats/`. A row
+  file is an ordinary file, so `list`, `columns` and `read_column` serve it.
+
+## Host processes
+
+The `store` feature serves host code that calls the filesystem from plain
+functions (the gateway, the compiler, the AOT lane, the offload runtime):
+
+- `store::attach(root)` names the root of the process (the gateway attaches
+  its `--fs-root`; the first root stays), `store::attached()` answers it, and
+  `store::attached_or_default()` attaches `$XDG_CACHE_HOME/wasm-direct-fs`
+  (else `$HOME/.cache/wasm-direct-fs`) for a process that names none.
+- `Store` runs each command on a thread of its own, which drives it on a
+  wasm-direct runtime of its own, so callers inside a runtime and outside one
+  wait the same way and callers on several threads run side by side:
+  `read`, `read_range`, `read_object`, `stat`, `names`, `entries`, `write`,
+  `write_if`, `delete`, `publish_rows`, `object_path`, `file_path`.
+- `Store::writer(name)` answers a `std::io::Write` whose bytes stream to the
+  object as they arrive, 1 MiB per part; `Writer::finish` publishes the file
+  and answers its key.
 
 ## Atomicity
 

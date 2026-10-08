@@ -9,7 +9,6 @@ use wasm_direct_core as _;
 use polyasm::property::{EBPF, arch, require_always};
 
 #[cfg(not(feature = "std"))]
-#[inline(never)]
 fn floating() -> f32 {
     1.25_f32 + 2.5_f32
 }

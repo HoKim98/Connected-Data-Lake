@@ -299,6 +299,43 @@ pub trait Environment {
         Ok(false)
     }
 
+    /// Performs one runtime-work row: `operand` is the work identity the row
+    /// names, where it names one, and the answer is the identity a reading
+    /// row writes.
+    ///
+    /// A work belongs to the host driving the guest, so an environment that
+    /// lends no such host refuses the row by name.
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        _operand: u64,
+    ) -> Result<u64> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "`{opcode:?}` requires the runtime-work host, which this \
+             environment does not carry"
+        )
+    }
+
+    /// Observes one retired step: the record it belongs to and the index of
+    /// the step within that record's body.
+    ///
+    /// Empty by default. The stepping loop is generic over its environment,
+    /// so an environment that observes nothing folds the call away and pays
+    /// nothing for it; [`crate::observe::Observed`] is the environment that
+    /// observes.
+    #[inline]
+    fn retired(&mut self, _record: u32, _index: u32) {}
+
+    /// Observes the entry into one record, with its arguments in place.
+    #[inline]
+    fn entered(&mut self, _record: u32) {}
+
+    /// Observes the return out of the innermost entered record.
+    #[inline]
+    fn returned(&mut self) {}
+
     /// Answers the host call one guest syscall names.
     ///
     /// The answer is written into `answers` and its length returned, so an
@@ -434,6 +471,34 @@ impl<T: Environment + ?Sized> Environment for &mut T {
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
         (**self).call(calling)
     }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+    ) -> Result<u64> {
+        (**self).runtime_work(opcode, operand)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn retired(&mut self, record: u32, index: u32) {
+        (**self).retired(record, index);
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn entered(&mut self, record: u32) {
+        (**self).entered(record);
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn returned(&mut self) {
+        (**self).returned();
+    }
 }
 
 /// An owned box is the environment it holds.
@@ -507,6 +572,34 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
     #[inline]
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
         (**self).call(calling)
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+    ) -> Result<u64> {
+        (**self).runtime_work(opcode, operand)
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn retired(&mut self, record: u32, index: u32) {
+        (**self).retired(record, index);
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn entered(&mut self, record: u32) {
+        (**self).entered(record);
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn returned(&mut self) {
+        (**self).returned();
     }
 }
 

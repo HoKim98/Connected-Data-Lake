@@ -95,7 +95,6 @@ pub fn q6(shipdate: &[u8], discount: &[u8], quantity: &[u8], price: &[u8], bound
 /// its overflow. The shortest column decides the rows; the ship date
 /// decides first, the other columns load only for the rows it lets through,
 /// and each range check is one unsigned compare of wrapped differences.
-#[inline(never)]
 pub fn q6_scan(
     dates: &[[u8; 4]],
     discounts: &[[u8; 8]],

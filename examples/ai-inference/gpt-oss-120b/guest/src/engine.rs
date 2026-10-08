@@ -18,7 +18,7 @@ use wasm_direct_service_ai_inference_protocol::{
     response::Finish,
 };
 
-use crate::{checkpoint, consts::*, stage_model};
+use crate::{checkpoint, consts::*, model};
 
 /// Why one request produced no completion.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -235,7 +235,7 @@ pub fn infer(
             samples: Vec::new(),
         });
     }
-    let (produced, finish, samples, cached_prompt_tokens) = stage_model::generate(
+    let (produced, finish, samples, cached_prompt_tokens) = model::generate(
         &placement.model, &tokens, limit, placement.context,
         request.logprobs.then_some(request.top_logprobs),
     ).ok_or(Refusal::DecodeRefused)?;

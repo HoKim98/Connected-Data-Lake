@@ -1,5 +1,7 @@
 //! Token transitions for the served Harmony assistant grammar.
 
+use wasm_direct_core::math::{kernel::code, op::{self, View}};
+
 #[derive(Clone, Copy)]
 enum Phase {
     ChannelMarker, Channel, CommentarySuffix, CommentaryTail,
@@ -14,36 +16,53 @@ impl Harmony {
     /// The grammar position before the first assistant token.
     pub fn new() -> Self { Self { phase: Phase::ChannelMarker } }
 
-    fn allows(&self, token: usize) -> bool {
+    /// The tokens the grammar allows next: every id below the first bound
+    /// (the ordinary text tokens) and the listed special tokens.
+    fn set(&self) -> (usize, &'static [i64]) {
         match self.phase {
-            Phase::ChannelMarker => token == 200_005,
-            Phase::Channel => matches!(token, 35_644 | 17_196 | 12_606),
-            Phase::CommentarySuffix => token == 815,
-            Phase::CommentaryTail => matches!(token, 316 | 200_008),
-            Phase::RecipientEquals => token == 28,
-            Phase::RecipientName => token == 44_580,
-            Phase::FunctionStart => token < 200_000,
-            Phase::FunctionName => token < 200_000 || matches!(token, 200_003 | 200_008),
-            Phase::Format => token == 4108,
-            Phase::Message => token == 200_008,
-            Phase::Body => token < 200_000 || matches!(token, 200_007 | 200_002 | 200_012),
-            Phase::Start => token == 200_006,
-            Phase::Assistant => token == 173_781,
+            Phase::ChannelMarker => (0, &[200_005]),
+            Phase::Channel => (0, &[35_644, 17_196, 12_606]),
+            Phase::CommentarySuffix => (0, &[815]),
+            Phase::CommentaryTail => (0, &[316, 200_008]),
+            Phase::RecipientEquals => (0, &[28]),
+            Phase::RecipientName => (0, &[44_580]),
+            Phase::FunctionStart => (200_000, &[]),
+            Phase::FunctionName => (200_000, &[200_003, 200_008]),
+            Phase::Format => (0, &[4108]),
+            Phase::Message => (0, &[200_008]),
+            Phase::Body => (200_000, &[200_007, 200_002, 200_012]),
+            Phase::Start => (0, &[200_006]),
+            Phase::Assistant => (0, &[173_781]),
         }
     }
 
-    /// Writes 1 for each token the grammar allows next and 0 elsewhere.
-    pub fn allowed(&self, row: &mut [u8]) {
-        for (token, value) in row.iter_mut().enumerate() {
-            *value = u8::from(self.allows(token));
+    /// Writes true into the BOOL8 row `allowed` for each token the grammar
+    /// allows next and false elsewhere (the grammar's token bitmask): the
+    /// text range and the rest as two `Fill` rows, the listed special
+    /// tokens as one `Scatter` row.
+    pub fn allowed(&self, allowed: View) -> Option<()> {
+        let width = allowed.extents[0];
+        let (bound, listed) = self.set();
+        let below = bound.min(width);
+        if below > 0 {
+            op::full(allowed.slice(0, 0, below, 1), 1.0).ok()?;
         }
-    }
-
-    /// Replaces each logit the grammar refuses with BF16 negative infinity.
-    pub fn mask(&self, logits: &mut [u16]) {
-        for (token, value) in logits.iter_mut().enumerate() {
-            if !self.allows(token) { *value = 0xff80; }
+        if below < width {
+            op::full(allowed.slice(0, below, width, 1), 0.0).ok()?;
         }
+        let mut held = [0_i64; 3];
+        let mut count = 0;
+        for &token in listed {
+            if usize::try_from(token).is_ok_and(|token| token < width) {
+                held[count] = token;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let ones = [true; 3];
+            op::index_copy(allowed, 0, View::of(&held[..count], code::I64), View::of(&ones[..count], code::BOOL8)).ok()?;
+        }
+        Some(())
     }
 
     /// Moves past the selected token.

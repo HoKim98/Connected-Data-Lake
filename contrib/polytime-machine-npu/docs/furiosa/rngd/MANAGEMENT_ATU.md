@@ -52,11 +52,13 @@ PE 주소 창 i(`0x80_0000_0000+i<<32`, i<16)는 PE-ATU entry i로 번역된다.
 | 6 | `renegade_oatu_default_slave_set` | 16 |
 | 102, 103 | `renegade_npu_init(mask,vid,size,addr)`, `renegade_npu_deinit(mask)` | 8, 9 |
 
+관리 kernel은 PE마다 owner word(`0x838178+pe*0x30+12`, 빈 PE는 `-1`)를 둔다. 102가 owner를 기록하고 103이 `-1`로 되돌린다. `renegade_pe_atu_set_hbm`(`0x35d084`, admin 0)은 mask의 PE마다 `renegade_npu_is_pe_in_use`(`0x36ff60`)를 호출해 owner가 남은 PE에서 `-16`을 반환하고, 공식 module은 이를 `pe atu command failed. -16`으로 기록한다. 103 없이 끝난 VM의 owner는 PCI function reset 뒤에도 남는다. 자체 module의 `peer.rs::program_atu`와 `pe.rs` NPU_INIT은 `-16`에 mask의 103 한 번과 재시도로 owner를 회수한다. host가 5 s 상한에서 `-110`으로 끝낸 102도 firmware 안에서 끝까지 진행해 owner를 남긴다. owner word는 관리 명령 100으로 읽고(`sfr.rs` `state` field), 공식 module의 관리 ioctl `0xc0f84e02`로 보낸 103이 남은 group을 해제한다(`examples/furiosa-npu-driver-rngd/runner/src/experiment.rs::release_owners`). 관리 Linux의 `/sys/kernel/debug/renegade/npu/show_npu_status`는 PE마다 occupied·npu_pe_ids·주파수를 관리 kernel log에 쓴다.
+
 `renegade_pe_atu_init`(`0x35d224`)은 cmd 8만 호출하고, `renegade_npu_init`의 PE loop가 `{physical pe, bank?mask<<4:mask, vid, hweight>1}`로 부른다. `delayed_furiosatop_reinit`은 부트·reinit마다 cmd 6을 combined cluster binning(`0x834210`)으로 게시한다. 자체 `emit_management_atu`의 cmd 8 인수는 이 원형과 같은 순서·bank 규칙을 따른다.
 
 ## ATU dump
 
-관리 rootfs의 `sdevmem {iatu,oatu,peatu,cc,gic} {offset(hex)} [count]`는 secure ATU register를 TEE로 읽는다. 환경변수 `POLYTIME_ATU_DUMP`가 있으면 `driver.rs`가 bring-up 전후에 `management_atu::dump_atu`로 OATU `0x0/0x1000/0x2000/0x3000`, IATU `0x0`, group PE마다 PE-ATU `0x0/0x1000/0x1100/0x1200/0x2000/0x3000`을, `sfr::ManagementBus::engines`로 PE마다 TUC·tensor-DMA register(관리 mapping table `0x8380d8`/`0x838120`, 2026.3 `0x837030`/`0x837078`)의 0이 아닌 word를 남긴다. OATU p2p table은 마지막 peer group의 peer BAR 주소와 비어 있는 자기 vid entry를 보관한다.
+관리 rootfs의 `sdevmem {iatu,oatu,peatu,cc,gic} {offset(hex)} [count]`는 secure ATU register를 TEE로 읽는다. 실패한 호출의 PE report(`driver.rs::boot_report`)는 카드의 `atu_state` 레코드, `management_atu::dump_atu`의 OATU `0x0/0x1000/0x2000/0x3000`·IATU `0x0`·group PE마다 PE-ATU `0x0/0x1000/0x1100/0x1200/0x2000/0x3000`, `sfr::ManagementBus::engines`의 PE마다 tensor-DMA register(관리 mapping table `0x838120`, 2026.3 `0x837078`) 값이 있는 word를 싣는다([DEVICE_RECORD](DEVICE_RECORD.md)). OATU p2p table은 마지막 peer group의 peer BAR 주소와 비어 있는 자기 vid entry를 보관한다.
 
 관리 kernel symbol과 OP-TEE 명령은 `vmlinux-to-elf`·`kallsyms-finder`로 복원한다.
 

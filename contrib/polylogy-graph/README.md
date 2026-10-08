@@ -154,8 +154,31 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
   function (`management_function`; absent reads the `device` link), the
   health attribute with its healthy reading, the module spec, the host link,
   peer DMA, the ready wait and the external locks (`mkdir` with an owner
-  file, or `flock`). The vendor's own tool writes it (`polytime-npu-claim
-  --class` for RNGD).
+  file, or `flock`), the runtime `target` the planner places work by, the
+  `forms` a group runs in, the `peer_group_limit` and the
+  `record_attributes` a lease snapshots. The vendor's own tool writes it
+  (`polytime-npu-claim --class` for RNGD).
+- `Form` is `physical` (the class module on the machine), `virtual` (a VM
+  over vfio-pci) or `container`. A lease records its form, and each leased
+  device carries its record attributes and BAR windows.
+- `plan` places the tasks of one step (`PlanDemand`: tasks in order with
+  calls, constants, reads, writes and scratch; selectors, forms, objective,
+  expected steps) by a `Costs` (`shapes`, per-call `cost` per shape, `host`
+  seconds; `Table` answers from rows). Every free device of a class with a
+  `target` joins a pool per machine, class and shape of disjoint
+  ring-ordered groups; a segment program over the task order puts the s-th
+  segment on the s-th group of one pool, charging device or host seconds,
+  ring collectives per call (`Ring`), the bytes read across groups (peer,
+  host bounce or network) and the form's set-up and per-call latency, with
+  each segment's constants within the class's device bytes. Latency sums the
+  segments, throughput takes the slowest; equal costs take fewer groups.
+  The form of a group follows the graph: physical where the module's
+  `vermagic` names the machine's kernel and the machine runs a gateway,
+  virtual where each device sits alone in its IOMMU group, container on a
+  writable cluster.
+- `View::route` between two machines takes class `network`; `View::link`
+  gives a route's rate (slowest hop, network interface and calibrated cap)
+  and latency.
 - `Availability` is `free`, `held {holders}`, `faulted {reason}` or
   `degraded {reason}`; holders are `lease`, `vfio_group_open`, `device_open`,
   `file_lock`, `external_lock`, `driver` and `engines`.
@@ -181,13 +204,14 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
 
 ## Works
 
-The `works` feature adds five works that read one JSON request on standard
+The `works` feature adds six works that read one JSON request on standard
 input and answer JSON on standard output:
 
 | Work | Input | Output |
 |---|---|---|
 | `polylogy/graph-merge` | an array of fragments | the merged, normalized graph |
 | `polylogy/graph-place` | `{graph, class, demand, calibration?, ks?, offload?}` | summary, free and held cards, k range, placement, rankings per k, offload estimates, domain tree |
+| `polylogy/graph-plan` | `{graph, classes, calibration?, demand, costs}` | summary and the plan: groups in ring order with shape and form, task assignments, transfers, alternatives, refused pools |
 | `polylogy/graph-domain` | a graph | the domain tree as indented text |
 | `polylogy/graph-path` | `{graph, from, to}` | the hops with their lines, and the path as text |
 | `polylogy/graph-render` | `{graph, format?}` | Graphviz text (`dot`), JSON or the domain trees |

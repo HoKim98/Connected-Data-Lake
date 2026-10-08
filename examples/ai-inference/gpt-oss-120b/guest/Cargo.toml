@@ -1,6 +1,6 @@
 [package]
 name = "gpt-oss-120b-guest"
-description = "GPT-OSS-120B PolyASM HTTP guest with placement-requested decoder stages"
+description = "GPT-OSS PolyASM HTTP guest in the structure of its reference model"
 
 authors = { workspace = true }
 documentation = { workspace = true }
@@ -36,7 +36,6 @@ tracing = [
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-polyasm = { workspace = true }
 regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }

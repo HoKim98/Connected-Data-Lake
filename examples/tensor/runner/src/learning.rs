@@ -5,6 +5,7 @@ use math::{
     consts::*,
     learning::{cross_entropy, linear_backward, sgd},
 };
+use dynmodel::consts::{QWEN_RMS_EPSILON, QWEN_ROPE_BASE};
 
 #[test]
 fn loss_gradient_matches_central_differences() {

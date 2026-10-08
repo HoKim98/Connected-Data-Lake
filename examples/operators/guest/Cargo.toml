@@ -1,0 +1,15 @@
+[package]
+name = "operators-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+host = ["wasm-direct-core/std"]
+
+[dependencies]
+polyasm = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-pipe", "macros"] }

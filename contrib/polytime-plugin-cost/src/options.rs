@@ -12,6 +12,7 @@ use ::wasm_direct_core::primitive::U64Primitive;
 use crate::class::CostClass;
 pub use crate::consts::{
     DEFAULT_ACCESS_BYTE_PRICE, DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE,
+    DEFAULT_OPERATOR_PRICE,
     DEFAULT_CONTROL_PRICE, DEFAULT_DEPTH_PRICE, DEFAULT_DIVISION_PRICE,
     DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE, DEFAULT_MEMORY_PRICE,
     DEFAULT_SCALAR_PRICE, DEFAULT_UNMETERED, DEFAULT_VECTOR_PRICE,
@@ -86,6 +87,14 @@ pub struct CostOptions {
         default_value_t = DEFAULT_CALL_PRICE,
     )]
     pub call_price: u64,
+
+    /// The price of one operator row: the call of its portable body.
+    #[arg(
+        long = "cost-operator",
+        env = "POLYTIME_COST_OPERATOR",
+        default_value_t = DEFAULT_OPERATOR_PRICE,
+    )]
+    pub operator_price: u64,
 
     /// The price of one transfer inside a body.
     #[arg(
@@ -162,6 +171,7 @@ impl Default for CostOptions {
             atomic_price: DEFAULT_ATOMIC_PRICE,
             vector_price: DEFAULT_VECTOR_PRICE,
             call_price: DEFAULT_CALL_PRICE,
+            operator_price: DEFAULT_OPERATOR_PRICE,
             control_price: DEFAULT_CONTROL_PRICE,
             access_byte_price: DEFAULT_ACCESS_BYTE_PRICE,
             write_price: DEFAULT_WRITE_PRICE,
@@ -195,6 +205,7 @@ impl CostOptions {
             CostClass::Atomic => self.atomic_price,
             CostClass::Vector => self.vector_price,
             CostClass::Call => self.call_price,
+            CostClass::Operator => self.operator_price,
             CostClass::Control => self.control_price,
         }
     }

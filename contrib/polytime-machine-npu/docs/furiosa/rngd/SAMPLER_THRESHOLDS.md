@@ -64,4 +64,4 @@ Main `0x22c28` computes `d_i=FP32(expand_BF16(p_i)−theta)`. Branch211 compares
 python3 examples/furiosa-npu-driver-rngd/tools/inspect-qwen-edf.py /mnt/build/models/furiosa-ai/gpt-oss-120b/gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb --entry edfs/random_sample_sampler4.edf --depth 8
 ```
 
-The EDF `Npu.task_binaries_map.binary_info.chip0_cluster0[0].backtraces.inner` maps the profile numbers above to tensor IDs. `read_edf` in `contrib/polytime-fxb-compiler/src` maps the same public ports to device Copy fragments. `SAMPLER_EDF_ABI.md` records the PE Blob offset and argv table.
+The EDF `Npu.task_binaries_map.binary_info.chip0_cluster0[0].backtraces.inner` maps the profile numbers above to tensor IDs. `SAMPLER_EDF_ABI.md` records the PE Blob offset and argv table.

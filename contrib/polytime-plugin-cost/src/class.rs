@@ -36,6 +36,10 @@ pub enum CostClass {
     /// One transfer into another body.
     Call,
 
+    /// One common operation over an in-memory descriptor: a call of its
+    /// portable body that a machine with engines for it answers itself.
+    Operator,
+
     /// One transfer inside a body.
     Control,
 }
@@ -52,6 +56,7 @@ impl CostClass {
             Self::Atomic => "atomic",
             Self::Vector => "vector",
             Self::Call => "call",
+            Self::Operator => "operator",
             Self::Control => "control",
         }
     }
@@ -67,6 +72,8 @@ impl CostClass {
             | Opcode::Call4
             | Opcode::CallIndirect
             | Opcode::CallIndirectHost => CostClass::Call,
+
+            ::polyasm_format::operator_rows!() => CostClass::Operator,
 
             Opcode::EpipeRunHost => CostClass::Call,
             Opcode::RuntimeWorkRead => CostClass::Call,
@@ -530,6 +537,29 @@ impl CostClass {
             | Opcode::Fnearest32
             | Opcode::Fsqrt32
             | Opcode::Fexp32
+            | Opcode::Fexp64
+            | Opcode::Flog32
+            | Opcode::Flog64
+            | Opcode::Fsin32
+            | Opcode::Fsin64
+            | Opcode::Fcos32
+            | Opcode::Fcos64
+            | Opcode::Ftanh32
+            | Opcode::Ftanh64
+            | Opcode::Ferf32
+            | Opcode::Ferf64
+            | Opcode::Fround32
+            | Opcode::Fround64
+            | Opcode::Fpow32
+            | Opcode::Fpow64
+            | Opcode::F32FromF16
+            | Opcode::F32FromBf16
+            | Opcode::F32FromF8E4m3
+            | Opcode::F32FromF8E5m2
+            | Opcode::F16FromF32
+            | Opcode::Bf16FromF32
+            | Opcode::F8E4m3FromF32
+            | Opcode::F8E5m2FromF32
             | Opcode::Fneg32
             | Opcode::Fabs32
             | Opcode::Fadd64

@@ -1098,6 +1098,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                         | Opcode::Call2
                         | Opcode::Call3
                         | Opcode::Call4
+                        | ::polyasm_format::operator_rows!()
                         | Opcode::Ret
                         | Opcode::Trap
                 )

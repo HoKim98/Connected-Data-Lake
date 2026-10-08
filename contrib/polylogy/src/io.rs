@@ -51,7 +51,8 @@ impl Input {
     }
 
     /// The node over the named configuration, with the classes the
-    /// request's `classes` field names besides those on file.
+    /// request's `classes` field names in place of those on file with their
+    /// names.
     pub async fn node(&self) -> Result<Node> {
         let classes: Vec<AcceleratorClass> = match self.value.get("classes") {
             Some(classes) => ::serde_json::from_value(classes.clone())?,

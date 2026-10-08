@@ -1,58 +1,86 @@
-//! The published GPT-OSS-120B decoder shape.
-//!
-//! Every constant comes from the model's own `config.json`, which the
-//! open-weight release and the FuriosaAI mirror both ship. Holding them as
-//! compile-time constants lets the whole forward pass be shape-checked before
-//! a single byte of the checkpoint is read.
+//! `GptOssConfig`: the decoder shape the checkpoint's `config.json` states.
 
-/// Residual stream width.
-pub const WIDTH: usize = 2880;
-/// Decoder layers.
-pub const LAYERS: usize = 36;
-/// Query heads.
-pub const QUERY_HEADS: usize = 64;
-/// Key and value heads; the layout is grouped-query.
-pub const KEY_HEADS: usize = 8;
-/// Width of one attention head.
-pub const HEAD: usize = 64;
-/// Experts held per layer.
-pub const EXPERTS: usize = 128;
-/// Experts one token activates.
-pub const ACTIVE_EXPERTS: usize = 4;
-/// Width of one expert's hidden branch.
-pub const EXPERT_HIDDEN: usize = 2880;
-/// Token vocabulary.
-pub const VOCAB: usize = 201_088;
-/// Sliding attention window, applied on alternating layers.
-pub const SLIDING_WINDOW: usize = 128;
-/// Rotary frequency base.
-pub const ROPE_THETA: f32 = 150_000.0;
-/// Rotary interpolation factor.
-pub const ROPE_FACTOR: f32 = 32.0;
-/// Context length the rotary frequencies were trained at.
-pub const ROPE_ORIGINAL_CONTEXT: f32 = 4096.0;
-/// Fast rotary correction bound.
-pub const ROPE_BETA_FAST: f32 = 32.0;
-/// Slow rotary correction bound.
-pub const ROPE_BETA_SLOW: f32 = 1.0;
-/// Context length the released weights reach.
-pub const MAX_POSITIONS: usize = 131_072;
-/// Gate scale inside the clamped gated activation.
-pub const SWIGLU_ALPHA: f32 = 1.702;
-/// Saturation bound inside the clamped gated activation.
-pub const SWIGLU_LIMIT: f32 = 7.0;
-/// Normalization floor.
-pub const RMS_EPSILON: f32 = 1e-5;
-/// Total parameter count the release publishes.
-pub const PARAMETERS: u64 = 116_829_156_672;
-/// Parameters one token activates.
-pub const ACTIVE_PARAMETERS: u64 = 5_130_000_000;
+use alloc::vec::Vec;
+use serde_json::Value;
 
-/// Layers whose attention reads the sliding window rather than the whole
-/// prefix. The release alternates, starting with the window on layer zero.
-pub const fn windowed(layer: usize) -> bool {
-    layer % 2 == 0
+/// The fields the forward pass reads.
+pub struct Config {
+    /// Residual stream width.
+    pub hidden_size: usize,
+    /// Width of one expert's hidden branch.
+    pub intermediate_size: usize,
+    /// Decoder layers.
+    pub num_hidden_layers: usize,
+    /// Query heads.
+    pub num_attention_heads: usize,
+    /// Key and value heads.
+    pub num_key_value_heads: usize,
+    /// Width of one attention head.
+    pub head_dim: usize,
+    /// Experts of every layer.
+    pub num_local_experts: usize,
+    /// Experts one token activates.
+    pub num_experts_per_tok: usize,
+    /// Normalization floor.
+    pub rms_norm_eps: f64,
+    /// Positions a sliding-window layer attends to.
+    pub sliding_window: usize,
+    /// Whether each layer attends through the sliding window.
+    pub sliding: Vec<bool>,
+    /// Rotary frequency base.
+    pub rope_theta: f64,
+    /// YaRN interpolation factor.
+    pub rope_factor: f64,
+    /// YaRN fast correction bound.
+    pub rope_beta_fast: f64,
+    /// YaRN slow correction bound.
+    pub rope_beta_slow: f64,
+    /// Context the rotary frequencies were trained at.
+    pub rope_original_max_position_embeddings: f64,
+    /// Whether the YaRN correction range rounds to whole dimensions.
+    pub rope_truncate: bool,
+    /// Token vocabulary.
+    pub vocab_size: usize,
+    /// Positions the released weights reach.
+    pub max_position_embeddings: usize,
+    /// Saturation bound inside the clamped gated activation.
+    pub swiglu_limit: f64,
 }
 
-/// The attention score scale: one over the square root of the head width.
-pub const SCORE_SCALE: f32 = 0.125;
+impl Config {
+    /// Reads the fields from a parsed `config.json`.
+    pub fn parse(value: &Value) -> Option<Self> {
+        let size = |key: &str| value.get(key).and_then(Value::as_u64).map(|size| size as usize);
+        let real = |value: &Value, key: &str| value.get(key).and_then(Value::as_f64);
+        let hidden_size = size("hidden_size")?;
+        let num_attention_heads = size("num_attention_heads")?;
+        let num_hidden_layers = size("num_hidden_layers")?;
+        let rope = value.get("rope_scaling").or_else(|| value.get("rope_parameters"))?;
+        let sliding = match value.get("layer_types").and_then(Value::as_array) {
+            Some(types) => types.iter().map(|kind| kind.as_str() == Some("sliding_attention")).collect(),
+            None => (0..num_hidden_layers).map(|layer| layer % 2 == 0).collect(),
+        };
+        Some(Self {
+            hidden_size,
+            intermediate_size: size("intermediate_size")?,
+            num_hidden_layers,
+            num_attention_heads,
+            num_key_value_heads: size("num_key_value_heads").unwrap_or(num_attention_heads),
+            head_dim: size("head_dim").unwrap_or(hidden_size / num_attention_heads),
+            num_local_experts: size("num_local_experts")?,
+            num_experts_per_tok: size("num_experts_per_tok").or_else(|| size("experts_per_token"))?,
+            rms_norm_eps: real(value, "rms_norm_eps")?,
+            sliding_window: size("sliding_window").unwrap_or(0),
+            sliding,
+            rope_theta: real(value, "rope_theta").or_else(|| real(rope, "rope_theta"))?,
+            rope_factor: real(rope, "factor")?,
+            rope_beta_fast: real(rope, "beta_fast").unwrap_or(32.0),
+            rope_beta_slow: real(rope, "beta_slow").unwrap_or(1.0),
+            rope_original_max_position_embeddings: real(rope, "original_max_position_embeddings")?,
+            rope_truncate: rope.get("truncate").and_then(Value::as_bool).unwrap_or(true),
+            vocab_size: size("vocab_size")?,
+            max_position_embeddings: size("max_position_embeddings")?,
+            swiglu_limit: real(value, "swiglu_limit").unwrap_or(7.0),
+        })
+    }
+}

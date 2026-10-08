@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 //! Management-CPU PE SRAM placement and register boot for authored images.
+//!
+//! Where the management firmware keeps its PE control tables differs between
+//! firmware releases. An image loader writes the card's release descriptor
+//! into the `boot_layout` attribute (`release=R silicon=O nec=O state=O
+//! reserved=O pec=O core=O sram_resource=O pec_enable=W`), and every boot
+//! step reads the descriptor whose release equals the one the card's
+//! firmware answers (command 113). A card whose release has no descriptor
+//! answers `-ENODEV` and names the release it runs.
+
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use kernel::bindings;
 use kernel::prelude::*;
@@ -15,6 +26,10 @@ const INVALID: i32 = -22;
 const DEVICE: i32 = -19;
 const IO: i32 = -5;
 const TIMEOUT: i32 = -110;
+const BUSY: i32 = -16;
+
+/// Bytes of a release string the firmware answers (three words).
+const RELEASE_BYTES: usize = 12;
 
 unsafe extern "C" {
     fn msleep(msecs: u32);
@@ -32,19 +47,122 @@ struct Layout {
     pec_enable: u32,
 }
 
-const RELEASE_2026_2: Layout = Layout {
-    silicon: 0x834250, nec: 0x834268, state: 0x838178,
-    reserved: 0x836f80, pec: 0x836d70, core: 0x836db8,
-    sram_resource: 0x836e00,
-    pec_enable: 0x00c0_000f,
-};
+/// One function's release descriptor: the release text and its layout.
+struct Descriptor {
+    busy: AtomicBool,
+    value: UnsafeCell<Option<([u8; RELEASE_BYTES], usize, Layout)>>,
+}
 
-const RELEASE_2026_3: Layout = Layout {
-    silicon: 0x833250, nec: 0x833268, state: 0x8370d0,
-    reserved: 0x835ed8, pec: 0x835cb8, core: 0x835d00,
-    sram_resource: 0x835d58,
-    pec_enable: 0x00c0_0007,
-};
+// SAFETY: `value` is read and written only while `busy` is held.
+unsafe impl Sync for Descriptor {}
+
+impl Descriptor {
+    fn new() -> Self {
+        Self { busy: AtomicBool::new(false), value: UnsafeCell::new(None) }
+    }
+
+    fn with<T>(&self, work: impl FnOnce(&mut Option<([u8; RELEASE_BYTES], usize, Layout)>) -> T) -> Result<T, i32> {
+        if self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            return Err(BUSY);
+        }
+        // SAFETY: `busy` admits one holder at a time.
+        let answer = work(unsafe { &mut *self.value.get() });
+        self.busy.store(false, Ordering::Release);
+        Ok(answer)
+    }
+}
+
+/// Every function's release descriptor, by management index.
+static DESCRIPTORS: crate::table::Table<Descriptor> = crate::table::Table::new(Descriptor::new);
+
+/// A decimal or `0x` hexadecimal number.
+fn number(text: &[u8]) -> Result<u64, i32> {
+    let (digits, radix) = match text {
+        [b'0', b'x' | b'X', rest @ ..] => (rest, 16),
+        _ => (text, 10),
+    };
+    if digits.is_empty() { return Err(INVALID); }
+    let mut value = 0u64;
+    for byte in digits {
+        let digit = match byte {
+            b'0'..=b'9' => u64::from(byte - b'0'),
+            b'a'..=b'f' => u64::from(byte - b'a' + 10),
+            b'A'..=b'F' => u64::from(byte - b'A' + 10),
+            _ => return Err(INVALID),
+        };
+        if digit >= radix { return Err(INVALID); }
+        value = value.checked_mul(radix).and_then(|value| value.checked_add(digit)).ok_or(INVALID)?;
+    }
+    Ok(value)
+}
+
+/// Stores the release descriptor an image loader writes; an empty line
+/// clears it.
+pub(crate) fn store_layout(chip: u32, written: &[u8]) -> Result<(), i32> {
+    let mut line = written;
+    while let [rest @ .., b'\n' | b' '] = line {
+        line = rest;
+    }
+    let slot = DESCRIPTORS.ensure(chip)?;
+    if line.is_empty() {
+        return slot.with(|value| *value = None);
+    }
+    let mut release = None;
+    let mut fields = [None::<u64>; 8];
+    for word in line.split(|byte| *byte == b' ').filter(|word| !word.is_empty()) {
+        let position = word.iter().position(|byte| *byte == b'=').ok_or(INVALID)?;
+        let (key, value) = (&word[..position], &word[position + 1..]);
+        if key == b"release" {
+            if value.is_empty() || value.len() > RELEASE_BYTES { return Err(INVALID); }
+            release = Some(value);
+            continue;
+        }
+        let index = match key {
+            b"silicon" => 0, b"nec" => 1, b"state" => 2, b"reserved" => 3,
+            b"pec" => 4, b"core" => 5, b"sram_resource" => 6, b"pec_enable" => 7,
+            _ => return Err(INVALID),
+        };
+        fields[index] = Some(number(value)?);
+    }
+    let release = release.ok_or(INVALID)?;
+    let [Some(silicon), Some(nec), Some(state), Some(reserved), Some(pec), Some(core), Some(sram_resource), Some(enable)] = fields
+    else {
+        return Err(INVALID);
+    };
+    let pec_enable = u32::try_from(enable).map_err(|_| INVALID)?;
+    let mut text = [0u8; RELEASE_BYTES];
+    text[..release.len()].copy_from_slice(release);
+    let layout = Layout { silicon, nec, state, reserved, pec, core, sram_resource, pec_enable };
+    slot.with(|value| *value = Some((text, release.len(), layout)))
+}
+
+/// Renders the stored release descriptor.
+pub(crate) fn render_layout(chip: u32, text: &mut crate::record::Text<'_>) -> Result<(), i32> {
+    let Some(slot) = DESCRIPTORS.get(chip) else { return Ok(()) };
+    slot.with(|value| {
+        let Some((release, length, map)) = value else { return };
+        text.key("release").raw(&release[..*length]);
+        for (key, field) in [("silicon", map.silicon), ("nec", map.nec), ("state", map.state),
+            ("reserved", map.reserved), ("pec", map.pec), ("core", map.core),
+            ("sram_resource", map.sram_resource), ("pec_enable", u64::from(map.pec_enable))]
+        {
+            text.key(key).hex(field);
+        }
+    })
+}
+
+/// Forgets a function's descriptor when its management device leaves.
+pub(crate) fn forget(chip: u32) {
+    if let Some(slot) = DESCRIPTORS.get(chip) {
+        let _ = slot.with(|value| *value = None);
+    }
+}
+
+/// Frees every descriptor page at module unload.
+pub(crate) fn release_tables() {
+    // SAFETY: the module root calls this after every function left.
+    unsafe { DESCRIPTORS.release() };
+}
 
 fn read32(chip: u32, address: u64) -> Result<u32, i32> {
     let reply = crate::admin::exchange(
@@ -89,9 +207,19 @@ fn layout(chip: u32) -> Result<Layout, i32> {
     for (index, word) in reply.data[..3].iter().enumerate() {
         release[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
     }
-    if release.starts_with(b"2026.2.2") { Ok(RELEASE_2026_2) }
-    else if release.starts_with(b"2026.3.0") { Ok(RELEASE_2026_3) }
-    else { Err(DEVICE) }
+    let answered = release.iter().position(|byte| *byte == 0).unwrap_or(RELEASE_BYTES);
+    let found = match DESCRIPTORS.get(chip) {
+        Some(slot) => slot.with(|value| match value {
+            Some((text, length, map)) if release[..answered].starts_with(&text[..*length]) => Some(*map),
+            _ => None,
+        })?,
+        None => None,
+    };
+    found.ok_or_else(|| {
+        let shown = core::str::from_utf8(&release[..answered]).unwrap_or("?");
+        pr_err!("native boot: npu{chip} firmware {shown} has no boot_layout descriptor\n");
+        DEVICE
+    })
 }
 
 #[derive(Clone, Copy)]

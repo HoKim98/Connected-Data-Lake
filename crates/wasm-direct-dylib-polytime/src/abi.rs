@@ -4,9 +4,7 @@ use crate::core_host::{CoreAbi, UnavailableCoreAbi};
 use polyasm_format::syscall::Id;
 use polytime_core::portable::error::Result;
 use polytime_machine_host::PortableGuestMemory;
-use wasm_direct_core::primitive::{
-    Primitive, ShortPrimitive, UnsignedPrimitive,
-};
+use wasm_direct_core::primitive::{Primitive, UnsignedPrimitive};
 
 /// Declares the link-stage table of numeric calls `wasm-direct-core` exports.
 ///
@@ -30,7 +28,7 @@ macro_rules! linked_calls {
         /// otherwise, so a guest never reaches an absent operating-system
         /// provider through a symbol that resolved to nothing.
         #[inline(always)]
-        fn linked_call(id: Id, args: &[u64], window: Window) -> Option<i32> {
+        fn linked_call(id: Id, args: &[u64], mut window: Window<'_>) -> Option<i32> {
             let mut args = args.iter().copied();
             match id {
                 $(Id::$variant => {
@@ -70,10 +68,10 @@ macro_rules! linked_calls {
         $window.pointer($args.next()?)?
     };
     (@arg i, $window:expr, $args:expr) => {
-        u32::from_usize_unchecked($args.next()?.to_usize()).to_signed()
+        $args.next()?.try_to_u32()?.to_signed()
     };
     (@arg u, $window:expr, $args:expr) => {
-        u32::from_usize_unchecked($args.next()?.to_usize())
+        $args.next()?.try_to_u32()?
     };
     (@arg w, $window:expr, $args:expr) => { $args.next()? };
     (@arg b, $window:expr, $args:expr) => { $args.next()? != 0 };
@@ -141,23 +139,15 @@ linked_calls! {
 /// resolved here stays valid for as long as the operation the host spawned
 /// keeps it, and a host pointer is what every `wasm-direct-core` interface
 /// symbol takes.
-#[derive(Copy, Clone, Debug)]
-struct Window {
-    base: *mut u8,
-    len: usize,
+struct Window<'a> {
+    memory: &'a mut dyn PortableGuestMemory,
 }
 
-impl Window {
-    /// Resolves one guest offset, or refuses an out-of-memory one.
+impl Window<'_> {
     #[inline]
-    fn pointer(&self, offset: u64) -> Option<*mut c_void> {
-        let offset = usize::try_from(offset).ok()?;
-        if offset >= self.len {
-            return None;
-        }
-
-        // SAFETY: the offset is just proven to lie inside the memory.
-        Some(unsafe { self.base.byte_add(offset).cast() })
+    fn pointer(&mut self, offset: u64) -> Option<*mut c_void> {
+        let bytes = self.memory.read(offset, 1, None).ok()?;
+        Some(bytes.as_ptr().cast_mut().cast())
     }
 }
 
@@ -202,10 +192,7 @@ impl CoreAbi for LinkedCoreAbi {
             args.len(),
         );
 
-        let window = Window {
-            base: memory.linear_base_mut_ptr(),
-            len: memory.len(),
-        };
+        let window = Window { memory };
         match self::linked_call(id, args, window) {
             Some(work_id) => Ok(u64::from(work_id.cast_unsigned())),
             None => self.inner.call(id, args, memory, site),
@@ -218,6 +205,36 @@ impl CoreAbi for LinkedCoreAbi {
         ::tracing::debug!("Polytime module asks for a core call: {id:?}");
 
         self::is_linked(id) || self.inner.supports(id)
+    }
+
+    /// Performs one runtime-work row against the runtime this process
+    /// links, through the same host entries an emitted body calls.
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+        site: Option<::polytime_core::portable::site::Site>,
+    ) -> Result<u64> {
+        use ::polyasm_format::executable::Opcode;
+        unsafe extern "C" {
+            #[link_name = "wasm-direct::runtime::abort"]
+            safe fn abort(work: i32);
+            #[link_name = "wasm-direct::runtime::current::id"]
+            safe fn current() -> i32;
+            #[link_name = "wasm-direct::runtime::wake"]
+            safe fn wake(work: i32);
+            #[link_name = "wasm-direct::runtime::current::wake"]
+            safe fn wake_current();
+        }
+        let [a, b, c, d, ..] = operand.to_le_bytes();
+        let work = i32::from_le_bytes([a, b, c, d]);
+        match opcode {
+            Opcode::RuntimeWorkRead => Ok(u64::from(current().cast_unsigned())),
+            Opcode::RuntimeWorkAbort => { abort(work); Ok(0) }
+            Opcode::RuntimeWorkWake => { wake(work); Ok(0) }
+            Opcode::RuntimeWorkWakeCurrent => { wake_current(); Ok(0) }
+            _ => self.inner.runtime_work(opcode, operand, site),
+        }
     }
 }
 

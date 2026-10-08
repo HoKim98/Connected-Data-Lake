@@ -9,7 +9,6 @@ use wasm_direct_core as _;
 use polyasm::property::{arch, bind_static_clock};
 
 #[cfg(not(feature = "std"))]
-#[inline(never)]
 fn constant() -> u32 {
     42_u32
 }

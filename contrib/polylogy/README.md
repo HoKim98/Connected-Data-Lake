@@ -15,6 +15,19 @@ calls), the network paths to them and the fragment files
 condition and owns the answer as a `Claim`; dropping the `Claim` returns the
 devices, as a Rust value returns its resources.
 
+### Plan and deployment
+
+`Namespace::plan(&PlanDemand, &dyn Costs)` places the tasks of one work over
+every class that names a runtime `target` (polylogy-graph `plan`): the host
+lane runs on this machine and the physical form on every machine with a
+gateway, and the demand's own `host` and `gateways` take precedence. `Namespace::deploy(&plan, holder, pid)`
+holds each group from the owner of its machine in its form and ring order
+and answers a `Deployment` of `Held { group, claim, endpoint }`: `InProcess`
+for a physical group on this machine, `Executor { machine, gateway, lease }`
+elsewhere. Dropping a held group returns its devices.
+`Namespace::with_classes` opens the configured namespace with a runtime's
+own classes.
+
 ### Claim, path and drawing
 
 ```rust

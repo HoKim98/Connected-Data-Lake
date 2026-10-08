@@ -346,6 +346,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
         let Selecting { into, opcode } = selecting;
+        // An operator row is selected as the call it executes: this unit
+        // has no engines for the operators, so it enters the body.
+        let opcode = &::polyasm_format::operator::as_call(opcode);
         match opcode.opcode() {
             Opcode::EpipeRunHost => bail!(
                 Unsupported,

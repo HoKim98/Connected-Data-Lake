@@ -25,6 +25,11 @@ const STALE: i64 = 3_600_000_000;
 /// `collect` removes unreferenced objects past this age.
 pub(crate) const RETAIN: i64 = 7_200_000_000;
 
+/// Whether `key` has the form of an object key: 64 hex digits.
+pub(crate) fn is_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn key(bytes: &[u8]) -> String {
     clock::hex(&ContentKey::of(bytes))
 }
@@ -217,6 +222,9 @@ pub(crate) async fn read_known(root: &str, key: &str, size: u64, offset: u64, le
     if count == 0 {
         return Ok(bytes);
     }
+    // The row names the size, so the whole room comes in one reservation and
+    // the reads land in place with zero regrowth copies.
+    bytes.try_reserve_exact(usize::try_from(count).map_err(|_| ErrorKind::OutOfMemory)?).map_err(|_| ErrorKind::OutOfMemory)?;
     if read_into(root, key, start, count, &mut bytes).await? != count {
         bail!(UnexpectedEof, "object ended before its row size");
     }

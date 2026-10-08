@@ -656,6 +656,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
         let Selecting { into, opcode } = selecting;
+        // An operator row is selected as the call it executes until this
+        // machine answers the operators with its own kernels.
+        let opcode = &::polyasm_format::operator::as_call(opcode);
         select::banked(opcode.opcode())?;
         select::reached(opcode.opcode())?;
         let Some(slot) = into.first_mut() else {

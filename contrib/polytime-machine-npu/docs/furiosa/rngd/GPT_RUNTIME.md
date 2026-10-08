@@ -1,6 +1,6 @@
 # GPT-OSS stage, 공개 포트와 resident 메모리
 
-공급 FXB의 role·bucket·파일 크기는 [GPT FXB](GPT_OSS_120B_FXB.md), 공개 port의 checkpoint byte 경계는 [GPT checkpoint](GPT_CHECKPOINT.md)에 있다. `guest/src/serving.rs`의 Rust stage 함수는 u64 word 배열로 입력과 출력을 받고 word 순서는 [GPT --fxb 포트](GPT_FXB_SERVE_PORTS.md)에 있다. `contrib/polytime-fxb-compiler/src`의 `read_edf`는 EDF Copy 조각과 `task_data.io_block_map`을 읽고, `runtime/resident.rs`는 장치 주소를 task X0 표에 결선한다.
+공급 FXB의 role·bucket·파일 크기는 [GPT FXB](GPT_OSS_120B_FXB.md), 공개 port의 checkpoint byte 경계는 [GPT checkpoint](GPT_CHECKPOINT.md)에 있다.
 
 ## Role별 인자와 계산 경계
 
@@ -46,8 +46,6 @@ PE X0의 u64 slot 0은 EDF weight block, slot 1은 예약, slot 2/3은 두 DRAM 
 공급 FXB `6317c7f93b`의 EDF 297개에서 stack ordinal 0의 최대 private block은 323485696B, ordinal 1의 최대 shared block은 3686400B다. `ResidentProgram::load`는 ordinal·memory kind별 최대 byte 수를 칩당 한 번 할당하고 4MiB zero source를 `copy_hbm_many`에 연결한다. `execute_inner`는 공개 Copy 조각, mutable alias와 `InputPort.identity`를 장치 주소에 결선한다. `download_result_spans`는 출력 Copy 좌표를 host byte span에 결선한다.
 
 `pe_bootstrap.rs`의 image cache는 `[0x100000,0x200000)`과 `[0x300000,0x380000)`이고 4096B 올림 image를 배치한다. `STATE+0xd0`은 할당 cursor, `STATE+0xd8`은 cache 선택값, `CACHED_TASKS+4*task`는 task별 SPM entry다. Cache page 속성은 `0x407`이다. 공급 FXB `6317c7f93b` EDF의 image 최대 span/할당 byte 쌍은 first T4 71904/73728, mid T4 220144/221184, last T4 209840/212992, first T256 73968/77824, mid T256 391040/393216, last T256 379776/380928, full attention B1 A128 K0 50880/53248이다. [PE 상주 메모리](PE_LIVE_STATE.md)가 이 cache의 page·slot 주소를 정의한다.
-
-소스 좌표: 공급 `gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb`의 EDF Copy·task_data·binary_info, `contrib/polytime-fxb-compiler/src`의 `read_edf`, `contrib/polytime-machine-npu/src/runtime/{resident,pe_bootstrap}.rs`, `examples/ai-inference/gpt-oss-120b/guest/src/stage_model.rs`.
 
 ## YaRN RoPE 계수
 

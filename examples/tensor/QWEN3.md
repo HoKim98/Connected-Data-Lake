@@ -41,7 +41,7 @@ target/x86_64-unknown-linux-gnu/nostd/tensor-runner qwen-generate \
 
 The generation count precedes the prompt IDs. Output is little-endian u64
 token IDs, including EOS if selected. The example's output capacity is
-`QWEN_GENERATION_CAPACITY` in `math/consts.rs`.
+`QWEN_GENERATION_CAPACITY` in `contrib/dynmodel/src/consts.rs`.
 
 `sampling::greedy<VOCABULARY, CAPACITY>` returns optional token slots.
 Unused slots remain `None`. Zero requested output performs no model calls.

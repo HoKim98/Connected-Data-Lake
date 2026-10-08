@@ -1,6 +1,6 @@
 # EDF 상수의 chip별 주소
 
-`contrib/polytime-machine-npu/src/runtime/edf.rs::ConstantArena::chip_copy`는 `weight_block.block`, `host_shape`, `dram_shape`에서 chip별 device 크기와 `CopyFragment`를 계산한다. `host_shape`는 파일 내 상수의 offset·축·stride를, `dram_shape`는 chip 분할과 chip 내부 축을 지정한다.
+`host_shape`는 파일 내 상수의 offset·축·stride를, `dram_shape`는 chip 분할과 chip 내부 축을 지정한다.
 
 | 값 | 계산 |
 |---|---|

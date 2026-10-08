@@ -82,9 +82,6 @@ pub const NN_TOLERANCE: f32 = 0.00001;
 pub const NN_GRADIENT_STEP: f32 = 0.001;
 pub const NN_GRADIENT_TOLERANCE: f32 = 0.001;
 pub const NN_LEARNING_RATE: f32 = 0.1;
-/// Qwen3 normalization epsilon and unscaled rotary base.
-pub const QWEN_RMS_EPSILON: f32 = 0.000001;
-pub const QWEN_ROPE_BASE: f32 = 1_000_000.0;
 
 /// Checkpoint scalar encodings (all byte streams are explicitly little-endian).
 pub const WEIGHT_F32_BYTES: usize = 4;
@@ -149,16 +146,3 @@ pub const MXFP4_LEVELS: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 pub const BENCH_SEEDS: [u32; 2] = [BENCH_LEFT, BENCH_RIGHT];
 /// Distinct success status for guest-side full-width benchmark validation.
 pub const BENCH_VERIFIED: u32 = 42;
-
-/// Qwen3-0.6B's published decoder geometry.
-pub const QWEN_SMALL_WIDTH: usize = 1024;
-pub const QWEN_SMALL_HIDDEN: usize = 3072;
-pub const QWEN_SMALL_QUERIES: usize = 16;
-pub const QWEN_SMALL_KEYS: usize = 8;
-pub const QWEN_SMALL_HEAD: usize = 128;
-pub const QWEN_SMALL_LAYERS: usize = 28;
-pub const QWEN_SMALL_VOCABULARY: usize = 151936;
-
-/// Maximum generated token IDs in the native Qwen3 example.
-pub const QWEN_GENERATION_CAPACITY: usize = 32;
-pub const QWEN_STOP_TOKEN: usize = 151645;

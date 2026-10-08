@@ -473,6 +473,46 @@ impl Environment for Body {
     }
 }
 
+/// Writes one operator row the way `Call1` is written: the descriptor
+/// register and the record, under the row's own tag, so the image this
+/// machine writes keeps every operator row a machine downstream answers.
+/// Expanded over `polyasm_format::operator_table`.
+macro_rules! operator_rows {
+    ($($method:ident => $row:ident;)+) => {
+        $(
+            #[inline]
+            fn $method(
+                &mut self,
+                row: &::polyasm_format::operands::carried::$row<'_>,
+            ) -> Result<()> {
+                let instruction = self.pending.len();
+                let mut operands = Vec::with_capacity(5);
+                operands.push(row.argument0.register.number());
+                operands.extend_from_slice(&0_i32.to_le_bytes());
+                self.pending.push(Pending {
+                    opcode: Opcode::$row,
+                    operands: operands,
+                    patches: Vec::new(),
+                    retracted: false,
+                });
+                let mut name = [0; RECORD_NAME_BYTES];
+                let name = crate::image::record_name(row.record, &mut name)?;
+                self.sites.push(Site {
+                    instruction,
+                    kind: RelocationKind::PcRelative32,
+                    name: name.into(),
+                    operand: 1,
+                    target: RelocationTarget::Function,
+                    target_index: row.record,
+                    target_offset: 0,
+                });
+                Ok(())
+            }
+
+        )+
+    };
+}
+
 impl Emitter for Body {
     type Emit = Selected;
 
@@ -563,6 +603,8 @@ impl Emitter for Body {
         Ok(())
     }
 
+
+    ::polyasm_format::operator_table!(operator_rows);
     #[inline]
     fn emit_Call2(
         &mut self,
@@ -7632,6 +7674,328 @@ impl Emitter for Body {
     ) -> Result<()> {
         self.pending.push(Pending {
             opcode: Opcode::Fexp32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fexp64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fexp64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fexp64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Flog32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Flog32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Flog32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Flog64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Flog64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Flog64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fsin32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fsin32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fsin32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fsin64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fsin64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fsin64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fcos32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fcos32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fcos32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fcos64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fcos64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fcos64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ftanh32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Ftanh32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Ftanh32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ftanh64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Ftanh64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Ftanh64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ferf32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Ferf32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Ferf32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ferf64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Ferf64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Ferf64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fround32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fround32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fround32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fround64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fround64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fround64,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fpow32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fpow32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fpow32,
+            operands: ::alloc::vec![row.into.register.number(), row.lhs.register.number(), row.rhs.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fpow64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Fpow64<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Fpow64,
+            operands: ::alloc::vec![row.into.register.number(), row.lhs.register.number(), row.rhs.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromF16(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F32FromF16<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F32FromF16,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromBf16(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F32FromBf16<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F32FromBf16,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F32FromF8E4m3,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F32FromF8E5m2,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F16FromF32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F16FromF32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F16FromF32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Bf16FromF32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Bf16FromF32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F8E4m3FromF32,
+            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::F8E5m2FromF32,
             operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
             patches: Vec::new(),
             retracted: false,

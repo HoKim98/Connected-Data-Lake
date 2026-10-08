@@ -1,6 +1,6 @@
 # RNGD Vector Main의 route·산술·RF 필드
 
-Main SFR image는 1320 byte다. `contrib/polytime-fxb-compiler/src/device_vector.rs`는 자체 unary·binary·scalar 값을, `isa.rs::MainSfrImage`는 공통 setter를 제공한다. 설치 b7 ELF의 formatter는 VRU `0x82f6ef0..72cf`, VRD `0x8307e80..8154`, VAU `0x82f7720..7f73`이다. Qwen의 원본 수치는 [QWEN_DTYPE.md](QWEN_DTYPE.md), 분산 묶음은 [QWEN_GAT_FIELDS.md](QWEN_GAT_FIELDS.md)에 연결된다.
+Main SFR image는 1320 byte다. `contrib/polytime-machine-npu/src/compiler/device_vector.rs`는 자체 unary·binary·scalar 값을, `isa.rs::MainSfrImage`는 공통 setter를 제공한다. 설치 b7 ELF의 formatter는 VRU `0x82f6ef0..72cf`, VRD `0x8307e80..8154`, VAU `0x82f7720..7f73`이다. Qwen의 원본 수치는 [QWEN_DTYPE.md](QWEN_DTYPE.md), 분산 묶음은 [QWEN_GAT_FIELDS.md](QWEN_GAT_FIELDS.md)에 연결된다.
 
 ## Vector route
 
@@ -55,6 +55,28 @@ RF module byte는 `+0x448+i`, reader operation은 `+0x450+i`에 놓인다. 설�
 | 20..24 | GReduceMul, GReduceAdd, GReduceMax, GReduceMin, ReduceAccTree | 25..30 | WriteCache, FxpToFp, FpToFxp, Filter, WriteVrf, ConcatLayer |
 
 Reader operation byte의 bits0..1은 operation, bit2는 proceed, bit3은 indexer update, bits4..5는 access unit이다. Byte `0x26`은 operation2/proceed1/access2다. Qwen MLP SPM `0xfb50`은 reader4 module13 FpMul0, writer5 module19 SplitLayer, operation `0x23/0x02`다. Reader4는 `+0x460`, writer5는 `+0x462` base를 쓴다. `0x23`은 OperandRead/access2, `0x02`는 OperandWrite다. 두 RF base는 FP32 gate operand를 Sigmoid/Mul 경로에 보유한다. [QWEN_MLP_FIELDS.md](QWEN_MLP_FIELDS.md)는 projection·activation 포트에 이 경로를 결합한다.
+
+## 연산 코드와 조건 실행
+
+`benchmarks/rngd-vector-decode-*`가 연산 word 하나를 Main 하나로 시험값에 적용해 읽은 값이다. Scalar 피연산자 word는 `0xf000_0100 | arg<<4 | op`(comparator 0 True), scalar 0은 unit offset `+8`, scalar 1은 `+12`다. arg 0은 stream∘s, arg 2는 s∘stream이다.
+
+| Unit | op: 결과 |
+|---|---|
+| FPU `+0x360` | 1 x/s, 2 sqrt, 4 exp, 5 tanh, 6 sigmoid, 7 erf, 8 log, 9 sin, 10 cos (sin·cos는 \|x\| ≤ 2π) |
+| Exp `+0x378` | 1 exp(x), 2 exp(−x) |
+| FMA `+0x340`, Mul0/Mul1 `+0x380/+0x398` | FMA 1 x+s, 2 x−s, 3 x·s; Mul 1 x·s |
+| Divider `+0x3d8` | 1 x/s |
+| Clip Add/Max/Min `+0x400/+0x418/+0x430` | 3 x+s, max, min(NaN 전파); Min 1은 NaN lane에 s |
+| Logic `+0x258` AND, `+0x270` OR, `+0x288` XOR, `+0x2a0` Lshift, `+0x2b8` Rshift | 1 비트 연산; Rshift 1 논리, 2 산술 |
+| FXP `+0x2d8` Add, `+0x308` Mul, `+0x320` Rshift | Add 1 wrap 합, 2 포화 합, 3 wrap 차, 4 포화 차; Mul 2 wrap 곱; Rshift 1 반올림, 2 산술, 3 논리 |
+
+정규 범위 입력의 FPU·Exp 결과는 정확 반올림 값의 2 ulp 안이고 subnormal 입력과 결과는 0으로 간다. 처리 순서는 Branch, Logic, FXP, FXP→FP `+0x3f0`, FP cluster(route 순서), Divider, Clip, VRU cast이고 FP→FXP `+0x3f1`은 FP cluster 다음에 선다. 변환 필드 2s+1은 2^(31−s) 배율이며 63은 정수와 FP32 사이의 변환이다: FP→FXP는 0.5에서 0에서 먼 쪽으로 반올림하고 int32 범위로 포화한다.
+
+Branch `+0x230` = enable bit0 | FP32 bit4 | comparator<<8(1 equal, 2 less, 3 greater, 4 \|x\|<s, 5 \|x\|>s), 비교값 `+0x238`이 lane마다 tag bit 0을 남긴다. Unit word의 comparator 0 Equal(ID t, mask 1)은 tag가 t인 lane에서 unit을 실행하고 다른 lane은 값을 그대로 보낸다; comparator 1 True는 그 lane에 scalar 1을 준다. RF comparator Equal(bits16..17, ID t bits48..51, mask 1 bits52..55)은 tag가 t인 lane에서 RF 피연산자를 읽는다.
+
+교대 run Main(Branch count mode)에서 count tag는 stream chunk lane에 8을 둔다. Scalar unit word의 comparator 0을 Equal(ID 8, mask 8)로 두면 unit은 stream chunk에서 작동하고 첫 run chunk는 RF writer에 원래 값으로 닿는다; comparator True의 unit은 두 chunk 모두를 바꾼다(`vector.rs::stream_only`).
+
+VRU cast `+0x1c2` = mode | 1<<4: 2 Int8, 3 Int16, 6 BF16, 7 FP16; 정수 lane은 하위 bit를 남기고 commit 폭은 8·16 B다. Fetch 변환 4(Int8→Int32)와 5(Int16→Int32)는 부호를 확장하고 9(FP16→FP32)는 subnormal을 보존한다. Cast 없는 16 B commit, fetch 변환 10, FP→FXP 필드 6은 batch를 status 37로 멈춘다.
 
 ```sh
 ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so

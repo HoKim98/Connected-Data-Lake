@@ -1,6 +1,6 @@
 # TUC EXEC의 unit 선택
 
-`contrib/polytime-fxb-compiler/src/isa.rs::TucCommand::execute`는 `((16<<25)|(context<<24)|(main_id<<16)|mask)`를 기록한다. `context`는 실행 문맥, `main_id`는 Main image, `mask`는 활성 SFR unit의 bitmap이다. LOADSFR은 image byte를 SFR에 배치하고 EXEC는 그 image의 지정 unit을 소비한다.
+`contrib/polytime-machine-npu/src/compiler/isa.rs::TucCommand::execute`는 `((16<<25)|(context<<24)|(main_id<<16)|mask)`를 기록한다. `context`는 실행 문맥, `main_id`는 Main image, `mask`는 활성 SFR unit의 bitmap이다. LOADSFR은 image byte를 SFR에 배치하고 EXEC는 그 image의 지정 unit을 소비한다.
 
 | mask bit | SFR 필드 | 실행 unit |
 |---|---|---|
@@ -20,7 +20,7 @@
 RNGD_ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so
 objdump -d -Mintel --start-address=0x82f1920 --stop-address=0x82f1994 "$RNGD_ELF"
 objdump -d -Mintel --start-address=0x82f2040 --stop-address=0x82f20ae "$RNGD_ELF"
-rg -n 'pub fn execute\(' contrib/polytime-fxb-compiler/src/isa.rs
+rg -n 'pub fn execute\(' contrib/polytime-machine-npu/src/compiler/isa.rs
 ```
 
 명령 전체 bit 배치는 [TUC_DMA.md](TUC_DMA.md), SFR offset은 [SFR_FIELDS.md](SFR_FIELDS.md)를 따른다.

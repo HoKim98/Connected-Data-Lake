@@ -1,6 +1,6 @@
 # GPT-OSS sink attention 본문의 두 경로
 
-`contrib/polytime-fxb-compiler/src/native_sink_attention.rs::emit_attention`은 source `attend(words)`를 대체한다. 호출마다 형상이 tensor-unit 조건을 만족하면 tensor-unit 경로, 그 밖은 line 경로가 출력을 쓴다. 두 경로의 반올림 지점은 source와 같다: `bf16(dot·scale)`, sink에서 시작하는 strict `>` peak, `exp(sink − peak) + Σ exp(s − peak)`(열 순서), `bf16(w/den)`, `Σ p·v`(열 순서), BF16 출력.
+`contrib/polytime-machine-npu/src/compiler/native_sink_attention.rs::emit_attention`은 source `attend(words)`를 대체한다. 호출마다 형상이 tensor-unit 조건을 만족하면 tensor-unit 경로, 그 밖은 line 경로가 출력을 쓴다. 두 경로의 반올림 지점은 source와 같다: `bf16(dot·scale)`, sink에서 시작하는 strict `>` peak, `exp(sink − peak) + Σ exp(s − peak)`(열 순서), `bf16(w/den)`, `Σ p·v`(열 순서), BF16 출력.
 
 ## Tensor-unit 경로 (`tensor_attention`)
 

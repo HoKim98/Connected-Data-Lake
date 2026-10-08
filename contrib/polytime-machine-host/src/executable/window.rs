@@ -119,7 +119,8 @@ impl Proof {
                     error!(InvalidData, "packet window instruction has no PC")
                 })?,
             };
-            match opcode {
+            // An operator row walks as the `Call1` it executes.
+            match ::polyasm_format::operator::as_call(&opcode) {
                 OpCode::PacketDataStart(row) => {
                     if state.get(row.context.register) != Value::Context {
                         bail!(

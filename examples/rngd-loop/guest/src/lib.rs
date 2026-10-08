@@ -12,7 +12,6 @@ use wasm_direct_core::{
 
 /// Direct row-major BF16 contraction with the same bounded five-register ABI
 /// as the GPT and Qwen production marker.
-#[inline(never)]
 pub unsafe fn bf16_matvec_window(
     input: *const u16,
     output: *mut f32,
@@ -40,7 +39,6 @@ pub unsafe fn bf16_matvec_window(
     }
 }
 
-#[inline(never)]
 pub unsafe fn bf16_matvec_wide(
     input: *const u16,
     output: *mut f32,

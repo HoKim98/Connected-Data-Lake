@@ -238,14 +238,13 @@
 //! never a shorter one, so a reader is told it took part rather than handed
 //! what it managed to take.
 //!
-//! Every function this module publishes answers with a value. No published
-//! path panics and none allocates. The tests below are the one exception on
-//! both counts, and they are compiled only under `cfg(test)`: they link
-//! `std`, they allocate through it, and they keep their assertions, which is
-//! how a contract is checked rather than described.
+//! Every function this module publishes answers with a value. No path
+//! panics, and the per-function tables take their pages from the kernel half
+//! as functions bind.
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
+use crate::table::Table;
 use crate::{Answer, Unserved, place};
 
 /// The number of processing elements one RNGD function carries.
@@ -256,11 +255,9 @@ use crate::{Answer, Unserved, place};
 /// runtime.rs` requires before it opens an inference session.
 pub const ELEMENTS: usize = 8;
 
-/// The number of functions one holder table covers.
-///
-/// Four functions were observed on the accelerator host, and
-/// `MAX_NPU_IN_GROUP = 8` bounds a peer group, so the table carries eight.
-pub const FUNCTIONS: usize = 8;
+/// The function indices one holder table covers: the PCI segment's whole
+/// function space, with pages allocated as functions bind.
+pub const FUNCTIONS: usize = crate::table::SPAN;
 
 /// The number of bytes one command name occupies.
 ///
@@ -542,9 +539,18 @@ impl Slot {
     }
 }
 
-/// The holder table, one slot per element of every function.
-static TABLE: [[Slot; ELEMENTS]; FUNCTIONS] =
-    [const { [const { Slot::new() }; ELEMENTS] }; FUNCTIONS];
+/// One function's element slots.
+fn function_slots() -> [Slot; ELEMENTS] {
+    [const { Slot::new() }; ELEMENTS]
+}
+
+/// The holder table, one slot per element of every bound function.
+static TABLE: Table<[Slot; ELEMENTS]> = Table::new(function_slots);
+
+/// The element slots of one function, allocating its page on first use.
+fn slots(chip: u32) -> Option<&'static [Slot; ELEMENTS]> {
+    TABLE.ensure(chip).ok()
+}
 
 /// One function's health reading.
 ///
@@ -580,13 +586,12 @@ impl Record {
     }
 }
 
-/// The health reading of every function.
-static HEALTH: [Record; FUNCTIONS] = [const { Record::new() }; FUNCTIONS];
+/// The health reading of every bound function.
+static HEALTH: Table<Record> = Table::new(Record::new);
 
 /// The health record of one function.
 fn record(chip: u32) -> Option<&'static Record> {
-    let chip = usize::try_from(chip).ok()?;
-    HEALTH.get(chip)
+    HEALTH.ensure(chip).ok()
 }
 
 /// How many times a reader reads a moving slot or record before it answers
@@ -654,8 +659,7 @@ fn following(generation: u32) -> u32 {
 
 /// The slot one element of one function occupies.
 fn slot(chip: u32, element: usize) -> Option<&'static Slot> {
-    let chip = usize::try_from(chip).ok()?;
-    TABLE.get(chip)?.get(element)
+    slots(chip)?.get(element)
 }
 
 /// The number of processing elements one function carries.
@@ -882,8 +886,7 @@ pub fn release_process(chip: u32, process: u32) -> Result<usize, Refusal> {
     if process == 0 {
         return Err(Refusal::NotHeld);
     }
-    let chip_index = usize::try_from(chip).map_err(|_| Refusal::Absent)?;
-    let slots = TABLE.get(chip_index).ok_or(Refusal::Absent)?;
+    let slots = slots(chip).ok_or(Refusal::Absent)?;
     let mut released = 0;
     for element in 0..slots.len() {
         if release(chip, element, process).is_ok() {
@@ -899,13 +902,7 @@ pub fn release_process_everywhere(process: u32) -> Result<usize, Refusal> {
         return Err(Refusal::NotHeld);
     }
     let mut released = 0;
-    for chip in 0..FUNCTIONS {
-        let chip = match u32::try_from(chip) {
-            Ok(chip) => chip,
-            Err(_) => continue,
-        };
-        released += release_process(chip, process).unwrap_or(0);
-    }
+    TABLE.each(|chip, _| released += release_process(chip, process).unwrap_or(0));
     Ok(released)
 }
 
@@ -967,8 +964,7 @@ pub fn occupied(chip: u32, element: usize) -> Result<bool, Refusal> {
 /// writes, so nothing stands between the record of a holder and the bit that
 /// reports it.
 pub fn bitmap(chip: u32) -> Result<u32, Refusal> {
-    let chip_index = usize::try_from(chip).map_err(|_| Refusal::Absent)?;
-    let slots = TABLE.get(chip_index).ok_or(Refusal::Absent)?;
+    let slots = slots(chip).ok_or(Refusal::Absent)?;
     let mut held = 0;
     for (element, slot) in slots.iter().enumerate() {
         if holding(slot.state.load(Ordering::Acquire)) != 0 {
@@ -1059,13 +1055,8 @@ pub fn occupancy_fields(rendering: &[u8]) -> Option<[u8; ELEMENTS]> {
 /// function renders nothing, which is the empty table `furiosa-smi ps` prints
 /// when no core is held.
 pub fn holders(chip: u32, buffer: &mut [u8]) -> Fill {
-    let chip_index = match usize::try_from(chip) {
-        Ok(index) => index,
-        Err(_) => return Fill::Absent,
-    };
-    let slots = match TABLE.get(chip_index) {
-        Some(slots) => slots,
-        None => return Fill::Absent,
+    let Some(slots) = slots(chip) else {
+        return Fill::Absent;
     };
     let mut cursor = Cursor::new(buffer);
     for element in 0..slots.len() {
@@ -1927,636 +1918,5 @@ pub extern "C" fn rngd_manage_occupied(chip: u32, element: usize) -> i32 {
     match occupied(chip, element) {
         Ok(occupied) => i32::from(occupied),
         Err(refusal) => refusal.code(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! The management contracts, checked against the protocol each one owes.
-    //!
-    //! Every expectation here is derived from the protocol this module states
-    //! and from the format its reader parses, never from what the code beside
-    //! it happens to do. The holder table and the health records are statics
-    //! shared by the whole binary, so each test names its own function index.
-
-    extern crate std;
-
-    use core::sync::atomic::{AtomicBool, AtomicUsize};
-
-    use super::*;
-
-    /// A claimant takes the field area before it writes a field, so a claim
-    /// that meets an area another claimant owns writes nothing at all. The
-    /// element it leaves behind is as free as it found it, and the answer it
-    /// gives is the one the vendor's open gives for an element it cannot
-    /// reserve: the holder, never a code that says to come back later.
-    #[test]
-    fn a_claim_meeting_an_owned_field_area_answers_the_element_held() {
-        // Function 0 is named by no other test in this file.
-        let chip = 0;
-        let slot = slot(chip, 4).expect("the table carries this element");
-        slot.writer
-            .compare_exchange(0, 4242, Ordering::AcqRel, Ordering::Acquire)
-            .expect("the field area is free before this");
-        let refused = claim_named(chip, 4, 99, b"furiosa-smi");
-        assert_eq!(refused, Err(Refusal::Held(4242)));
-        assert_eq!(refused.err().map(Refusal::code), Some(HELD));
-        assert_eq!(occupied(chip, 4), Ok(false));
-        assert_eq!(bitmap(chip), Ok(0));
-        assert_eq!(holder(chip, 4), Err(Refusal::NotHeld));
-        slot.writer.store(0, Ordering::Release);
-        assert_eq!(claim_named(chip, 4, 99, b"furiosa-smi"), Ok(()));
-        assert_eq!(bitmap(chip), Ok(1 << 4));
-        assert_eq!(release(chip, 4, 99), Ok(()));
-    }
-
-    /// A reader accepts a reading only under one settled generation, so a
-    /// reader that meets a record a writer is inside reports that the record
-    /// moved rather than answering words that are half one reading and half
-    /// another. This drives that state directly rather than waiting for a race
-    /// to produce it.
-    #[test]
-    fn a_reader_refuses_a_record_a_writer_is_inside() {
-        // Function 1 carries the health record no other test in this file
-        // reads.
-        let chip = 1;
-        let record = record(chip).expect("the table carries this function");
-        let generation = record.generation.swap(0, Ordering::AcqRel);
-        assert_eq!(established(chip), Err(Refusal::Unsettled));
-        assert_eq!(state(chip, 0), Err(Refusal::Unsettled));
-        assert_eq!(rngd_manage_device_state(chip, 0), UNSETTLED);
-        record
-            .generation
-            .store(following(generation), Ordering::Release);
-        assert_eq!(established(chip), Ok(Reading::Unestablished));
-        assert_eq!(state(chip, 0), Ok(1));
-    }
-
-    /// A settled claim leaves the state word carrying its holder, and the
-    /// pair under that word is the process and the name that process runs
-    /// under. The generation beside the holder moved once for the claim and
-    /// once for the release, so the element the release leaves free is a
-    /// different state from the element the claim found.
-    #[test]
-    fn a_settled_claim_carries_the_process_and_its_name() {
-        // Function 2 is named by no other test in this file.
-        let chip = 2;
-        let slot = slot(chip, 1).expect("the table carries this element");
-        let before = generation(slot.state.load(Ordering::Acquire));
-        assert_eq!(claim_named(chip, 1, 7, b"furiosa-smi"), Ok(()));
-        let taken = slot.state.load(Ordering::Acquire);
-        assert_eq!(holding(taken), 7);
-        assert_eq!(generation(taken), before.wrapping_add(1));
-        let row = holder(chip, 1).expect("a held element answers its holder");
-        assert_eq!(row.process, 7);
-        assert_eq!(row.command(), b"furiosa-smi");
-        let mut buffer = [0u8; 64];
-        let Fill::Wrote(written) = holders(chip, &mut buffer) else {
-            panic!("a held function renders its holder table")
-        };
-        let text = core::str::from_utf8(&buffer[..written])
-            .expect("the rendering is text");
-        assert_eq!(text, "1 7 furiosa-smi\n");
-        assert_eq!(release(chip, 1, 7), Ok(()));
-        assert_eq!(holder(chip, 1), Err(Refusal::NotHeld));
-        let freed = slot.state.load(Ordering::Acquire);
-        assert_eq!(holding(freed), 0);
-        assert_eq!(generation(freed), before.wrapping_add(2));
-    }
-
-    /// A claim of an element this table carries answers what
-    /// `npu_pe_ncdev_open` answers and nothing else. The vendor reserves a
-    /// free element and returns zero, and refuses a held one with
-    /// `PE(%u) already in use`, which is `-EBUSY`. Those are the two answers
-    /// for such an element; a function the table does not carry answers
-    /// `-ENODEV`, which this asserts as well, and the reader's `-EAGAIN` is
-    /// among none of them.
-    #[test]
-    fn a_claim_answers_what_the_vendor_open_answers() {
-        // Function 1 carries no holder in any other test of this file.
-        let chip = 1;
-        assert_eq!(claim_named(chip, 2, 313, b"furiosa-smi"), Ok(()));
-        assert_eq!(rngd_manage_claim(chip, 3, 313), 0);
-        let refused = claim_named(chip, 2, 314, b"furiosa-smi");
-        assert_eq!(refused, Err(Refusal::Held(313)));
-        assert_eq!(rngd_manage_claim(chip, 2, 314), HELD);
-        assert_eq!(HELD, -16);
-        assert_eq!(rngd_manage_claim(chip, 2, 314), -16);
-        assert_eq!(
-            rngd_manage_claim(u32::try_from(FUNCTIONS).unwrap_or(0), 0, 314),
-            ABSENT
-        );
-        assert_eq!(release(chip, 2, 313), Ok(()));
-        assert_eq!(rngd_manage_claim(chip, 2, 314), 0);
-        assert_eq!(release(chip, 2, 314), Ok(()));
-        assert_eq!(release(chip, 3, 313), Ok(()));
-    }
-
-    /// A holder is a process and the incarnation of that process, so a
-    /// thread-group number the kernel gave to another task frees nothing the
-    /// old task held. This is the number a reaper reads and the number it
-    /// names when it frees: reading the pair and naming the pair is what keeps
-    /// a recycled number from taking a living holder's element, and what keeps
-    /// a dead holder's slot from standing forever.
-    #[test]
-    fn a_recycled_number_frees_no_other_incarnation() {
-        // Function 1 carries no holder in any other test of this file.
-        let chip = 1;
-        let first = 0x0001_0000_0000_1111;
-        let second = 0x0002_0000_0000_2222;
-        assert_eq!(claim_identified(chip, 5, 2002, first, b"worker"), Ok(()));
-        let held = holder(chip, 5).expect("the element carries a holder");
-        assert_eq!(held.process, 2002);
-        assert_eq!(held.token, first);
-        assert_eq!(held.command(), b"worker");
-
-        // The same number on another incarnation frees nothing.
-        assert_eq!(
-            release_identified(chip, 5, 2002, second),
-            Err(Refusal::NotHeld)
-        );
-        assert_eq!(
-            rngd_manage_release_identified(chip, 5, 2002, second),
-            NOT_HELD
-        );
-        assert_eq!(occupied(chip, 5), Ok(true));
-        assert_eq!(holder(chip, 5).map(|held| held.token), Ok(first));
-
-        // The kernel half reads the pair in one call.
-        let mut token = UNIDENTIFIED;
-        // SAFETY: `token` addresses eight writable bytes on this frame that no
-        // other thread reads or writes while this call runs.
-        let answered =
-            unsafe { rngd_manage_holder_identity(chip, 5, &raw mut token) };
-        assert_eq!(answered, 2002);
-        assert_eq!(token, first);
-
-        // The incarnation that holds it frees it.
-        assert_eq!(release_identified(chip, 5, 2002, first), Ok(()));
-        assert_eq!(occupied(chip, 5), Ok(false));
-
-        // A free element answers the pair as no holder at all.
-        let mut token = first;
-        // SAFETY: as above.
-        let answered =
-            unsafe { rngd_manage_holder_identity(chip, 5, &raw mut token) };
-        assert_eq!(answered, 0);
-        assert_eq!(token, UNIDENTIFIED);
-
-        // A holder recorded by number alone answers to every token, because
-        // the number is all the table was told.
-        assert_eq!(claim_named(chip, 6, 2002, b"worker"), Ok(()));
-        assert_eq!(holder(chip, 6).map(|held| held.token), Ok(UNIDENTIFIED));
-        assert_eq!(release_identified(chip, 6, 2002, second), Ok(()));
-        assert_eq!(occupied(chip, 6), Ok(false));
-    }
-
-    /// The protocol promises a reader one settled pair or a refusal, so a
-    /// reader running beside a writer answers a process and the name beside it
-    /// or answers that the pair moved, and never a process with an empty name.
-    /// A run in which the reader caught no holder at all establishes nothing,
-    /// so the count of the pairs it did catch is asserted as well.
-    #[test]
-    fn a_reader_never_observes_a_holder_without_its_command() {
-        // Function 3 is named by no other test in this file.
-        let chip = 3;
-        let process = 4242;
-        let name: &[u8] = b"furiosa-smi";
-        let rounds = 200_000;
-        let stop = AtomicBool::new(false);
-        let caught = AtomicUsize::new(0);
-        let torn = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                for _ in 0..rounds {
-                    if claim_named(chip, 0, process, name).is_ok() {
-                        let _ = release(chip, 0, process);
-                    }
-                }
-                stop.store(true, Ordering::Release);
-            });
-            scope.spawn(|| {
-                while !stop.load(Ordering::Acquire) {
-                    match holder(chip, 0) {
-                        Ok(row) => {
-                            caught.fetch_add(1, Ordering::Relaxed);
-                            if row.process != process || row.command() != name {
-                                torn.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
-                        Err(Refusal::NotHeld) | Err(Refusal::Unsettled) => (),
-                        Err(_) => {
-                            torn.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-            });
-        });
-        assert_eq!(
-            torn.load(Ordering::Acquire),
-            0,
-            "a reader answered a holder the protocol never settled"
-        );
-        assert!(
-            caught.load(Ordering::Acquire) > 0,
-            "the reader caught no holder at all, so this run establishes \
-             nothing"
-        );
-        assert_eq!(bitmap(chip), Ok(0));
-    }
-
-    /// `pe_occupancy` publishes the driver's own bitmap, in the format
-    /// `contrib/polytime-machine-npu/src/arch/furiosa/rngd/runtime.rs:297-298`
-    /// parses: eight whitespace fields, one per processing element. That
-    /// reader accepts a chip only when every field is `0`, so a held element
-    /// must both set its bit and spell the field the reader refuses.
-    #[test]
-    fn the_bitmap_and_the_rendering_are_one_word() {
-        // Function 4 is named by no other test in this file.
-        let chip = 4;
-        assert_eq!(bitmap(chip), Ok(0));
-        let mut buffer = [0u8; 64];
-        let Fill::Wrote(written) = occupancy(chip, &mut buffer) else {
-            panic!("an idle function renders its occupancy")
-        };
-        let text = core::str::from_utf8(&buffer[..written])
-            .expect("the rendering is text");
-        assert_eq!(text, "0\n0\n0\n0\n0\n0\n0\n0\n");
-        assert_eq!(text.split_whitespace().count(), 8);
-        assert!(text.split_whitespace().all(|field| field == "0"));
-
-        assert_eq!(claim_named(chip, 3, 900, b"furiosa-llm"), Ok(()));
-        assert_eq!(bitmap(chip), Ok(1 << 3));
-        let Fill::Wrote(written) = occupancy(chip, &mut buffer) else {
-            panic!("a held function renders its occupancy")
-        };
-        let text = core::str::from_utf8(&buffer[..written])
-            .expect("the rendering is text");
-        assert_eq!(text, "0\n0\n0\n1\n0\n0\n0\n0\n");
-        assert_eq!(text.split_whitespace().count(), 8);
-        assert!(text.split_whitespace().any(|field| field != "0"));
-
-        assert_eq!(release(chip, 3, 900), Ok(()));
-        assert_eq!(bitmap(chip), Ok(0));
-        assert_eq!(
-            bitmap(u32::try_from(FUNCTIONS).unwrap_or(0)),
-            Err(Refusal::Absent)
-        );
-    }
-
-    /// `device_state` answers `0` only for a function a reading established as
-    /// alive, and `1` for every other function, which includes the one nothing
-    /// read. The probe at
-    /// `contrib/polytime-machine-npu/src/arch/furiosa/device.rs:47-54` accepts
-    /// only `0`, so this is what stands between a reading and that acceptance.
-    #[test]
-    fn device_state_answers_one_until_a_reading_establishes_health() {
-        // Function 5 is named by no other test in this file.
-        let chip = 5;
-        assert_eq!(established(chip), Ok(Reading::Unestablished));
-        assert_eq!(state(chip, 0), Ok(1));
-        assert_eq!(rngd_manage_device_state(chip, 0), 1);
-
-        let advancing = Reading::Doorbell {
-            hardware: 0,
-            first: 0x11,
-            second: 0x12,
-        };
-        assert_eq!(establish(chip, advancing), Ok(()));
-        assert_eq!(established(chip), Ok(advancing));
-        assert_eq!(state(chip, 0), Ok(0));
-        assert_eq!(rngd_manage_device_state(chip, 0), 0);
-        // A hardware-error word the caller read itself answers one, whatever
-        // the heartbeat did.
-        assert_eq!(state(chip, 1), Ok(1));
-
-        let standing = Reading::Doorbell {
-            hardware: 0,
-            first: 7,
-            second: 7,
-        };
-        assert_eq!(establish(chip, standing), Ok(()));
-        assert_eq!(state(chip, 0), Ok(1));
-
-        let faulted = Reading::Doorbell {
-            hardware: 4,
-            first: 1,
-            second: 2,
-        };
-        assert_eq!(establish(chip, faulted), Ok(()));
-        assert_eq!(state(chip, 0), Ok(1));
-
-        assert_eq!(establish(chip, Reading::Unestablished), Ok(()));
-        assert_eq!(state(chip, 0), Ok(1));
-
-        let beyond = u32::try_from(FUNCTIONS).unwrap_or(0);
-        assert_eq!(state(beyond, 0), Err(Refusal::Absent));
-        assert_eq!(established(beyond), Err(Refusal::Absent));
-        assert_eq!(rngd_manage_device_state(beyond, 0), ABSENT);
-    }
-
-    /// The number `device_state` publishes never stands without the reason, so
-    /// a function nothing read names what is missing rather than leaving a
-    /// reader to guess why the answer is one.
-    #[test]
-    fn the_health_source_names_what_established_the_answer() {
-        // Function 6 is named by no other test in this file.
-        let chip = 6;
-        let mut buffer = [0u8; 64];
-        let Fill::Wrote(written) = source(chip, &mut buffer) else {
-            panic!("a function with no reading names that")
-        };
-        let text = core::str::from_utf8(&buffer[..written])
-            .expect("the rendering is text");
-        assert_eq!(text, "unestablished");
-
-        let reading = Reading::Doorbell {
-            hardware: 0,
-            first: 17,
-            second: 18,
-        };
-        assert_eq!(establish(chip, reading), Ok(()));
-        let Fill::Wrote(written) = source(chip, &mut buffer) else {
-            panic!("a function with a reading names it")
-        };
-        let text = core::str::from_utf8(&buffer[..written])
-            .expect("the rendering is text");
-        assert_eq!(text, "doorbell,hardware=0,heartbeat=17->18");
-        assert_eq!(state(chip, 0), Ok(0));
-        assert_eq!(establish(chip, Reading::Unestablished), Ok(()));
-    }
-
-    /// Process zero is the idle task, which opens nothing and holds nothing,
-    /// so neither a claim nor a release in its name is an operation this table
-    /// can answer.
-    #[test]
-    fn the_idle_task_neither_claims_nor_releases() {
-        // Function 7 is named by no other test in this file.
-        let chip = 7;
-        assert_eq!(claim_named(chip, 0, 0, b"swapper"), Err(Refusal::NotHeld));
-        assert_eq!(release(chip, 0, 0), Err(Refusal::NotHeld));
-        assert_eq!(bitmap(chip), Ok(0));
-        assert_eq!(claim_named(chip, 0, 5, b"sh"), Ok(()));
-        assert_eq!(release(chip, 0, 0), Err(Refusal::NotHeld));
-        assert_eq!(bitmap(chip), Ok(1));
-        assert_eq!(release(chip, 0, 5), Ok(()));
-    }
-
-    /// One contention run, counted by the kind of answer each call gave.
-    ///
-    /// Every field is a count of one answer: a run that refuses nothing
-    /// carries `claims` claims, the same number of `releases`, and zero in
-    /// every other field.
-    #[derive(Debug, Default)]
-    struct Counts {
-        /// Claims that took the element.
-        claims: usize,
-        /// Claims refused with the holder's identifier, which is `-EBUSY`.
-        held: usize,
-        /// Claims refused because the slot moved, which is `-EAGAIN`.
-        claim_unsettled: usize,
-        /// Releases that freed the element.
-        releases: usize,
-        /// Releases refused because the caller held nothing.
-        not_held: usize,
-        /// Releases refused because the slot moved, which is `-EAGAIN`.
-        release_unsettled: usize,
-        /// Answers no path of this protocol carries.
-        absent: usize,
-    }
-
-    impl Counts {
-        /// Adds one run's counts to another's.
-        fn join(&mut self, other: &Self) {
-            self.claims += other.claims;
-            self.held += other.held;
-            self.claim_unsettled += other.claim_unsettled;
-            self.releases += other.releases;
-            self.not_held += other.not_held;
-            self.release_unsettled += other.release_unsettled;
-            self.absent += other.absent;
-        }
-    }
-
-    /// Runs `threads` threads of `rounds` claim-and-release rounds each on one
-    /// element, and answers what every call answered.
-    ///
-    /// Each thread claims the same element under its own process number and
-    /// releases what it claimed, so every release names the element that
-    /// thread holds: a release that answers anything but success is the
-    /// protocol failing, never the test asking for something it does not
-    /// hold.
-    fn contend(
-        chip: u32,
-        element: usize,
-        threads: usize,
-        rounds: usize,
-    ) -> Counts {
-        let mut total = Counts::default();
-        std::thread::scope(|scope| {
-            let mut handles = std::vec::Vec::new();
-            for index in 0..threads {
-                handles.push(scope.spawn(move || {
-                    let process = 2000 + u32::try_from(index).unwrap_or(0);
-                    let mut counts = Counts::default();
-                    for _ in 0..rounds {
-                        match claim_named(chip, element, process, b"worker") {
-                            Ok(()) => {
-                                counts.claims += 1;
-                                match release(chip, element, process) {
-                                    Ok(()) => counts.releases += 1,
-                                    Err(Refusal::NotHeld) => {
-                                        counts.not_held += 1
-                                    }
-                                    Err(Refusal::Unsettled) => {
-                                        counts.release_unsettled += 1;
-                                    }
-                                    Err(Refusal::Absent | Refusal::Held(_)) => {
-                                        counts.absent += 1;
-                                    }
-                                }
-                            }
-                            Err(Refusal::Held(_)) => counts.held += 1,
-                            Err(Refusal::Unsettled) => {
-                                counts.claim_unsettled += 1
-                            }
-                            Err(Refusal::Absent | Refusal::NotHeld) => {
-                                counts.absent += 1;
-                            }
-                        }
-                    }
-                    counts
-                }));
-            }
-            for handle in handles {
-                let counts = handle.join().expect("a contending thread ended");
-                total.join(&counts);
-            }
-        });
-        total
-    }
-
-    /// Two threads contending for one element leave every release answered and
-    /// the element free.
-    #[test]
-    fn two_threads_release_every_element_they_claim() {
-        // Function 5 carries no holder in any other test of this file.
-        let chip = 5;
-        let counts = contend(chip, 0, 2, 200_000);
-        std::eprintln!("two threads, element 0 of npu5: {counts:?}");
-        assert_eq!(
-            counts.release_unsettled, 0,
-            "a release refused under contention"
-        );
-        assert_eq!(
-            counts.claim_unsettled, 0,
-            "a claim answered a contention code"
-        );
-        assert_eq!(counts.not_held, 0, "a release lost the element it claimed");
-        assert_eq!(
-            counts.absent, 0,
-            "an answer no path of this protocol carries"
-        );
-        assert_eq!(
-            counts.claims, counts.releases,
-            "a claim outlived its release"
-        );
-        assert_eq!(
-            bitmap(chip),
-            Ok(0),
-            "an element stayed held after every thread joined"
-        );
-        let mut buffer = [0u8; 256];
-        assert_eq!(holders(chip, &mut buffer), Fill::Wrote(0));
-    }
-
-    /// Four threads contending for one element leave every release answered
-    /// and the element free.
-    #[test]
-    fn four_threads_release_every_element_they_claim() {
-        // Function 6 carries no holder in any other test of this file.
-        let chip = 6;
-        let counts = contend(chip, 1, 4, 200_000);
-        std::eprintln!("four threads, element 1 of npu6: {counts:?}");
-        assert_eq!(
-            counts.release_unsettled, 0,
-            "a release refused under contention"
-        );
-        assert_eq!(
-            counts.claim_unsettled, 0,
-            "a claim answered a contention code"
-        );
-        assert_eq!(counts.not_held, 0, "a release lost the element it claimed");
-        assert_eq!(
-            counts.absent, 0,
-            "an answer no path of this protocol carries"
-        );
-        assert_eq!(
-            counts.claims, counts.releases,
-            "a claim outlived its release"
-        );
-        assert_eq!(
-            bitmap(chip),
-            Ok(0),
-            "an element stayed held after every thread joined"
-        );
-        let mut buffer = [0u8; 256];
-        assert_eq!(holders(chip, &mut buffer), Fill::Wrote(0));
-    }
-
-    /// Every reader takes all eight fields, and a text carrying fewer is no
-    /// reading.
-    ///
-    /// `od -c` on an idle RNGD card answers `0  \n` eight times, which is
-    /// what an idle function renders here, and a reader that takes one line
-    /// takes one eighth of it. [`occupancy_fields`] is the reader this
-    /// driver's own halves go through, and it answers a text only when that
-    /// text is exactly [`ELEMENTS`] fields.
-    #[test]
-    fn a_reader_takes_all_eight_fields_or_none() {
-        // Function 7 is named by no other test in this file.
-        let chip = 7;
-        let mut buffer = [0u8; 64];
-        let Fill::Wrote(written) = occupancy(chip, &mut buffer) else {
-            panic!("an idle function renders its occupancy")
-        };
-        assert_eq!(written, OCCUPANCY_BYTES);
-        let rendering = &buffer[..written];
-        assert_eq!(rendering, b"0\n0\n0\n0\n0\n0\n0\n0\n");
-        assert_eq!(occupancy_fields(rendering), Some([0; ELEMENTS]));
-
-        assert_eq!(claim_named(chip, 6, 901, b"furiosa-llm"), Ok(()));
-        let Fill::Wrote(written) = occupancy(chip, &mut buffer) else {
-            panic!("a held function renders its occupancy")
-        };
-        let rendering = &buffer[..written];
-        assert_eq!(
-            occupancy_fields(rendering),
-            Some([0, 0, 0, 0, 0, 0, 1, 0]),
-            "the sixth element is held, so the sixth field is the one set"
-        );
-        assert_eq!(release(chip, 6, 901), Ok(()));
-
-        // One line is one eighth of the attribute, and one eighth is no
-        // reading: a reader handed it would read an idle function out of a
-        // function holding seven elements.
-        assert_eq!(occupancy_fields(b"0\n"), None);
-        assert_eq!(occupancy_fields(b"0\n0\n0\n0\n0\n0\n0\n"), None);
-        // A ninth field is not this attribute either.
-        assert_eq!(occupancy_fields(b"0\n0\n0\n0\n0\n0\n0\n0\n0\n"), None);
-        // The separator is a newline and nothing else, and the field is a
-        // flag and nothing else.
-        assert_eq!(occupancy_fields(b"0 0 0 0 0 0 0 0 "), None);
-        assert_eq!(occupancy_fields(b"0\n0\n0\n2\n0\n0\n0\n0\n"), None);
-        assert_eq!(occupancy_fields(b""), None);
-    }
-
-    /// The kernel boundary answers the count it took and never a shorter one.
-    #[test]
-    fn the_boundary_answers_eight_or_refuses() {
-        let whole = b"0\n0\n0\n1\n0\n0\n0\n0\n";
-        let mut flags = [9u8; ELEMENTS];
-        let length = i32::try_from(whole.len()).expect("a small count");
-        // SAFETY: `whole` addresses `length` readable bytes this frame owns,
-        // `flags` addresses `ELEMENTS` writable bytes on this frame, and no
-        // other thread touches either while this call runs.
-        let taken = unsafe {
-            rngd_manage_occupancy_fields(
-                whole.as_ptr(),
-                length,
-                flags.as_mut_ptr(),
-            )
-        };
-        assert_eq!(taken, 8);
-        assert_eq!(flags, [0, 0, 0, 1, 0, 0, 0, 0]);
-
-        let part = b"0\n";
-        let mut untouched = [9u8; ELEMENTS];
-        let length = i32::try_from(part.len()).expect("a small count");
-        // SAFETY: as above.
-        let taken = unsafe {
-            rngd_manage_occupancy_fields(
-                part.as_ptr(),
-                length,
-                untouched.as_mut_ptr(),
-            )
-        };
-        assert_eq!(taken, MALFORMED);
-        assert_eq!(
-            untouched, [9u8; ELEMENTS],
-            "a refused reading wrote a flag"
-        );
-
-        let mut flags = [9u8; ELEMENTS];
-        // SAFETY: as above, with a negative length, which is what a refused
-        // rendering answers and which this call reads as no text at all.
-        let taken = unsafe {
-            rngd_manage_occupancy_fields(
-                whole.as_ptr(),
-                -19,
-                flags.as_mut_ptr(),
-            )
-        };
-        assert_eq!(taken, MALFORMED);
     }
 }

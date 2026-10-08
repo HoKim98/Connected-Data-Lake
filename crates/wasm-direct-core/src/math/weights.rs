@@ -7,6 +7,15 @@ pub trait Encoding {
     /// Encoded bytes per block; `None` means runtime-selected.
     const BYTES: Option<usize>;
     const ELEMENTS: Option<usize> = Some(ONE);
+    /// The operator-row encoding code of this encoding
+    /// ([`super::kernel::code`]), `None` where no code names it and the
+    /// encoding is read by its own decoder alone.
+    const CODE: Option<u64> = None;
+    /// The operator-row encoding code of this value, which a runtime-selected
+    /// encoding answers per value.
+    fn code(&self) -> Option<u64> {
+        Self::CODE
+    }
     fn bytes(&self) -> usize;
     fn elements(&self) -> usize {
         ONE
@@ -62,6 +71,7 @@ pub struct BFloat16;
 
 impl Encoding for Float32 {
     const BYTES: Option<usize> = Some(WEIGHT_F32_BYTES);
+    const CODE: Option<u64> = Some(super::kernel::code::F32);
 
     fn bytes(&self) -> usize {
         WEIGHT_F32_BYTES
@@ -74,6 +84,7 @@ impl Encoding for Float32 {
 
 impl Encoding for BFloat16 {
     const BYTES: Option<usize> = Some(WEIGHT_F16_BYTES);
+    const CODE: Option<u64> = Some(super::kernel::code::BF16);
 
     fn decode_into(&self, bytes: &[u8], output: &mut [f32]) -> Option<()> {
         if bytes.len() != output.len().checked_mul(WEIGHT_F16_BYTES)? {
@@ -101,6 +112,7 @@ impl Encoding for BFloat16 {
 
 impl Encoding for Float16 {
     const BYTES: Option<usize> = Some(WEIGHT_F16_BYTES);
+    const CODE: Option<u64> = Some(super::kernel::code::F16);
 
     fn bytes(&self) -> usize {
         WEIGHT_F16_BYTES
@@ -141,6 +153,17 @@ pub enum Dtype {
 impl Encoding for Dtype {
     const BYTES: Option<usize> = None;
     const ELEMENTS: Option<usize> = None;
+
+    fn code(&self) -> Option<u64> {
+        use super::kernel::code;
+        Some(match self {
+            Self::F32 => code::F32,
+            Self::F16 => code::F16,
+            Self::BF16 => code::BF16,
+            Self::Q4_0 => code::Q4_0,
+            Self::Q8_0 => code::Q8_0,
+        })
+    }
 
     fn decode_into(&self, bytes: &[u8], output: &mut [f32]) -> Option<()> {
         match self {
@@ -232,11 +255,28 @@ impl<'a, E: Encoding> Weights<'a, E> {
         self.bytes.is_empty()
     }
 
+    /// The encoded bytes, in element order.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The operator-row encoding code of these weights, `None` where the
+    /// encoding is read by its own decoder alone.
+    pub fn code(&self) -> Option<u64> {
+        self.encoding.code()
+    }
+
     /// Decodes complete blocks, allowing each block scale to be reused.
     /// A custom decoder may fail after writing part of the destination.
+    ///
+    /// An encoding with an operator-row code decodes through the `Convert`
+    /// row.
     pub fn decode_into(&self, output: &mut [f32]) -> Option<()> {
         if output.len() != self.len {
             return None;
+        }
+        if let Some(code) = self.code() {
+            return super::kernel::convert_into(self.bytes, code, ZERO, output);
         }
         self.encoding.decode_into(self.bytes, output)
     }
@@ -253,6 +293,11 @@ impl<'a, E: Encoding> Weights<'a, E> {
         let end = start.checked_add(output.len())?;
         if end > self.len {
             return None;
+        }
+        if let Some(code) = self.code()
+            && start % self.elements == ZERO
+        {
+            return super::kernel::convert_into(self.bytes, code, start, output);
         }
         let mut index = start;
         let mut written = ZERO;

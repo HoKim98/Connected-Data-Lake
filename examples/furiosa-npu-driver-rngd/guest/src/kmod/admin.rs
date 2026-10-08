@@ -14,7 +14,6 @@ use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use kernel::bindings;
 use kernel::prelude::*;
 
-const FUNCTIONS: usize = 8;
 const MEMORY: usize = 0x0010_0000;
 const CONTROL: usize = 0x0010_0400;
 const CQ_TAIL: usize = MEMORY + 0x164;
@@ -68,7 +67,9 @@ impl Slot {
     }
 }
 
-static SLOTS: [Slot; FUNCTIONS] = [const { Slot::new() }; FUNCTIONS];
+/// Every function's management slot, by management index, in pages that
+/// stay until module unload.
+static SLOTS: crate::table::Table<Slot> = crate::table::Table::new(Slot::new);
 
 struct Guard<'a>(&'a Slot);
 
@@ -138,14 +139,15 @@ pub(crate) fn try_bridge(chip: u32) -> Result<Option<BridgeLease>, i32> {
 }
 
 /// Waits for the first free PLDA channel in sleepable process context.
-/// The eight channels carry identical engines; vendor PE PDMA and DMA-BUF
-/// take the first free one (`npu_pdma_try_lock_chan`, npu_pdma_remote.c:122-133).
-/// Every channel command polls at this one rate, so each waiter receives an
-/// equal portion of the channel hand-offs.
+/// The channels carry identical engines; vendor PE PDMA and DMA-BUF take the
+/// first free one (`npu_pdma_try_lock_chan`, npu_pdma_remote.c:122-133).
+/// A waiter retries at the completion poll's pace, so a channel passes to
+/// the next command within one retry of its release, as a vendor
+/// `xfer_lock` waiter wakes at the unlock.
 pub(crate) fn lease_channel(chip: u32) -> Result<BridgeLease, i32> {
     loop {
         if let Some(lease) = try_bridge(chip)? { return Ok(lease); }
-        unsafe { usleep_range_state(100, 200, 2) };
+        crate::transfer::poll_pause();
     }
 }
 
@@ -165,7 +167,7 @@ fn take_channel(slot: &Slot, channel: usize) -> Result<ChannelGuard<'_>, i32> {
             return Ok(ChannelGuard(lock));
         }
         // The wait holds neither the admin queue lock nor another channel.
-        unsafe { usleep_range_state(100, 200, 2) };
+        crate::transfer::poll_pause();
     }
 }
 
@@ -186,8 +188,14 @@ fn take(slot: &Slot) -> Result<Guard<'_>, i32> {
 }
 
 fn slot(chip: u32) -> Result<&'static Slot, i32> {
-    SLOTS.get(usize::try_from(chip).map_err(|_| NO_DEVICE)?)
-        .ok_or(NO_DEVICE)
+    SLOTS.get(chip).ok_or(NO_DEVICE)
+}
+
+/// Frees every slot page at module unload.
+pub(crate) fn release() {
+    // SAFETY: the module root calls this after every function left, so no
+    // command, lease or transfer holds a slot.
+    unsafe { SLOTS.release() };
 }
 
 unsafe fn read(bar: *mut c_void, offset: usize) -> u32 {
@@ -221,7 +229,7 @@ pub(crate) unsafe fn activate(
     if bar.is_null() || bridge.is_null() {
         return Err(NO_DEVICE);
     }
-    let slot = slot(chip)?;
+    let slot = SLOTS.ensure(chip)?;
     let _guard = take(slot)?;
     if !slot.bar.load(Ordering::Acquire).is_null()
         || slot.transfers.load(Ordering::Acquire) != 0
@@ -330,6 +338,37 @@ pub(crate) fn memory_word(chip: u32, offset: usize) -> Result<u32, i32> {
     }
     // SAFETY: this holds the slot lock across the read and unmap waits for it.
     Ok(unsafe { read(bar, MEMORY + offset) })
+}
+
+/// The elements the function's configuration word in doorbell memory
+/// assigns it, as a mask (`npu_fn_hw_config.pe_id_bitmap`, word 1).
+pub(crate) fn function_elements(chip: u32) -> Result<u32, i32> {
+    memory_word(chip, 4)
+}
+
+/// The DMA channels the function's configuration word assigns it, as a mask
+/// (`npu_fn_hw_config.dma_ch_bitmap`, word 2).
+pub(crate) fn function_channels(chip: u32) -> Result<u32, i32> {
+    memory_word(chip, 8)
+}
+
+/// The doorbell word the firmware publishes the card's HBM size in, in MiB:
+/// the word after the eight function data words (`INFO_HBM_SZ_MB_ADDR`).
+const HBM_MIB_WORD: usize = 0x40;
+
+/// HBM as the elements address it (`PE_HBM_ADDR_BASE`).
+const ELEMENT_MEMORY_BASE: u64 = 0xc0_0000_0000;
+
+/// The span the firmware keeps for itself at the bottom of HBM
+/// (`NPU_FW_SIZE`), which element addresses skip.
+const FIRMWARE_RESERVATION: u64 = 512 << 20;
+
+/// The device memory the elements address: its base and the bytes the
+/// firmware's own reservation leaves of the HBM size the card publishes.
+pub(crate) fn element_memory(chip: u32) -> Result<(u64, u64), i32> {
+    let mib = u64::from(memory_word(chip, HBM_MIB_WORD)?);
+    let bytes = (mib << 20).checked_sub(FIRMWARE_RESERVATION).ok_or(NO_DEVICE)?;
+    Ok((ELEMENT_MEMORY_BASE, bytes))
 }
 
 /// Sends one serialized admin command and reads its bounded completion.

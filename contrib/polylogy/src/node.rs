@@ -187,7 +187,8 @@ pub struct Work {
 /// One node: its configuration and the libraries over it.
 pub struct Node {
     pub settings: Settings,
-    /// Classes a request names besides those on file.
+    /// Classes a request names, each in place of the class on file with its
+    /// name.
     pub extra_classes: Vec<AcceleratorClass>,
 }
 
@@ -239,14 +240,13 @@ impl Node {
         Ok(polylogy_graph::id::machine(&ledger::machine_id().await?))
     }
 
-    /// The accelerator classes on file and those a request names.
+    /// The accelerator classes on file and those a request names; a class a
+    /// request names replaces the one on file with its name, as the ledger
+    /// installs it at the grant.
     pub async fn classes(&self) -> Vec<AcceleratorClass> {
         let mut classes = status::classes(self.settings.state()).await;
-        for class in &self.extra_classes {
-            if !classes.iter().any(|known| known.name == class.name) {
-                classes.push(class.clone());
-            }
-        }
+        classes.retain(|known| self.extra_classes.iter().all(|class| class.name != known.name));
+        classes.extend(self.extra_classes.iter().cloned());
         classes
     }
 

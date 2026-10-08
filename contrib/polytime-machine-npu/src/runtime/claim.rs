@@ -1,58 +1,50 @@
-//! Runtime claim of RNGD cards through a polylogy claim.
+//! The RNGD class writer and the PE-cluster selection of a leased card.
 //!
-//! polylogy decides and performs every hardware change. The namespace of
-//! this machine (`polylogy::Namespace::local`) places the demand and ranks
-//! the cards in ring order; the lease ledger grants them, resets each
-//! function while the own module is absent, loads the own module with
-//! automatic probing paused, binds exactly the leased functions and waits
-//! for their management devices. Dropping the claim drops the
-//! `polylogy::Claim`, whose release unloads the module the lease loaded and
-//! returns every function to its previous binding.
-//!
-//! This module reads sysfs alone: the management index of each leased
-//! function and the occupancy of its processing elements, which select the
-//! PE clusters a session drives.
+//! [`rngd_class`] writes the accelerator class polylogy schedules RNGD cards
+//! by (`polytime-npu-claim --class`): the PCI identity, the management
+//! device attributes, the own module with the kernel release it builds for,
+//! the `rngd` runtime target, the peer-group limit of the own module and
+//! the record attributes it publishes. polylogy decides and performs every
+//! hardware change: a plan places the work, its deployment holds the cards
+//! ([`super::backend`]), the lease ledger resets each function while the
+//! own module is absent, loads the own module with automatic probing
+//! paused, binds exactly the leased functions and waits for their
+//! management devices, and the release unloads the module the lease loaded
+//! and returns every function to its previous binding. [`select_mask`]
+//! picks the lowest free PE clusters of one card.
 
 use std::{
     fs,
     future::Future,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use polylogy::{Claim, Namespace};
 use polylogy_control::{Config, Fault, Outcome};
-use polylogy_graph::{
-    AcceleratorClass, Demand, ExternalLock, Lease, LeaseMode, LockProtocol, ModuleSpec, Workload,
-    vertex::LinkState,
-};
+use polylogy_graph::{AcceleratorClass, ExternalLock, LockProtocol, ModuleSpec, vertex::LinkState};
 
-use super::{driver::{DriverConfig, RngdSession}, edf::{EdfProgram, PublicPort}};
-use crate::{arch::furiosa::{Architecture, PCI_VENDOR_ID, rngd}, pci::Address};
+use crate::arch::furiosa::{Architecture, PCI_VENDOR_ID, rngd};
 
 /// The resource name of the class.
 pub const CLASS_NAME: &str = "furiosa.ai/rngd";
 const MODULE_FILE: &str = "furiosa_rngd.ko";
 const MODULE_AUTHOR: &[u8] = b"author=Connected Data Lake\0";
-/// A resident EDF task holds its PE for as long as its bucket's work takes:
+/// A resident stage task holds its PE for as long as its bucket's work takes:
 /// the long-context attention buckets run for minutes on the PE cores, so
 /// the module's per-request deadline is one hour.
 const MODULE_PARAMETERS: &str = "ipc_timeout_ms=3600000";
 const READY_WAIT: Duration = Duration::from_secs(60);
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message.into())
-}
+/// The device record the own module publishes under each management device.
+const RECORD_ATTRIBUTES: [&str; 5] = ["hbm_bytes", "pe_count", "firmware_slots", "peer_windows", "atu_state"];
 
 fn refusal(fault: &Fault) -> io::Error {
     io::Error::new(io::ErrorKind::from(*fault.kind()), fault.message().to_owned())
 }
 
 /// The hardware changes of a lease report, as `op×count` words.
-fn changes(outcomes: &[Outcome]) -> String {
+pub(super) fn changes(outcomes: &[Outcome]) -> String {
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for outcome in outcomes.iter().filter(|outcome| outcome.changed) {
         let op = serde_json::to_value(&outcome.action).ok()
@@ -62,31 +54,6 @@ fn changes(outcomes: &[Outcome]) -> String {
     }
     if counts.is_empty() { return String::from("no hardware change"); }
     counts.into_iter().map(|(op, count)| format!("{op}×{count}")).collect::<Vec<_>>().join(" ")
-}
-
-/// The placement an EDF program set asks for, read from its own header.
-#[derive(Clone, Copy, Debug)]
-pub struct ClaimRequest {
-    pub chips: usize,
-    pub clusters_per_chip: usize,
-}
-
-/// One leased PCI function, its driver index and PE selection.
-#[derive(Debug)]
-pub struct ClaimedFunction {
-    pub address: Address,
-    pub chip: u32,
-    pub pe_mask: u8,
-}
-
-/// Cards this process holds through one polylogy claim; `Drop` releases it.
-#[derive(Debug)]
-pub struct DeviceClaim {
-    devfs: PathBuf,
-    sysfs: PathBuf,
-    lease: Lease,
-    functions: Vec<ClaimedFunction>,
-    claim: Option<Claim>,
 }
 
 /// The PCIe transfer rate of one generation, in GT/s.
@@ -125,6 +92,8 @@ pub fn rngd_class(module_file: Option<&Path>) -> AcceleratorClass {
             file: module_file.map(|path| path.display().to_string()),
             own_parameter: Some(String::from(rngd::OWN_PARAMETER)),
             parameters: vec![String::from(MODULE_PARAMETERS)],
+            // `locate_module` takes a module file of the running release alone.
+            vermagic: module_file.and_then(|_| kernel_release().ok()),
         }),
         host_link: Some(LinkState {
             speed_gts: speed,
@@ -136,6 +105,9 @@ pub fn rngd_class(module_file: Option<&Path>) -> AcceleratorClass {
         device_bytes: super::driver::DriverConfig::default().hbm_size,
         external_locks: vec![ExternalLock { path: legacy_lock(), protocol: LockProtocol::Flock }],
         ready_wait_ms: u64::try_from(READY_WAIT.as_millis()).ok(),
+        target: Some(String::from(super::backend::TARGET)),
+        peer_group_limit: u32::try_from(super::driver::PEER_REMOTES + 1).ok(),
+        record_attributes: RECORD_ATTRIBUTES.iter().map(|attribute| String::from(*attribute)).collect(),
         ..AcceleratorClass::default()
     }
 }
@@ -162,192 +134,9 @@ where
     })?.join().map_err(|_| io::Error::other("polylogy call panicked"))?
 }
 
-impl DeviceClaim {
-    /// Lease `request.chips` cards with `clusters_per_chip` free PE clusters each.
-    pub fn acquire(request: ClaimRequest) -> io::Result<Arc<Self>> {
-        Self::acquire_for(request, Workload::default())
-    }
-
-    /// Lease `request.chips` cards placed by the graph of this machine for
-    /// one step of `workload`, in the ring order of the placement.
-    pub fn acquire_for(request: ClaimRequest, workload: Workload) -> io::Result<Arc<Self>> {
-        let chips = u32::try_from(request.chips).map_err(|_| invalid("RNGD card count"))?;
-        Self::acquire_demand(request, chips, Some(chips), 0, workload)
-    }
-
-    /// Lease cards for work of one chip a card that keeps `footprint` bytes
-    /// on the cards: one card when the footprint fits one card's memory,
-    /// else every free card, at least as many as the footprint needs, in
-    /// the ring order of the placement.
-    pub fn acquire_spread(clusters_per_chip: usize, footprint: u64, workload: Workload) -> io::Result<Arc<Self>> {
-        let per_card = super::driver::DriverConfig::default().hbm_size;
-        let limit = if footprint > per_card { u32::MAX } else { 1 };
-        Self::acquire_demand(ClaimRequest { chips: 1, clusters_per_chip }, 1, Some(limit),
-            if footprint > per_card { footprint } else { 0 }, workload)
-    }
-
-    fn acquire_demand(request: ClaimRequest, chips: u32, limit: Option<u32>, footprint_bytes: u64,
-        workload: Workload) -> io::Result<Arc<Self>>
-    {
-        if request.chips == 0 || request.clusters_per_chip == 0 {
-            return Err(invalid(format!("RNGD claim geometry {request:?}")));
-        }
-        let class = rngd_class(locate_module().ok().as_deref());
-        let holder = std::env::current_exe().ok().and_then(|path| path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| String::from("polytime"));
-        let pid = std::process::id();
-        let demand = Demand {
-            class: class.name.clone(),
-            request: chips,
-            limit,
-            footprint_bytes,
-            mode: LeaseMode::Host,
-            workload,
-            ..Demand::default()
-        };
-        let (devfs, sysfs, held) = polylogy(move |config| async move {
-            let namespace = Namespace::local(std::slice::from_ref(&class)).await?;
-            let held = namespace.claim_for(demand, format!("{holder} {pid}"), Some(pid)).await?;
-            eprintln!("polylogy lease {}: {}", held.lease().id, changes(held.outcomes()));
-            Ok((config.devfs.clone(), config.sysfs.clone(), held))
-        })?;
-        let mut claim = Self {
-            devfs: PathBuf::from(devfs).join("rngd"),
-            sysfs: PathBuf::from(sysfs),
-            lease: held.lease().clone(),
-            functions: Vec::new(),
-            claim: Some(held),
-        };
-        if let Err(error) = claim.select(request) {
-            return Err(match claim.release() {
-                Ok(()) => error,
-                Err(release) => io::Error::new(error.kind(), format!("{error}; release: {release}")),
-            });
-        }
-        if let Some(placement) = &claim.lease.placement {
-            eprintln!("polylogy lease {} of {}: {} in ring order, modelled step {:.3} ms, bottleneck {}",
-                claim.lease.id, placement.class, claim.lease.bdfs().join(" "), placement.score.seconds * 1e3,
-                placement.score.bottleneck.as_deref().unwrap_or("none"));
-        }
-        Ok(Arc::new(claim))
-    }
-
-    /// The management index and PE selection of every leased function, in
-    /// the ring order of the lease.
-    fn select(&mut self, request: ClaimRequest) -> io::Result<()> {
-        for bdf in self.lease.bdfs() {
-            let address = bdf.parse::<Address>().map_err(|_| invalid(format!("leased function {bdf}")))?;
-            let deadline = Instant::now() + READY_WAIT;
-            let (chip, pe_mask) = loop {
-                if let Some((chip, held, pes)) = served(&self.sysfs, &address)? {
-                    let mask = select_mask(held, pes, request.clusters_per_chip).ok_or_else(|| io::Error::new(
-                        io::ErrorKind::ResourceBusy, format!("{address}: {} free PE clusters of {} PEs held {held:#x}",
-                            request.clusters_per_chip, pes)))?;
-                    if self.devfs.join(format!("npu{chip}mgmt")).exists() { break (chip, mask); }
-                }
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut,
-                        format!("{address}: management device of the own module")));
-                }
-                thread::sleep(Duration::from_millis(50));
-            };
-            self.functions.push(ClaimedFunction { address, chip, pe_mask });
-        }
-        if self.functions.len() < request.chips {
-            return Err(io::Error::new(io::ErrorKind::ResourceBusy,
-                format!("lease {} grants {} RNGD cards for {} requested", self.lease.id, self.functions.len(),
-                    request.chips)));
-        }
-        Ok(())
-    }
-
-    pub fn functions(&self) -> &[ClaimedFunction] { &self.functions }
-
-    /// The directory of the own module's character devices on this node.
-    pub fn devfs(&self) -> &Path { &self.devfs }
-
-    /// The polylogy lease behind the claim.
-    pub fn lease(&self) -> &Lease { &self.lease }
-
-    /// One session per leased function in ring order, each retaining this
-    /// claim until it closes.
-    pub fn open_sessions(self: &Arc<Self>, template: &DriverConfig) -> io::Result<Vec<RngdSession>> {
-        self.functions.iter().map(|function| {
-            let mut config = template.clone();
-            config.devfs = self.devfs.clone();
-            config.chip = function.chip;
-            config.pe_mask = function.pe_mask;
-            let mut session = RngdSession::open(config)?;
-            session.retain_claim(Arc::clone(self));
-            Ok(session)
-        }).collect()
-    }
-
-    fn release(&mut self) -> io::Result<()> {
-        let Some(held) = self.claim.take() else { return Ok(()) };
-        polylogy(move |_| async move {
-            let report = held.release().await?;
-            eprintln!("polylogy release {}: {}", report.lease.id, changes(&report.outcomes));
-            Ok(())
-        })
-    }
-}
-
-impl Drop for DeviceClaim {
-    fn drop(&mut self) {
-        if let Err(error) = self.release() {
-            eprintln!("polylogy lease {} release: {error}", self.lease.id);
-        }
-    }
-}
-
-/// Bytes of one element of an EDF port type, from the bit width its name
-/// ends with (`Bfloat16`, `Float32`, `RawUint64`).
-fn element_bytes(element_type: &str) -> u64 {
-    let digits = element_type.trim_start_matches(|c: char| !c.is_ascii_digit());
-    digits.parse::<u64>().map_or(1, |bits| bits.div_ceil(8).max(1))
-}
-
-/// The traffic one call of every stage moves: input ports from the host to
-/// the cards and output ports back.
-pub fn program_workload(programs: &[EdfProgram]) -> Workload {
-    let bytes = |ports: &[PublicPort]| ports.iter()
-        .map(|port| port.dimensions.iter().product::<u64>().saturating_mul(element_bytes(&port.element_type)))
-        .fold(0u64, u64::saturating_add);
-    Workload {
-        host_to_device_bytes: programs.iter().map(|program| bytes(&program.inputs)).fold(0, u64::saturating_add),
-        device_to_host_bytes: programs.iter().map(|program| bytes(&program.outputs)).fold(0, u64::saturating_add),
-        ..Workload::default()
-    }
-}
-
-/// Management index, held PE mask and PE count of a function the own module
-/// serves with a healthy management device.
-fn served(sysfs: &Path, address: &Address) -> io::Result<Option<(u32, u32, u32)>> {
-    let class = sysfs.join("class").join(Architecture::Rngd.management_class());
-    let Ok(entries) = fs::read_dir(&class) else { return Ok(None) };
-    let text = |path: PathBuf| fs::read_to_string(&path).map(|text| text.trim().to_owned());
-    for entry in entries {
-        let path = entry?.path();
-        let Some(index) = path.file_name().and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("rngd!npu")?.strip_suffix("mgmt")?.parse::<u32>().ok())
-        else { continue };
-        if text(path.join(rngd::BUSNAME)).ok().and_then(|bus| bus.parse::<Address>().ok()).as_ref() != Some(address) {
-            continue;
-        }
-        if text(path.join(Architecture::Rngd.health_attribute()))? != rngd::HEALTHY { return Ok(None); }
-        let occupancy = text(path.join(rngd::OCCUPANCY))?;
-        let pes = u32::try_from(occupancy.lines().count()).map_err(|_| invalid("PE count"))?;
-        let held = occupancy.lines().enumerate().filter(|(_, line)| line.trim() != "0")
-            .fold(0u32, |mask, (pe, _)| mask | (1u32 << pe.min(31)));
-        return Ok(Some((index, held, pes)));
-    }
-    Ok(None)
-}
-
 /// The lowest free hardware clusters that satisfy the request, as a session
 /// PE mask.
-fn select_mask(held: u32, pes: u32, clusters: usize) -> Option<u8> {
+pub fn select_mask(held: u32, pes: u32, clusters: usize) -> Option<u8> {
     let width = rngd::CLUSTER_PES;
     let cluster_mask = (1u32 << width) - 1;
     let free = (0..pes / width).map(|cluster| cluster_mask << (cluster * width))

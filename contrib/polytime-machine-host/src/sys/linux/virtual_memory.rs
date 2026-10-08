@@ -712,3 +712,21 @@ impl Drop for GuestMapping {
         crate::global::withdraw_linear_memory_base();
     }
 }
+
+#[cfg(target_arch = "arm")]
+const fn syscall_number(syscall: Syscall) -> usize {
+    match syscall {
+        Syscall::Mmap => 192,
+        Syscall::Mprotect => 125,
+        Syscall::Munmap => 91,
+        Syscall::Mlock => 150,
+        Syscall::Madvise => 220,
+    }
+}
+
+#[cfg(target_arch = "arm")]
+fn synchronize_instruction_cache(ptr: NonNull<MaybeUninit<u8>>, len: usize) -> Result<()> {
+    let start = ptr.as_ptr().addr();
+    let end = start.checked_add(len).ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+    syscall_result(unsafe { syscall6(0x0f0002, start, end, 0, 0, 0, 0) })
+}

@@ -1,6 +1,6 @@
 # Vector stream Main 필드와 공급 batch 해독
 
-`contrib/polytime-fxb-compiler/src/native_stream.rs`의 Main builder(`widen_main`, `pair_main`, `silu_main`)가 쓰는 값과, 공급 Qwen PE image batch의 vector unit 설정을 담는다. 공급 값의 출처는 PE image 실행 중 TUC command·operand cell 쓰기 기록이다: LOADSFR가 싣는 SPM Main byte와 SETSFR가 덧쓰는 필드를 함께 읽는다. 정적 SPM Main의 branch word·RF base·fetch·commit base는 0이고 batch의 SETSFR가 그 값을 쓴다.
+`contrib/polytime-machine-npu/src/compiler/native_stream.rs`의 Main builder(`widen_main`, `pair_main`, `silu_main`)가 쓰는 값과, 공급 Qwen PE image batch의 vector unit 설정을 담는다. 공급 값의 출처는 PE image 실행 중 TUC command·operand cell 쓰기 기록이다: LOADSFR가 싣는 SPM Main byte와 SETSFR가 덧쓰는 필드를 함께 읽는다. 정적 SPM Main의 branch word·RF base·fetch·commit base는 0이고 batch의 SETSFR가 그 값을 쓴다.
 
 ## 공급 batch 해독 환경
 
@@ -122,5 +122,5 @@ route 12 Main의 `+0xf8..+0xfb = 10 04 10 02`(입력 열 16, 입력 row 4, 출�
 `emit_rms_norm_ranged`는 폭 1024 이하, 구간이 같은 폭(mirror4는 4열 block 단위)인 호출을 vector 제곱합으로 돈다. 짝수 lead slice 하나가 연속 row 8개를 SRAM `0x0`에 두고 홀수 slice는 0 row를 둔다. mirror4는 Main 하나(reduce `0x25`, step `span/4`, accumulator `[span/4, 8G]`), 순차는 transpose Main(열 entry `0x8000`)과 reduce `0x05` Main(step `span`, accumulator `[2, span, G]`, strides `[1,0,2]`)이 `fp32(합/폭)` partial을 `0x1_0000`에 commit한다. core는 partial에 `epsilon/G`를 더해 구간 순서로 접고 네 row씩 vector FSQRT·FDIV로 역수 run을 쓴다. 이어 확장·FP32 곱·gamma 확장·BF16 곱 Main이 8 row를 제자리에서 처리한다. 128 row batch 하나가 batch 두 개(제곱합, scale)로 끝난다.
 
 ```sh
-rg -n 'fn pair_main|fn widen_main|BRANCH_COUNT16|pub fn emit_rms_norm|fn slice_descriptor' contrib/polytime-fxb-compiler/src/native_stream.rs
+rg -n 'fn pair_main|fn widen_main|BRANCH_COUNT16|pub fn emit_rms_norm|fn slice_descriptor' contrib/polytime-machine-npu/src/compiler/native_stream.rs
 ```

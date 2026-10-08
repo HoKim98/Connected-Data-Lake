@@ -87,11 +87,66 @@ pub struct Aarch64SharedBody<'a> {
     pub records: &'a [u32],
 }
 
+/// A replacement that keeps its record's own body as the answer for the
+/// calls it leaves to the source: the record lowers as usual beside the
+/// replacement, and each `B` word at `branches` (byte offsets into the
+/// replacement text) lands on that body. A call enters the replacement; a
+/// replacement that declines a call releases its frame and takes one of
+/// those branches with the caller's registers and link intact, so the
+/// record's own body answers the call.
+#[derive(Clone, Copy, Debug)]
+pub struct Aarch64Kept<'a> {
+    pub record: u32,
+    pub branches: &'a [usize],
+}
+
+/// Status an operator routine answers for a row it leaves to the call the
+/// row carries ([`Aarch64Operator`]).
+pub const OPERATOR_DECLINED: u64 = 0x5a;
+
+/// A target routine that answers the rows of one operator kind in a
+/// freestanding image, chosen by the row's opcode.
+///
+/// The emitted row stores its descriptor register into guest R0, as the
+/// call it carries does, and enters the routine with X19, X20 and X22 as
+/// every body holds them. The routine preserves X19..X30 and answers 0 in
+/// X0 with guest R0 set to 0, or [`OPERATOR_DECLINED`], and the row then
+/// executes the call it carries, or any other status, which the row hands
+/// on as a call's status.
+///
+/// Several row kinds may share one text, each at its own entry: the image
+/// places a text once.
+#[derive(Clone, Copy, Debug)]
+pub struct Aarch64Operator<'a> {
+    pub row: polyasm_format::executable::Opcode,
+    pub text: &'a [u8],
+    /// Byte offset of the row kind's entry into `text`.
+    pub entry: usize,
+    pub alignment: usize,
+    /// Native stack the routine claims below its caller's SP.
+    pub native_stack_bytes: usize,
+}
+
 /// Target routines the freestanding lowering calls from inline operations.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Aarch64Services<'a> {
     pub bulk_copy: Option<Aarch64BulkCopy<'a>>,
     pub shared: &'a [Aarch64SharedBody<'a>],
+    /// Replacements whose records keep their own bodies.
+    pub kept: &'a [Aarch64Kept<'a>],
+    /// Routines that answer operator rows by opcode.
+    pub operators: &'a [Aarch64Operator<'a>],
+    /// Replacements that enter operator routines themselves.
+    pub routed: &'a [Aarch64Routed<'a>],
+}
+
+/// A replacement that enters operator routines from its own text: each
+/// `BL 0` word at a byte offset of `operators` lands on the routine of its
+/// row kind ([`Aarch64Operator`]), as an operator row's call does.
+#[derive(Clone, Copy, Debug)]
+pub struct Aarch64Routed<'a> {
+    pub record: u32,
+    pub operators: &'a [(usize, polyasm_format::executable::Opcode)],
 }
 
 /// Linker fields whose value depends on the final device text address.
@@ -210,7 +265,7 @@ fn lower(
         // rows name the addresses the data image places.
         let mut bodies = Bodies::open_with_heap_end(container_bytes, Some(memory_bytes))?;
         bodies.mark_landings();
-        let closure = closure(&bodies, &linked, &roots, replacements)?;
+        let closure = closure(&bodies, &linked, &roots, replacements, services.kept)?;
         let stack_bottom = memory_bytes.checked_next_multiple_of(16)
             .ok_or_else(|| error!(OutOfMemory, "device memory alignment overflow"))?;
         let stack_top = stack_bottom.checked_add(closure.stack_bytes)
@@ -271,6 +326,7 @@ fn closure(
     linked: &link::LinkedImage,
     roots: &[u32],
     replacements: &[Aarch64Replacement<'_>],
+    kept: &[Aarch64Kept<'_>],
 ) -> Result<Closure> {
     let mut records: Vec<u32> = Vec::new();
     let mut held = BTreeSet::new();
@@ -288,7 +344,9 @@ fn closure(
     loop {
         while let Some(&record) = records.get(next) {
             next += 1;
-            if replacements.iter().any(|replacement| replacement.record == record) {
+            if replacements.iter().any(|replacement| replacement.record == record)
+                && !kept.iter().any(|body| body.record == record)
+            {
                 continue;
             }
             let position = bodies.bodies().iter().position(|body| body.record == record)

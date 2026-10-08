@@ -131,6 +131,20 @@ pub const CHAT_NEWLINE: &str = "\n";
 pub const CHAT_PARAGRAPH: &str = "\n\n";
 pub const CHAT_NEWLINE_CHAR: char = '\n';
 pub const CHAT_EMPTY: &str = "";
+/// Qwen3 normalization epsilon and unscaled rotary base.
+pub const QWEN_RMS_EPSILON: f32 = 0.000001;
+pub const QWEN_ROPE_BASE: f32 = 1_000_000.0;
+/// Qwen3-0.6B's published decoder geometry.
+pub const QWEN_SMALL_WIDTH: usize = 1024;
+pub const QWEN_SMALL_HIDDEN: usize = 3072;
+pub const QWEN_SMALL_QUERIES: usize = 16;
+pub const QWEN_SMALL_KEYS: usize = 8;
+pub const QWEN_SMALL_HEAD: usize = 128;
+pub const QWEN_SMALL_LAYERS: usize = 28;
+pub const QWEN_SMALL_VOCABULARY: usize = 151936;
+/// Maximum generated token IDs in the native Qwen3 example.
+pub const QWEN_GENERATION_CAPACITY: usize = 32;
+pub const QWEN_STOP_TOKEN: usize = 151645;
 pub const QWEN_IM_START: usize = 151644;
 pub const QWEN_IM_END: usize = 151645;
 pub const QWEN_THINK_START: usize = 151667;

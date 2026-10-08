@@ -38,6 +38,7 @@ tracing-debug = [
 
 [dependencies]
 bitflags = { workspace = true }
+libm = { version = "0.2", default-features = false }
 num_enum = { workspace = true }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }

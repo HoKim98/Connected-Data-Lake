@@ -1264,6 +1264,17 @@ impl Walk<'_> {
                 }
                 Self::set(state, Some(0), Class::Top);
             }
+            // The host entry reads the descriptor and every operand it names
+            // straight out of guest memory and answers the status in `x0`, so
+            // the frame stays in guest memory.
+            opcode if ::polyasm_format::operator::is_operator(opcode) => {
+                self.check(state, reg(0));
+                self.escape_own();
+                self.escape_outer();
+                self.escape_loaded(Class::LoadedAny);
+                self.escape_tainted();
+                Self::set(state, reg(0), Class::Top);
+            }
             // host 가 명령 바이트와 그 안의 주소를 게스트 메모리에서 직접 읽고
             // 반환 칸에 쓴다. 프레임을 게스트 메모리에 둔다.
             Opcode::EpipeRunHost => {
@@ -1683,7 +1694,7 @@ fn analyse_once(
         slack: stack.1,
         floor: stack.0,
         doomed: false,
-        explain: ::std::env::var("POLYTIME_LLVM_AOT_EXPLAIN").is_ok_and(|named| {
+        explain: crate::tune::knob("explain").is_some_and(|named| {
             image.bodies.bodies().get(instance.body).is_some_and(|body| {
                 image
                     .bodies
@@ -2072,7 +2083,7 @@ pub(crate) fn plan_frames(
     stack: (i64, i64),
 ) -> BTreeMap<Instance, FramePlan> {
     let count = flows.len();
-    if ::std::env::var_os("POLYTIME_LLVM_AOT_GUEST_FRAMES").is_some() {
+    if crate::tune::knob("guest_frames").is_some() {
         return (0..count)
             .map(|body| (Instance::plain(body), FramePlan::default()))
             .collect();

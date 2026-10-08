@@ -1,6 +1,6 @@
 # TUC 명령, DMA descriptor와 완료 callback
 
-`contrib/polytime-fxb-compiler/src/isa.rs`는 32bit TUC command, 64bit operand, 256B tensor DMA descriptor를 little endian으로 작성한다. `contrib/polytime-machine-npu/src/runtime/pe_bootstrap.rs`는 같은 ring의 TUC event와 PE FIQ를 소비한다.
+`contrib/polytime-machine-npu/src/compiler/isa.rs`는 32bit TUC command, 64bit operand, 256B tensor DMA descriptor를 little endian으로 작성한다. `contrib/polytime-machine-npu/src/runtime/pe_bootstrap.rs`는 같은 ring의 TUC event와 PE FIQ를 소비한다.
 
 ## Command·operand ring
 
@@ -20,7 +20,7 @@
 | 16 | EXEC | 0개; bit24 context, bits23:16 main ID, bits15:0 unit mask |
 | 17 | WAIT | 0개; bit24 context, bits23:16 selector, bits15:0 ID |
 | 18 | INTERRUPT | 0개; callback event |
-| 22 | DMA_W | 최대 4개; DMA descriptor operand |
+| 22 | DMA_W | 4개; slot p는 fused PE p 엔진의 DMA descriptor operand |
 
 Opcode 7은 operand 1개, 5/10/11은 2개, 8은 3개, 12/13은 4개를 소비한다. LOADSFR 예시 `0x00ff1000a50077b0`은 SPM `0x77b0`의 1320B를 SFR `0xff1000`에, `0x00ff18002c007df8`은 SPM `0x7df8`의 352B를 `0xff1800`에 싣는다. WAIT selector 0은 EXEC ID, selector 1은 DMA tag다.
 
@@ -45,6 +45,8 @@ DMA_W operand bits 0..39는 256B 정렬 descriptor 주소, 40..44는 tag, 47은 
 Axis 0의 stride는 fragment byte 폭이다. 공급 descriptor의 limit 0은 1이고 stride 0인 축은 같은 주소를 복제한다. Stride 필드는 부호 없는 값이다: row stride −256으로 256 B row 8개를 옮기는 HBM→HBM descriptor는 첫 row 하나만 목적 위치에 둔다. Fragment 폭의 상한은 8 KiB다: 28 KiB fragment는 앞 4 KiB(28672 mod 8192)를 옮기고, 그 소요 시간 3.4 µs는 옮긴 4 KiB의 값이다. Weight·입력 전송은 8 KiB 이하 fragment를 쓴다. 224B fragment와 limits `[1,2,8,2,1,1,1,1]`은 `224*2*8*2=7168`B를 전송한다. Indirect selector bit8=1은 tail의 각 항목을 index 목록 주소로, bit8=0은 tail 항목 자체를 byte delta로 읽는다. Metadata 1/2는 source/destination limits를 선택한다. 선택 축 `d`와 limits `L`의 접근 횟수는 `q=ceil(L[d]/64)*product(L[d+1..8])`; 목록 형식은 `L[d]≤2048`, `q<0x1000000`을 요구한다. 직접 주소 형식의 q는 1, tail의 목록 주소 용량은 32개, 항목 i의 byte 주소는 `P+256*i`다. 공급 b7 ELF `0x830ab60..0x830ac45`가 selector·축 곱·q를 구성한다.
 
 Byte delta 형식(bit8=0)에서 indirect 쪽 선택 축 원소 i의 주소는 `base + i·stride[d] + delta[i]`다. 그 축 stride를 0으로 두면 tail i32 delta 32개가 row 주소를 정한다: 256 B row 8·32개의 역순 이동과 128 B fragment 2개 row(축 2)가 정확하고, transfer 하나가 1.16–1.32 µs다. 한 transfer 안에서 같은 주소에 쓰는 row들은 임의 순서로 끝난다(32 row를 한 주소에 쓰면 row 30이 남는다). `native_rows.rs`의 gather·scatter와 attention leaf의 cache row gather(`native_copy::emit_indexed_rows`)는 오름차순 run 밖의 row를 이 형식의 transfer 하나에 32개까지 싣는다(`benchmarks/rngd-dma-indirect-rows-*`).
+
+목록 형식(bit8=1)의 항목도 i32 byte delta다: tail 항목 j가 64개 항목 목록의 주소이고 선택 축 원소 i는 `base + i·stride[d] + list[i]`에 닿는다(100 row는 목록 둘). 목록 주소는 실행 엔진 PE의 자기 SPM 주소다. Inline delta는 0 이상 값으로 쓴다: 역순 축은 가장 낮은 주소를 base로 두고 delta `(last−i)·|stride|`를 싣는다. DMA_W operand slot p는 fused PE p의 엔진이 실행한다([PE_FUSED_PLACEMENT.md](PE_FUSED_PLACEMENT.md)): HBM descriptor 넷을 slot 0..3에 실은 8 MiB 복사는 23.0 µs(364 GB/s)이고, 한 tag를 여러 slot에 실으면 그 tag의 WAIT 하나가 모든 slot을 은퇴시킨다. 64 KiB 복사는 descriptor가 HBM이면 1.46 µs, PE SPM이면 1.22 µs다. 32 B 미만 fragment는 그 byte만 쓰고 HBM에서 fragment당 50–310 ns다. 같은 묶음에서 transfer가 다음 descriptor의 tail을 쓰고 WAIT 뒤의 DMA_W가 그 값으로 동작한다(1.36 µs). 한 엔진의 좁은 fragment 처리량은 tag 수와 독립이다(128 B fragment 15232개: tag 하나 83 µs, 여덟 90 µs). 행 이동 규칙은 [DMA_SCHEDULES.md](DMA_SCHEDULES.md)에 있다(`benchmarks/rngd-dma-forms-*`).
 
 ## 전송 대역
 
@@ -83,4 +85,4 @@ SCM·HBM 쓰기의 작은 fragment 비용은 fragment 수에 비례한다. 행�
 
 Task 공유 SRAM은 `0xfc800/+8` 의존 순번, `0xffe98/+0xffe9c` core operand head/tail, `0xffea0/+0xffea4` command batch head/tail, `0xffd98` 32개 command batch record, `0xff998` 128개 u64 operand, `0xff120/+0xff128` completion block head/tail을 사용한다. [SFR 필드](SFR_FIELDS.md)는 LOADSFR 본문을, [PE CQ 소유권](PE_CQE_OWNERSHIP.md)은 host IPC 경계를 정의한다.
 
-소스 좌표: `contrib/polytime-fxb-compiler/src/isa.rs::{TucCommand,DmaWideOperand,DirectDmaDescriptor,submit_tuc_batch_with_completion}`; `contrib/polytime-machine-npu/src/runtime/pe_bootstrap.rs::{tuc_events,tuc_interrupt}`; NPU host b7 ELF `llm_native.so` `0x830ab60..0x830ac45`.
+소스 좌표: `contrib/polytime-machine-npu/src/compiler/isa.rs::{TucCommand,DmaWideOperand,DirectDmaDescriptor,submit_tuc_batch_with_completion}`; `contrib/polytime-machine-npu/src/runtime/pe_bootstrap.rs::{tuc_events,tuc_interrupt}`; NPU host b7 ELF `llm_native.so` `0x830ab60..0x830ac45`.

@@ -1,6 +1,6 @@
 # Slice 간 K 누산 행렬 (K group)
 
-K가 slice TRF의 1024 column을 넘는 행렬 곱(Qwen down, K=4864)은 slice G개가 K를 나누고 vector route의 group accumulator가 slice partial을 더한다. 공급 mid T128 image의 down이 이 경로를 쓰고, `contrib/polytime-fxb-compiler/src/native_matmul/cross_slice.rs`가 같은 경로를 weight-stationary 배치로 구현한다. Layout `stationary_forms` 기본값 11이 이 경로를 고르고, bit 4는 split-K core fold([STATIONARY_MATMUL.md](STATIONARY_MATMUL.md))를 고른다. 한 row bucket(decode T=1)의 K>1024 호출은 [STREAMED_MATMUL.md](STREAMED_MATMUL.md)의 weight 흐름 형식이 맡는다. 여러 row bucket은 K가 1024(G 8 × 128)의 배수인 폭(K=1024 포함, `cross_slice::whole_groups`)도 K group으로 돈다.
+K가 slice TRF의 1024 column을 넘는 행렬 곱(Qwen down, K=4864)은 slice G개가 K를 나누고 vector route의 group accumulator가 slice partial을 더한다. 공급 mid T128 image의 down이 이 경로를 쓰고, `contrib/polytime-machine-npu/src/compiler/native_matmul/cross_slice.rs`가 같은 경로를 weight-stationary 배치로 구현한다. Layout `stationary_forms` 기본값 11이 이 경로를 고르고, bit 4는 split-K core fold([STATIONARY_MATMUL.md](STATIONARY_MATMUL.md))를 고른다. 한 row bucket(decode T=1)의 K>1024 호출은 [STREAMED_MATMUL.md](STREAMED_MATMUL.md)의 weight 흐름 형식이 맡는다. 여러 row bucket은 K가 1024(G 8 × 128)의 배수인 폭(K=1024 포함, `cross_slice::whole_groups`)도 K group으로 돈다.
 
 128-column unit 사이에 끝나는 flit(16 column) 배수 폭(GPT K=2880)도 K group으로 돈다. `Chunks::of`가 slice chunk를 u unit(128u column)로 두고, 앞 `hi = ⌊K/128u⌋` slice가 chunk 전체, 나머지 `lo` slice가 `short = (K − hi·128u)/lo` column과 zero column(`zero_fragments`, 256·128·64·32 B fragment)을 받는다. 입력·weight fragment는 chunk 전체와 short chunk byte의 최대공약수(32 B 배수 run, 8 KiB 이하)다. K=2880(G 8, u 3, hi 7, short 192, fragment 384 B)의 장치 값은 float64 곱과 최대 상대오차 1.3e-7(FP32 출력), BF16 출력 LM head(N 201088)는 3.0e-3(BF16 반올림)이다. 1×4096 201 µs, 128×4096 417 µs, 1×201088 9.83 ms(`benchmarks/rngd-gpt-bodies-*`).
 
@@ -92,5 +92,5 @@ Bit 5..7은 Main 변형이다: 1 fetch network geometry `+0x59=8`, 2 VRD cluster
 Serving(own module, profile build, 48 token prompt, 16 token 생성)에서 K group은 prefill mid T=128 stage 1324 µs(split-K fold 1713 µs), decode mid T=1 stage 304.4 µs(split-K fold 324.5 µs)이고, 16 token id가 공식 서빙과 같다.
 
 ```sh
-rg -n 'fn of|fn admits|fn main_template|fn input_descriptors|fn panel_descriptors|FOLD|NARROW' contrib/polytime-fxb-compiler/src/native_matmul/cross_slice.rs
+rg -n 'fn of|fn admits|fn main_template|fn input_descriptors|fn panel_descriptors|FOLD|NARROW' contrib/polytime-machine-npu/src/compiler/native_matmul/cross_slice.rs
 ```

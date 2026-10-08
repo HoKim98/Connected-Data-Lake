@@ -28,3 +28,6 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
+libc = { workspace = true, features = ["std"] }
+polytime-machine-npu = { workspace = true, features = ["linux"] }
+serde-json = { workspace = true, features = ["std"] }

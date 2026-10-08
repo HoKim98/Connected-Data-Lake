@@ -464,7 +464,8 @@ fn called_registers(opcode: Opcode) -> Option<usize> {
         | Opcode::Call1
         | Opcode::Call2
         | Opcode::Call3
-        | Opcode::Call4 => match opcode.operand_layout() {
+        | Opcode::Call4
+        | ::polyasm_format::operator_rows!() => match opcode.operand_layout() {
             executable::OperandLayout::Record => Some(0),
             executable::OperandLayout::OneRegisterRecord => Some(1),
             executable::OperandLayout::TwoRegistersRecord => Some(2),

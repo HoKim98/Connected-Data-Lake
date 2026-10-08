@@ -49,8 +49,8 @@ DISPLAY를 확인하고 `/tmp/polydoom-play-$USER/run.*`에 run 디렉터리와 
 `POLYDOOM_SAVES`(기본 `/mnt/build/polydoom/saves/$USER`, 워크스테이션과 노드 모두 같은 경로)로 잇는다. guest는 부팅 전에 `.savegame/doomsav0.dsg`–`doomsav7.dsg`를 읽어 memfs에 올리고,
 F2로 저장한 파일을 같은 이름으로 `RUN`에 내보낸다. 그래서 한 세션의 F2 저장을 다른 세션의 F3 메뉴가 그대로 불러온다. 배너의 `saves` 줄이 디렉터리와 채운 슬롯 수를 알린다.
 
-런타임은 LLVM AOT 레인 `wasm-direct-llvm`(워크스테이션 `/mnt/build/polydoom/bin/wasm-direct-llvm`, 노드 `/mnt/build/polydoom/wasm-direct-llvm`)이고 play.sh가 `POLYTIME_EMITTER=llvm`과 `POLYTIME_LLVM_AOT_CACHE`(호스트의 `llvmaot-cache`)를 export한다.
-guest는 `./polydoom.sh play-build`가 빌드한 `polydoom_guest.poly`(워크스테이션 `/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/`, 노드 `/mnt/build/polydoom/`)다. NPU 표시 호출은 `guest/src/lib.rs`의 `#[inline(never)]` 도우미 `boot_marked`, `frame_marked`, `tic_marked`, `render_marked`에 있고, 각 도우미 본문은 `marker::<Accelerator, arch::Npu, _>(entry)(mailbox)` 한 줄이라 표시 바로 다음 블록이 직접 호출이다. play와 bench가 이 도우미를 부르고, `rngd-compile`이 이 이미지에서 네 진입점을 NPU 표시 진입점으로 찾는다.
+런타임은 LLVM AOT 레인 `wasm-direct-llvm`(워크스테이션 `/mnt/build/polydoom/bin/wasm-direct-llvm`, 노드 `/mnt/build/polydoom/wasm-direct-llvm`)이고 play.sh가 `POLYTIME_EMITTER=llvm`을 export한다. AOT 공유 객체는 런타임이 붙인 wasm-direct-fs 뿌리의 `artifacts/aot/`에 든다.
+guest는 `./polydoom.sh play-build`가 빌드한 `polydoom_guest.poly`(워크스테이션 `/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/`, 노드 `/mnt/build/polydoom/`)다. NPU 표시 호출은 `guest/src/lib.rs`의 도우미 `boot_marked`, `frame_marked`, `tic_marked`, `render_marked`에 있고, 각 도우미 본문은 `marker::<Accelerator, arch::Npu, _>(entry)(mailbox)` 한 줄이라 표시 바로 다음 블록이 직접 호출이다. 컴파일러가 표시된 진입점을 독립 레코드로 지키고 표시된 호출 지점에 요청을 싣는다. play와 bench가 이 도우미를 부르고, `rngd-compile`이 이 이미지에서 네 진입점을 NPU 표시 진입점으로 찾는다.
 guest 크레이트의 호스트 빌드는 examples/*/guest와 같은 선택 기능을 켠다: `cargo check -p polydoom-guest --features unwind`(`no_std`, wasm-direct-core의 unwinder) 또는 `--features std`(링크된 `std`가 `panic_impl`과 할당기를 가짐). guest lib의 harness 대상은 0개다(`test = false`, `bench = false`).
 LLVM AOT 캐시에 맞는 `.so`가 비어 있는 실행이 LLVM 21로 `.so`를 한 번 컴파일하고(호출 그래프로 나눈 조각 136개를 모든 코어가 나눠 컴파일한다: 워크스테이션 48 스레드 4.1–4.9 s, 노드 128 스레드 약 1.8 s) 캐시에 두며, 열쇠가 맞는 실행은 3 ms 안에 캐시를 읽는다. `play-stage`가 노드에서 이 컴파일을 끝내 둔다.
 `WASM_DIRECT=/mnt/build/polydoom/bin/wasm-direct-production`은 같은 guest로 machine-host AOT 레인을 고른다.
@@ -103,7 +103,7 @@ ssh -Y -C ubuntu@10.38.36.5 /mnt/build/polydoom/play.sh --npu device --warp 1 1 
 
   점검을 통과하면 serve를 별도 프로세스로 띄운다(`POLYDOOM_NPU_OWNER_PID` = play.sh pid). serve는 run 디렉터리(`frame`, `input`, IWAD 링크, `polydoom.args`, `POLYDOOM_SAVES` 저장 파일 사본 `.savegame/`)를 만들고 `work/serving`을 쓴 다음 VM을 띄운다. play.sh가 창을 열고 VM 런타임 출력(`work/trace/wasm-direct.log`)의 NPU 줄을 `==>`로 보여 준다.
   게임이 끝나면(F10 → Y, 틱 한도) serve가 `RUN/frame` 끝 워드에 `0x200 | 종료 코드`를 쓰고 창이 마지막 프레임을 그린 다음 닫힌다. 창을 닫거나 Ctrl-C를 누르면 play.sh가 `sudo -n kill -TERM`으로 serve를 멈추고, serve의 polylogy release가 VM을 끄고 카드를 lease 전 binding으로 되돌린다. play.sh는 `.savegame/`의 저장 파일을 `POLYDOOM_SAVES`로 복사한다.
-- 노브: `NPU_WASM_DIRECT`, `POLYTIME_FXB_CACHE`, `POLYDOOM_NPU_VM_ROOT`(`/mnt/build/polydoom/vm`), `POLYDOOM_NPU_RUN_SECONDS`(3600), serve의 `POLYDOOM_NPU_GUEST_MEM`(8G), `_CPUS`(16), `_MEM_MARGIN_MIB`(2048), `_KERNEL_RELEASE`(7.0.0-30-generic).
+- 노브: `NPU_WASM_DIRECT`, `POLYDOOM_NPU_VM_ROOT`(`/mnt/build/polydoom/vm`), `POLYDOOM_NPU_RUN_SECONDS`(3600), serve의 `POLYDOOM_NPU_GUEST_MEM`(8G), `_CPUS`(16), `_MEM_MARGIN_MIB`(2048), `_KERNEL_RELEASE`(7.0.0-30-generic).
 - `polydoom-rngd`(아래 "RNGD PE 실행")는 play 경로 밖의 실험 러너이고 크레이트는 워크스페이스 멤버로 빌드된다.
 
 ## 빌드
@@ -253,11 +253,11 @@ Vulkan 로더 `libvulkan.so.1`을 따로 요구한다. `./polydoom.sh node -warp
 - 다른 입력 `guest-llvm.poly`(rustc LLVM 백엔드): LLVM AOT는 1250 레코드를 컴파일한 뒤 부트에서 `trap kind 1 record 483 pc 653181`(SIGILL)로 멈추고, machine-host는 SIGSEGV로 멈춘다. record 483 본문이 이미지 안에서 Trap 한 단계로 적힌 toolchain(polyasm-llvm-emit) 결함이므로 표는 cranelift guest를 쓴다.
 - 최종 프레임 (`cmp`): recheck의 모든 레인 60회에서 프레임 본문 `[8, 65032)`가 native `w1-final.frame`·`w2-final.frame`과 같다. 머리 8 B(seq, gametic)는 native W1 2095/2100, W2 5024/5026이고 LLVM AOT 레인 W1 2142/2101, W2 5065/5026이다. abi 폴더의 W1, W2 본문도 native와 같다.
 - 런타임 빌드와 선택: 기본 방출기는 machine-host이고 `POLYTIME_EMITTER=llvm` 또는 `--polytime-emitter llvm`이 LLVM AOT를 고른다.
-- LLVM AOT 캐시(`contrib/polytime-llvm-aot/src/cache.rs`, `lib.rs`):
-  - 디렉터리: `POLYTIME_LLVM_AOT_CACHE`가 경로면 그 경로, `off`나 `0`이면 캐시 끔. 변수가 비면 `$XDG_CACHE_HOME/polytime-llvm-aot`, 그다음 `$HOME/.cache/polytime-llvm-aot`를 쓴다. 두 변수가 모두 비면 캐시를 끄고, `parts/` 만들기가 실패한 디렉터리도 캐시를 끈 채 컴파일한다.
-  - `.so` 열쇠: `<guest 이름>-<16진 열쇠>.so`. 열쇠는 `.poly`의 정규 경로·크기·mtime(ns), 런타임 실행 파일의 정규 경로·크기·mtime, 방출 선택지(코드 생성 판, CPU 이름과 기능, `default<O3>` 파이프라인과 인라인 문턱, 평면 파이프라인, 상태 값, 스택 geometry, `_TRAP`, `_OPTIONS`, `_GUEST_FRAMES`, 조율 선택지, 나누기 선택지, `_LEVEL`, `_FROM_IR` 경로와 길이)를 FNV-1a로 접은 값이다. 상주 오프로드 호출이 있는 방출은 `.so` 캐시를 건너뛴다.
-  - 조각 객체: `<캐시>/parts/`에 조각 문장, CPU 이름과 기능, `_OPTIONS`, 코드 생성 판, 파이프라인에서 나온 지문으로 둔다. 방출기나 guest가 바뀌어도 문장이 같은 조각은 다시 쓰고, 다시 쓴 조각의 mtime을 갱신한다. 파일이 8192개를 넘으면 mtime 오름차순으로 지워 6144개로 줄인다.
-  - 노브: `POLYTIME_LLVM_AOT_CACHE`, `_CPU`, `_FEATURES`, `_LEVEL`(기본 `default<O3>`), `_FLAT`(기본 `default<O1>`), `_FLAT_CODEGEN`(기본 0), `_SPLIT`(`off`, `import=`, `target=` 등), `_INLINE`(기본 1000, `off`면 LLVM 기본 225), `_ALWAYS`, `_MEMORY`, `_ZERO`, `_TAINT`, `_TRAP`(`status`), `_OPTIONS`, `_GUEST_FRAMES`, `_KEEP_IR`, `_KEEP_OPT`, `_KEEP_PARTS`, `_EXPLAIN`(`2`면 큰 단위 목록까지), `_FROM_IR`. 스레드가 4개보다 적으면 모듈 한 개로 컴파일한다.
+- LLVM AOT 저장소(`contrib/polytime-llvm-aot/src/cache.rs`, `lib.rs`):
+  - 뿌리: 런타임이 붙인 wasm-direct-fs 뿌리(gateway의 `--fs-root`), 그 밖에는 `$XDG_CACHE_HOME/wasm-direct-fs`(또는 `$HOME/.cache/wasm-direct-fs`).
+  - 공유 객체: `artifacts/aot/<.poly 객체 열쇠>/<선택지 지문>/module.so`. 지문은 런타임 실행 파일의 정규 경로·크기·mtime과 방출 선택지(코드 생성 판, CPU 이름과 기능, 파이프라인과 인라인 문턱, 평면 파이프라인, 상태 값, 스택 geometry, 조율 선택지, 나누기 선택지)를 FNV-1a로 접은 값이다.
+  - 조각 객체: `artifacts/aot/parts/<지문>.o`. 지문은 조각 문장, CPU 이름과 기능, LLVM 선택지, 코드 생성 판, 파이프라인에서 나온다. 방출기나 guest가 바뀌어도 문장이 같은 조각은 다시 쓴다. 파일이 8192개를 넘으면 먼저 쓴 것부터 지워 6144개로 줄인다.
+  - 선택지: 같은 뿌리의 조율 기록 `tuning/llvm-aot.json`의 `cpu`, `features`, `level`(기본 `default<O3>`), `flat`(기본 `default<O1>`), `flat_codegen`(기본 0), `split`, `inline`(기본 1000, `off`면 LLVM 기본 225), `always`, `memory`, `zero`, `taint`, `trap`(`status`), `options`, `guest_frames`, `keep`, `explain`(`2`면 큰 단위 목록까지), `from_ir`. 스레드가 4개보다 적으면 모듈 한 개로 컴파일한다.
 
 ```sh
 env CARGO_TARGET_DIR=/mnt/build/polydoom/target-llvmaot LLVM_SYS_211_PREFIX=/usr/lib/llvm-21 \
@@ -311,7 +311,7 @@ DOOM 로고와 WAD 데이터는 각 WAD 배포 조건을 따른다 (doom1.wad 1.
 
 바이트 `[44, 560)`은 `RUN/input` 이미지, `[564, 65596)`은 `RUN/frame` 이미지와 같은 배치다.
 
-순수 진입점 (호스트 호출 0회, async 0개, 모두 `#[inline(never)] pub extern "C" fn(*mut Mailbox) -> i32`, 본문은 `polydoom_pure::{boot, tic, render, frame}`이고 네이티브 `polydoom-bench`가 같은 본문을 네이티브 포인터로 부른다):
+순수 진입점 (호스트 호출 0회, async 0개, 모두 `pub extern "C" fn(*mut Mailbox) -> i32`, 본문은 `polydoom_pure::{boot, tic, render, frame}`이고 네이티브 `polydoom-bench`가 같은 본문을 네이티브 포인터로 부른다):
 
 - `polydoom_boot`: IWAD를 `wad_ptr`/`wad_len` 제자리에서 서비스하는 memfs, 인자 파싱, `init_game_state` + `doomgeneric_create`, `state` 기록. 성공 시 0.
 - `polydoom_frame` = `polydoom_tic` 후 `polydoom_render`. 반환값은 `status`.
@@ -378,7 +378,7 @@ $R --poly $POLY --iwad doom.wad --backend device \
 - 옵션: `--backend emulate|device`, `--tics N`(tic_limit), `--frames N`, `--fast`(가상 35 Hz 시계로 연속 호출, 기본은 35 Hz 벽시계 페이싱), `--split`(tic + render),
   `--linear-mib N`(기본 4096), `--memory cached|device`, `--no-count`, `--count-alias`, `--max-instructions N`, `--zero-mib N`(device 기본 512),
   `--png DIR --png-every N`(기본 35), `--cache DIR`, `--program DIR`(저장한 프로그램을 `--poly` 대신 실행), `--compile-only`, `--devfs`, `--chip`, `--pe-mask`, `--bootloader`, `--firmware`, `--timeout-ms`(기본 60000). run 디렉터리 기본값은 `$POLYDOOM_RUN`이다.
-- device 카드: `--chip N`은 자체 모듈이 serve 중인 관리 index N을 쓴다. `--chip`을 생략하면 `PeDevice::open`이 `DeviceClaim`으로 free 카드 1장을 polylogy lease로 받고(reset → 러너 옆 `furiosa_rngd.ko` insmod → bind), lease cluster의 첫 PE부터 `--pe-mask`를 세며, 러너 종료가 lease를 반납한다(unbind → rmmod).
+- device 카드: `--chip N`은 자체 모듈이 serve 중인 관리 index N을 쓴다. `--chip`을 생략하면 `PeDevice::open`이 `backend::sessions(1, 1, ..)`의 polylogy plan group으로 free 카드 1장을 받고(reset → 러너 옆 `furiosa_rngd.ko` insmod → bind), group cluster의 첫 PE부터 `--pe-mask`를 세며, 러너 종료가 lease를 반납한다(unbind → rmmod).
 - 프로그램 캐시: `--cache DIR`, 기본은 `$POLYDOOM_RNGD_CACHE` 또는 `/mnt/build/polydoom/rngd-cache` 아래 `<guest>.<frame|split>/`(`program.txt`, `data.bin`, `<entry>.text`). 키는 `.poly` 정규 경로·크기·mtime(ns), 러너 실행 파일의 크기·mtime(ns), 선형 메모리 크기, 진입점 목록이다. 저장은 형제 디렉터리를 채운 뒤 이름을 바꾸므로 읽는 쪽은 온전한 프로그램 하나를 본다. play-build guest의 boot + frame 컴파일은 66 s이고, 키가 맞는 실행은 캐시를 곧바로 쓴다.
 - 선형 메모리는 기본 4 GiB이고 힙 끝은 그 꼭대기에서 16 MiB 아래(0xff000000)다. 실제 사용량은 정적 데이터 236,508 B, 힙 최고점 약 6 MiB, WAD 4.2 MB, guest 프레임이다.
 - 아레나(HBM): `[0, 4 GiB)` 선형 메모리(host area에 호출 블록 64 B, mailbox, 인자, WAD), `[4 GiB, +2 MiB)` 레지스터 파일과 네이티브 스택, 그 위에 64 KiB 정렬 진입점 텍스트.
@@ -414,7 +414,7 @@ PE-local 0..0x400000(SCM, own bootstrap 페이지 테이블, 발사 워드, 런�
 
 ### `wasm-direct run` 의 RNGD 경로 (linear 클래스)
 
-- npu 런타임의 `wasm-direct run`은 네 진입점을 범용 linear 클래스 힌트 오프로드로 보낸다([LINEAR_OFFLOAD.md](../polytime-machine-npu/docs/furiosa/rngd/LINEAR_OFFLOAD.md)). 컴파일 1회가 네 콜리를 AArch64 text 하나로 내리고 `POLYTIME_FXB_CACHE`에 둔다. 장치는 guest linear block 전체를 CPU와 같은 주소에 두고, 콜리마다 첫 장치 호출이 같은 호출의 PolyASM 인터프리터 결과와 byte 단위로 같을 때 그 콜리를 승인한다.
+- npu 런타임의 `wasm-direct run`은 네 진입점을 범용 linear 클래스 힌트 오프로드로 보낸다([LINEAR_OFFLOAD.md](../polytime-machine-npu/docs/furiosa/rngd/LINEAR_OFFLOAD.md)). 컴파일 1회가 네 콜리를 AArch64 text 하나로 내리고 wasm-direct-fs 뿌리의 `artifacts/fxb/`에 둔다. 장치는 guest linear block 전체를 CPU와 같은 주소에 두고, 콜리마다 첫 장치 호출이 같은 호출의 PolyASM 인터프리터 결과와 byte 단위로 같을 때 그 콜리를 승인한다.
 - `polydoom_boot`과 `polydoom_frame`이 승인되어 카드에서 돈다. 초기화 전 프레임 byte를 복사한 자리(`SpriteFrame::Unset` payload, 구조체 padding)는 LLVM 레인(프레임을 `alloca`로 옮김)과 장치 사이에서 갈리고, 인터프리터와 장치 사이에서는 같다. 화면 byte는 세 경로 모두 같다.
 - bench W1·W2, play, ssh -Y play 세션의 VM 안 측정은 `benchmarks/doom-npu-*`, 에뮬레이트 PE 측정은 `benchmarks/polydoom-npu-emulate-*`에 있다.
 

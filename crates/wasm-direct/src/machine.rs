@@ -1,8 +1,8 @@
 //! Explicit execution and AOT artifacts on the machine owning each target.
 
 use clap::{Args, ValueEnum};
-use polyasm_format::register::Register;
-use polytime_core::environment::Environment;
+use polyasm_format::{register::Register, syscall::PointerWidth};
+use polytime_core::{capability::Capabilities, environment::Environment};
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
@@ -80,6 +80,32 @@ impl Target {
 
     fn cpu(self) -> bool {
         matches!(self, Self::X86_64 | Self::Aarch64 | Self::Rv64)
+    }
+
+    /// The pointer width this machine addresses at.
+    ///
+    /// A width-unfixed `polyasm-unknown-unknown` image lands here as its port
+    /// of this width (`polyasm_format::port`), and every stage after the
+    /// opener reads that fixed-width image. Each width is the one the
+    /// machine's own capabilities state; P4 compiles a switch program of its
+    /// own and states the host width.
+    fn width(self) -> PointerWidth {
+        match self {
+            Self::Ebpf | Self::Xdp | Self::Ubpf => {
+                Capabilities::BPF.pointer_width
+            }
+            Self::Verilog => Capabilities::VERILOG.pointer_width,
+            Self::Ptx | Self::Cuda => Capabilities::GPU.pointer_width,
+            Self::Dpu => Capabilities::DPU.pointer_width,
+            Self::Shader => {
+                polytime_machine_shader::NativeMachine::default()
+                    .capabilities()
+                    .pointer_width
+            }
+            Self::P4 | Self::X86_64 | Self::Aarch64 | Self::Rv64 => {
+                Capabilities::NATIVE.pointer_width
+            }
+        }
     }
 }
 
@@ -294,11 +320,12 @@ impl Selection {
         Ok(target)
     }
 
-    fn open(&self, source: &Path) -> Result<Program> {
+    fn open(&self, source: &Path, target: Target) -> Result<Program> {
         Program::open(program::Opening {
             source,
             entry: self.machine_record,
             memory: self.machine_memory.as_deref(),
+            width: target.width(),
         })
     }
 
@@ -363,7 +390,7 @@ impl Selection {
                 })?;
                 continue;
             }
-            let program = self.open(source)?;
+            let program = self.open(source, target)?;
             #[cfg(feature = "polyverse")]
             let artifact = if self.gui.selected() {
                 self.gui.artifact(&program)?
@@ -552,7 +579,7 @@ impl Selection {
                         },
                     )?;
                 } else {
-                    self.gui.run(&self.open(source)?)?;
+                    self.gui.run(&self.open(source, target)?)?;
                 }
                 continue;
             }
@@ -570,7 +597,7 @@ impl Selection {
                 continue;
             }
             self.execute(Execution {
-                program: &self.open(source)?,
+                program: &self.open(source, target)?,
                 target,
                 samples: 1,
             })?;
@@ -861,7 +888,7 @@ impl Selection {
                     String::from("external-pipeline"),
                 )
             } else {
-                let program = self.open(source)?;
+                let program = self.open(source, target)?;
                 let case = if target == Target::Shader {
                     format!("record-{}-dispatch-submit-wait", program.entry)
                 } else {

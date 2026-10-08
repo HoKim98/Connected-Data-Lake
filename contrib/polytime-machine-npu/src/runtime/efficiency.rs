@@ -1,10 +1,12 @@
 //! The offload efficiency of one leased card for one call, scored on the
-//! polylogy graph of this machine.
+//! polylogy graph a plan read.
 //!
-//! [`OffloadRoute::open`] reads the namespace of this machine once: its
-//! graph, the card's vertex, the host vertex beside the NUMA node of the
-//! calling thread, the route between them and the node's calibration. Each
-//! call scores `E = host / (device + transfer + launch)` through
+//! [`OffloadRoute::over`] takes a view of the namespace (a deployment's
+//! graph and calibration) and any device vertex: the host vertex beside the
+//! NUMA node of the calling thread and the route between them.
+//! [`OffloadRoute::open`] reads the namespace of this node's configuration
+//! with this runtime's classes once. Each call scores
+//! `E = host / (device + transfer + launch)` through
 //! `polylogy_graph::offload_efficiency`: the transfer term moves the call's
 //! bytes over the route at the rate its links offer, capped by what the
 //! route's calibration class measured, and [`OffloadRoute::observe`] folds
@@ -16,7 +18,7 @@ use polylogy::Namespace;
 use polylogy_graph::{Calibration, Graph, View, offload_efficiency};
 pub use polylogy_graph::{Offload, OffloadEstimate};
 
-use super::claim::{polylogy, rngd_class};
+use super::{backend, claim::polylogy};
 
 /// The route from the host to one leased card and what it measured.
 pub struct OffloadRoute {
@@ -37,13 +39,9 @@ fn current_numa() -> Option<u32> {
 }
 
 impl OffloadRoute {
-    /// The route to the card at graph vertex `device`.
-    pub fn open(device: &str) -> io::Result<Self> {
-        let (graph, calibration) = polylogy(move |_| async move {
-            let namespace = Namespace::local(&[rngd_class(None)]).await?;
-            let calibration = namespace.node().calibration().await?;
-            Ok((namespace.graph().clone(), calibration))
-        })?;
+    /// The route to the card at graph vertex `device` over a view of the
+    /// namespace and its calibration.
+    pub fn over(graph: Graph, calibration: Calibration, device: &str) -> io::Result<Self> {
         let host_numa = current_numa();
         let view = View::new(&graph);
         let host = view.host_vertex(device, host_numa).ok_or_else(||
@@ -51,7 +49,20 @@ impl OffloadRoute {
         let route = view.route(host, device, false).ok_or_else(||
             io::Error::new(io::ErrorKind::NotFound, format!("polylogy graph: route {host} -> {device}")))?;
         let (host, class) = (host.to_owned(), format!("host_{}", route.class));
+        drop(view);
         Ok(Self { graph, device: device.to_owned(), host, host_numa, class, calibration })
+    }
+
+    /// The route to the card at graph vertex `device` over the namespace of
+    /// this node's configuration.
+    pub fn open(device: &str) -> io::Result<Self> {
+        let classes = backend::classes();
+        let (graph, calibration) = polylogy(move |_| async move {
+            let namespace = Namespace::with_classes(&classes).await?;
+            let calibration = namespace.node().calibration().await?;
+            Ok((namespace.graph().clone(), calibration))
+        })?;
+        Self::over(graph, calibration, device)
     }
 
     /// The host vertex, the card vertex and the calibration class.

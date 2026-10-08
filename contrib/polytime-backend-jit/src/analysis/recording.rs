@@ -7207,6 +7207,443 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     }
 
     #[inline]
+    fn emit_Fexp64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fexp64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Flog32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Flog32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Flog64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Flog64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fsin32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fsin32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fsin64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fsin64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fcos32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fcos32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fcos64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fcos64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ftanh32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Ftanh32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ftanh64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Ftanh64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ferf32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Ferf32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Ferf64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Ferf64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fround32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fround32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fround64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fround64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fpow32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fpow32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Fpow64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Fpow64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F32FromF16,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromBf16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F32FromBf16,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F32FromF8E4m3,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F32FromF8E5m2,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F16FromF32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F16FromF32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Bf16FromF32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F8E4m3FromF32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::F8E5m2FromF32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Fneg32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fneg32<'_>,

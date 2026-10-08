@@ -91,7 +91,11 @@ mod emitter;
 mod global;
 #[cfg(feature = "std")]
 mod lane;
+#[cfg(not(target_arch = "arm"))]
 mod object;
+#[cfg(target_arch = "arm")]
+mod object { pub(crate) use ::polytime_machine_host::library::OffloadBinding; }
+mod operator;
 #[cfg(feature = "std")]
 mod offload;
 mod publish;
@@ -101,17 +105,29 @@ mod wasm;
 #[cfg(feature = "std")]
 mod work;
 
+/// Answers that a build without `tracing` leaves a value unsaid.
+///
+/// The events of this crate go through `tracing` alone, so a build without
+/// that feature owns values whose only reader is an event it holds none of.
+/// Taking each by name says where it ends: the configuration refuses it a
+/// writer, and the event beside the call is the one that prints.
+#[cfg(not(feature = "tracing"))]
+#[inline(always)]
+pub(crate) fn unsaid<T: ?Sized>(_value: &T) {}
+
 /// `String` is named by nothing *this module* writes and by everything
 /// `clap` derives here: a `default_value_t` expands to one in this scope,
 /// so the type has to be imported wherever the derive is enabled and is
 /// idle wherever it is not. `emitter` and `object` write `String`
-/// themselves and import it themselves.
+/// themselves and import it themselves. `ToOwned` stands beside it for the
+/// same reason: a `value_enum` default expands to a `to_owned` call.
 #[allow(
     unused_imports,
-    reason = "`clap`'s `default_value_t` expands to `String` in this scope, \
-              so the import is read under that feature and idle without it"
+    reason = "`clap`'s `default_value_t` expands to `String` and `to_owned` \
+              in this scope, so the import is read under that feature and \
+              idle without it"
 )]
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 use std::{fs, path::Path};
 
 pub use ::polyasm_format::syscall;
@@ -121,7 +137,7 @@ use wasm_direct_core::{default::TryDefault, result::Result};
 #[cfg(feature = "std")]
 pub use self::lane::{
     PolytimeLane, PolytimeLaneBuilder, PolytimeMode, PolytimeModule,
-    PolytimeTemplate, PolytimeWork, open_native,
+    PolytimeTemplate, PolytimeWork, ResidentPhase, open_native,
 };
 #[cfg(feature = "std")]
 pub use self::publish::{addresses_guest_memory, unresolved_imports};
@@ -238,7 +254,7 @@ pub fn reserve_aot_guest_memory(
     use ::wasm_direct_core::primitive::Primitive;
 
     let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
-    if progress { ::std::eprintln!("Polytime AOT reserve reads container"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve reads container"); }; }
 
     let bytes_read = fs::read(poly)?;
     let container =
@@ -254,7 +270,7 @@ pub fn reserve_aot_guest_memory(
             "the image asks for more guest memory than this host addresses"
         )
     };
-    if progress { ::std::eprintln!("Polytime AOT reserve maps {bytes} bytes"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve maps {bytes} bytes"); }; }
     self::global::set_guest_memory_bytes(bytes);
     // The mapping and the address an emitted guest reads are one value: it
     // publishes where the kernel placed it for exactly as long as it stands,
@@ -271,7 +287,7 @@ pub fn reserve_aot_guest_memory(
             )
         })?;
     let base = reserved.base();
-    if progress { ::std::eprintln!("Polytime AOT reserve commits memory"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve commits memory"); }; }
     // SAFETY: the reservation is just made at this address for this length.
     unsafe {
         ::polytime_machine_host::sys::linux::virtual_memory::commit_at(
@@ -284,14 +300,14 @@ pub fn reserve_aot_guest_memory(
             "the kernel commits none of the {bytes} reserved guest bytes"
         )
     })?;
-    if progress { ::std::eprintln!("Polytime AOT reserve links image"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve links image"); }; }
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
     let artifact = map_result(runtime.image(
         &bytes_read,
         ::polytime_machine_host::portable::memory::stack_base_for(width),
     ))?;
     let image = artifact.data();
-    if progress { ::std::eprintln!("Polytime AOT reserve copies {} bytes", image.len()); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve copies {} bytes", image.len()); }; }
     // The two were reconciled by taking the smaller of them, which copies
     // what fits and says nothing about the rest. What the rest is is the tail
     // of the guest's own initialized data, and a guest reads an uncopied tail
@@ -312,9 +328,9 @@ pub fn reserve_aot_guest_memory(
     unsafe {
         ::core::ptr::copy_nonoverlapping(image.as_ptr(), base, image.len());
     }
-    if progress { ::std::eprintln!("Polytime AOT reserve protects read-only data"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve protects read-only data"); }; }
     self::keep_read_only(base, bytes, artifact.read_only())?;
-    if progress { ::std::eprintln!("Polytime AOT reserve ready"); }
+    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve ready"); }; }
     Ok(reserved)
 }
 
@@ -416,6 +432,18 @@ pub struct PolytimeEngineBuilder {
     /// What the shape passes decide about every body
     #[cfg_attr(feature = "clap", command(flatten))]
     shape: ::polytime_backend_jit::analysis::ShapeOptions,
+
+    /// The pointer width a width-unfixed PolyASM image is instantiated at
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polyasm-width",
+            env = "POLYASM_WIDTH",
+            value_enum,
+            default_value_t = Self::default_width(),
+        )
+    )]
+    width: ::polyasm_format::syscall::PointerWidth,
 }
 
 impl PolytimeEngineBuilder {
@@ -427,6 +455,17 @@ impl PolytimeEngineBuilder {
     const fn default_interpreter() -> bool {
         cfg!(feature = "runtime-interpreter")
     }
+
+    /// The width of the machine this process runs on, which is the width a
+    /// width-unfixed image takes when a caller names none.
+    #[inline]
+    const fn default_width() -> ::polyasm_format::syscall::PointerWidth {
+        if cfg!(target_pointer_width = "64") {
+            ::polyasm_format::syscall::PointerWidth::Bits64
+        } else {
+            ::polyasm_format::syscall::PointerWidth::Bits32
+        }
+    }
 }
 
 impl Default for PolytimeEngineBuilder {
@@ -436,6 +475,7 @@ impl Default for PolytimeEngineBuilder {
             emitter: Emitter::default(),
             interpreter: Self::default_interpreter(),
             shape: ::polytime_backend_jit::analysis::ShapeOptions::default(),
+            width: Self::default_width(),
         }
     }
 }
@@ -453,6 +493,7 @@ impl PolytimeEngineBuilder {
             emitter,
             interpreter,
             shape,
+            width,
         } = self;
         if interpreter && !cfg!(feature = "runtime-interpreter") {
             refuse!(
@@ -465,6 +506,7 @@ impl PolytimeEngineBuilder {
             emitter,
             interpreter,
             shape,
+            width,
         })
     }
 }
@@ -485,6 +527,10 @@ pub struct PolytimeEngine {
 
     /// What the shape passes decide about every body this engine reaches.
     shape: ::polytime_backend_jit::analysis::ShapeOptions,
+
+    /// The pointer width every width-unfixed image of this engine is
+    /// instantiated at.
+    width: ::polyasm_format::syscall::PointerWidth,
 }
 
 impl TryDefault for PolytimeEngine {
@@ -523,6 +569,75 @@ impl PolytimeEngine {
         &self,
     ) -> &::polytime_backend_jit::analysis::ShapeOptions {
         &self.shape
+    }
+
+    /// Returns the pointer width every width-unfixed image of this engine is
+    /// instantiated at.
+    #[inline]
+    pub const fn width(&self) -> ::polyasm_format::syscall::PointerWidth {
+        self.width
+    }
+
+    /// Ports one image to this engine's instance width.
+    ///
+    /// A width-unfixed image answers its port of [`Self::width`]; a
+    /// fixed-width image answers itself (`polyasm_format::port::port`).
+    #[inline]
+    pub fn port<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8]> {
+        ::polyasm_format::port::port(bytes, self.width).map_err(|error| {
+            refused!(
+                InvalidData,
+                "porting the image to a {}-bit instance answered {error}",
+                u8::from(self.width),
+            )
+        })
+    }
+
+    /// Ports the image at `poly` to this engine's instance width, and answers
+    /// the path of the image every later stage reads.
+    ///
+    /// A fixed-width image answers its own path. A width-unfixed image
+    /// answers the path of its port, so every stage that reads a container by
+    /// path reads the instance's own fixed-width image.
+    ///
+    /// The port lands in the process's wasm-direct-fs root as an object under
+    /// `artifacts/ports/<width>/`, and its path is the object of its contents.
+    /// Every stage that keys what it keeps on the image it reads (the AOT
+    /// cache, the offload cache) then keys a port the way it keys a
+    /// fixed-width image, and the next open of the same port reuses what the
+    /// first one emitted. Otherwise the port lands in `dir` under the same
+    /// file name.
+    #[cfg(feature = "std")]
+    pub fn port_file(
+        &self,
+        poly: &Path,
+        dir: &Path,
+    ) -> Result<std::path::PathBuf> {
+        let bytes = fs::read(poly)?;
+        let ported = self.port(&bytes)?;
+        if ported.len() == bytes.len() {
+            return Ok(poly.to_path_buf());
+        }
+        let Some(name) = poly.file_name() else {
+            refuse!(InvalidInput, "{} names a directory to port", poly.display())
+        };
+        if let Some(store) = ::wasm_direct_fs::store::attached_or_default()
+            && let Some(named) = name.to_str()
+            && let Ok(key) = store.write(
+                &::alloc::format!(
+                    "artifacts/ports/{}/{named}",
+                    u8::from(self.width)
+                ),
+                ported.to_vec(),
+            )
+            && let Some(path) = store.object_path(&key)
+        {
+            return Ok(std::path::PathBuf::from(path));
+        }
+        fs::create_dir_all(dir)?;
+        let path = dir.join(name);
+        fs::write(&path, ported)?;
+        Ok(path)
     }
 
     /// Decodes one container from exact loaded bytes.

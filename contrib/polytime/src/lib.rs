@@ -563,6 +563,13 @@ impl RuntimeImage {
             .find(|function| function.record == record)
             .map(|function| function.name.as_str())
     }
+
+    /// Answers every function start a relocation resolved to: the complete
+    /// set of program counters an indirect call can name.
+    #[inline]
+    pub fn addressed(&self) -> &[u32] {
+        &self.linked.addressed
+    }
 }
 
 /// The refusal this crate raises where a container does not hold together.
@@ -1130,7 +1137,8 @@ where
                     | ::polyasm_format::executable::Opcode::Call1
                     | ::polyasm_format::executable::Opcode::Call2
                     | ::polyasm_format::executable::Opcode::Call3
-                    | ::polyasm_format::executable::Opcode::Call4)
+                    | ::polyasm_format::executable::Opcode::Call4
+                    | ::polyasm_format::operator_rows!())
                 {
                     let callee = program.callee(::polyasm_format::ir::Site {
                         record: next, index,
@@ -1155,6 +1163,25 @@ where
 type RuntimeLinear = ::polytime_machine_host::fixed::SparseGuestMemory;
 #[cfg(all(feature = "runtime-portable", not(target_os = "linux")))]
 type RuntimeLinear = ::alloc::boxed::Box<[u8]>;
+
+/// Makes the observer one stepped instance of an image reports to.
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub type ObserverFactory = ::alloc::boxed::Box<
+    dyn Fn(&RuntimeImage) -> ::alloc::boxed::Box<dyn ::polytime_core::observe::Observer + Send>
+        + Send
+        + Sync,
+>;
+
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+static OBSERVE: ::std::sync::OnceLock<ObserverFactory> = ::std::sync::OnceLock::new();
+
+/// Has every stepped instance this process opens report to an observer
+/// `make` answers for its image, and answers whether this call installed it:
+/// a process observes through one factory, the first one named.
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub fn observe(make: ObserverFactory) -> bool {
+    OBSERVE.set(make).is_ok()
+}
 
 #[cfg(feature = "runtime-portable")]
 struct RuntimeInstance<H> {
@@ -1190,6 +1217,10 @@ struct RuntimeInstance<H> {
         RuntimeLinear,
     >,
 
+    /// What every stepped invocation of this instance reports to, where a
+    /// process asked for one through [`observe`].
+    #[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+    observer: Option<::alloc::boxed::Box<dyn ::polytime_core::observe::Observer + Send>>,
 }
 
 #[cfg(feature = "runtime-portable")]
@@ -1286,6 +1317,8 @@ where
             #[cfg(feature = "runtime-interpreter")]
             capabilities,
             host,
+            #[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+            observer: OBSERVE.get().map(|make| make(&image)),
             image,
             memory,
         })
@@ -1393,6 +1426,10 @@ where
                 Some(self.backend.prepare(program).map_err(|_| trapped())?);
         }
         let execution = self.execution.as_ref().ok_or_else(trapped)?;
+        #[cfg(feature = "std")]
+        let observer = self.observer.as_deref_mut();
+        #[cfg(not(feature = "std"))]
+        let observer: Option<&mut (dyn ::polytime_core::observe::Observer + Send)> = None;
         let run = if capture_sret {
             let mut denied = ::alloc::collections::BTreeSet::new();
             for candidate in program.records() {
@@ -1407,6 +1444,14 @@ where
             execution.perform_under(
                 ::polytime_core::backend::Reach::Entered(record),
                 &mut environment, &CaptureAdmission { denied },
+            )
+        } else if let Some(observer) = observer {
+            execution.perform(
+                ::polytime_core::backend::Reach::Entered(record),
+                &mut ::polytime_core::observe::Observed {
+                    inner: &mut environment,
+                    observer,
+                },
             )
         } else {
             execution.perform(

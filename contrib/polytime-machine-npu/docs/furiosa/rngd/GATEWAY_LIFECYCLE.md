@@ -1,0 +1,40 @@
+# Gateway deployment lifecycle
+
+`crates/wasm-direct-dylib-polytime/src/offload.rs` moves each image's deployment through one phase at a time. A bound call runs on the device in `serving` and runs its CPU body in every other phase.
+
+| Phase | Entered by | Work |
+|---|---|---|
+| `profiling` | open, with zero stored profile and zero hint | the first answered work ranks candidates by CPU time |
+| `observing` | ranking, a stored profile or a hint | the first call of each new bucket is traced and captured |
+| `planning` | an answered work that traced no new bucket of a callee computing operator rows, once a bucket exists, or the fourth such work (`OBSERVE_WORKS`) | runtime-word classes, stage plans, EDF compile |
+| `deploying` | compiled stages | polylogy plan and deploy, backend open, EDF load |
+| `admitting` | opened groups | captured calls replay on the device against CPU bytes |
+| `serving` | one or more admitted stages | admitted buckets run on the device |
+| `cpu` | zero admitted stages or a refusal | the executor drops, groups return to polylogy, touched pages open |
+
+## Candidates
+
+`offload/discover.rs` roots every record a direct call enters and every record only an indirect call enters whose closure carries an operator row (`source::addressed_records`, `source::computes_rows`): a model's `forward`, which the guest's program table calls through a function pointer, roots its own candidate. Such a root takes every indirect call site of the image (`SourcePlan::of_entered_roots`); the LLVM lane enters the bound site's resident entry where the call's target equals the root's entry and the ordinary dispatch for every other target (`polytime-llvm-aot` `Lowering::call`). The trace of `forward` steps through the model call and the LM head, so one stage answers a whole decode or prefill step. A buffer the call returns inside a returned buffer (each tensor of the `Vec<Storage>` that `forward` answers) is a fresh port of its own: its place names the containing port's word past the call's words (`trace::FreshTrace::inside`, `fresh_layout`); the runtime allocates every fresh port before it writes their addresses, the capture reads a nested address once its container's is known, and admission clears each side's nested address slots.
+
+## Records
+
+- `artifacts/fxb/<poly key>/phase.json`: each phase with its offset from open, `answers`, `device_calls`, `cpu_calls`, `read_only_h2d_bytes`, `other_h2d_bytes`; written per phase and per power-of-two served work.
+- stderr: `Polytime phase <name> after <s> s`; per served work its device calls, CPU-body calls and H2D bytes.
+- `benchmarks/serve-*/reproduce.py` measures its gateway block at `serving` or `cpu`.
+
+## Planning and device state
+
+- A plan that writes zero ports keeps its CPU body; a refusal naming `polytime-<ordinal>.edf` takes every stage of its callee variant and the rest compile again.
+- Admission replays each capture twice; inputs of 64 KiB or more whose live bytes equal the capture read the first replay's device copy. A stage serves when both agree and the faster call beats the CPU body's call.
+- A host-updated input of 64 KiB or more that two calls meet unchanged seals; later calls read its device copy until a host write.
+- A fresh port's device tensor stands for its guest allocation (identity = guest address): a fresh port holding no other fresh buffer's address stays on the device like a guest output, and the next call's input of the same allocation (a KV cache the guest keeps in its state map) reads the device tensor. A guest free of a device-held allocation retires its tensor; retired buffers join a spare pool the next tensor of a fitting size takes before the arena grows (`ResidentProgram::retire`).
+- Each plan group queues its own device calls; the end of an answered work completes every queue side by side (`offload/groups.rs`). `ResidentProgram::moved` counts H2D bytes by declared residency.
+- A replica's pages open after its replay; the last work on an observed guest memory stops the deployment at its next phase and joins its thread.
+
+## Entry and allocations
+
+- A call whose argument words pass one PE frame (`wire::FRAME_ARGV`, 122) writes them to the task's HBM buffer; the frame carries `[wire::ARGV_MARKER, count]` with one copy record into `wire::ARGV_AREA`, where the PE hands them to the task (`RngdSession::spill_argv`, `pe_bootstrap` `argv_ready`).
+- The task entry builds each argument structure's image in linear memory, writes field words into their parents and loads a register-protocol callee's argument registers (`descriptor::arguments_entry`); a words-protocol callee takes the word array in register 0.
+- Allocator entry points the closure calls take bodies (`lower::rngd::fresh`): an allocation the caller receives goes to a fresh output port, every other one to an arena in linear memory the entry empties per call.
+- The runtime places each fresh port in a guest allocation by the image's own allocator (`trace::Tracer::allocate`), copies the port back and writes the guest address where the CPU body leaves it; a replay allocates in its replica.
+- A polyasm32 stage reaches its ports through 32-bit offsets from its linear-memory base (4 GiB); polyasm64 stages reach any port.

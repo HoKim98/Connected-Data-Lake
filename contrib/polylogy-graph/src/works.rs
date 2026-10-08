@@ -11,6 +11,7 @@ use crate::{
     graph::{DomainNode, Graph, Summary, View},
     lease::{Demand, Placement},
     path::Path,
+    plan::{Plan, PlanDemand, Table, TableCosts, plan},
     render::Format,
     model::{
         Calibration, Candidate, KRange, Offload, OffloadEstimate, k_range,
@@ -183,6 +184,38 @@ pub async fn graph_place() -> Result<()> {
         domain,
     })
     .await
+}
+
+#[derive(Deserialize)]
+struct PlanRequest {
+    graph: Graph,
+    classes: Vec<AcceleratorClass>,
+    #[serde(default)]
+    calibration: Calibration,
+    demand: PlanDemand,
+    costs: Table,
+}
+
+#[derive(Serialize)]
+struct PlanAnswer {
+    summary: Summary,
+    plan: Plan,
+}
+
+/// `graph-plan`: `{graph, classes, calibration?, demand, costs}` in, where
+/// `costs` is a table of per-call seconds per task and shape; the plan
+/// (groups in ring order with their forms, task assignments, transfers and
+/// the alternatives weighed) out.
+#[export(namespace = "polylogy", name = "graph-plan")]
+pub async fn graph_plan() -> Result<()> {
+    let mut request: PlanRequest = ::serde_json::from_slice(&read_stdin().await?)?;
+    request.graph.classify(&request.classes);
+    request.graph.derive_acs(request.demand.translated);
+    request.graph.normalize();
+    let view = View::new(&request.graph);
+    let costs = TableCosts { table: &request.costs, classes: &request.classes };
+    let plan = plan(&view, &request.calibration, &request.classes, &request.demand, &costs);
+    write_stdout(&PlanAnswer { summary: request.graph.summary(), plan }).await
 }
 
 /// `graph-domain`: a graph in, the domain tree as indented text out.

@@ -1,6 +1,6 @@
 # polydoom-rngd-emulate
 
-AArch64 Furiosa RNGD PE emulator (Unicorn 2.1.5, bundled C build). It runs the exact task code the polytime compiler produces: raw lowerings (`polytime_machine_host::raw::aarch64_with_replacements`) and full EDF tasks (`polytime_fxb_compiler::native_task::emit_image`).
+AArch64 Furiosa RNGD PE emulator (Unicorn 2.1.5, bundled C build). It runs the exact task code the polytime compiler produces: raw lowerings (`polytime_machine_host::raw::aarch64_with_replacements`) and full EDF tasks (`polytime_machine_npu::compiler::native_task::emit_image`).
 
 ## Address map
 

@@ -10,18 +10,18 @@
 //! stream through `stream::{Chunk, Delta}`, one event per generated token.
 //! Every failure answers as a value through `error::Error`.
 //!
-//! The decoder is [`stage_model`] over the stages of [`serving`]:
-//! grouped-query attention with learned per-head sinks and alternating
-//! sliding windows, YaRN-scaled rotary position encoding, RMS normalization,
-//! and a 128-expert mixture whose four active experts run a clamped gated
-//! activation over MXFP4 weights. The elementary, mixture and MXFP4 math
-//! comes from `wasm_direct_core::math`. Every stage call carries the
-//! accelerator placement request at its call site.
+//! The decoder is [`model`], `transformers`' `GptOssForCausalLM` in its own
+//! structure: grouped-query attention with learned per-head sinks and
+//! alternating sliding windows, YaRN-scaled rotary position encoding, RMS
+//! normalization, and an expert mixture whose active experts run a clamped
+//! gated activation over MXFP4 weights, one `wasm_direct_core::math::op`
+//! call per reference operator. The geometry comes from `config.json`.
 //!
 //! [`checkpoint::ensure_loaded`] places the published tensors once; every
 //! request borrows them afterwards.
 
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![feature(core_float_math)]
 #![no_std]
 
 extern crate alloc;
@@ -31,8 +31,7 @@ pub mod config;
 pub mod consts;
 pub mod engine;
 pub mod harmony;
-pub mod serving;
-pub mod stage_model;
+pub mod model;
 pub mod tokenizer;
 
 use alloc::string::String;

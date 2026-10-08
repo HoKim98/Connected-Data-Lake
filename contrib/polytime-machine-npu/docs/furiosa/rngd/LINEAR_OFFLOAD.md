@@ -2,7 +2,7 @@
 
 32-bit guest의 힌트 콜리 가운데 정적 이식성 검사가 이슈를 내는 콜리(간접 호출, 쓰기 가능한 static, 함수 주소, 원자 접근, 중첩 힌트, 호스트 서비스)와 인자를 레지스터로 받는 콜리는 linear 클래스로 장치에 간다. 장치는 guest linear block 전체를 CPU와 같은 주소에 두고 콜리의 closure 전체를 그 위에서 실행한다. 매개변수 하나(인자 word 배열 주소)를 받는 이슈 0개 콜리는 port 클래스([HINTED_DEPLOYMENT.md](HINTED_DEPLOYMENT.md))로 가고, 64-bit 주소 이미지와 packet 문맥은 port 클래스에 남는다.
 
-경로: `lane.rs::emit` → `offload.rs::open` → `hinted::hinted_callees`(`CalleeClass::Linear`, `SourcePlan::linear_admission`) → `offload/linear.rs::open`(binding, 배치 스레드 시작) → `offload/cache.rs::prepare_linear` → `polytime_fxb_compiler::linear::compile`.
+경로: `lane.rs::emit` → `offload.rs::open` → `hinted::hinted_callees`(`CalleeClass::Linear`, `SourcePlan::linear_admission`) → `offload/linear.rs::open`(binding, 배치 스레드 시작) → `offload/cache.rs::prepare_linear` → `polytime_machine_npu::compiler::linear::compile`.
 
 ## 분류
 
@@ -12,7 +12,7 @@
 | 이슈 있음 또는 레지스터 인자, 32-bit 포인터, `Packet*` 0개 | linear |
 | 그 밖 | CPU 본문 |
 
-## 컴파일 (`polytime-fxb-compiler/src/linear.rs`)
+## 컴파일 (`contrib/polytime-machine-npu/src/compiler/linear.rs`)
 
 1. 컨테이너 header의 `memory_bytes`를 CPU 레인의 heap 끝 `stack_base_for(width)`로 바꿔 다시 link한다. data 배치, 함수 PC, 할당기 경계가 CPU와 같다.
 2. 호스트 서비스 opcode(`CallIndirectHost`, `EpipeRunHost`, `RuntimeWork*`)를 담은 레코드는 28 B trap stub이 된다: R0 = `0xD0`, R1 = 레코드, native status 1.
@@ -21,7 +21,7 @@
 5. page log가 켜진 lowering은 guest store 앞마다 granule 표시를 넣는다.
 6. 매개변수 10개·반환값 0개의 linear 레코드 가운데 PolyASM 인터프리터 probe 8개에서 filtered product sum(`native_scan.rs::q6::scan`)과 같은 total을 내는 레코드는 `native_scan::emit` PE 코어 본문으로 대체된다: write-back alias로 guest block을 읽고, 16행마다 ship date를 NEON으로 비교해 행 bit를 만들고, 그 행만 나머지 세 열을 읽어 `i128` 곱을 더하고, total의 granule을 page log에 표시한다.
 
-캐시: `POLYTIME_FXB_CACHE/<.poly sha256>/linear-<레코드>-heap<heap 끝>-incoming-pagelog/linear.bin`, `record.json`은 런타임 실행 파일의 경로·크기·mtime이다.
+저장: wasm-direct-fs 뿌리의 `artifacts/fxb/<.poly 객체 열쇠>/linear-<레코드>-heap<heap 끝>-incoming-pagelog/linear.bin`, `record.json`은 런타임 실행 파일의 경로·크기·mtime이다.
 
 ## Page log
 
@@ -69,7 +69,7 @@ flags: bit0 `ic iallu`, bit1 upload 목록 `dc ivac`, bit2 본문 건너뜀, bit
 
 내린 granule은 64 B 단위로 host와 비교해 다른 블록만 guest memory에 쓴다. 읽기 전용 page와 native 주소 표시가 가리킨 page는 그대로 남는다.
 
-`POLYTIME_NPU=device`(기본): `runtime::linear::LinearResident`가 `DeviceClaim`(chips 1, cluster 1)으로 카드를 잡고 cluster의 가장 낮은 PE 하나로 own bootstrap을 올리고, 영역을 1 GiB 정렬로 잡고 guest block을 0으로 채운다. `POLYTIME_NPU=emulate`(기능 `npu-emulate`): `polytime-pe-emulate`의 Unicorn PE가 같은 launcher를 돌린다. 평면 메모리라 cache 유지 flag는 꺼진다.
+`POLYTIME_NPU=device`(기본): `runtime::linear::LinearResident`가 `backend::sessions(1, 1, ..)`의 plan group으로 카드를 잡고 cluster의 가장 낮은 PE 하나로 own bootstrap을 올리고, 영역을 1 GiB 정렬로 잡고 guest block을 0으로 채운다. `POLYTIME_NPU=emulate`(기능 `npu-emulate`): `polytime-pe-emulate`의 Unicorn PE가 같은 launcher를 돌린다. 평면 메모리라 cache 유지 flag는 꺼진다.
 
 ## 일관성 (`offload/linear.rs`)
 
@@ -112,7 +112,7 @@ linear 콜리의 호출마다 lane 본문, 그 콜리와 일치하는 host kerne
 
 재사용 항(`placement.rs::Reuse`, `linear.rs::{settle, count_reads, pending}`): 객체는 leaf 읽기 범위의 page 범위다. 세대는 객체 byte가 바뀐 뒤 다음 변화까지의 읽기 수다. 변화는 호출 앞 `settle`이 거둔다: 그 사이 host 연산이 닿은 범위(`note_host_call`)와 카드가 가진 page에 닿은 쓰기(`take_written_runs`, 그 page는 `valid`에서 빠진다). 끝난 세대는 page 수로 무게를 단 길이 분포(새 세대 무게 1/64)에 들어간다. 읽기 `r`번을 지난 객체의 남은 읽기는 `r`보다 긴 세대의 평균 남은 길이, 그런 세대가 없으면 `max(r, 1)`이다. 호출의 `reuse`는 객체 pending byte로 무게를 단 조화 평균이고 `refill`은 page당 쓰기 fault(write watch가 열릴 때 256 page scratch에서 잰 값) × page 수다. polylogy `Offload::{reuse, refill_seconds}`가 `(upload + refill) / reuse`를 transfer에 넣는다. 한 번만 읽히는 data는 길이 1 세대만 남기므로 `reuse` 1이고 upload 전체가 그 호출에 실린다.
 
-`E > POLYTIME_PLACEMENT_THRESHOLD`이면 NPU가, 그 밖에는 host kernel이, kernel이 승인되기 전과 승인된 kernel이 0개인 콜리는 lane 본문이 답한다. host 또는 device 비율을 아직 재기 전인 콜리는 그 쪽에서 한 번 돈다.
+polylogy가 승인하면(`E > 1`) NPU가, 그 밖에는 host kernel이, kernel이 승인되기 전과 승인된 kernel이 0개인 콜리는 lane 본문이 답한다. host 또는 device 비율을 아직 재기 전인 콜리는 그 쪽에서 한 번 돈다.
 
 ## 노브
 
@@ -120,8 +120,4 @@ linear 콜리의 호출마다 lane 본문, 그 콜리와 일치하는 host kerne
 |---|---|
 | `POLYTIME_NPU` | `device`(기본), `emulate` |
 | `POLYTIME_NPU_WAIT` | `1`이면 linear 호출이 배치를 기다린다 |
-| `POLYTIME_FXB_CACHE` | 컴파일 캐시 루트 |
 | `POLYTIME_NPU_DUMP` | 거절된 admission의 장치·인터프리터 byte를 남길 디렉터리 |
-| `POLYTIME_PLACEMENT` | `efficiency`(기본), `npu`, `host`, `lane` |
-| `POLYTIME_PLACEMENT_THRESHOLD` | NPU가 답하는 E 하한, 기본 1.1 |
-| `POLYTIME_PLACEMENT_REPORT` | 그 호출 수마다 tally 한 줄: 측별 호출, 올린·내린 byte, E 최소·평균·최대, pending byte, reuse 평균([Q6_PLACEMENT](Q6_PLACEMENT.md)) |

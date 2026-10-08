@@ -12,11 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use std::sync::Arc;
 
 use io_uring::{IoUring, opcode, types};
-use super::{claim::DeviceClaim, pe_bootstrap, pe_window::PeWindow, wire};
+use super::{backend::Hold, pe_bootstrap, pe_window::PeWindow, wire};
 
+/// Remote members one peer-group request carries beside the local card.
+pub const PEER_REMOTES: usize = 7;
 pub const HBM_BASE: u64 = 0xc0_0000_0000;
 pub const PE_MEMORY_BASE: u64 = HBM_BASE + (512 << 20);
 pub const PF_HBM_OFFSET: u64 = 256 << 20;
@@ -102,6 +103,12 @@ pub struct DriverConfig {
     /// PF-local HBM base supplied to the management ATU and PDMA commands.
     pub hbm_base: u64,
     pub hbm_size: u64,
+    /// Device memory the card's elements address above the firmware's own
+    /// span (`hbm_bytes` of the device record).
+    pub device_bytes: u64,
+    /// The management device directory whose record attributes this
+    /// session reads and the image loader writes.
+    pub record: Option<PathBuf>,
 }
 
 impl Default for DriverConfig {
@@ -112,6 +119,8 @@ impl Default for DriverConfig {
             batch_runs: false,
             hbm_base: PE_MEMORY_BASE,
             hbm_size: HBM_USABLE - (PE_MEMORY_BASE - HBM_BASE),
+            device_bytes: HBM_USABLE,
+            record: None,
         }
     }
 }
@@ -190,6 +199,9 @@ pub struct RngdSession {
     peer_count: u32,
     pe_timing: Option<(u64, u64, u64)>,
     task_timings: BTreeMap<u32, (u64, u64, u64)>,
+    /// Nanoseconds of run requests before their RUN frames (argument
+    /// spills and copies) and of the RUN batches themselves.
+    run_nanos: [u64; 2],
     dma_totals: [u64; 2],
     command_cache: BTreeMap<usize, CommandCache>,
     programs: BTreeMap<usize, ProgramCache>,
@@ -206,20 +218,25 @@ pub struct RngdSession {
     /// Queued (task, frame slot) runs of `batch_group`, in call order.
     batch: Vec<(u32, u16)>,
     batch_group: usize,
+    /// Per (group, task): the HBM words of an argument list past one frame.
+    argv_buffers: BTreeMap<(usize, u32), DeviceBuffer>,
     in_flight: Option<InFlight>,
-    /// Declared last: the claim releases the PCI function after every file above closes.
-    claim: Option<Arc<DeviceClaim>>,
+    /// Declared last: the held group releases the PCI function after every file above closes.
+    hold: Option<Hold>,
 }
 
 impl RngdSession {
-    pub fn open(config: DriverConfig) -> io::Result<Self> {
+    pub fn open(mut config: DriverConfig) -> io::Result<Self> {
         group_names(config.pe_mask)?;
-        if config.chip >= 8 || config.ring_entries == 0 || !config.ring_entries.is_power_of_two()
+        if config.record.is_none() {
+            config.record = Some(super::target::chip_dir(Path::new("/sys"), config.chip));
+        }
+        if config.ring_entries == 0 || !config.ring_entries.is_power_of_two()
             || config.hbm_base < PE_MEMORY_BASE || config.hbm_base % 4096 != 0
             || config.hbm_size == 0 || config.hbm_size % 4096 != 0
         { return Err(invalid("RNGD chip, ring and HBM window geometry")); }
         let dma_base = config.hbm_base;
-        if dma_base.checked_add(config.hbm_size).is_none_or(|end| end > HBM_BASE + HBM_USABLE) {
+        if dma_base.checked_add(config.hbm_size).is_none_or(|end| end > HBM_BASE + config.device_bytes) {
             return Err(invalid("RNGD PDMA HBM extent"));
         }
         let open = |suffix: &str| OpenOptions::new().read(true).write(true)
@@ -235,12 +252,12 @@ impl RngdSession {
             window_ready: false, bootstrap_ready: false,
             virtual_id: 0, peer_count: 1,
             pe_timing: std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| (0, 0, 0)),
-            task_timings: BTreeMap::new(), dma_totals: [0; 2], command_cache: BTreeMap::new(),
-            programs: BTreeMap::new(), staging: None, flushes: [0; 6], reported: (0, 0, 0), commands: [(0, 0); 3], batch: Vec::new(), batch_group: 0, in_flight: None, claim: None })
+            task_timings: BTreeMap::new(), run_nanos: [0; 2], dma_totals: [0; 2], command_cache: BTreeMap::new(),
+            programs: BTreeMap::new(), staging: None, flushes: [0; 6], reported: (0, 0, 0), commands: [(0, 0); 3], batch: Vec::new(), batch_group: 0, argv_buffers: BTreeMap::new(), in_flight: None, hold: None })
     }
 
-    /// Keep the runtime device claim alive for the session's lifetime.
-    pub fn retain_claim(&mut self, claim: Arc<DeviceClaim>) { self.claim = Some(claim); }
+    /// Keep the held group of the session's card alive for the session's lifetime.
+    pub fn retain_lease(&mut self, hold: Hold) { self.hold = Some(hold); }
 
     pub fn config(&self) -> &DriverConfig { &self.config }
     pub fn group_count(&self) -> usize { self.groups.len() }
@@ -278,12 +295,7 @@ impl RngdSession {
     pub fn upload_bootstrap(&mut self, image: &[u8]) -> io::Result<()> {
         if image.is_empty() || !self.groups.is_empty() { return Err(invalid("PE bootstrap upload geometry")); }
         let window = PeWindow::open(self)?;
-        if std::env::var_os("POLYTIME_ATU_DUMP").is_some() {
-            match super::management_atu::dump_atu(self, self.config.pe_mask) {
-                Ok(text) => eprint!("Polytime ATU dump npu{} virtual={} baseline\n{text}", self.config.chip, self.virtual_id),
-                Err(error) => eprintln!("Polytime ATU dump npu{} baseline error {error}", self.config.chip),
-            }
-        }
+        self.ensure_boot_layout()?;
         for (mask, _) in group_names(self.config.pe_mask)? {
             super::management_atu::prepare(self, mask, self.virtual_id)
                 .map_err(|error| io::Error::new(error.kind(), format!("PE ATU setup mask={mask:#x}: {error}")))?;
@@ -328,7 +340,46 @@ impl RngdSession {
             }
         }
         self.bootstrap_ready = true;
+        self.write_record(super::target::FIRMWARE_SLOTS, &rngd_task_cells())?;
         Ok(())
+    }
+
+    /// Gives the own module the `boot_layout` descriptor of the release the
+    /// card's management firmware runs: the store's descriptor of that
+    /// release, else the one the architecture carries.
+    fn ensure_boot_layout(&self) -> io::Result<()> {
+        let Some(version) = self.record("fw_version") else { return Ok(()) };
+        let Some(release) = version.split_whitespace().next().map(str::to_owned) else {
+            return Err(invalid("RNGD firmware release"));
+        };
+        let standing = self.record("boot_layout").unwrap_or_default();
+        if standing.split_whitespace().next().and_then(|word| word.strip_prefix("release="))
+            .is_some_and(|known| !known.is_empty() && release.starts_with(known))
+        {
+            return Ok(());
+        }
+        let object = crate::arch::furiosa::rngd::BOOT_LAYOUT_OBJECT.replace("{release}", &release);
+        let stored = wasm_direct_fs::store::attached_or_default()
+            .and_then(|store| store.read(&object).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let layout = stored.or_else(|| crate::arch::furiosa::rngd::boot_layout(&release).map(str::to_owned))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
+                format!("firmware {release} has no boot layout: the store holds no {object}")))?;
+        self.write_record("boot_layout", layout.trim())
+    }
+
+    /// Writes one record attribute of this session's card, when the session
+    /// knows its management device.
+    fn write_record(&self, name: &str, text: &str) -> io::Result<()> {
+        let Some(dir) = &self.config.record else { return Ok(()) };
+        std::fs::write(dir.join(name), format!("{text}\n"))
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", dir.join(name).display())))
+    }
+
+    /// One record attribute of this session's card, as text.
+    pub fn record(&self, name: &str) -> Option<String> {
+        let dir = self.config.record.as_ref()?;
+        std::fs::read_to_string(dir.join(name)).ok().map(|text| text.trim().to_owned())
     }
 
     /// Node open registers the CQ and starts the authored PE image through the own driver.
@@ -347,12 +398,6 @@ impl RngdSession {
             groups.push(PeGroup { mask, files });
         }
         self.groups = groups;
-        if std::env::var_os("POLYTIME_ATU_DUMP").is_some() {
-            match super::management_atu::dump_atu(self, self.config.pe_mask) {
-                Ok(text) => eprint!("Polytime ATU dump npu{} virtual={} configured\n{text}", self.config.chip, self.virtual_id),
-                Err(error) => eprintln!("Polytime ATU dump npu{} configured error {error}", self.config.chip),
-            }
-        }
         for group in 0..self.groups.len() {
             if let Err(error) = self.init_runtime(group, 60_000) {
                 let mask = self.groups[group].mask;
@@ -368,10 +413,11 @@ impl RngdSession {
         let window = PeWindow::open(self)?;
         let mut rows = (0..8u8).filter(|pe| mask & (1 << pe) != 0)
             .map(|pe| window.boot_report(self, pe, self.virtual_id * 8 + u32::from(pe))).collect::<io::Result<Vec<_>>>()?;
-        if std::env::var_os("POLYTIME_ATU_DUMP").is_some() {
-            rows.push(format!("engines{}", super::sfr::ManagementBus::new(self).engines(mask, true)
-                .unwrap_or_else(|error| error.to_string())));
-        }
+        rows.push(format!("atu_state {}", self.record("atu_state").unwrap_or_default()));
+        rows.push(format!("secure atu {}", super::management_atu::dump_atu(self, mask)
+            .map_or_else(|error| error.to_string(), |text| text.lines().collect::<Vec<_>>().join(" | "))));
+        rows.push(format!("engines{}", super::sfr::ManagementBus::new(self).engines(mask)
+            .unwrap_or_else(|error| error.to_string())));
         Ok(rows)
     }
 
@@ -664,9 +710,15 @@ impl RngdSession {
             self.dma_address(source, bytes)?;
             self.dma_address(destination, bytes)?;
         }
+        self.copy_records(0, transfers)
+    }
+
+    /// COPY frames of `transfers` on the lead PE of `group`, endpoints as
+    /// the PE addresses them.
+    fn copy_records(&mut self, group: usize, transfers: &[(u64, u64, u64)]) -> io::Result<()> {
         for chunk in transfers.chunks((MAX_PE_REQUEST - wire::HEADER_BYTES) / 24) {
             let request = wire::copy(chunk);
-            let reply = self.pe_request(0, &request, request.len())?;
+            let reply = self.pe_request(group, &request, request.len())?;
             wire::reply(&reply, wire::COPY, 0)?;
         }
         Ok(())
@@ -677,20 +729,58 @@ impl RngdSession {
         self.run_tasks_with_copies(tasks, &[])
     }
 
+    /// An argument list past one frame: its words land in the task's HBM
+    /// buffer, and the frame carries `[ARGV_MARKER, count]` with one copy
+    /// record that moves the words to `wire::ARGV_AREA` before the task.
+    fn spill_argv(&mut self, group: usize, task: u32, argv: &[u64])
+        -> io::Result<Option<(Vec<u64>, (u64, u64, u64))>>
+    {
+        if argv.len() <= wire::FRAME_ARGV { return Ok(None); }
+        if argv.len() > wire::ARGV_LIMIT { return Err(invalid("argument words past the PE argument area")); }
+        let buffer = match self.argv_buffers.get(&(group, task)) {
+            Some(&buffer) => buffer,
+            None => {
+                let buffer = self.allocate((wire::ARGV_LIMIT * 8) as u64, 256)?;
+                self.argv_buffers.insert((group, task), buffer);
+                buffer
+            }
+        };
+        let bytes = argv.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
+        self.upload(buffer.address, &bytes)?;
+        Ok(Some((vec![wire::ARGV_MARKER, argv.len() as u64], (buffer.address, wire::ARGV_AREA, bytes.len() as u64))))
+    }
+
     pub fn run_tasks_with_copies(&mut self, tasks: &[(usize, u32, &[u64])],
         transfers: &[(u64, u64, u64)]) -> io::Result<()>
     {
+        let started = self.pe_timing.is_some().then(Instant::now);
         for &(source, destination, bytes) in transfers {
             self.dma_address(source, bytes)?;
             self.dma_address(destination, bytes)?;
         }
+        // Argument lists past one frame reach the PE through a copy record
+        // into its argument area.
+        let mut spilled = Vec::new();
+        for &(group, task, argv) in tasks {
+            spilled.push(self.spill_argv(group, task, argv)?);
+        }
+        let owned = tasks.iter().zip(&spilled).map(|(&(group, task, argv), spilled)|
+            (group, task, spilled.as_ref().map_or_else(|| argv.to_vec(), |(words, _)| words.clone())))
+            .collect::<Vec<_>>();
+        let tasks = owned.iter().map(|(group, task, argv)| (*group, *task, argv.as_slice())).collect::<Vec<_>>();
+        let records = spilled.iter().flatten().map(|(_, record)| *record).collect::<Vec<_>>();
         let combined = tasks.len() == 1
             && self.groups.get(tasks[0].0).is_some_and(|group| group.files.len() == 1)
-            && 24 + tasks[0].2.len() * 8 + transfers.len() * 24 <= MAX_PE_REQUEST;
-        let copies = if combined { transfers } else {
+            && 24 + tasks[0].2.len() * 8 + (transfers.len() + records.len()) * 24 <= MAX_PE_REQUEST;
+        let joined = transfers.iter().chain(&records).copied().collect::<Vec<_>>();
+        let copies: &[(u64, u64, u64)] = if combined { &joined } else {
             self.copy_hbm_many(transfers)?;
+            for (&(group, _, _), spilled) in tasks.iter().zip(&spilled) {
+                if let Some((_, record)) = spilled { self.copy_records(group, &[*record])?; }
+            }
             &[]
         };
+        let tasks = tasks.as_slice();
         let mut requests = Vec::new();
         let mut owners = Vec::new();
         let mut capacity = wire::REPLY_BYTES + 16;
@@ -712,7 +802,12 @@ impl RngdSession {
                 owners.push((group, task, if copies.is_empty() { wire::RUN } else { wire::RUN_COPIES }));
             }
         }
+        let prepared = started.map(|started| (started, Instant::now()));
         let replies = self.pe_batch(&requests, capacity)?;
+        if let Some((started, prepared)) = prepared {
+            self.run_nanos[0] += (prepared - started).as_nanos() as u64;
+            self.run_nanos[1] += prepared.elapsed().as_nanos() as u64;
+        }
         for (reply, (group, task, operation)) in replies.iter().zip(owners) {
             if let Err(error) = wire::reply(reply, operation, task) {
                 let report = self.group_mask(group).map(|mask| self.boot_report(mask)
@@ -728,9 +823,10 @@ impl RngdSession {
                 *running += run;
                 let task_time = self.task_timings.entry(task).or_default();
                 task_time.0 += 1; task_time.1 += copy; task_time.2 += run;
-                if *calls % 512 == 0 {
-                    eprintln!("Polytime PE timing chip={} calls={} copy_us={} task_us={} h2d_bytes={} d2h_bytes={} hbm_bytes={} task_ticks={:?}",
-                        self.config.chip, calls, *copying / 25, *running / 25,
+                if *calls % 64 == 0 {
+                    eprintln!("Polytime PE timing chip={} calls={} copy_us={} task_us={} prelude_us={} batch_us={} h2d_bytes={} d2h_bytes={} hbm_bytes={} task_ticks={:?}",
+                        self.config.chip, calls, *copying / 25, *running / 25, self.run_nanos[0] / 1000,
+                        self.run_nanos[1] / 1000,
                         self.dma_totals[0], self.dma_totals[1], self.arena_cursor, self.task_timings);
                 }
             }
@@ -921,7 +1017,7 @@ impl RngdSession {
     pub fn set_peer_group(&mut self, local_file_id: u32, ats: bool,
         remotes: &mut [PeerDescriptor]) -> io::Result<()>
     {
-        if remotes.len() > 7 || !self.groups.is_empty() { return Err(invalid("peer group membership")); }
+        if remotes.len() > PEER_REMOTES || !self.groups.is_empty() { return Err(invalid("peer group membership")); }
         if self.peers.is_none() {
             self.peers = Some(OpenOptions::new().read(true).write(true).open(self.node_path("dmar"))?);
         }
@@ -1029,4 +1125,10 @@ fn group_names(mask: u8) -> io::Result<Vec<(u8, String)>> {
         _ => return Err(invalid("PE group node geometry")),
     };
     Ok(groups)
+}
+
+/// The PE task cells the own PE runtime image installs, as the
+/// `firmware_slots` record text the compiler's target reads.
+fn rngd_task_cells() -> String {
+    crate::arch::furiosa::rngd::firmware_table().text()
 }

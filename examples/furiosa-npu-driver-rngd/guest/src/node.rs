@@ -1,10 +1,12 @@
 //! The character devices under `/dev/rngd` and their open, release and mmap.
 //!
-//! The vendor driver publishes one directory, `/dev/rngd`, holding thirty-two
+//! The vendor driver publishes one directory, `/dev/rngd`, holding these
 //! character devices per accelerator function: `npu{N}mgmt`, `npu{N}bar0`,
 //! `npu{N}bar2`, `npu{N}bar4`, `npu{N}ch0` through `npu{N}ch7`, `npu{N}ch0r`
-//! through `npu{N}ch7r`, `npu{N}dmar`, `npu{N}p2pmem`, `npu{N}pe0` through
-//! `npu{N}pe7`, `npu{N}pe0-1` and `npu{N}pe0-3`. `furiosa-smi info` opens the
+//! through `npu{N}ch7r`, `npu{N}dmar`, `npu{N}p2pmem`, and one element node
+//! per aligned group of one, two or four processing elements: `npu{N}pe0`
+//! through `npu{N}pe7`, `npu{N}pe0-1` through `npu{N}pe6-7`, `npu{N}pe0-3`
+//! and `npu{N}pe4-7` (`npu_pe_ncdev.c:46-49`). `furiosa-smi info` opens the
 //! directory itself, so the directory belongs to the contract and not only
 //! its contents.
 //!
@@ -14,7 +16,7 @@
 //! unchanged, which is why the management attributes sit at
 //! `/sys/class/rngd_mgmt/rngd!npu0mgmt`.
 //!
-//! Two classes carry the thirty-two devices, as the vendor driver splits
+//! Two classes carry these devices, as the vendor driver splits
 //! them: [`CLASS_MANAGEMENT`] carries the management, BAR, mapping,
 //! peer-memory and element nodes, and [`CLASS_CHANNEL`] carries the sixteen
 //! channel nodes. Each class owns its own character-device region of
@@ -27,9 +29,10 @@
 //! `mmap` past the end of a BAR must see `EINVAL`. A refusal that collapsed
 //! all three into one code would not be the vendor contract.
 //!
-//! No path here panics, allocates or calls into the kernel. The module holds
-//! its whole state in [`FUNCTIONS`] atomics, so the kernel half is a shim
-//! that translates file operations into these calls.
+//! No path here panics or calls into the kernel. The module holds its whole
+//! state in atomics, one record per bound function in pages the kernel half
+//! supplies as functions bind, so the kernel half is a shim that translates
+//! file operations into these calls.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -48,9 +51,9 @@ pub const CLASS_CHANNEL: &str = "rngd_pdma";
 /// and stays `!` in sysfs.
 pub const PREFIX: &str = "rngd!npu";
 
-/// Minors each class reserves, matching `MGMT_MINOR_MAX_NUM` and
-/// `PDMA_MINOR_MAX_NUM`, both 1024.
-pub const MINORS: u32 = 1024;
+/// Minors each class reserves: the whole minor space of its major, so every
+/// bound function publishes its nodes.
+pub const MINORS: u32 = 1 << 20;
 
 /// The ioctl type letter every node's table answers, `'N'`. The request word
 /// this tree composes is `0xc000_4e00 | (size << 16) | number`, so the type
@@ -59,10 +62,9 @@ pub const IOCTL_TYPE: u32 = 0x4e;
 /// The remote PDMA channel uses the separate `'R'` ioctl family.
 pub const REMOTE_IOCTL_TYPE: u32 = 0x52;
 
-/// Accelerator functions one host publishes nodes for. `MAX_NPU_IN_GROUP` is
-/// eight and `queue::MAX_CHIPS` is eight, so eight functions is the span a
-/// peer group can name.
-pub const FUNCTIONS: usize = 8;
+/// Function indices one host publishes nodes for: the PCI segment's whole
+/// function space.
+pub const FUNCTIONS: usize = crate::table::SPAN;
 
 /// Processing elements one function carries, from `npu_fn_config.h:76`.
 pub const ELEMENTS: u32 = 8;
@@ -88,8 +90,32 @@ pub const P2PMEM_BDF_BYTES: u32 = 16;
 /// encodes the header alone; both words address the same bounded N/5 body.
 pub const DMAR_SDK_REQUEST_BYTES: u32 = 8 + 8 * 24;
 
+/// Processing elements one fused element node spans at most. The vendor
+/// node set of a function of `n` elements carries every aligned group of one,
+/// two and four elements and none wider (`npu_pe_ncdev.c:46-49`): four
+/// elements fill one cluster.
+pub const FUSION: u32 = 4;
+
+/// Element nodes one function publishes: one per aligned power-of-two group
+/// of at most [`FUSION`] of its [`ELEMENTS`] elements.
+pub const ELEMENT_NODES: usize = element_nodes();
+
+/// Character devices one function publishes besides its element nodes.
+const FIXED_NODES: usize = 22;
+
 /// Character devices one function publishes.
-pub const NODES: usize = 33;
+pub const NODES: usize = FIXED_NODES + ELEMENT_NODES;
+
+/// Counts the aligned power-of-two groups [`element_nodes_table`] lays out.
+const fn element_nodes() -> usize {
+    let mut count = 0;
+    let mut width = 1;
+    while width <= FUSION && width <= ELEMENTS {
+        count += (ELEMENTS / width) as usize;
+        width *= 2;
+    }
+    count
+}
 
 /// The allocation-status window an element node maps, in bytes.
 ///
@@ -192,7 +218,9 @@ pub enum Exclusion {
 /// resources it addresses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
-    /// The suffix after `npu{N}`, such as `mgmt` or `pe0-3`.
+    /// The suffix after `npu{N}`, such as `mgmt`. An element node carries
+    /// `pe`, and its name continues with the range its bitmap covers, so the
+    /// node over elements four to seven is `pe4-7`.
     pub suffix: &'static str,
     /// The role the node plays.
     pub role: Role,
@@ -253,9 +281,9 @@ const fn channel(suffix: &'static str, remote: bool) -> Node {
     }
 }
 
-const fn element(suffix: &'static str, elements: u8) -> Node {
+const fn element(elements: u8) -> Node {
     Node {
-        suffix,
+        suffix: "pe",
         role: Role::Element,
         // `NPU_PE_GET_CAPS = _IO('N', 0)` is the one PE ioctl in the
         // installed 2026.3.1 UAPI. The kernel half reports its own support.
@@ -270,7 +298,33 @@ const fn element(suffix: &'static str, elements: u8) -> Node {
 ///
 /// The order is this driver's, and the kernel half publishes the table from
 /// index zero upward, so a node's index is stable for the life of a build.
-pub const TABLE: [Node; NODES] = [
+/// The element nodes follow the fixed nodes in the vendor's order: single
+/// elements first, then each wider group from element zero upward.
+pub const TABLE: [Node; NODES] = element_nodes_table();
+
+/// Lays [`FIXED`] and then every aligned element group into one table.
+const fn element_nodes_table() -> [Node; NODES] {
+    let mut table = [FIXED[0]; NODES];
+    let mut index = 0;
+    while index < FIXED_NODES {
+        table[index] = FIXED[index];
+        index += 1;
+    }
+    let mut width = 1;
+    while width <= FUSION && width <= ELEMENTS {
+        let mut lead = 0;
+        while lead + width <= ELEMENTS {
+            table[index] = element((((1_u32 << width) - 1) << lead) as u8);
+            index += 1;
+            lead += width;
+        }
+        width *= 2;
+    }
+    table
+}
+
+/// The character devices every function publishes besides its elements.
+const FIXED: [Node; FIXED_NODES] = [
     Node {
         suffix: "mgmt",
         role: Role::Management,
@@ -318,19 +372,6 @@ pub const TABLE: [Node; NODES] = [
         bar: 4,
         elements: 0,
     },
-    element("pe0", 0b0000_0001),
-    element("pe1", 0b0000_0010),
-    element("pe2", 0b0000_0100),
-    element("pe3", 0b0000_1000),
-    element("pe4", 0b0001_0000),
-    element("pe5", 0b0010_0000),
-    element("pe6", 0b0100_0000),
-    element("pe7", 0b1000_0000),
-    element("pe0-1", 0b0000_0011),
-    element("pe0-3", 0b0000_1111),
-    // The official TP32 GPT-OSS bundle selects two four-PE groups per
-    // function. Its generator log names pe4-7 alongside pe0-3.
-    element("pe4-7", 0b1111_0000),
 ];
 
 /// The refusal one operation answers, carrying the error number a vendor
@@ -396,16 +437,16 @@ impl Function {
     };
 }
 
-static STATE: [Function; FUNCTIONS] = [const { Function::EMPTY }; FUNCTIONS];
+fn empty_function() -> Function {
+    Function::EMPTY
+}
+
+static STATE: crate::table::Table<Function> = crate::table::Table::new(empty_function);
 
 fn state(chip: u32) -> Outcome<&'static Function> {
-    let index = usize::try_from(chip)
-        .ok()
-        .filter(|index| *index < FUNCTIONS)
-        .ok_or(Refusal::new(NO_ADDRESS, "/dev/rngd function index"))?;
     STATE
-        .get(index)
-        .ok_or(Refusal::new(NO_ADDRESS, "/dev/rngd function index"))
+        .ensure(chip)
+        .map_err(|_| Refusal::new(NO_ADDRESS, "/dev/rngd function index"))
 }
 
 /// The number of character devices one function publishes.
@@ -923,11 +964,50 @@ pub unsafe extern "C" fn rngd_node_name(
             return written;
         }
         place += usize::try_from(written).unwrap_or(0);
-        written = put(node.suffix, buffer.add(place), capacity - place);
+        written = put_suffix(&node, buffer.add(place), capacity - place);
         if written < 0 {
             return written;
         }
         place += usize::try_from(written).unwrap_or(0);
+        i32::try_from(place).unwrap_or(NO_ROOM)
+    }
+}
+
+/// Writes one node's suffix and answers the bytes written: the table's
+/// suffix, and for an element node the range its bitmap covers, `{lead}` for
+/// one element and `{lead}-{last}` for a fused group.
+///
+/// # Safety
+///
+/// `buffer` addresses at least `capacity` writable bytes.
+unsafe fn put_suffix(node: &Node, buffer: *mut u8, capacity: usize) -> i32 {
+    // SAFETY: the caller states that `buffer` addresses `capacity` writable
+    // bytes, and each step below writes inside what the previous step left.
+    unsafe {
+        let mut written = put(node.suffix, buffer, capacity);
+        if written < 0 || node.role != Role::Element || node.elements == 0 {
+            return written;
+        }
+        let lead = node.elements.trailing_zeros();
+        let last = u8::BITS - 1 - node.elements.leading_zeros();
+        let mut place = usize::try_from(written).unwrap_or(0);
+        written = put_number(lead, buffer.add(place), capacity - place);
+        if written < 0 {
+            return written;
+        }
+        place += usize::try_from(written).unwrap_or(0);
+        if last != lead {
+            written = put("-", buffer.add(place), capacity - place);
+            if written < 0 {
+                return written;
+            }
+            place += usize::try_from(written).unwrap_or(0);
+            written = put_number(last, buffer.add(place), capacity - place);
+            if written < 0 {
+                return written;
+            }
+            place += usize::try_from(written).unwrap_or(0);
+        }
         i32::try_from(place).unwrap_or(NO_ROOM)
     }
 }
@@ -946,7 +1026,7 @@ pub unsafe extern "C" fn rngd_node_suffix(
     match node(index) {
         // SAFETY: the caller states that `buffer` addresses `capacity`
         // writable bytes.
-        Ok(node) => unsafe { put(node.suffix, buffer, capacity) },
+        Ok(node) => unsafe { put_suffix(&node, buffer, capacity) },
         Err(refusal) => refusal.code,
     }
 }

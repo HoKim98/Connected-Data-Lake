@@ -10,46 +10,187 @@ use super::{consts::*, decoder::Math};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Portable;
 
-/// The binary32 square root, with the floating-point operation kept callable.
-#[inline(never)]
+/// The elementary functions of one floating-point element type.
+///
+/// Every element type with a [`Real`] body takes the portable body. On
+/// PolyASM the binary32 and binary64 types are specialised to the elementary
+/// instructions of their width (`core::polyasm::intrinsics`), which polytime
+/// answers on each device and whose every lane computes the bits of
+/// `polytime_core::elementary`.
+pub trait Elementary: Copy {
+    /// The exponential.
+    fn exp(self) -> Self;
+    /// The square root.
+    fn sqrt(self) -> Self;
+}
+
+/// The portable bodies of one floating-point element type.
+pub trait Real: Copy {
+    /// The exponential, computed where the code runs.
+    fn portable_exp(self) -> Self;
+    /// The square root, computed where the code runs.
+    fn portable_sqrt(self) -> Self;
+}
+
+impl Real for f32 {
+    fn portable_exp(self) -> f32 {
+        core::intrinsics::expf32(self)
+    }
+
+    fn portable_sqrt(self) -> f32 {
+        core::f32::math::sqrt(self)
+    }
+}
+
+impl Real for f64 {
+    fn portable_exp(self) -> f64 {
+        core::intrinsics::expf64(self)
+    }
+
+    fn portable_sqrt(self) -> f64 {
+        core::f64::math::sqrt(self)
+    }
+}
+
+impl<T: Real> Elementary for T {
+    default fn exp(self) -> T {
+        self.portable_exp()
+    }
+
+    default fn sqrt(self) -> T {
+        self.portable_sqrt()
+    }
+}
+
+#[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+impl Elementary for f32 {
+    fn exp(self) -> f32 {
+        core::polyasm::intrinsics::fexp32(self)
+    }
+
+    fn sqrt(self) -> f32 {
+        core::polyasm::intrinsics::fsqrt32(self)
+    }
+}
+
+#[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+impl Elementary for f64 {
+    fn exp(self) -> f64 {
+        core::polyasm::intrinsics::fexp64(self)
+    }
+
+    fn sqrt(self) -> f64 {
+        core::polyasm::intrinsics::fsqrt64(self)
+    }
+}
+
+/// The binary32 square root.
 pub fn sqrt(value: f32) -> f32 {
-    core::f32::math::sqrt(value)
+    Elementary::sqrt(value)
 }
 
-/// The binary32 exponential, kept as one callable floating-point operation.
-#[inline(never)]
+/// The binary32 exponential.
 pub fn exp(value: f32) -> f32 {
-    core::intrinsics::expf32(value)
+    Elementary::exp(value)
 }
 
-/// Replaces each binary32 element with its exponential.
-#[inline(never)]
-pub fn exp_values(values: &mut [f32]) {
-    for value in values {
-        *value = core::intrinsics::expf32(*value);
-    }
+/// The operations of the math module over one slice of an element type: a
+/// loop over [`Elementary`] for every element type, specialised for binary32
+/// slices to one operator row (`MapUnary`, `Reduce`) over the whole slice.
+pub trait Values: Sized {
+    /// Replaces each element with its exponential.
+    fn exp_values(values: &mut [Self]);
+    /// The sum of the elements, in source order.
+    fn sum_values(values: &[Self]) -> Self;
+    /// The largest ordered element, starting at negative infinity.
+    fn max_values(values: &[Self]) -> Self;
 }
 
-/// Sum a contiguous binary32 sequence in source order.
-#[inline(never)]
-pub fn sum_values(values: &[f32]) -> f32 {
-    let mut sum = 0.0;
-    for &value in values {
-        sum += value;
-    }
-    sum
-}
-
-/// Select the largest ordered binary32 value, starting at negative infinity.
-#[inline(never)]
-pub fn max_values(values: &[f32]) -> f32 {
-    let mut maximum = f32::NEG_INFINITY;
-    for &value in values {
-        if value > maximum {
-            maximum = value;
+impl<T: Elementary + Default + PartialOrd + core::ops::Add<Output = T> + core::ops::Neg<Output = T> + Bounded> Values for T {
+    default fn exp_values(values: &mut [T]) {
+        for value in values {
+            *value = Elementary::exp(*value);
         }
     }
-    maximum
+
+    default fn sum_values(values: &[T]) -> T {
+        let mut sum = T::default();
+        for &value in values {
+            sum = sum + value;
+        }
+        sum
+    }
+
+    default fn max_values(values: &[T]) -> T {
+        let mut maximum = -T::INFINITY;
+        for &value in values {
+            if value > maximum {
+                maximum = value;
+            }
+        }
+        maximum
+    }
+}
+
+impl Values for f32 {
+    fn exp_values(values: &mut [f32]) {
+        if super::kernel::map_in_place(values, super::kernel::unary::EXP, 0.0, 0.0).is_none() {
+            for value in values {
+                *value = Elementary::exp(*value);
+            }
+        }
+    }
+
+    fn sum_values(values: &[f32]) -> f32 {
+        super::kernel::fold_values(values, super::kernel::fold::SUM).unwrap_or_else(|| {
+            let mut sum = 0.0;
+            for &value in values {
+                sum += value;
+            }
+            sum
+        })
+    }
+
+    fn max_values(values: &[f32]) -> f32 {
+        let mut maximum = f32::NEG_INFINITY;
+        for &value in values {
+            if value > maximum {
+                maximum = value;
+            }
+        }
+        maximum
+    }
+}
+
+/// The greatest value of a floating-point element type.
+pub trait Bounded {
+    /// Positive infinity.
+    const INFINITY: Self;
+}
+
+impl Bounded for f32 {
+    const INFINITY: f32 = f32::INFINITY;
+}
+
+impl Bounded for f64 {
+    const INFINITY: f64 = f64::INFINITY;
+}
+
+/// Replaces each element with its exponential, through the `MapUnary` row
+/// for binary32 slices.
+pub fn exp_values<T: Values>(values: &mut [T]) {
+    T::exp_values(values);
+}
+
+/// Sums a contiguous sequence in source order, through the `Reduce` row
+/// for binary32 slices.
+pub fn sum_values<T: Values>(values: &[T]) -> T {
+    T::sum_values(values)
+}
+
+/// Selects the largest ordered value, starting at negative infinity.
+pub fn max_values<T: Values>(values: &[T]) -> T {
+    T::max_values(values)
 }
 
 /// Computes the binary32 exponential through binary64 range reduction.
@@ -237,7 +378,7 @@ pub fn ceiling(value: f32) -> f32 {
 
 impl Math for Portable {
     fn exp(&mut self, value: f32) -> f32 {
-        exp(value)
+        Elementary::exp(value)
     }
 
     fn pow(&mut self, base: f32, exponent: f32) -> f32 {

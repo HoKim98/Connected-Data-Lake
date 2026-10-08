@@ -58,8 +58,8 @@ use alloc::{
 
 use polylogy_control::{Config, Ledger, Outcome, Report, Request, attr, process};
 use polylogy_graph::{
-    AcceleratorClass, Availability, Body, Calibration, Demand, Format, Graph,
-    Holder, Lease, Path, Placement, Vertex, View, k_range, place,
+    AcceleratorClass, Availability, Body, Calibration, Costs, Demand, Format, Graph,
+    Holder, Lease, Path, Placement, Plan, PlanDemand, Vertex, View, k_range, place,
 };
 use polylogy_probe::kube::{self, ContextEntry};
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,7 @@ use wasm_direct_core::error::ErrorKind;
 use crate::{
     Fault, Result,
     api::PREFIX,
+    deploy::{Deployment, Endpoint, Held},
     node::{GraphQuery, LeaseRequest, Node, PeerState, Scope},
     peers::Peer,
     settings::{CONFIG_PATH, NamespaceOptions},
@@ -339,6 +340,13 @@ impl Namespace {
         })
     }
 
+    /// The namespace of [`CONFIG_PATH`] with the classes a caller adds (a
+    /// runtime's class writer), each in place of the class on file with its
+    /// name.
+    pub async fn with_classes(classes: &[AcceleratorClass]) -> Result<Self> {
+        Self::over(Node::load().await?.with_classes(classes)).await
+    }
+
     /// The namespace of this machine alone, with the classes a caller adds.
     pub async fn local(classes: &[AcceleratorClass]) -> Result<Self> {
         let mut node = Node::load().await?.with_classes(classes);
@@ -472,6 +480,87 @@ impl Namespace {
         Ok((class, graph, placement))
     }
 
+    /// The graph a grant of one class reads: the merged graph with the
+    /// class classified, ACS derived and the ledger's leases held.
+    async fn granting(&self, classes: &[AcceleratorClass], translated: bool) -> Result<Graph> {
+        let mut graph = self.graph.clone();
+        graph.classify(classes);
+        graph.derive_acs(translated);
+        hold_leased(&mut graph, &self.node.ledger().leases().await?);
+        graph.normalize();
+        Ok(graph)
+    }
+
+    /// The plan of one work over every class with a runtime target: the
+    /// groups, their forms and the task of every segment. The host lane
+    /// runs on this machine and the physical form on every machine with a
+    /// gateway; the demand's own `host` and `gateways` take precedence.
+    pub async fn plan(&self, demand: &PlanDemand, costs: &dyn Costs) -> Result<Plan> {
+        let classes: Vec<AcceleratorClass> =
+            self.classes.iter().filter(|class| class.target.is_some()).cloned().collect();
+        let graph = self.granting(&classes, demand.translated).await?;
+        let mut demand = demand.clone();
+        if demand.gateways.is_empty() {
+            demand.gateways = self.machines.keys().cloned().collect();
+        }
+        if demand.host.is_none() {
+            demand.host = Some(self.here.clone());
+        }
+        Ok(polylogy_graph::plan::plan(&View::new(&graph), &self.calibration, &classes, &demand, costs))
+    }
+
+    /// Holds every group of a plan from the owner of its machine, in the
+    /// group's form and ring order. A failed grant returns the groups held
+    /// before it.
+    pub async fn deploy(&self, plan: &Plan, holder: String, pid: Option<u32>) -> Result<Deployment> {
+        let mut held = Vec::with_capacity(plan.groups.len());
+        let mut graphs: BTreeMap<&str, Graph> = BTreeMap::new();
+        for group in &plan.groups {
+            let class = self.class(&group.shape.class)?;
+            if !graphs.contains_key(group.shape.class.as_str()) {
+                let graph = self.granting(core::slice::from_ref(&class), false).await?;
+                graphs.insert(&group.shape.class, graph);
+            }
+            let graph = &graphs[group.shape.class.as_str()];
+            let demand = Demand {
+                class: class.name.clone(),
+                request: group.shape.k,
+                limit: Some(group.shape.k),
+                mode: group.form.mode(),
+                forms: vec![group.form],
+                machine: Some(group.machine.clone()),
+                ..Demand::default()
+            };
+            let free = u32::try_from(View::new(graph).accelerators(&class).iter().filter(|(_, free)| *free).count())
+                .unwrap_or(u32::MAX);
+            let placement = Placement {
+                class: class.name.clone(),
+                machine: group.machine.clone(),
+                k: group.shape.k,
+                k_min: group.shape.k,
+                k_max: group.shape.k,
+                free,
+                devices: group.devices.clone(),
+                score: group.score.clone(),
+                alternatives: Vec::new(),
+                form: group.form,
+            };
+            let claim = self.grant(class, graph, &demand, placement, holder.clone(), pid).await?;
+            let endpoint = if group.machine == self.here && group.form == polylogy_graph::Form::Physical {
+                Endpoint::InProcess
+            } else {
+                Endpoint::Executor {
+                    machine: group.machine.clone(),
+                    gateway: self.machines.get(&group.machine).filter(|peer| !peer.is_empty()).cloned(),
+                    lease: claim.lease().id.clone(),
+                }
+            };
+            held.push(Held { group: group.clone(), claim, endpoint });
+        }
+        let graph = self.granting(&self.classes, false).await?;
+        Ok(Deployment::new(plan.clone(), held, graph, self.calibration.clone()))
+    }
+
     /// Places one demand and takes the placed devices from the owner of
     /// their machine.
     pub async fn claim(&self, demand: Demand) -> Result<Claim> {
@@ -488,9 +577,22 @@ impl Namespace {
     /// its TTL between renewals.
     pub async fn claim_for(&self, demand: Demand, holder: String, pid: Option<u32>) -> Result<Claim> {
         let (class, graph, placement) = self.place(&demand).await?;
+        self.grant(class, &graph, &demand, placement, holder, pid).await
+    }
+
+    /// Takes the devices of one placement from the owner of its machine.
+    async fn grant(
+        &self,
+        class: AcceleratorClass,
+        graph: &Graph,
+        demand: &Demand,
+        placement: Placement,
+        holder: String,
+        pid: Option<u32>,
+    ) -> Result<Claim> {
         let config = &self.node.settings.control;
         let options = &self.node.settings.own.namespace;
-        let pinned = pinned(&graph, &class, &demand, &placement);
+        let pinned = pinned(graph, &class, demand, &placement);
         let kube = !placement.devices.is_empty()
             && placement.devices.iter().all(|device| device.kube.is_some());
         let mut request = Request {
@@ -503,7 +605,7 @@ impl Namespace {
             class: Some(class.clone()),
         };
         if kube {
-            return self.claim_kube(&graph, request, &placement).await;
+            return self.claim_kube(graph, request, &placement).await;
         }
         let Some(peer) = self.machines.get(&placement.machine) else {
             return Err(fault(

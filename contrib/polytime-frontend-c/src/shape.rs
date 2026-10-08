@@ -88,6 +88,7 @@ impl Shape {
                 | Opcode::Call2
                 | Opcode::Call3
                 | Opcode::Call4
+                | ::polyasm_format::operator_rows!()
                 | Opcode::CallIndirect
                 | Opcode::CallIndirectHost => shape.calls += 1,
                 Opcode::EpipeRunHost => shape.epipe_run_host += 1,

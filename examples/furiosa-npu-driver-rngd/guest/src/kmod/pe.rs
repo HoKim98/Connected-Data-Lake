@@ -14,7 +14,6 @@ use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ord
 use kernel::bindings;
 use kernel::prelude::*;
 
-const FUNCTIONS: usize = 8;
 const PES: usize = 8;
 const CQ_BYTES: usize = 4096;
 const PE_BYTES: usize = 512 * 1024 * 1024;
@@ -82,12 +81,6 @@ static IPC_TIMEOUT_PARAMETER: RequestParameter = RequestParameter(bindings::kern
 /// pairs in the lead PE's unused IPC queues 32..63.
 const PROFILE_BASE: usize = 0x40_8000;
 const PROFILE_BYTES: usize = 0x8000;
-static PROFILE_BARS: [AtomicPtr<c_void>; FUNCTIONS] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; FUNCTIONS];
-/// Lead PE of the group whose BAR [`PROFILE_BARS`] holds: a chip's stage
-/// tasks lead from its lowest open group, so a lower lead takes the slot
-/// whichever group opens first.
-static PROFILE_LEADS: [AtomicU32; FUNCTIONS] = [const { AtomicU32::new(u32::MAX) }; FUNCTIONS];
 static TRACE_REQUESTS: RequestTimeout = RequestTimeout(UnsafeCell::new(0));
 
 unsafe extern "C" fn read_profile(
@@ -95,9 +88,9 @@ unsafe extern "C" fn read_profile(
     _parameter: *const bindings::kernel_param,
 ) -> core::ffi::c_int {
     let mut printed = 0u32;
-    for (chip, bar) in PROFILE_BARS.iter().enumerate() {
-        let bar = bar.load(Ordering::Acquire);
-        if bar.is_null() { continue; }
+    SLOTS.each(|chip, slot| {
+        let bar = slot.profile_bar.load(Ordering::Acquire);
+        if bar.is_null() { return; }
         let mut offset = PROFILE_BASE;
         while offset < PROFILE_BASE + PROFILE_BYTES {
             let word = |at: usize| -> u64 {
@@ -117,7 +110,7 @@ unsafe extern "C" fn read_profile(
             }
             offset += 16;
         }
-    }
+    });
     let mut length = 0;
     let text = target.cast::<u8>();
     for byte in b"printed=" { unsafe { ptr::write(text.add(length), *byte) }; length += 1; }
@@ -256,6 +249,12 @@ struct Slot {
     sq: [AtomicBool; PES],
     uncertain: AtomicU32,
     firmware: [Firmware; PES],
+    /// The BAR of the group whose task-side counters `read_profile` reads.
+    profile_bar: AtomicPtr<c_void>,
+    /// Lead PE of the group whose BAR `profile_bar` holds: a chip's stage
+    /// tasks lead from its lowest open group, so a lower lead takes the slot
+    /// whichever group opens first.
+    profile_lead: AtomicU32,
 }
 
 impl Slot {
@@ -266,11 +265,26 @@ impl Slot {
             sq: [const { AtomicBool::new(false) }; PES],
             uncertain: AtomicU32::new(0),
             firmware: [const { Firmware::new() }; PES],
+            profile_bar: AtomicPtr::new(ptr::null_mut()),
+            profile_lead: AtomicU32::new(u32::MAX),
         }
     }
 }
 
-static SLOTS: [Slot; FUNCTIONS] = [const { Slot::new() }; FUNCTIONS];
+/// Every function's PE state, by management index.
+static SLOTS: crate::table::Table<Slot> = crate::table::Table::new(Slot::new);
+
+/// The PE state of one function, allocating its page in process context.
+fn slot(chip: u32) -> Result<&'static Slot, i32> {
+    SLOTS.ensure(chip).map_err(|_| DEVICE)
+}
+
+/// Frees every PE state page at module unload.
+pub(crate) fn release() {
+    // SAFETY: the module root calls this after every PE file closed and
+    // every function left.
+    unsafe { SLOTS.release() };
+}
 
 struct Guard<'a>(&'a Slot, &'a AtomicBool);
 
@@ -281,24 +295,24 @@ impl Drop for Guard<'_> {
 }
 
 fn take(chip: u32) -> Result<Guard<'static>, i32> {
-    let slot = SLOTS.get(usize::try_from(chip).map_err(|_| DEVICE)?).ok_or(DEVICE)?;
+    let slot = slot(chip)?;
     take_lock(slot, &slot.lock)
 }
 
 fn take_ipc(chip: u32, pe: usize) -> Result<Guard<'static>, i32> {
-    let slot = SLOTS.get(usize::try_from(chip).map_err(|_| DEVICE)?).ok_or(DEVICE)?;
+    let slot = slot(chip)?;
     let lock = slot.ipc.get(pe).ok_or(INVALID)?;
     take_lock(slot, lock)
 }
 
 fn take_sq(chip: u32, pe: usize) -> Result<Guard<'static>, i32> {
-    let slot = SLOTS.get(usize::try_from(chip).map_err(|_| DEVICE)?).ok_or(DEVICE)?;
+    let slot = slot(chip)?;
     let lock = slot.sq.get(pe).ok_or(INVALID)?;
     take_lock(slot, lock)
 }
 
 fn try_take_sq(chip: u32, pe: usize) -> Result<Option<Guard<'static>>, i32> {
-    let slot = SLOTS.get(usize::try_from(chip).map_err(|_| DEVICE)?).ok_or(DEVICE)?;
+    let slot = slot(chip)?;
     let lock = slot.sq.get(pe).ok_or(INVALID)?;
     if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
         Ok(Some(Guard(slot, lock)))
@@ -359,8 +373,7 @@ pub(crate) fn quiescent_mask<T>(
 /// A failed PE completion can leave firmware using a mapped peer IOVA even
 /// after the userspace file has closed. Mapping release consults this latch.
 pub(crate) fn uncertain(chip: u32) -> bool {
-    let Ok(index) = usize::try_from(chip) else { return true; };
-    let Some(slot) = SLOTS.get(index) else { return true; };
+    let Some(slot) = SLOTS.get(chip) else { return false; };
     slot.uncertain.load(Ordering::Acquire) != 0
 }
 
@@ -597,10 +610,10 @@ pub(crate) unsafe fn start(
         return Err(DEVICE);
     }
     running.pe_bar = pe_bar;
-    if let (Some(slot), Some(lead)) = (PROFILE_BARS.get(chip as usize), PROFILE_LEADS.get(chip as usize)) {
-        if slot.load(Ordering::Acquire).is_null() || pe as u32 <= lead.load(Ordering::Acquire) {
-            lead.store(pe as u32, Ordering::Release);
-            slot.store(pe_bar, Ordering::Release);
+    if let Some(slot) = SLOTS.get(chip) {
+        if slot.profile_bar.load(Ordering::Acquire).is_null() || pe as u32 <= slot.profile_lead.load(Ordering::Acquire) {
+            slot.profile_lead.store(pe as u32, Ordering::Release);
+            slot.profile_bar.store(pe_bar, Ordering::Release);
         }
     }
     // Command ID 1 registers PE physical ID, host IOVA and PF function ID.
@@ -908,8 +921,9 @@ unsafe fn expire_pending(state: &Running) {
         if !pending.is_null() && now >= unsafe { (*pending).deadline } {
             slot.store(ptr::null_mut(), Ordering::Release);
             state.outstanding.fetch_sub(1, Ordering::AcqRel);
-            let group = &SLOTS[state.chip as usize];
-            group.uncertain.fetch_or(state.mask, Ordering::AcqRel);
+            if let Some(group) = SLOTS.get(state.chip) {
+                group.uncertain.fetch_or(state.mask, Ordering::AcqRel);
+            }
             pr_err!("pe: npu{} mask={:#x} IPC deadline id={}\n", state.chip, state.mask, unsafe { (*pending).id });
             unsafe { finish_pending(pending, TIMEOUT, 0) };
         }
@@ -1200,11 +1214,9 @@ pub(crate) unsafe fn stop(running: *mut Running) -> Result<(), i32> {
     // SAFETY: the caller owns this live Running pointer.
     let state = unsafe { &*running };
     let worker = state.worker;
-    if let Some(slot) = PROFILE_BARS.get(state.chip as usize) {
-        if slot.compare_exchange(state.pe_bar, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            if let Some(lead) = PROFILE_LEADS.get(state.chip as usize) {
-                lead.store(u32::MAX, Ordering::Release);
-            }
+    if let Some(slot) = SLOTS.get(state.chip) {
+        if slot.profile_bar.compare_exchange(state.pe_bar, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            slot.profile_lead.store(u32::MAX, Ordering::Release);
         }
     }
     if !worker.is_null() {

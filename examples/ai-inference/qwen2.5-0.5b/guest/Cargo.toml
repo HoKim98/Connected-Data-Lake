@@ -11,26 +11,8 @@ crate-type = ["cdylib", "rlib"]
 default = []
 export = []
 unwind = ["wasm-direct-core/unwind"]
-wide-window = []
-hybrid-functional = []
-diagnostic = []
-single-token-probe = []
-tile-accumulate = []
-native-tree = []
-repeat-prefix-cache = []
-large-batch = ["wide-window"]
-fused-projections = ["large-batch", "tile-accumulate"]
-fused-split8192 = ["fused-projections"]
-fused-qkv-only = ["fused-projections"]
-fused-gate-only = ["fused-projections"]
-cpu-fast = ["fused-projections"]
-fast-silu = ["cpu-fast"]
-bf16-output = ["fused-projections"]
-fused-rms-qkv = ["bf16-output"]
 
 [dependencies]
-dynmodel = { workspace = true }
-polyasm = { workspace = true }
 regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }

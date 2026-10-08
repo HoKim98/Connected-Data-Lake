@@ -21,41 +21,36 @@
 //!    `default<O1>` 과 빠른 명령 선택으로 낸다.
 //! 4. 객체들을 한 번에 링크한다.
 //!
-//! 캐시는 두 층이다: 입력 이미지와 실행 파일로 찾는 공유 객체, 그리고 조각 문장의
-//! 지문으로 찾는 조각 객체 (`<캐시>/parts/`). 방출기를 다시 빌드하거나 함수 하나를
-//! 고치면 문장이 바뀐 조각만 다시 컴파일한다. 쓸 수 있는 스레드가 넷보다 적으면
-//! 모듈 한 개로 컴파일하고, 공유 객체 열쇠는 요청한 나누기 선택지를 쓴다. 그래서 한
-//! 코어에 묶인 실행도 여러 스레드가 만든 공유 객체를 연다.
+//! 저장소는 붙은 wasm-direct-fs 뿌리의 `artifacts/aot/` 이고 두 층이다 ([`cache`]):
+//! 입력 이미지의 객체 열쇠와 선택지 지문으로 찾는 공유 객체, 그리고 조각 문장의
+//! 지문으로 찾는 조각 객체 (`artifacts/aot/parts/`). 방출기를 다시 빌드하거나 함수
+//! 하나를 고치면 문장이 바뀐 조각만 다시 컴파일한다. 쓸 수 있는 스레드가 넷보다
+//! 적으면 모듈 한 개로 컴파일하고, 공유 객체 열쇠는 요청한 나누기 선택지를 쓴다.
+//! 그래서 한 코어에 묶인 실행도 여러 스레드가 만든 공유 객체를 연다.
 //!
-//! 상주 호출 묶음이 있는 이미지도 같은 캐시를 쓴다. 방출한 코드는 묶음의 진입점, 문맥,
-//! 접근 관문 주소를 칸 표 ([`OFFLOAD_SLOTS_SYMBOL`]) 에서 읽고, 런타임이 공유 객체를
-//! 연 직후 그 표를 채운다. 공유 객체 열쇠에는 묶음의 모양 (호출 자리, 대상, 호출 방식,
-//! 접근 관문 여부) 이 든다.
+//! 상주 호출 묶음이 있는 이미지도 같은 저장소를 쓴다. 방출한 코드는 묶음의 진입점,
+//! 문맥, 접근 관문 주소를 칸 표 ([`OFFLOAD_SLOTS_SYMBOL`]) 에서 읽고, 런타임이 공유
+//! 객체를 연 직후 그 표를 채운다. 공유 객체 열쇠에는 묶음의 모양 (호출 자리, 대상,
+//! 호출 방식, 접근 관문 여부) 이 든다.
 //!
-//! 선택 환경 변수:
-//! - `POLYTIME_LLVM_AOT_CPU`, `POLYTIME_LLVM_AOT_FEATURES`: 코드 생성 대상.
-//!   기본값은 이 호스트의 CPU 와 기능이다.
-//! - `POLYTIME_LLVM_AOT_LEVEL`: 패스 파이프라인. 기본값은 `default<O3>`.
-//! - `POLYTIME_LLVM_AOT_CACHE`: 캐시 디렉터리, `off` 나 `0` 이면 캐시를 끈다. 기본값은
-//!   `$XDG_CACHE_HOME/polytime-llvm-aot`, 그다음 `$HOME/.cache/polytime-llvm-aot` 다.
-//!   디렉터리를 만들 수 없으면 캐시 없이 컴파일한다.
-//! - `POLYTIME_LLVM_AOT_KEEP_IR`: 방출한 IR 을 둘 경로.
-//! - `POLYTIME_LLVM_AOT_KEEP_OPT`: 최적화한 IR 을 둘 경로. 조각마다 `<경로>.<번호>.ll` 이다.
-//! - `POLYTIME_LLVM_AOT_KEEP_PARTS`: 조각 문장을 `p<번호>.ll` 로 둘 디렉터리.
-//! - `POLYTIME_LLVM_AOT_SPLIT`: 조각 나누기 선택지 ([`split::Settings`]).
-//! - `POLYTIME_LLVM_AOT_FLAT`, `POLYTIME_LLVM_AOT_FLAT_CODEGEN`: 되돌이 가지가 없는
-//!   큰 함수 조각의 패스 파이프라인(기본 `default<O1>`)과 코드 생성 수준(기본 0).
-//! - `POLYTIME_LLVM_AOT_EXPLAIN`: 조각마다 크기와 단계 시간을 표준 오류에 적는다.
-//!   `2` 면 큰 단위 목록도 적는다.
-//! - `POLYTIME_LLVM_AOT_FROM_IR`: 이미지 대신 이 IR 파일을 입력으로 쓴다. 같은 IR 로
-//!   나누기 선택지와 파이프라인을 견줄 때 쓴다.
-//! - `POLYTIME_LLVM_AOT_TRAP`: `status` 면 트랩 상태를 진입점까지 돌려보낸다.
-//!   기본값은 트랩 자리에서 `ud2` 로 멈추는 것이다.
-//! - `POLYTIME_LLVM_AOT_OPTIONS`: LLVM 명령줄 선택지 (예: `-unroll-runtime`).
-//! - `POLYTIME_LLVM_AOT_GUEST_FRAMES`: 있으면 모든 프레임을 게스트 메모리에 둔다.
-//! - `POLYTIME_LLVM_AOT_INLINE`, `POLYTIME_LLVM_AOT_ALWAYS`,
-//!   `POLYTIME_LLVM_AOT_MEMORY`, `POLYTIME_LLVM_AOT_ZERO`,
-//!   `POLYTIME_LLVM_AOT_TAINT`: [`tune`] 이 읽는 조율 선택지.
+//! 방출 선택지는 같은 뿌리의 조율 기록 `tuning/llvm-aot.json` 에서 읽는다
+//! ([`tune::knob`]):
+//! - `cpu`, `features`: 코드 생성 대상. 기본값은 이 호스트의 CPU 와 기능이다.
+//! - `level`: 패스 파이프라인. 기본값은 `default<O3>`.
+//! - `keep`: 있으면 방출한 IR (`module.ll`), 조각 문장 (`parts/p<번호>.ll`), 최적화한
+//!   IR (`opt.<번호>.ll`) 을 공유 객체 디렉터리에 둔다.
+//! - `split`: 조각 나누기 선택지 ([`split::Settings`]).
+//! - `flat`, `flat_codegen`: 되돌이 가지가 없는 큰 함수 조각의 패스 파이프라인(기본
+//!   `default<O1>`)과 코드 생성 수준(기본 0).
+//! - `explain`: 조각마다 크기와 단계 시간을 표준 오류에 적는다. `2` 면 큰 단위 목록도
+//!   적는다.
+//! - `from_ir`: 이미지 대신 이 fs 파일의 IR 을 입력으로 쓴다. 같은 IR 로 나누기
+//!   선택지와 파이프라인을 견줄 때 쓴다.
+//! - `trap`: `status` 면 트랩 상태를 진입점까지 돌려보낸다. 기본값은 트랩 자리에서
+//!   `ud2` 로 멈추는 것이다.
+//! - `options`: LLVM 명령줄 선택지 (예: `-unroll-runtime`).
+//! - `guest_frames`: 있으면 모든 프레임을 게스트 메모리에 둔다.
+//! - `inline`, `always`, `memory`, `zero`, `taint`: [`tune`] 이 읽는 조율 선택지.
 
 mod cache;
 mod codegen;
@@ -149,7 +144,7 @@ fn binding_shape(offloads: &[OffloadBinding]) -> ::std::string::String {
 /// 가벼운 파이프라인의 코드 생성 수준. 기본값 0 은 빠른 명령 선택을 쓴다: 되돌이
 /// 가지가 없는 큰 함수는 한 번 지나가므로 코드 품질보다 코드 생성 시간이 크다.
 fn flat_codegen() -> ::inkwell::OptimizationLevel {
-    match ::std::env::var("POLYTIME_LLVM_AOT_FLAT_CODEGEN").ok().as_deref() {
+    match tune::knob("flat_codegen").as_deref() {
         Some("1") => ::inkwell::OptimizationLevel::Less,
         Some("2") => ::inkwell::OptimizationLevel::Default,
         Some("3") => ::inkwell::OptimizationLevel::Aggressive,
@@ -187,20 +182,18 @@ pub fn compile_with_offloads(
     let cpu = codegen::Cpu::chosen();
     let tuning = tune::read();
     let mut split = split::Settings::read();
-    let level = ::std::env::var("POLYTIME_LLVM_AOT_LEVEL")
-        .unwrap_or_else(|_| ::std::string::String::from("default<O3>"));
+    let level = tune::knob("level").unwrap_or_else(|| ::std::string::String::from("default<O3>"));
     let hot = codegen::Pipeline {
         passes: level.clone(),
         inline: tuning.inline,
         codegen: ::inkwell::OptimizationLevel::Aggressive,
     };
     let flat = codegen::Pipeline {
-        passes: ::std::env::var("POLYTIME_LLVM_AOT_FLAT")
-            .unwrap_or_else(|_| ::std::string::String::from("default<O1>")),
+        passes: tune::knob("flat").unwrap_or_else(|| ::std::string::String::from("default<O1>")),
         inline: None,
         codegen: self::flat_codegen(),
     };
-    let options = ::std::env::var("POLYTIME_LLVM_AOT_OPTIONS").ok();
+    let options = tune::knob("options");
     let available = ::std::thread::available_parallelism().map_or(1, usize::from);
     let choices = ::std::format!(
         "{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}",
@@ -216,16 +209,16 @@ pub fn compile_with_offloads(
         (
             ::polytime_core::geometry::stack_base_for(::polyasm_format::syscall::PointerWidth::Bits32),
             ::polytime_core::geometry::stack_base_for(::polyasm_format::syscall::PointerWidth::Bits64),
-            ::std::env::var("POLYTIME_LLVM_AOT_TRAP").ok(),
+            tune::knob("trap"),
         ),
         options,
-        ::std::env::var("POLYTIME_LLVM_AOT_GUEST_FRAMES").ok(),
+        tune::knob("guest_frames"),
         tuning.describe(),
         split.describe(),
         level,
-        ::std::env::var_os("POLYTIME_LLVM_AOT_FROM_IR").map(|path| {
-            let length = fs::metadata(&path).map_or(0, |held| held.len());
-            (path, length)
+        tune::knob("from_ir").map(|name| {
+            let key = cache::store().and_then(|store| store.stat(&name).ok()).map(|stat| stat.object);
+            (name, key)
         }),
     ) + &self::binding_shape(offloads);
     // 열쇠는 요청한 나누기 선택지로 만든다: 한 코어에 묶인 실행(`taskset`)도 여러 스레드가
@@ -234,30 +227,27 @@ pub fn compile_with_offloads(
     if available < MIN_SPLIT_THREADS {
         split.enabled = false;
     }
-    let directory =
-        cache::directory().filter(|dir| fs::create_dir_all(cache::parts_directory(dir)).is_ok());
-    let cached = directory.as_ref().map(|dir| {
-        let stamp = cache::stamp(poly, &choices);
-        cache::entry(dir, poly, stamp)
-    });
-    if let Some(cached) = &cached
-        && cached.is_file()
-        && fs::copy(cached, out).is_ok()
+    let root = cache::store();
+    let directory = root.map(|root| cache::directory(root, poly, &choices));
+    if let (Some(root), Some(directory)) = (root, &directory)
+        && cache::reuse(root, directory, out)
     {
         ::std::eprintln!(
-            "polytime-llvm-aot: reused {} ({:.3}s)",
-            cached.display(),
+            "polytime-llvm-aot: reused {directory}/module.so ({:.3}s)",
             started.elapsed().as_secs_f64()
         );
         return Ok(());
     }
 
-    // `POLYTIME_LLVM_AOT_FROM_IR` 는 방출한 IR 파일을 그대로 입력으로 쓴다. 조각
+    // 조율 기록의 `from_ir` 는 방출한 IR 의 fs 파일을 그대로 입력으로 쓴다. 조각
     // 나누기와 파이프라인을 같은 IR 로 견줄 때 쓴다.
-    let from_ir = if offloads.is_empty() { ::std::env::var_os("POLYTIME_LLVM_AOT_FROM_IR") } else { None };
+    let from_ir = if offloads.is_empty() { tune::knob("from_ir") } else { None };
     // (레코드 수, 옮긴 프레임 수, 특수화 수, 작업 수)
-    let (text, counts, decoded, lowered) = if let Some(path) = &from_ir {
-        let text = fs::read_to_string(path)?;
+    let (text, counts, decoded, lowered) = if let Some(name) = &from_ir {
+        let bytes = root.ok_or_else(|| ::wasm_direct_core::error::error!(NotFound, "no wasm-direct-fs root holds {name}"))?
+            .read(name)?;
+        let text = ::std::string::String::from_utf8(bytes)
+            .map_err(|_| ::wasm_direct_core::error::error!(InvalidData, "{name} holds no UTF-8 IR"))?;
         let read = started.elapsed();
         (text, (0, 0, 0, 0), read, read)
     } else {
@@ -268,8 +258,9 @@ pub fn compile_with_offloads(
         let counts = (built.records, built.promoted, built.specials, built.works);
         (built.text, counts, decoded, started.elapsed())
     };
-    if let Some(path) = ::std::env::var_os("POLYTIME_LLVM_AOT_KEEP_IR") {
-        let _ = fs::write(path, &text);
+    let keep = tune::knob("keep").and(directory.clone());
+    if let (Some(root), Some(directory)) = (root, &keep) {
+        let _ = root.write(&::std::format!("{directory}/module.ll"), text.clone().into_bytes());
     }
     // 차가운 인라인 문턱을 뜨거운 문턱과 같게 둔다: `-inline-threshold` 를 명령줄로
     // 주던 때와 같은 인라인 결정을 낸다.
@@ -285,27 +276,17 @@ pub fn compile_with_offloads(
         options,
         codegen::REVISION
     );
-    let store = match &directory {
-        Some(dir) => codegen::Store {
-            dir: cache::parts_directory(dir),
-            cached: true,
-            choices: part_choices,
-        },
-        None => codegen::Store {
-            dir: out.with_extension("parts"),
-            cached: false,
-            choices: part_choices,
-        },
-    };
+    let store = codegen::Store { root, scratch: cache::scratch(out), choices: part_choices, keep };
     let (objects, summary) = codegen::compile_parts(&layout, &cpu, &hot, &flat, available, &store)?;
     let linked = codegen::link(&objects, out)?;
-    if store.cached {
-        cache::prune(&store.dir);
-    } else {
-        let _ = fs::remove_dir_all(&store.dir);
-    }
-    if let Some(cached) = &cached {
-        cache::store(out, cached);
+    match (root, &directory) {
+        (Some(root), Some(directory)) => {
+            cache::prune(root);
+            cache::keep(root, directory, out);
+        }
+        _ => {
+            let _ = fs::remove_dir_all(&store.scratch);
+        }
     }
     let flat_parts = layout.parts.iter().filter(|part| part.flat).count();
     ::std::eprintln!(

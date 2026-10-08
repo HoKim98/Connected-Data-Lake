@@ -31,4 +31,3 @@ ssh furiosa-npu-sandbox 'ls /usr/src/furiosa-driver-rngd-2026.3.1/src'
 ```
 
 자체 모듈 빌드는 [OWN_MODULE_KERNEL7.md](OWN_MODULE_KERNEL7.md),
-PE·EDF·FXB 연결은 [PE_OBJECT_LINK.md](PE_OBJECT_LINK.md)에 명시한다.

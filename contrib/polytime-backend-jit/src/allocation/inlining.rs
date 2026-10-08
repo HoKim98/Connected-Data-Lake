@@ -121,7 +121,8 @@ pub(super) fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
             | Opcode::Call1
             | Opcode::Call2
             | Opcode::Call3
-            | Opcode::Call4 => {}
+            | Opcode::Call4
+            | ::polyasm_format::operator_rows!() => {}
             // These rows observe only the supplied guest address. Expansion
             // preserves the opcode, address width, byte order and operands;
             // native address-domain admission still belongs to the emitter.

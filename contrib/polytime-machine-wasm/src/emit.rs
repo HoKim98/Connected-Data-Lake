@@ -691,7 +691,9 @@ impl<
                 "a selection is lent no room for the row it retains"
             )
         };
-        *slot = match opcode {
+        // An operator row is selected as the call it executes: this
+        // machine has no engines for the operators, so it enters the body.
+        *slot = match &::polyasm_format::operator::as_call(opcode) {
             OpCode::Nop(operands) => Selected::Nop(*operands),
             OpCode::Ret(operands) => Selected::Ret(*operands),
             OpCode::Call(_) => bail!(
@@ -1248,6 +1250,29 @@ impl<
             OpCode::Fnearest32(operands) => Selected::Fnearest32(*operands),
             OpCode::Fsqrt32(operands) => Selected::Fsqrt32(*operands),
             OpCode::Fexp32(operands) => Selected::Fexp32(*operands),
+            OpCode::Fexp64(operands) => Selected::Fexp64(*operands),
+            OpCode::Flog32(operands) => Selected::Flog32(*operands),
+            OpCode::Flog64(operands) => Selected::Flog64(*operands),
+            OpCode::Fsin32(operands) => Selected::Fsin32(*operands),
+            OpCode::Fsin64(operands) => Selected::Fsin64(*operands),
+            OpCode::Fcos32(operands) => Selected::Fcos32(*operands),
+            OpCode::Fcos64(operands) => Selected::Fcos64(*operands),
+            OpCode::Ftanh32(operands) => Selected::Ftanh32(*operands),
+            OpCode::Ftanh64(operands) => Selected::Ftanh64(*operands),
+            OpCode::Ferf32(operands) => Selected::Ferf32(*operands),
+            OpCode::Ferf64(operands) => Selected::Ferf64(*operands),
+            OpCode::Fround32(operands) => Selected::Fround32(*operands),
+            OpCode::Fround64(operands) => Selected::Fround64(*operands),
+            OpCode::Fpow32(operands) => Selected::Fpow32(*operands),
+            OpCode::Fpow64(operands) => Selected::Fpow64(*operands),
+            OpCode::F32FromF16(operands) => Selected::F32FromF16(*operands),
+            OpCode::F32FromBf16(operands) => Selected::F32FromBf16(*operands),
+            OpCode::F32FromF8E4m3(operands) => Selected::F32FromF8E4m3(*operands),
+            OpCode::F32FromF8E5m2(operands) => Selected::F32FromF8E5m2(*operands),
+            OpCode::F16FromF32(operands) => Selected::F16FromF32(*operands),
+            OpCode::Bf16FromF32(operands) => Selected::Bf16FromF32(*operands),
+            OpCode::F8E4m3FromF32(operands) => Selected::F8E4m3FromF32(*operands),
+            OpCode::F8E5m2FromF32(operands) => Selected::F8E5m2FromF32(*operands),
             OpCode::Fneg32(operands) => Selected::Fneg32(*operands),
             OpCode::Fabs32(operands) => Selected::Fabs32(*operands),
             OpCode::Fadd64(operands) => Selected::Fadd64(*operands),
@@ -2341,6 +2366,10 @@ impl<
                 let _ = operands;
                 bail!(Unsupported, "WebAssembly has no packet-context ABI")
             }
+            ::polyasm_format::operator_codes!() => bail!(
+                InvalidInput,
+                "an operator row reaches selection as the call it executes"
+            ),
         };
         Ok(1)
     }
@@ -3430,6 +3459,75 @@ impl<
                 }
                 Selected::Fexp32(operands) => {
                     machine.emit(&OpCode::Fexp32(*operands))
+                }
+                Selected::Fexp64(operands) => {
+                    machine.emit(&OpCode::Fexp64(*operands))
+                }
+                Selected::Flog32(operands) => {
+                    machine.emit(&OpCode::Flog32(*operands))
+                }
+                Selected::Flog64(operands) => {
+                    machine.emit(&OpCode::Flog64(*operands))
+                }
+                Selected::Fsin32(operands) => {
+                    machine.emit(&OpCode::Fsin32(*operands))
+                }
+                Selected::Fsin64(operands) => {
+                    machine.emit(&OpCode::Fsin64(*operands))
+                }
+                Selected::Fcos32(operands) => {
+                    machine.emit(&OpCode::Fcos32(*operands))
+                }
+                Selected::Fcos64(operands) => {
+                    machine.emit(&OpCode::Fcos64(*operands))
+                }
+                Selected::Ftanh32(operands) => {
+                    machine.emit(&OpCode::Ftanh32(*operands))
+                }
+                Selected::Ftanh64(operands) => {
+                    machine.emit(&OpCode::Ftanh64(*operands))
+                }
+                Selected::Ferf32(operands) => {
+                    machine.emit(&OpCode::Ferf32(*operands))
+                }
+                Selected::Ferf64(operands) => {
+                    machine.emit(&OpCode::Ferf64(*operands))
+                }
+                Selected::Fround32(operands) => {
+                    machine.emit(&OpCode::Fround32(*operands))
+                }
+                Selected::Fround64(operands) => {
+                    machine.emit(&OpCode::Fround64(*operands))
+                }
+                Selected::Fpow32(operands) => {
+                    machine.emit(&OpCode::Fpow32(*operands))
+                }
+                Selected::Fpow64(operands) => {
+                    machine.emit(&OpCode::Fpow64(*operands))
+                }
+                Selected::F32FromF16(operands) => {
+                    machine.emit(&OpCode::F32FromF16(*operands))
+                }
+                Selected::F32FromBf16(operands) => {
+                    machine.emit(&OpCode::F32FromBf16(*operands))
+                }
+                Selected::F32FromF8E4m3(operands) => {
+                    machine.emit(&OpCode::F32FromF8E4m3(*operands))
+                }
+                Selected::F32FromF8E5m2(operands) => {
+                    machine.emit(&OpCode::F32FromF8E5m2(*operands))
+                }
+                Selected::F16FromF32(operands) => {
+                    machine.emit(&OpCode::F16FromF32(*operands))
+                }
+                Selected::Bf16FromF32(operands) => {
+                    machine.emit(&OpCode::Bf16FromF32(*operands))
+                }
+                Selected::F8E4m3FromF32(operands) => {
+                    machine.emit(&OpCode::F8E4m3FromF32(*operands))
+                }
+                Selected::F8E5m2FromF32(operands) => {
+                    machine.emit(&OpCode::F8E5m2FromF32(*operands))
                 }
                 Selected::Fneg32(operands) => {
                     machine.emit(&OpCode::Fneg32(*operands))

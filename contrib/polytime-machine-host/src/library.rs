@@ -18,6 +18,29 @@ macro_rules! host_call_symbol_prefix {
     };
 }
 
+/// Expands to the literal every elementary host entry begins with.
+///
+/// A macro for the reason [`host_call_symbol_prefix`] is one: the defining
+/// side in [`crate::elementary`] spells each symbol inside
+/// `#[unsafe(export_name = concat!(...))]`, which takes a literal.
+#[macro_export]
+macro_rules! elementary_symbol_prefix {
+    () => {
+        "wasm-direct::polytime::elementary::"
+    };
+}
+
+/// Expands to the literal every operator host entry begins with.
+///
+/// A macro for the reason [`elementary_symbol_prefix`] is one: the defining
+/// side spells each symbol inside a `concat!`, which takes a literal.
+#[macro_export]
+macro_rules! operator_symbol_prefix {
+    () => {
+        "wasm-direct::polytime::operator::"
+    };
+}
+
 /// Expands to the symbol of the thread-local linear-memory base word.
 ///
 /// A macro beside [`LINEAR_MEMORY_BASE_SYMBOL`] for the reason
@@ -65,6 +88,39 @@ pub const RUNTIME_WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
 /// with the C ABI `fn()`.
 pub const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &str =
     "wasm-direct::runtime::current::wake";
+
+/// What every elementary host entry is named under: the prefix, then the
+/// registry name of the row it answers.
+pub const ELEMENTARY_SYMBOL_PREFIX: &str = elementary_symbol_prefix!();
+
+/// Answers the host entry an elementary row is answered by.
+///
+/// The row's registry name follows [`ELEMENTARY_SYMBOL_PREFIX`], so the
+/// defining side and every emitter derive the one spelling from the opcode.
+#[must_use]
+pub fn elementary_symbol(
+    opcode: ::polyasm_format::executable::Opcode,
+) -> ::alloc::string::String {
+    ::alloc::format!("{ELEMENTARY_SYMBOL_PREFIX}{opcode:?}")
+}
+
+/// What every operator host entry is named under: the prefix, then the
+/// registry name of the row it answers.
+///
+/// The entry has the C ABI `fn(descriptor: u64, memory: u64) -> u64`, the
+/// host-call convention's second argument being the base of guest linear
+/// memory: it reads the descriptor at that guest address, answers the
+/// operator over the guest memory the calling thread maps, and returns the
+/// status word the call the row is answers in guest register zero.
+pub const OPERATOR_SYMBOL_PREFIX: &str = operator_symbol_prefix!();
+
+/// Answers the host entry an operator row is answered by.
+#[must_use]
+pub fn operator_symbol(
+    opcode: ::polyasm_format::executable::Opcode,
+) -> ::alloc::string::String {
+    ::alloc::format!("{OPERATOR_SYMBOL_PREFIX}{opcode:?}")
+}
 
 /// What the objects of a guest library are linked with.
 ///
@@ -139,3 +195,6 @@ pub struct OffloadBinding {
     /// fourth word.
     pub linear: bool,
 }
+
+#[cfg(target_arch = "arm")]
+pub const LINKER_ENVIRONMENT: &str = "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER";

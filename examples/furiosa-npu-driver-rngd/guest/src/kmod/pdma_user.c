@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 // Pin one userspace PDMA region and expose its PCI DMA segments to Rust.
 #include <linux/dma-mapping.h>
+#include <linux/highmem.h>
 #include <linux/mm.h>
 #include <linux/mmu_notifier.h>
 #include <linux/jiffies.h>
@@ -30,6 +31,7 @@ struct furiosa_user_map {
 	bool interval_registered;
 	bool invalidated;
 	unsigned int page_count;
+	unsigned int first_offset;
 	unsigned int segment_count;
 	enum dma_data_direction direction;
 };
@@ -140,6 +142,7 @@ static int furiosa_user_map_create_owned(struct device *device, unsigned long us
 	}
 	map->device = device;
 	map->page_count = page_count;
+	map->first_offset = offset;
 	map->direction = direction ? DMA_FROM_DEVICE : DMA_TO_DEVICE;
 	stage = "page_array";
 	map->pages = kvmalloc_array(page_count, sizeof(*map->pages), GFP_KERNEL);
@@ -338,4 +341,49 @@ void furiosa_pdma_work_schedule(void *opaque)
 void furiosa_pdma_work_free(void *opaque)
 {
 	kfree(opaque);
+}
+
+void *furiosa_table_page(size_t bytes)
+{
+	return kvzalloc(bytes, GFP_KERNEL);
+}
+
+void furiosa_table_free(void *page)
+{
+	kvfree(page);
+}
+
+void *furiosa_capture_alloc(size_t bytes)
+{
+	return kvzalloc(bytes, GFP_KERNEL);
+}
+
+void furiosa_capture_free(void *buffer)
+{
+	kvfree(buffer);
+}
+
+/* Copies `length` bytes from `offset` of a pinned user region. */
+int furiosa_user_map_copy(void *opaque, size_t offset, void *target, size_t length)
+{
+	struct furiosa_user_map *map = opaque;
+	size_t done = 0;
+
+	if (!map || !target)
+		return -EINVAL;
+	while (done < length) {
+		size_t at = map->first_offset + offset + done;
+		unsigned int index = at >> PAGE_SHIFT;
+		size_t within = offset_in_page(at);
+		size_t count = min_t(size_t, PAGE_SIZE - within, length - done);
+		void *mapped;
+
+		if (index >= map->page_count)
+			return -ERANGE;
+		mapped = kmap_local_page(map->pages[index]);
+		memcpy((u8 *)target + done, (u8 *)mapped + within, count);
+		kunmap_local(mapped);
+		done += count;
+	}
+	return 0;
 }

@@ -5,6 +5,7 @@
 ## Page 보호
 
 - 기록이 걸친 page는 `PROT_NONE`이다. runtime 연산 끝의 `settle`이 보호와 기록 수가 다른 page만 맞추고, 열린 채 끝나는 page에 다음 순번을 찍는다. 같은 주소의 decode 출력은 보호 변경 0회다.
+- page table은 page를 닫거나 봉인할 때 kernel보다 먼저, 열 때 kernel 다음에 바뀐다. 그래서 table이 연 page의 fault는 page가 열리기 전에 접근한 것이고 그 접근은 다시 실행된다(같은 주소 연속 2회까지, 그 뒤는 이전 handler). 한 기록의 page들에 여러 guest thread가 함께 fault를 내고 그중 하나가 기록을 가져오는 동안에도 나머지는 다시 실행으로 끝난다.
 - CPU 접근은 SIGSEGV로 들어온다. 열린 page만 쓰는 guest 코드는 fault 0회로 실행된다.
 - 기록 바이트에 닿는 접근은 `resolve_fault`가 그 page의 기록을 D2H 한 번(`download_pieces`)으로 되돌리고 page를 연다.
 - 기록 밖 이웃 접근(heap 경계 tag, 이웃 버퍼)은 x86-64 trap flag 한 단계로 실행하고 다시 닫는다. 접근 폭은 부호화가 정한다(opcode 8, 0F 16, VEX 32, EVEX 64). string·gather·x87 저장은 D2H로 간다. page마다 장치 호출 사이 8단계가 상한이다.

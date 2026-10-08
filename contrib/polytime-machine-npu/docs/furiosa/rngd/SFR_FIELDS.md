@@ -1,6 +1,6 @@
 # RNGD Main·TRF SFR 주소와 bit 필드
 
-PE의 LOADSFR·SETSFR은 little-endian Main·Sub 이미지를 SFR에 둔다. `contrib/polytime-fxb-compiler/src/isa.rs::MainSfrImage`는 1320-byte Main 구조와 자료형별 setter를 제공하고, `device.rs`·`device_vector.rs`는 행렬·vector 입력값을 구성한다.
+PE의 LOADSFR·SETSFR은 little-endian Main·Sub 이미지를 SFR에 둔다. `contrib/polytime-machine-npu/src/compiler/isa.rs::MainSfrImage`는 1320-byte Main 구조와 자료형별 setter를 제공하고, `device.rs`·`device_vector.rs`는 행렬·vector 입력값을 구성한다.
 
 ## SFR 주소
 

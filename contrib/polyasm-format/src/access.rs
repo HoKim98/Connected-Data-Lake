@@ -459,6 +459,21 @@ pub enum Touch {
 
     /// A run of bytes whose extent is counted or fixed.
     Run(Run),
+
+    /// Every run one in-memory operator descriptor names.
+    ///
+    /// The row's one register holds the guest address of a descriptor, and
+    /// [`crate::operator::runs`] answers the descriptor's own words and each
+    /// operand run it names, in the direction its role names. The extents
+    /// live in guest memory, so the registry states the reader and the
+    /// descriptor states the bytes.
+    Described,
+}
+
+/// Declares the runs of one operator descriptor, for a row of the opcode
+/// registry.
+pub const fn described() -> Touch {
+    Touch::Described
 }
 
 /// Declares a copy between two runs, for a row of the opcode registry.

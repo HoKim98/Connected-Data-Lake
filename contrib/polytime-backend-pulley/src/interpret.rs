@@ -604,7 +604,8 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             | Opcode::Call1
             | Opcode::Call2
             | Opcode::Call3
-            | Opcode::Call4 => {
+            | Opcode::Call4
+            | ::polyasm_format::operator_rows!() => {
                 let Some(resume) = self.bodies.live_within(Some(at + 1)) else {
                     bail!(InvalidData, "a call sits at the end of its body")
                 };

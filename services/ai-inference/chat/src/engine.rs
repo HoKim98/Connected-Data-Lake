@@ -4,6 +4,7 @@ use crate::{consts::*, model};
 use alloc::{string::String, vec, vec::Vec};
 use dynmodel::{
     chat::Qwen3,
+    consts::{QWEN_GENERATION_CAPACITY, QWEN_SMALL_VOCABULARY, QWEN_STOP_TOKEN},
     encode::{Encoder, Policy, Workspace},
 };
 use wasm_direct_core::{

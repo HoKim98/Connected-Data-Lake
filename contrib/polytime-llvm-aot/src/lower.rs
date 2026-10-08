@@ -2039,6 +2039,20 @@ impl Lowering<'_> {
                 fx.to_trap("1");
                 Ok(true)
             }
+            // An operator row enters its host entry over the descriptor
+            // address and the guest memory base: the host answers the
+            // operator over guest memory and returns the status `x0` holds
+            // after the call the row is, the word the portable body answers.
+            // Handing the base over is what tells LLVM the entry reads and
+            // writes guest memory.
+            opcode if ::polyasm_format::operator::is_operator(opcode) => {
+                let descriptor = fx.rx(Self::register(step, 0)?);
+                let symbol =
+                    quoted(&::polytime_machine_host::library::operator_symbol(opcode));
+                let status = fx.op(format_args!("call i64 {symbol}(i64 {descriptor}, ptr %m)"));
+                fx.wx(0, &status);
+                Ok(false)
+            }
             Opcode::Call | Opcode::Call1 | Opcode::Call2 | Opcode::Call3 | Opcode::Call4 => {
                 let named = match opcode {
                     Opcode::Call1 => 1,
@@ -2587,6 +2601,24 @@ impl Lowering<'_> {
             }
             _ => {}
         }
+        // An elementary row enters the host entry every lane answers it
+        // with, over the operand words exactly as the registers hold them.
+        if let Some(arity) = ::polytime_core::elementary::arity(opcode) {
+            let symbol =
+                quoted(&::polytime_machine_host::library::elementary_symbol(opcode));
+            let left = Self::read_slot(fx, step, 1)?;
+            let answer = match arity {
+                ::polytime_core::elementary::Arity::Unary => {
+                    fx.op(format_args!("call i64 {symbol}(i64 {left})"))
+                }
+                ::polytime_core::elementary::Arity::Binary => {
+                    let right = Self::read_slot(fx, step, 2)?;
+                    fx.op(format_args!("call i64 {symbol}(i64 {left}, i64 {right})"))
+                }
+            };
+            Self::write_slot(fx, step, 0, &answer)?;
+            return Ok(Some(false));
+        }
         if let Some(conversion) = ::polyasm_format::convert::converted(opcode) {
             match conversion {
                 Conversion::ToInteger {
@@ -3000,6 +3032,68 @@ impl Lowering<'_> {
             fx.line(format_args!("{source}:"));
             fx.label = source;
             joined = Some(join);
+        }
+        // An indirect site whose target names a bound callee's entry enters
+        // the resident entry of that binding; a declined call and every other
+        // target take the ordinary dispatch.
+        if let Callee::Dispatch = callee
+            && !fx.recording
+            && let Some(target) = &pc
+        {
+            let bound = self.offloads.iter().enumerate().filter(|(_, binding)|
+                (binding.caller_record, binding.call_pc) == fx.site).filter_map(|(at, binding)|
+                self.image.bodies.bodies().iter().position(|body| body.record == binding.callee_record)
+                    .map(|index| (at, index, self.image.bodies.bodies()[index].pc))).collect::<Vec<_>>();
+            if !bound.is_empty() {
+                let join = fx.split();
+                for (at, index, entry_pc) in bound {
+                    let hit = fx.op(format_args!("icmp eq i32 {target}, {}", entry_pc as i32));
+                    let (enter, next) = (fx.split(), fx.split());
+                    fx.line(format_args!("  br i1 {hit}, label %{enter}, label %{next}"));
+                    fx.line(format_args!("{enter}:"));
+                    fx.label = enter;
+                    fx.host_file = true;
+                    let entry = self.slot(fx, at, 0);
+                    let context = self.slot(fx, at, 1);
+                    let status = if self.offloads[at].linear {
+                        // Linear protocol: every argument register the
+                        // callee reads, and the guest stack pointer.
+                        let stack = fx.rx(STACK_REGISTER);
+                        let live_in = fx.plan.live_in.get(index).copied().unwrap_or(0) | 1;
+                        for slot in bits(live_in).filter(|&bit| usize::from(bit) < self.host_call_width.min(32)) {
+                            let value = fx.rx(slot);
+                            let place = fx.op(format_args!("getelementptr inbounds [{} x i64], ptr %hf, i64 0, i64 {slot}",
+                                self.host_call_width));
+                            fx.line(format_args!("  store i64 {value}, ptr {place}, align 8"));
+                        }
+                        fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context}, i64 {stack})"))
+                    } else {
+                        let argument = fx.rx(0);
+                        fx.line(format_args!("  store i64 {argument}, ptr %hf, align 8"));
+                        fx.op(format_args!("call i64 {entry}(ptr %hf, ptr %m, ptr {context})"))
+                    };
+                    let declined = fx.op(format_args!("icmp eq i64 {status}, {}",
+                        ::polytime_machine_host::library::OFFLOAD_DECLINED));
+                    let resident = fx.split();
+                    fx.line(format_args!("  br i1 {declined}, label %{next}, label %{resident}"));
+                    fx.line(format_args!("{resident}:"));
+                    fx.label = resident;
+                    let failed = fx.op(format_args!("icmp ne i64 {status}, {}", self.returned));
+                    let status = fx.op(format_args!("trunc i64 {status} to i32"));
+                    fx.kind(6);
+                    fx.trap_if(&failed, if self.sharp { "1" } else { &status });
+                    let answer = fx.op(format_args!("load i64, ptr %hf, align 8"));
+                    fx.wx(0, &answer);
+                    fx.line(format_args!("  br label %{join}"));
+                    fx.line(format_args!("{next}:"));
+                    fx.label = next;
+                }
+                self.ordinary_call(fx, callee, pc);
+                fx.line(format_args!("  br label %{join}"));
+                fx.line(format_args!("{join}:"));
+                fx.label = join;
+                return;
+            }
         }
         self.ordinary_call(fx, callee, pc);
         if let Some(join) = joined {

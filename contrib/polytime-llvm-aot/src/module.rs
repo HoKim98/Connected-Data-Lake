@@ -38,10 +38,10 @@ use crate::{
 /// 같다. 이 방식에서 레코드 함수는 언제나 상태 0 으로 돌아오므로 반환 타입이
 /// 답만 담는다 ([`crate::lower::answer_type`]): 호출 뒤 상태 검사가 사라지고,
 /// 답 하나짜리 레코드는 `i64` 하나를 돌려준다.
-/// `POLYTIME_LLVM_AOT_TRAP=status` 는 `{ i32 상태, i64 답... }` 반환으로 트랩
+/// 조율 기록의 `trap` 이 `status` 면 `{ i32 상태, i64 답... }` 반환으로 트랩
 /// 상태 1 을 진입점까지 돌려보내는 길을 고른다.
 pub(crate) fn stops() -> bool {
-    ::std::env::var("POLYTIME_LLVM_AOT_TRAP").map_or(true, |mode| mode != "status")
+    crate::tune::knob("trap").is_none_or(|mode| mode != "status")
 }
 
 /// 상태 값: 방출된 코드가 정상 반환과 트랩을 알리는 수.
@@ -74,11 +74,20 @@ pub(crate) fn build(
     for binding in offloads {
         let caller = bodies.iter().find(|body| body.record == binding.caller_record);
         let target = bodies.iter().find(|body| body.record == binding.callee_record);
+        // A direct call of the callee, or an indirect call: the bound site
+        // enters the callee where the call names its entry.
         let admitted = caller.zip(target).is_some_and(|(caller, target)| {
             image.bodies.steps()[::polytime_backend_jit::analysis::Bodies::range(caller)]
-                .iter().any(|step| step.pc == binding.call_pc && step.target == Some(target.first))
+                .iter().any(|step| step.pc == binding.call_pc && (step.target == Some(target.first)
+                    || step.opcode == ::polyasm_format::executable::Opcode::CallIndirect))
         });
-        if !admitted { bail!(InvalidData, "resident binding requires its original source call site") }
+        if !admitted {
+            let found = caller.map(|caller| image.bodies.steps()[::polytime_backend_jit::analysis::Bodies::range(caller)]
+                .iter().find(|step| step.pc == binding.call_pc).map(|step| step.opcode));
+            bail!(InvalidData, "resident binding {}:{} -> {} requires its original source call site (caller body {}, \
+                callee body {}, step {found:?})", binding.caller_record, binding.call_pc, binding.callee_record,
+                caller.is_some(), target.is_some())
+        }
     }
     let mut flows = Vec::with_capacity(bodies.len());
     for body in bodies {
@@ -169,7 +178,7 @@ pub(crate) fn build(
         stack_range,
         host_call_width,
         sharp: self::stops(),
-        annotate: ::std::env::var_os("POLYTIME_LLVM_AOT_KEEP_IR").is_some(),
+        annotate: crate::tune::knob("keep").is_some(),
         tuning,
         offloads,
         returned: statuses.returned,
@@ -385,6 +394,24 @@ fn header(out: &mut String) {
             out,
             "declare i64 {}(ptr, ptr)",
             quoted(&format!("{HOST_CALL_SYMBOL_PREFIX}{named}"))
+        );
+    }
+    for row in ::polyasm_format::operator::ROWS {
+        let _ = writeln!(
+            out,
+            "declare i64 {}(i64, ptr) nounwind",
+            quoted(&::polytime_machine_host::library::operator_symbol(row))
+        );
+    }
+    for row in ::polytime_core::elementary::ROWS {
+        let operands = match ::polytime_core::elementary::arity(row) {
+            Some(::polytime_core::elementary::Arity::Binary) => "i64, i64",
+            _ => "i64",
+        };
+        let _ = writeln!(
+            out,
+            "declare i64 {}({operands}) nounwind willreturn memory(none)",
+            quoted(&::polytime_machine_host::library::elementary_symbol(row))
         );
     }
     let _ = writeln!(

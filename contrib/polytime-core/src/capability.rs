@@ -135,9 +135,10 @@ pub enum Arch {
     /// A register-transfer design. The toolchain has no triple for one, so it
     /// is spelled the way PolyASM is.
     Verilog,
-    /// PolyASM with a pointer size the image did not fix, spelled
-    /// `polyasm-unknown-unknown`. What a body compiled for it may assume
-    /// about an address is only what the machine it lands on says.
+    /// PolyASM with a pointer size the image leaves to the machine, spelled
+    /// `polyasm-unknown-unknown`. The image carries a 32-bit and a 64-bit
+    /// port of every body, and the machine it lands on runs the port of its
+    /// own width.
     Polyasm,
     /// PolyASM with a 32-bit pointer, spelled `polyasm32-unknown-unknown`.
     Polyasm32,
@@ -956,8 +957,10 @@ impl Capabilities {
     /// PolyASM with the pointer size left to the machine,
     /// `polyasm-unknown-unknown`.
     ///
-    /// The width stated here is what a machine landing this image must
-    /// confirm, not what the image assumed.
+    /// The image carries one port per pointer width
+    /// (`polyasm_format::port`), and the machine it lands on takes the port of
+    /// its own width. The width stated here is the width of that default
+    /// machine, which takes the 64-bit port.
     pub const POLYASM: Self = Self {
         arch: Arch::Polyasm,
         ..Self::POLYASM64

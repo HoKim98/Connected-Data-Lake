@@ -1,6 +1,6 @@
 # GPT-OSS 장치 leaf 결선
 
-`contrib/polytime-fxb-compiler/src`의 네 `LeafLowering`(`descriptor.rs::source_leaf_lowerings()`)이 role key가 stage key가 된 stage([GPT_CHIP_PLACEMENT](GPT_CHIP_PLACEMENT.md))에서 source record를 장치 본문으로 대체한다.
+`contrib/polytime-machine-npu/src/compiler`의 네 `LeafLowering`(`descriptor.rs::source_leaf_lowerings()`)이 role key가 stage key가 된 stage([GPT_CHIP_PLACEMENT](GPT_CHIP_PLACEMENT.md))에서 source record를 장치 본문으로 대체한다.
 
 | lowering | 대체 record | 선택 | stage 키 |
 |---|---|---|---|

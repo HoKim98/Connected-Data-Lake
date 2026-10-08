@@ -19,7 +19,6 @@ EDF 프레임과 CBOR 필드는 [FXB 형식](FXB_FORMAT.md)에 둔다.
 디렉터리의 `LICENSE`는 Apache-2.0 전문이고 README의 `license` 값은 `apache-2.0`이다.
 배포 메타데이터는 이 모델 묶음의 라이선스로 Apache-2.0을 표시한다. PE 객체를 포함한
 재배포물에는 LICENSE 사본과 변경 표기가 따른다. 라이선스 대상 파일의 연결은
-[PE 객체 연결](PE_OBJECT_LINK.md)에 둔다.
 
 모델 수치: hidden 896, intermediate 4864, layer 24, head 14, kv head 2, head_dim 64, vocab 151936,
 rope_theta 1e6, rms_norm_eps 1e-6, tie_word_embeddings true, W16A16KV16(bf16).

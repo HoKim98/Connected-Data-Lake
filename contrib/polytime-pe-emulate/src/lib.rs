@@ -11,7 +11,9 @@
 //!   the emulator sets to [`EXIT_SENTINEL`]; `[0xfffe0]` chip, `[0xfffe8]` PE.
 //! - TUC MMIO page at `0x0c000000`: reads of head (`+0x20`) return tail
 //!   (`+0x28`), so every command completes at once; other words keep what the
-//!   task wrote.
+//!   task wrote. Every published INTERRUPT advances the event tail
+//!   (`+0x58`); with [`PeEmulator::record_tuc`] on, each tail store logs the
+//!   commands it publishes ([`TucCommand`]).
 //! - HBM window at `0xc0_0000_0000`, RW (RWX with `hbm_executable`). The real
 //!   firmware maps it as Device memory, so with `strict_alignment` an unaligned
 //!   multi-byte access ends the run with reason `alignment`. Every HBM load and
@@ -83,6 +85,8 @@ pub const BOOTSTRAP_L1_HIGH: u64 = 0x21_2000;
 /// PE-local address of the Run frame's launch words (X0 at task entry).
 pub const LAUNCH_WORDS: u64 = 0x2a_0018;
 const PAGE: u64 = 0x1000;
+/// Block [`PeEmulator::demand_memory`] maps per access.
+const DEMAND_BLOCK: u64 = 0x1_0000;
 
 /// Result of one [`PeEmulator::run`].
 #[derive(Clone, Debug)]
@@ -136,6 +140,113 @@ struct PeState {
     alignment: Option<(u64, u64)>,
     fault: Option<(MemType, u64, u64)>,
     tuc: Vec<u8>,
+    /// Published TUC commands while [`PeEmulator::record_tuc`] is on.
+    published: Option<Vec<TucCommand>>,
+    /// Range whose unmapped data accesses map a filled 64 KiB block and
+    /// retry ([`PeEmulator::demand_memory`]).
+    demand: Option<(u64, u64, u8)>,
+}
+
+/// One TUC command a tail store published: the command word, the operand
+/// cells its index fields name, and the PE-local bytes it reads as they
+/// stood at the tail store: for LOADSFR the SPM image it loads, for DMA_W
+/// the 256-byte descriptor of each operand (zeros for an empty slot).
+#[derive(Clone, Debug, Default)]
+pub struct TucCommand {
+    pub word: u32,
+    pub operands: Vec<u64>,
+    pub loaded: Vec<u8>,
+}
+
+impl TucCommand {
+    pub fn opcode(&self) -> u32 {
+        self.word >> 25
+    }
+}
+
+/// Operand cells a TUC opcode consumes (TUC_DMA.md command table).
+pub fn tuc_operand_count(opcode: u32) -> usize {
+    match opcode {
+        1 | 4 | 7 => 1,
+        2 | 5 | 10 | 11 => 2,
+        8 => 3,
+        12 | 13 | 22 => 4,
+        _ => 0,
+    }
+}
+
+/// Bytes of one tensor DMA descriptor.
+pub const DESCRIPTOR_BYTES: usize = 256;
+
+/// PE-local address of a DMA_W operand: bits 0..39 hold the descriptor
+/// address, either PE-local or inside a PE window at `0x80_0000_0000` and
+/// above, whose low 29 bits are the PE-local offset.
+pub fn local_address(operand: u64) -> u64 {
+    let address = operand & 0xff_ffff_ffff;
+    if address >= 0x80_0000_0000 {
+        address & 0x1fff_ffff
+    } else {
+        address
+    }
+}
+
+/// TUC event ring head and tail (TUC_DMA.md): the firmware's yield
+/// consumes the events between them.
+pub const TUC_EVENT_HEAD: u64 = 0x50;
+pub const TUC_EVENT_TAIL: u64 = 0x58;
+
+const TUC_COMMANDS: usize = 0x100;
+const TUC_OPERANDS: usize = 0x200;
+const TUC_RING: u64 = 64;
+
+/// Commands between the previous tail and `tail`, decoded from the cells.
+fn publish(uc: &mut Unicorn<'_, PeState>, previous: u64, tail: u64) {
+    let count = tail.wrapping_sub(previous) % TUC_RING;
+    let mut commands = Vec::new();
+    for step in 0..count {
+        let slot = (previous + step) % TUC_RING;
+        let tuc = &uc.get_data().tuc;
+        let cell = |at: usize, width: usize| {
+            let mut word = [0_u8; 8];
+            word[..width].copy_from_slice(&tuc[at..at + width]);
+            u64::from_le_bytes(word)
+        };
+        let index = |value: u64| usize::try_from(value).unwrap_or(0);
+        let word = u32::try_from(cell(TUC_COMMANDS + 4 * index(slot), 4)).unwrap_or(0);
+        let operands: Vec<u64> = (0..tuc_operand_count(word >> 25))
+            .map(|operand| {
+                let field = (word >> (19 - 6 * operand)) & 0x3f;
+                cell(TUC_OPERANDS + 8 * index(u64::from(field)), 8)
+            })
+            .collect();
+        let mut loaded = Vec::new();
+        if word >> 25 == 4 {
+            let source = operands[0] & 0xff_ffff;
+            loaded = vec![0_u8; usize::try_from(((operands[0] >> 24) & 0xff) * 8).unwrap_or(0)];
+            if uc.mem_read(source, &mut loaded).is_err() {
+                loaded.clear();
+            }
+        }
+        if word >> 25 == 22 {
+            for operand in &operands {
+                let mut descriptor = [0_u8; DESCRIPTOR_BYTES];
+                if *operand != 0xffff_ffff {
+                    let _ = uc.mem_read(local_address(*operand), &mut descriptor);
+                }
+                loaded.extend_from_slice(&descriptor);
+            }
+        }
+        commands.push(TucCommand { word, operands, loaded });
+    }
+    // Every INTERRUPT raises one TUC event: the event tail advances.
+    let events = u32::try_from(commands.iter().filter(|command| command.opcode() == 18).count()).unwrap_or(u32::MAX);
+    let state = uc.get_data_mut();
+    let at = usize::try_from(TUC_EVENT_TAIL).unwrap_or(0);
+    let tail = u32::from_le_bytes([state.tuc[at], state.tuc[at + 1], state.tuc[at + 2], state.tuc[at + 3]]);
+    state.tuc[at..at + 4].copy_from_slice(&tail.wrapping_add(events).to_le_bytes());
+    if let Some(log) = state.published.as_mut() {
+        log.extend(commands);
+    }
 }
 
 /// One emulated RNGD processing element.
@@ -154,6 +265,9 @@ pub struct PeEmulator {
     pub chip: u64,
     /// Value of the PE cell `[0xfffe8]`.
     pub pe: u64,
+    /// Code address the yield cell `[0xfffc0]` holds; `None` installs
+    /// [`EXIT_SENTINEL`], so the first yield ends the run.
+    pub yield_hook: Option<u64>,
 }
 
 fn uc_text(error: unicorn_engine::uc_error) -> String {
@@ -209,6 +323,8 @@ impl PeEmulator {
             alignment: None,
             fault: None,
             tuc: vec![0; TUC_BYTES as usize],
+            published: None,
+            demand: None,
         };
         let mut backing = vec![0_u8; hbm_bytes as usize];
         let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::ARM, state)
@@ -251,10 +367,23 @@ impl PeEmulator {
                  size: usize,
                  value: u64| {
                     let at = offset as usize;
+                    let previous = {
+                        let tuc = &uc.get_data().tuc;
+                        let mut word = [0_u8; 8];
+                        word.copy_from_slice(
+                            &tuc[TUC_TAIL as usize..TUC_TAIL as usize + 8],
+                        );
+                        u64::from_le_bytes(word)
+                    };
                     let tuc = &mut uc.get_data_mut().tuc;
                     let end = (at + size.min(8)).min(tuc.len());
                     tuc[at..end]
                         .copy_from_slice(&value.to_le_bytes()[..end - at]);
+                    if offset == TUC_TAIL
+                        && uc.get_data().published.is_some()
+                    {
+                        publish(uc, previous, value);
+                    }
                 },
             ),
         )
@@ -338,6 +467,19 @@ impl PeEmulator {
              address: u64,
              _size: usize,
              _value: i64| {
+                if let (Some((low, high, fill)), MemType::READ_UNMAPPED | MemType::WRITE_UNMAPPED) =
+                    (uc.get_data().demand, kind)
+                {
+                    if (low..high).contains(&address) {
+                        let block = address & !(DEMAND_BLOCK - 1);
+                        let filled = vec![fill; usize::try_from(DEMAND_BLOCK).unwrap_or(0)];
+                        if uc.mem_map(block, DEMAND_BLOCK, Prot::READ | Prot::WRITE).is_ok()
+                            && uc.mem_write(block, &filled).is_ok()
+                        {
+                            return true;
+                        }
+                    }
+                }
                 let pc = uc.pc_read().unwrap_or(0);
                 let state = uc.get_data_mut();
                 if state.fault.is_none() {
@@ -355,6 +497,7 @@ impl PeEmulator {
             hbm_executable: false,
             chip: 0,
             pe: 0,
+            yield_hook: None,
         };
         // The own bootstrap's second L1 table: identity 1 GiB Device blocks,
         // and write-back Normal blocks at the alias of each HBM GiB.
@@ -372,6 +515,38 @@ impl PeEmulator {
             .collect();
         emulator.write(BOOTSTRAP_L1_HIGH, &table)?;
         Ok(emulator)
+    }
+
+    /// Starts (or stops, dropping the log) recording the TUC commands each
+    /// tail store publishes.
+    pub fn record_tuc(&mut self, on: bool) {
+        self.uc.get_data_mut().published = on.then(Vec::new);
+    }
+
+    /// Makes data accesses to unmapped addresses in `[low, high)` map a
+    /// 64 KiB block filled with `fill` and retry: windows of other PEs and
+    /// chips a program reaches, read as `fill` until written.
+    pub fn demand_memory(&mut self, low: u64, high: u64, fill: u8) {
+        self.uc.get_data_mut().demand = Some((low, high, fill));
+    }
+
+    /// Maps `bytes` (rounded up to 4 KiB) of zeroed read-write memory at
+    /// `address`: further PE-local pages, or the windows of the group's
+    /// other PEs, for programs that reach them.
+    pub fn map_memory(&mut self, address: u64, bytes: u64) -> Result<(), String> {
+        self.uc
+            .mem_map(address, bytes.max(PAGE).next_multiple_of(PAGE), Prot::READ | Prot::WRITE)
+            .map_err(uc_text)
+    }
+
+    /// The commands published since the last call, in publication order.
+    pub fn take_tuc(&mut self) -> Vec<TucCommand> {
+        self.uc
+            .get_data_mut()
+            .published
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Size of the mapped HBM window in bytes.
@@ -464,7 +639,10 @@ impl PeEmulator {
         x: &[(u8, u64)],
         max_instructions: u64,
     ) -> Result<PeExit, String> {
-        self.write_u64(CELL_TRAMPOLINE, EXIT_SENTINEL)?;
+        self.write_u64(
+            CELL_TRAMPOLINE,
+            self.yield_hook.unwrap_or(EXIT_SENTINEL),
+        )?;
         self.write_u64(CELL_CHIP, self.chip)?;
         self.write_u64(CELL_PE, self.pe)?;
         let hbm_prot = if self.hbm_executable {

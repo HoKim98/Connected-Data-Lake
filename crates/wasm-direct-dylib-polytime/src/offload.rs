@@ -1,39 +1,59 @@
-//! NPU deployment of the hinted calls of one image, derived during warm-up.
+//! Device deployment of the candidate calls of any image, derived during
+//! warm-up.
 //!
-//! `open` binds every hinted call site whose callee passes the static
-//! portability scan. Until the deployment serves, each bound call runs its CPU
-//! body: the first call of every bucket (the values of the words the callee
-//! uses as values) is traced on the PolyASM interpreter
-//! ([`polytime_fxb_compiler::hinted::Tracer`]) to learn the bytes each address
-//! word names, and the guest bytes it reads and writes are captured for the
-//! differential run. When the first guest work that made hinted calls ends,
-//! a deployment thread compiles one EDF per callee and bucket, claims a free
-//! NPU, loads the EDFs once, runs every captured call on the device against
-//! its CPU result ([`admission`]) and then serves. A call outside the served
-//! buckets runs its CPU body.
+//! `open` binds every call site of every candidate the lift discovers
+//! ([`discover`]): a callee whose closure carries raised work and passes the
+//! static portability scan. A placement hint orders its candidate first. Each
+//! bound call enters a resident entry with the argument registers and the
+//! guest stack pointer of its call site, and runs its CPU body until the
+//! deployment serves. The first warm-up work ranks the candidates by
+//! inclusive CPU time ([`profile`]); a stored profile or a hint selects at
+//! open. The first call of every bucket of a selected candidate (the values
+//! of the words the callee uses as values) that no traced call around it
+//! covers is traced over the lifted records
+//! ([`polytime_machine_npu::compiler::trace::Tracer`]) to learn the bytes each
+//! argument word names, along argument registers, array words and structure
+//! fields alike, and the guest bytes it reads and writes are captured for the
+//! differential run. When the first guest work that traced a bucket ends,
+//! the bucket plans and the profile land in `artifacts/stages` of the
+//! wasm-direct-fs root ([`cache`]), and a deployment thread derives the
+//! stages, compiles one device stage per callee and bucket, plans and deploys the
+//! stages over the polylogy namespace ([`deploy`]), loads the device stages once per
+//! plan group, runs every captured call on the device against its CPU result
+//! ([`admission`]) and then serves. A call outside the served buckets runs
+//! its CPU body.
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use std::{collections::BTreeMap, path::{Path, PathBuf},
+use std::{collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64,
         AtomicUsize, Ordering}}};
-use polytime_fxb_compiler::{compile::PreparedOffloads,
-    hinted::{FileBacking, FileRegion, FileTensor, ObservedBucket, PortKind,
-        StagePlan, Tracer, bucket_key}};
+use polytime_machine_npu::compiler::{compile::PreparedOffloads,
+    trace::{Entry, FileBacking, FileRegion, FileTensor, Mask, ObservedBucket, Path as WordPath, PortKind,
+        Protocol, StagePlan, Tracer, bucket_key}};
 
 use crate::object::OffloadBinding;
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod admission;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod backend;
 mod cache;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod deploy;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod groups;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod linear;
 #[cfg(all(feature = "npu", target_os = "linux"))]
-mod placed;
-#[cfg(all(feature = "npu", target_os = "linux"))]
 mod placement;
 mod classes;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod discover;
 mod native;
+pub(crate) mod origin;
+mod profile;
 mod protect;
+pub(crate) mod reback;
 
 use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
 
@@ -46,72 +66,109 @@ const OPENED_SLOTS: usize = 64;
 const HOT_PAGES: usize = 256;
 
 /// Stepped guest accesses the host-visibility trace reports.
+#[cfg(feature = "tracing")]
 const TRACED_STEPS: u64 = 4000;
+
+/// Answered works the observation spans at most once a bucket exists.
+const OBSERVE_WORKS: usize = 8;
 
 /// Host-held inputs up to this size renew their watch at every call; wider
 /// ones keep the seal epoch of their sealed pages.
 const WATCH_RENEW_BYTES: u64 = 64 << 10;
 
+/// Fresh ports from this size on take whole guest pages of their own.
+const OWN_PAGES_BYTES: u64 = 64 << 10;
+
+/// Host-updated inputs from this size on compare the pages opened since
+/// their last call alone.
+const CHANGED_PAGES_BYTES: usize = 1 << 20;
+
 /// Bytes one guest access to device-held output bytes brings back at least:
 /// the aligned span around the access, within the dirty record.
 const GUEST_READ_SPAN: usize = 64 << 10;
 
+/// The deployment lifecycle of one image: PROFILING → OBSERVING → PLANNING
+/// → DEPLOYING → ADMITTING → SERVING, or CPU_ONLY from any of them. Calls
+/// run their CPU bodies in every phase but SERVING.
 const OBSERVING: u8 = 0;
+/// The plan groups are held and their stages load.
 const DEPLOYING: u8 = 1;
 const SERVING: u8 = 2;
 const CPU_ONLY: u8 = 3;
+/// The first warm-up work ranks the candidates before any is traced.
+const PROFILING: u8 = 4;
+/// Stages derive from the observed buckets and compile.
+const PLANNING: u8 = 5;
+/// Every captured call runs on the device against its CPU result.
+const ADMITTING: u8 = 6;
+
+/// The name a phase record carries.
+fn phase_name(phase: u8) -> &'static str {
+    match phase {
+        OBSERVING => "observing",
+        DEPLOYING => "deploying",
+        SERVING => "serving",
+        CPU_ONLY => "cpu",
+        PROFILING => "profiling",
+        PLANNING => "planning",
+        ADMITTING => "admitting",
+        _ => "unknown",
+    }
+}
+
+/// Refused roots discovery reports, the widest closures first.
+#[cfg(all(feature = "npu", target_os = "linux"))]
+const REFUSALS_SHOWN: usize = 16;
+
+/// Characters of a deployment refusal the stored outcome keeps.
+const OUTCOME_REASON: usize = 400;
+
+/// Words of the host file a call site fills: the argument registers of the
+/// register protocol, the array address of the words protocol.
+const FILE_WORDS: usize = polytime_machine_host::consts::HOST_CALL_WIDTH;
 
 /// Executions whose port callees observe warm-up: guest file reads name the
 /// files a deployment maps address words to, and matter to them alone.
 static OBSERVERS: AtomicUsize = AtomicUsize::new(0);
 
-/// Executions alive in this process: host operations gate device bytes only
-/// while one holds them.
+/// Executions that may hold device bytes in this process (a published
+/// deployment or a linear module): host operations gate device bytes, and
+/// object reads keep anonymous pages, only while one does.
 static DEVICES: AtomicUsize = AtomicUsize::new(0);
 
-/// Guest file reads of the observed warm-up: disjoint guest ranges by start,
-/// and the path of each descriptor they read, resolved at its first read and
-/// dropped at its close.
+/// Guest file reads of the observed warm-up: disjoint guest ranges by start.
 #[derive(Default)]
 struct FileReads {
     regions: BTreeMap<u64, FileRegion>,
-    paths: BTreeMap<i32, Option<PathBuf>>,
 }
 
-static FILE_READS: Mutex<FileReads> = Mutex::new(FileReads { regions: BTreeMap::new(), paths: BTreeMap::new() });
+static FILE_READS: Mutex<FileReads> = Mutex::new(FileReads { regions: BTreeMap::new() });
+
+/// Whether an execution holds device bytes behind guest pages.
+pub(crate) fn devices_active() -> bool {
+    DEVICES.load(Ordering::Acquire) != 0
+}
 
 /// Record the file range one guest `pread` places in guest memory while an
-/// execution observes warm-up; every other guest pays one atomic load.
+/// execution observes warm-up, by its [`origin`]; every other guest pays one
+/// atomic load. A host call follows the return of every bound call of its
+/// thread: a port-class closure holds no host call.
 pub(crate) fn observe_host_call(id: polyasm_format::syscall::Id, args: &[u64]) {
     use polyasm_format::syscall::Id;
     if OBSERVERS.load(Ordering::Acquire) == 0 { return; }
-    match id {
-        Id::PipePreadRaw => {}
-        Id::PipeClose => {
-            if let (Some(&fd), Ok(mut reads)) = (args.get(1), FILE_READS.lock()) {
-                reads.paths.remove(&(fd as u32 as i32));
-            }
-            return;
-        }
-        _ => return,
-    }
+    if profile::holds_open() { profile::leave_all(); }
+    if id != Id::PipePreadRaw { return; }
     let (Some(&fd), Some(&offset), Some(&guest), Some(&bytes)) =
         (args.get(1), args.get(2), args.get(3), args.get(4)) else { return };
     if bytes == 0 { return; }
+    let Some(origin) = origin::source(fd as u32 as i32).and_then(|source| source.origin) else { return };
     let Ok(mut reads) = FILE_READS.lock() else { return };
-    let fd = fd as u32 as i32;
-    let Some(path) = reads.paths.entry(fd)
-        .or_insert_with(|| std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()).clone() else { return };
     // Regions stay disjoint, so their ends ascend with their starts: the
     // overlapped ones are the last that start below `guest + bytes`.
     let overlapped = reads.regions.range(..guest + bytes).rev()
         .take_while(|(_, region)| region.guest + region.bytes > guest).map(|(&start, _)| start).collect::<Vec<_>>();
     for start in overlapped { reads.regions.remove(&start); }
-    if bytes >= 1 << 20 {
-        std::eprintln!("Polytime guest reads {bytes} bytes of {} at file offset {offset} into guest {guest:#x}",
-            path.display());
-    }
-    reads.regions.insert(guest, FileRegion { guest, bytes, path, offset });
+    reads.regions.insert(guest, FileRegion { guest, bytes, origin: origin.at(offset) });
 }
 
 /// Bytes the host-call gate brings back around one operation's result slot:
@@ -122,7 +179,7 @@ const RETURN_SPAN: u64 = 4096;
 /// Guest ranges `(offset, bytes)` one registered host operation reads or
 /// writes: its result slot and each buffer its arguments name. `None` for an
 /// operation whose ranges its arguments leave open.
-fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec<(u64, u64)>> {
+pub(crate) fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec<(u64, u64)>> {
     use polyasm_format::syscall::Id;
     let span = |pointer: usize, bytes: usize| Some((*args.get(pointer)?, *args.get(bytes)?));
     let ret = (*args.first()?, RETURN_SPAN);
@@ -209,23 +266,29 @@ fn merge_range(ranges: &mut Vec<(u64, u64)>, (mut start, mut end): (u64, u64)) {
     ranges.splice(first..last, [(start, end)]);
 }
 
-/// Bind the hinted calls of one image: host-hinted callees a native kernel
-/// agrees with ([`native`]) and NPU-hinted callees; an image whose calls
-/// carry hints answers a module.
-pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
+/// Bind the candidate calls of one image: host-hinted callees a native
+/// kernel agrees with ([`native`]) and every device candidate the lift
+/// discovers; an image with a bound call answers a module. `linear` names the
+/// LLVM lane, whose call sites hand every argument register and the guest
+/// stack pointer (the linear call protocol).
+pub(crate) fn open(bytes: &[u8], lazy: bool, linear: bool)
     -> Result<Option<OffloadModule>, String> {
-    let image = polytime_fxb_compiler::decode_image(bytes)?;
+    let image = polytime_machine_npu::compiler::decode_image(bytes)?;
     let native = native::open(bytes, &image);
-    let device = if polytime_fxb_compiler::hinted::carries_hint(&image, polyasm_format::ir::Architecture::Npu) {
-        match open_device(bytes, image, output, lazy, linear) {
-            Ok(device) => device,
-            Err(error) if native.is_some() => {
-                std::eprintln!("Polytime NPU offload: {error}; NPU-hinted calls use their source bodies");
-                None
-            }
-            Err(error) => return Err(error),
+    let hinted = polytime_machine_npu::compiler::trace::carries_hint(&image, polyasm_format::ir::Architecture::Npu);
+    // A call site a native kernel serves stays with it.
+    let served = native.iter().flat_map(|native| native.bindings().iter()
+        .map(|binding| (binding.caller_record, binding.call_pc))).collect::<std::collections::BTreeSet<_>>();
+    let device = match open_device(bytes, image, lazy, linear, &served) {
+        Ok(device) => device,
+        Err(error) if native.is_some() || !hinted => {
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime device offload: {error}; candidate calls use their source bodies");
+            #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
+            None
         }
-    } else { None };
+        Err(error) => return Err(error),
+    };
     Ok(match (device, native) {
         (device, None) => device,
         (Some(mut device), Some(native)) => {
@@ -241,43 +304,87 @@ pub(crate) fn open(bytes: &[u8], output: &Path, lazy: bool, linear: bool)
 }
 
 #[cfg(not(all(feature = "npu", target_os = "linux")))]
-fn open_device(_bytes: &[u8], _image: polytime::RuntimeImage, _output: &Path, _lazy: bool, _linear: bool)
-    -> Result<Option<OffloadModule>, String> {
+fn open_device(_bytes: &[u8], image: polytime::RuntimeImage, _lazy: bool, _linear: bool,
+    _served: &std::collections::BTreeSet<(u32, u32)>) -> Result<Option<OffloadModule>, String> {
+    if !polytime_machine_npu::compiler::trace::carries_hint(&image, polyasm_format::ir::Architecture::Npu) { return Ok(None); }
     Err("resident NPU deployment requires Linux and the npu build feature".into())
 }
 
-/// Bind the NPU-hinted calls of one image.
+/// Bind the device candidates of one image.
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn open_device(bytes: &[u8], image: polytime::RuntimeImage, output: &Path, lazy: bool, linear: bool)
-    -> Result<Option<OffloadModule>, String> {
-    let source = polytime_fxb_compiler::source::SourcePlan::discover(&image)?;
-    let (callees, refused) = polytime_fxb_compiler::hinted::hinted_callees(&image, &source)?;
-    for (record, reason) in &refused {
-        std::eprintln!("Polytime hinted callee {record} keeps its CPU body: {reason}");
+fn open_device(bytes: &[u8], image: polytime::RuntimeImage, lazy: bool, linear: bool,
+    served: &std::collections::BTreeSet<(u32, u32)>) -> Result<Option<OffloadModule>, String> {
+    let started = std::time::Instant::now();
+    // The LLVM lane's call sites hand the argument registers and the stack
+    // pointer through the linear call protocol; the machine-host lane hands
+    // its whole register file.
+    let lane_registers = linear;
+    // A bound call site keeps its callers' frames in guest memory: after a
+    // deployment of this executable served zero buckets of the image, only
+    // hinted calls bind.
+    let unserved = cache::read_outcome(bytes).filter(|outcome| outcome.get("served").and_then(serde_json::Value::as_u64)
+        == Some(0) && outcome.get("executable") == Some(&cache::executable()));
+    #[cfg(feature = "tracing")]
+    let rows = polytime_machine_npu::compiler::lower::rngd::rows::entries(&image, image.program().records());
+    #[cfg(feature = "tracing")]
+    ::tracing::info!("Polytime instruction rows {:?}; NPU placement hint {}",
+        polytime_machine_npu::compiler::lower::rngd::rows::kinds(&rows),
+        polytime_machine_npu::compiler::trace::carries_hint(&image, polyasm_format::ir::Architecture::Npu));
+    let tracer = Tracer::new(&image)?;
+    let stored = cache::read_profile(bytes);
+    let (inclusive, outer) = stored.as_ref().map(profile::stored).unwrap_or_default();
+    let discovery = discover::discover(&image, &tracer, &inclusive, linear)?;
+    let discover::Discovery { candidates, work, closures, refused } = discovery;
+    #[cfg(feature = "tracing")]
+    ::tracing::warn!("Polytime discovery: {} candidates, {} roots whose closures repeat loops keep their CPU bodies, \
+        lifted in {:.1} s{}", candidates.len(), refused.len(), started.elapsed().as_secs_f64(),
+        if stored.is_some() { "; the stored warm-up profile ranks them" } else { "" });
+    for (record, reason) in refused.iter().take(REFUSALS_SHOWN) {
+        #[cfg(feature = "tracing")]
+        ::tracing::warn!("Polytime root {record} ({}) keeps its CPU body: {reason}", image.record_name(*record).unwrap_or(""));
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&reason);
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&record);
     }
-    let (held, callees): (Vec<_>, Vec<_>) = callees.into_iter()
-        .partition(|callee| callee.class == polytime_fxb_compiler::hinted::CalleeClass::Linear);
-    if !linear {
-        for callee in &held {
-            std::eprintln!("Polytime hinted callee {} keeps its CPU body: the linear class runs on the LLVM lane",
-                callee.record);
-        }
+    // A stored profile binds the candidates it ranks and the hinted ones: a
+    // bound call site costs its callers a resident entry on every call.
+    let ranked = |record: u32| inclusive.get(&record)
+        .is_some_and(|&nanos| nanos > 0 && nanos.saturating_mul(profile::share()) >= outer);
+    let mut held = Vec::new();
+    let mut ports = Vec::new();
+    for (ordinal, mut candidate) in candidates.into_iter().enumerate() {
+        candidate.sites.retain(|site| !served.contains(&(site.caller_record, site.call_pc)));
+        if candidate.sites.is_empty() { continue; }
+        if stored.is_some() && !candidate.hinted && !ranked(candidate.record) { continue; }
+        if unserved.is_some() && !candidate.hinted { continue; }
+        if candidate.class == polytime_machine_npu::compiler::trace::CalleeClass::Linear { held.push(candidate) }
+        else { ports.push((ordinal, candidate)) }
+    }
+    if let Some(outcome) = &unserved {
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime discovery: the last deployment of this executable served zero buckets ({}); {} hinted \
+            candidates bind", outcome.get("reason").and_then(serde_json::Value::as_str).unwrap_or(""), ports.len());
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&outcome);
     }
     let linear = (linear && !held.is_empty()).then(|| linear::open(bytes, &image, &held)).transpose()?;
-    let hint_calls = source.hint_calls().copied().collect::<Vec<_>>();
-    let entries = callees.iter().filter_map(|callee| hint_calls.iter()
-        .position(|call| call.callee_record == callee.record).map(|ordinal| (callee.record, ordinal)))
-        .collect();
-    if callees.is_empty() && linear.is_none() { return Ok(None); }
+    if ports.is_empty() && linear.is_none() { return Ok(None); }
     let heap_end = polytime_core::geometry::stack_base_for(image.pointer_width())
         .unwrap_or_else(|| image.memory_bytes());
     // Device bytes stay on the device behind closed guest pages; the fault
     // handler brings them back where the CPU touches them.
-    let lazy = lazy && !callees.is_empty() && protect::install().inspect_err(|error|
-        std::eprintln!("Polytime host visibility: {error}; resident outputs come back after each call")).is_ok();
+    let lazy = lazy && !ports.is_empty() && protect::install().inspect_err(|error|
+        { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime host visibility: {error}; resident outputs come back after each call"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }).is_ok();
+    let profile = profile::Profile::new(ports.iter().map(|(_, candidate)| candidate.record).collect());
+    // A hint selects its candidate at open, and so does a stored profile;
+    // else the first warm-up work ranks the candidates.
+    for (index, (_, candidate)) in ports.iter().enumerate() {
+        if candidate.hinted || ranked(candidate.record) { profile.selected[index].store(true, Ordering::Release); }
+    }
+    let selected = (0..ports.len()).any(|index| profile.selected(index));
+    let observing = !ports.is_empty();
     let execution = Arc::new(Execution {
-        bytes: bytes.to_vec(), output: output.to_path_buf(), entries, tracer: OnceLock::new(), image: Arc::new(image),
-        phase: AtomicU8::new(OBSERVING), observed: Mutex::new(Observed::default()),
+        bytes: bytes.to_vec(), tracer: OnceLock::from(Ok(tracer)),
+        image: Arc::new(image),
+        phase: AtomicU8::new(if selected { OBSERVING } else { PROFILING }), observed: Mutex::new(Observed::default()),
         deployed: OnceLock::new(), dirty: Mutex::new(Vec::new()), scratch: Mutex::new(BTreeMap::new()),
         guest_base: AtomicU64::new(0), guest_bytes: AtomicUsize::new(0),
         page_tables: Mutex::new(PageTables::default()), page_pointer: AtomicPtr::new(core::ptr::null_mut()),
@@ -285,133 +392,58 @@ fn open_device(bytes: &[u8], image: polytime::RuntimeImage, output: &Path, lazy:
         touched: Mutex::new(Vec::new()), opened: [const { AtomicUsize::new(0) }; OPENED_SLOTS],
         opened_count: AtomicUsize::new(0), host_ranges: Mutex::new(Vec::new()), watched: Mutex::new(BTreeMap::new()),
         hot: Mutex::new(Vec::new()), rides: Mutex::new(BTreeMap::new()),
-        seal_epoch: AtomicU64::new(0), calls: AtomicU64::new(0), answers: AtomicU64::new(0),
+        seal_epoch: AtomicU64::new(0), read_outputs: Mutex::new(BTreeSet::new()), seal_log: SealLog::new(), calls: AtomicU64::new(0), answers: AtomicU64::new(0),
         reported: Mutex::new([0; 7]),
-        heap_end, lazy, observing: AtomicBool::new(!callees.is_empty()),
+        heap_end, lazy, observing: AtomicBool::new(observing), profile,
+        closures: ports.iter().map(|(ordinal, _)| closures[*ordinal].clone()).collect(),
+        devices: AtomicBool::new(false), bound_at: started, phases: Mutex::new(Vec::new()),
+        served: AtomicU64::new(0), declined: AtomicU64::new(0), served_report: Mutex::new([0; 5]), covered_named: Mutex::new(BTreeSet::new()),
+        deploying: Mutex::new(None), leaving: AtomicBool::new(false),
     });
-    DEVICES.fetch_add(1, Ordering::AcqRel);
-    if !callees.is_empty() && OBSERVERS.fetch_add(1, Ordering::AcqRel) == 0 {
-        // Descriptors closed while the count stood at zero may name other
-        // files now.
-        if let Ok(mut reads) = FILE_READS.lock() { reads.paths.clear(); }
-    }
+    execution.record_phase();
+    // A linear module runs over the guest block from its first call.
+    if linear.is_some() { execution.hold_devices(); }
+    if observing { OBSERVERS.fetch_add(1, Ordering::AcqRel); }
     if lazy && !protect::register(Arc::as_ptr(&execution)) {
         return Err("every host visibility slot holds another image".into());
     }
     let mut contexts = Vec::new();
     let mut bindings = Vec::new();
-    for callee in &callees {
+    for (index, (ordinal, callee)) in ports.iter().enumerate() {
         for site in &callee.sites {
-            let context = Box::new(CallContext { execution: execution.clone(), callee: callee.record });
+            let context = Box::new(CallContext { execution: execution.clone(), callee: callee.record,
+                ordinal: index, protocol: callee.protocol, caller: site.caller_record });
             bindings.push(OffloadBinding {
                 caller_record: site.caller_record, call_pc: site.call_pc,
                 callee_record: site.callee_record,
-                entry: resident_call as *const () as usize as u64,
+                entry: if lane_registers { resident_register_call as *const () as usize as u64 }
+                    else { resident_call as *const () as usize as u64 },
                 context: (&*context as *const CallContext) as usize as u64,
                 host_access_entry: if lazy { resident_host_access as *const () as usize as u64 } else { 0 },
                 host_access_pages: &execution.page_pointer as *const AtomicPtr<AtomicU32> as u64,
                 host_access_base: &execution.guest_base as *const AtomicU64 as u64,
                 host_access_page_count: &execution.page_count as *const AtomicUsize as u64,
-                linear: false,
+                linear: lane_registers,
             });
             contexts.push(context);
         }
-        std::eprintln!("Polytime hinted callee {} ({}) binds {} call sites; its buckets come from warm-up",
-            callee.record, callee.entry, callee.sites.len());
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime candidate {} ({}) binds {} call sites: {} protocol, closure work {}{}{}",
+            callee.record, callee.entry, callee.sites.len(), callee.protocol.name(), work[*ordinal],
+            if callee.hinted { ", hinted" } else { "" },
+            if execution.profile.selected(index) { ", selected at open" } else { "" });
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&ordinal);
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&work);
+    }
+    if !selected && observing {
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime warm-up: the first answered work with candidate calls ranks the candidates");
     }
     // Port bindings lead: the emitted access gates read the first binding.
     #[cfg(all(feature = "npu", target_os = "linux"))]
     if let Some(linear) = &linear { bindings.extend_from_slice(linear.bindings()); }
     Ok(Some(OffloadModule { _contexts: contexts, bindings, execution: Some(execution),
         #[cfg(all(feature = "npu", target_os = "linux"))] linear, native: None }))
-}
-
-/// Lease RNGD cards for the compiled EDF placement through polylogy and open
-/// one session per card in the ring order of the placement. The smallest EDF
-/// member supplies the chip count and PE clusters per chip that every stage
-/// shares; the port traffic of every stage is the workload the graph places
-/// the cards for, so the placement with the best modelled step serves. Stages
-/// of one chip whose file-backed constants (`footprint` bytes) exceed one
-/// card take every free card, at least as many as the footprint needs.
-#[cfg(all(feature = "npu", target_os = "linux"))]
-fn claim_sessions(archive: &polytime_machine_npu::runtime::edf::FxbArchive, members: &[String], footprint: u64)
-    -> Result<Vec<polytime_machine_npu::runtime::RngdSession>, String> {
-    use polytime_machine_npu::runtime::{ClaimRequest, DeviceClaim, DriverConfig, claim::program_workload};
-    let smallest = members.iter().min_by_key(|member| archive.member(member).map_or(u64::MAX, |span| span.length))
-        .ok_or("NPU placement requires an EDF stage")?;
-    let program = archive.read_stage(smallest)?;
-    let programs = members.iter().map(|member| archive.read_stage(member)).collect::<Result<Vec<_>, _>>()?;
-    let request = ClaimRequest { chips: program.chip_count, clusters_per_chip: program.clusters_per_chip };
-    let claim = if program.chip_count == 1 {
-        DeviceClaim::acquire_spread(request.clusters_per_chip, footprint, program_workload(&programs))
-    } else {
-        DeviceClaim::acquire_for(request, program_workload(&programs))
-    }.map_err(|error| format!("device claim: {error}"))?;
-    let template = DriverConfig { cache_programs: true, batch_runs: true, ..DriverConfig::default() };
-    let mut sessions = claim.open_sessions(&template).map_err(|error| format!("device open: {error}"))?;
-    for session in &mut sessions {
-        session.configure_window().map_err(|error| format!("device window: {error}"))?;
-    }
-    Ok(sessions)
-}
-
-/// Bring up the claimed NPU and load every compiled EDF once: over the
-/// chips of each stage, or, for stages of one chip on several cards, on
-/// every card with the constants placed over them ([`placed`]).
-#[cfg(all(feature = "npu", target_os = "linux"))]
-fn load_resident(prepared: &PreparedOffloads, constants: &[(u64, u64, u64)])
-    -> Result<Box<dyn ResidentExecution>, String> {
-    use polytime_machine_npu::runtime::{edf::FxbArchive, resident::ResidentProgram};
-    let bootstrap = polytime_machine_npu::runtime::pe_bootstrap::emit_image()?;
-    let archive = FxbArchive::open(&prepared.output)?;
-    let members = prepared.stages.iter().map(|stage| stage.edf_path.clone()).collect::<Vec<_>>();
-    let footprint = constants.iter().map(|&(_, bytes, _)| bytes).fold(0u64, u64::saturating_add);
-    let mut sessions = claim_sessions(&archive, &members, footprint)?;
-    let spread = sessions.len() > 1 && members.iter().all(|member|
-        archive.read_stage(member).is_ok_and(|edf| edf.chip_count == 1));
-    // Peer-group ordinals, and with them the EDF chip indices, follow the
-    // ring order of the lease.
-    if sessions.len() > 1 && !spread {
-        let ids = sessions.iter().enumerate().map(|(ordinal, session)| (ordinal as u32, session.config().chip))
-            .collect::<Vec<_>>();
-        for (ordinal, session) in sessions.iter_mut().enumerate() {
-            let mut peers = ids.iter().filter(|(index, _)| *index != ordinal as u32)
-                .map(|&(file_id, npu_id)| polytime_machine_npu::runtime::driver::PeerDescriptor {
-                    file_id, npu_id, dram_addr: 0, dram_size: 0,
-                }).collect::<Vec<_>>();
-            session.set_peer_group(ordinal as u32, false, &mut peers)
-                .map_err(|error| format!("device peers: {error}"))?;
-        }
-    }
-    std::thread::scope(|scope| {
-        let booting = sessions.iter_mut().map(|session| {
-            let image = &bootstrap;
-            scope.spawn(move || {
-                session.upload_bootstrap(image).map_err(|error| format!("bootstrap upload: {error}"))?;
-                session.start_pe().map_err(|error| format!("PE start: {error}"))
-            })
-        }).collect::<Vec<_>>();
-        for boot in booting {
-            boot.join().map_err(|_| String::from("PE startup thread completed with a panic"))??;
-        }
-        Ok::<_, String>(())
-    })?;
-    if !spread { return Ok(Box::new(ResidentProgram::load(archive, &members, sessions)?)); }
-    let cards = sessions.len();
-    let programs = std::thread::scope(|scope| {
-        let loading = sessions.into_iter().map(|session| {
-            let (output, members) = (&prepared.output, &members);
-            scope.spawn(move || ResidentProgram::load(FxbArchive::open(output)?, members, vec![session]))
-        }).collect::<Vec<_>>();
-        loading.into_iter().map(|load| load.join().map_err(|_| String::from("card load thread completed with a panic"))?)
-            .collect::<Result<Vec<_>, String>>()
-    })?;
-    let homes = placed::homes(constants, cards);
-    let mut shares = vec![0u64; cards];
-    for &(identity, bytes, _) in constants { if let Some(&card) = homes.get(&identity) { shares[card] += bytes; } }
-    std::eprintln!("Polytime NPU deployment places {} constants ({footprint} bytes) over {cards} cards: {shares:?} bytes",
-        constants.len());
-    Ok(Box::new(placed::PlacedResident::new(programs, homes)))
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
@@ -461,6 +493,10 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
         self.can_reuse_device_input(stage, port, identity, active_bytes)
     }
 
+    fn mark_whole_output(&mut self, stage: usize, port: usize) {
+        polytime_machine_npu::runtime::resident::ResidentProgram::mark_whole_output(self, stage, port)
+    }
+
     fn can_defer_output(&self, stage: usize, port: usize) -> bool { self.can_defer_output(stage, port) }
 
     fn can_reuse_mutable_input(&self, stage: usize, port: usize, identity: u64) -> bool {
@@ -473,6 +509,10 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
 
     fn invalidate(&mut self, identity: u64) {
         polytime_machine_npu::runtime::resident::ResidentProgram::invalidate(self, identity)
+    }
+
+    fn retire(&mut self, identity: u64) {
+        polytime_machine_npu::runtime::resident::ResidentProgram::retire(self, identity)
     }
 
     fn input_layouts_agree(&self, stage: usize, port: usize, other_stage: usize, other_port: usize) -> bool {
@@ -497,6 +537,14 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
         self.input_current(stage, port, identity, bytes)
     }
 
+    fn holds_input(&self, stage: usize, port: usize, identity: u64) -> bool {
+        self.holds_input(stage, port, identity)
+    }
+
+    fn input_unchanged(&self, stage: usize, port: usize) -> bool {
+        polytime_machine_npu::runtime::resident::ResidentProgram::input_unchanged(self, stage, port)
+    }
+
     fn download_pieces(&mut self, pieces: &[Piece]) -> Result<(), String> {
         use polytime_machine_npu::runtime::resident::HeldPiece;
         let held = pieces.iter().map(|piece| HeldPiece { stage: piece.stage, port: piece.port,
@@ -512,6 +560,11 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
     fn flush(&mut self) -> Result<(), String> {
         polytime_machine_npu::runtime::resident::ResidentProgram::flush(self)
     }
+
+    fn moved(&self) -> (u64, u64) {
+        let moved = polytime_machine_npu::runtime::resident::ResidentProgram::moved(self);
+        (moved.read_only, moved.other)
+    }
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
@@ -521,7 +574,7 @@ fn resident_inputs<'a>(inputs: &'a [InputTensor<'a>])
     use polytime_machine_npu::runtime::resident::{InputPort, InputResidency as Residency};
     inputs.iter().enumerate().map(|(ordinal, input)| InputPort {
         ordinal, identity: input.identity, bytes: input.bytes,
-        zero_padded_prefix: input.zero_padded_prefix, unwritten: input.unwritten,
+        zero_padded_prefix: input.zero_padded_prefix, unwritten: input.unwritten, changed: input.changed,
         residency: match input.residency { InputResidency::HostUpdated => Residency::HostUpdated,
             InputResidency::ReadOnly => Residency::ReadOnly, InputResidency::Mutable => Residency::Mutable,
             InputResidency::DeviceResident => Residency::DeviceResident,
@@ -547,6 +600,9 @@ pub(crate) struct InputTensor<'a> {
     /// No host write reached these read-only bytes since the identity's
     /// previous call: every page stayed sealed.
     pub unwritten: bool,
+    /// Byte ranges the host may have written since the identity's previous
+    /// call; every other byte stayed protected.
+    pub changed: Option<&'a [(u64, u64)]>,
 }
 
 #[derive(Copy, Clone)]
@@ -599,6 +655,8 @@ pub(crate) trait ResidentExecution: Send {
         offset: u64, length: u64) -> Result<(), String>;
     fn can_reuse_device_input(&self, _stage: usize, _port: usize, _identity: u64,
         _active_bytes: u64) -> bool { false }
+    /// Stage `stage` writes every byte of output port `port`.
+    fn mark_whole_output(&mut self, _stage: usize, _port: usize) {}
     fn can_defer_output(&self, _stage: usize, _port: usize) -> bool { false }
     fn can_reuse_mutable_input(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
     /// Move a mutable input's latest device rows into this stage's layout on
@@ -608,6 +666,9 @@ pub(crate) trait ResidentExecution: Send {
     }
     /// The device copy of `identity` stops matching the guest bytes.
     fn invalidate(&mut self, _identity: u64) {}
+    /// The guest returns `identity`'s bytes: its device buffers join the
+    /// spare ones.
+    fn retire(&mut self, identity: u64) { self.invalidate(identity) }
     fn input_layouts_agree(&self, _stage: usize, _port: usize, _other_stage: usize,
         _other_port: usize) -> bool { false }
     fn download_input_range(&mut self, _stage: usize, _port: usize, _identity: u64,
@@ -620,6 +681,13 @@ pub(crate) trait ResidentExecution: Send {
     /// Whether a host-updated input's device copy holds the identity's
     /// latest generation, so an unchanged call uploads nothing.
     fn input_current(&self, _stage: usize, _port: usize, _identity: u64, _bytes: u64) -> bool { false }
+    /// Whether an initialized device tensor of the port's layout holds the
+    /// identity: a read-only input whose host bytes stay unwritten reads it
+    /// in place.
+    fn holds_input(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
+    /// Whether the last call of `stage` met the port's host bytes equal to
+    /// the call before's.
+    fn input_unchanged(&self, _stage: usize, _port: usize) -> bool { false }
     /// Complete every device call the executor queued.
     fn flush(&mut self) -> Result<(), String> { Ok(()) }
     /// Bring several device-held pieces back, in one submission where the
@@ -638,6 +706,43 @@ pub(crate) trait ResidentExecution: Send {
     }
     /// Drop the host records of the tensor identities `released` selects.
     fn release(&mut self, _released: &dyn Fn(u64) -> bool) {}
+    /// Host-to-device bytes moved so far: read-only inputs (constants),
+    /// then every other input.
+    fn moved(&self) -> (u64, u64) { (0, 0) }
+}
+
+/// The executor of a deployment that left: every device question answers
+/// that nothing is held.
+struct Withdrawn;
+
+impl ResidentExecution for Withdrawn {
+    fn invoke(&mut self, _stage: usize, _inputs: &[InputTensor<'_>], _outputs: &mut [OutputTensor<'_>])
+        -> Result<(), String> { Err("the deployment left its devices".into()) }
+    fn download_results(&mut self, _stage: usize, _outputs: &mut [OutputTensor<'_>],
+        _targets: &mut [(usize, &mut [u8])]) -> Result<(), String> { Err("the deployment left its devices".into()) }
+    fn download_output_range(&mut self, _stage: usize, _output: &mut OutputTensor<'_>, _offset: u64, _length: u64)
+        -> Result<(), String> { Err("the deployment left its devices".into()) }
+}
+
+/// Captured input bytes by host range, from [`SHARED_CAPTURE`] bytes on:
+/// the buckets that read one unchanged range (the weights a prefill and a
+/// decode stage both read) hold one copy.
+static CAPTURES: Mutex<BTreeMap<(u64, usize), std::sync::Weak<Vec<u8>>>> = Mutex::new(BTreeMap::new());
+
+/// Inputs from this size on share their captured bytes.
+const SHARED_CAPTURE: usize = 1 << 20;
+
+/// The captured bytes of the input `bytes` at host address `host`: a copy
+/// an earlier capture holds when its bytes equal these, else a new copy.
+fn captured(host: u64, bytes: &[u8]) -> Arc<Vec<u8>> {
+    if bytes.len() < SHARED_CAPTURE { return Arc::new(bytes.to_vec()); }
+    let Ok(mut held) = CAPTURES.lock() else { return Arc::new(bytes.to_vec()) };
+    held.retain(|_, copy| copy.strong_count() > 0);
+    if let Some(copy) = held.get(&(host, bytes.len())).and_then(std::sync::Weak::upgrade)
+        && copy.as_slice() == bytes { return copy; }
+    let copy = Arc::new(bytes.to_vec());
+    held.insert((host, bytes.len()), Arc::downgrade(&copy));
+    copy
 }
 
 /// Guest bytes one traced call reads from the host, and the bytes its CPU
@@ -645,7 +750,7 @@ pub(crate) trait ResidentExecution: Send {
 #[derive(Clone, Default)]
 struct Capture {
     /// Input ports: host bytes before the call; `None` for file-backed ports.
-    before: Vec<Option<Vec<u8>>>,
+    before: Vec<Option<Arc<Vec<u8>>>>,
     /// Observable ports after the call: (output side, port, bytes).
     after: Vec<(bool, usize, Vec<u8>)>,
     complete: bool,
@@ -657,72 +762,135 @@ struct BucketObserved {
     capture: Capture,
     /// Host address of the guest memory the call ran in.
     guest: usize,
-    /// Hinted calls observed before this bucket's first call.
+    /// Candidate calls observed before this bucket's first call.
     sequence: u64,
+}
+
+/// The argument words one set of a callee's calls names and how the calls
+/// use them: a callee whose control flow follows its values reads and
+/// dereferences another set on each path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Variant {
+    pub protocol: Protocol,
+    /// Where each word lives: argument registers or array words, then
+    /// structure fields.
+    pub paths: Vec<WordPath>,
+    pub values: Mask,
+    pub addresses: Mask,
+}
+
+impl Variant {
+    fn of(trace: &polytime_machine_npu::compiler::trace::CallTrace) -> Self {
+        Self { protocol: trace.protocol, paths: trace.paths.clone(), values: trace.values(),
+            addresses: trace.addresses() }
+    }
 }
 
 #[derive(Default)]
 struct CalleeObserved {
     /// A trace of this callee failed before any bucket was known.
     failure: Option<String>,
-    /// (value words, address words) of the callee's traced calls, in trace
-    /// order: a callee whose control flow follows its values reads and
-    /// dereferences another set on each path.
-    masks: Vec<(u64, u64)>,
+    /// The variants of the callee's traced calls, in trace order.
+    variants: Vec<Variant>,
     /// Buckets by [`variant_key`].
     buckets: BTreeMap<Vec<u64>, BucketObserved>,
     refused: BTreeMap<Vec<u64>, String>,
 }
 
-/// Key of one bucket among a callee's variants: its value words, its address
-/// words, then the values of its value words.
-pub(super) fn variant_key(words: &[u64], (values, addresses): (u64, u64)) -> Vec<u64> {
-    let mut key = vec![values, addresses];
+/// Key of one bucket among a callee's variants: the variant's ordinal, then
+/// the values of its value words.
+pub(super) fn variant_key(variant: usize, words: &[u64], values: &Mask) -> Vec<u64> {
+    let mut key = vec![variant as u64];
     key.extend(bucket_key(words, values));
     key
 }
 
-/// Guest ranges whose bytes complete the capture of the last traced call.
+/// What one bound call enters with: the host file its call site filled and
+/// the guest stack pointer of the call.
+#[derive(Clone, Copy)]
+pub(super) struct Arrival {
+    pub file: *mut u64,
+    pub stack: u64,
+}
+
+impl Arrival {
+    /// The argument registers, or the array address of a words-protocol call
+    /// in the first.
+    fn registers(&self) -> &[u64] { unsafe { core::slice::from_raw_parts(self.file, FILE_WORDS) } }
+
+    /// The words of this call along `paths`; `None` where a field lies
+    /// outside guest memory.
+    fn words(&self, protocol: Protocol, paths: &[WordPath], memory: *const u8, capacity: usize) -> Option<Vec<u64>> {
+        unsafe { polytime_machine_npu::compiler::trace::resolve(paths, protocol, self.registers(), memory, capacity as u64) }
+    }
+}
+
+/// Guest ranges whose bytes complete the capture of the last traced call
+/// once it returns.
+/// Where a fresh port's address lies as the call returns: at a guest
+/// offset, or at an offset inside another fresh port's buffer (its ordinal
+/// among the fresh ports).
+#[derive(Clone, Copy, Debug)]
+enum FreshAt {
+    Guest(u64),
+    Inside(usize, u64),
+}
+
 struct Pending {
     callee: u32,
     key: Vec<u64>,
     ranges: Vec<(bool, usize, u64, u64)>,
+    /// Fresh ports: (output ordinal, where the buffer's address lies as the
+    /// call returns, bytes, pointer bytes).
+    fresh: Vec<(usize, FreshAt, u64, usize)>,
+    /// Candidate ordinal and guest stack pointer of the call.
+    ordinal: usize,
+    stack: u64,
+    memory: usize,
+    capacity: usize,
 }
 
 #[derive(Default)]
 struct Observed {
     callees: BTreeMap<u32, CalleeObserved>,
     pending: Option<Pending>,
-    /// File-backed constants of the warm-up's hinted calls, in the order
+    /// File-backed constants of the warm-up's candidate calls, in the order
     /// the calls first name them: (host address, bytes, call).
     constants: Vec<(u64, u64, u64)>,
     named: std::collections::BTreeSet<u64>,
-    /// Hinted calls observed so far.
+    /// Candidate calls observed so far.
     calls: u64,
-    /// Hinted calls ran since the guest last answered a work.
+    /// Candidate calls ran since the guest last answered a work.
     active: bool,
+    /// Buckets traced since the guest last answered a work whose callee's
+    /// closure carries an operator row.
+    row_traces: usize,
+    /// Answered works that traced or met a bucket.
+    works: usize,
+    /// Candidates whose observed calls arrived inside a covering call.
+    covered: BTreeSet<usize>,
 }
 
 /// The served deployment: compiled stages, their plans and the device.
 struct Deployed {
     prepared: PreparedOffloads,
-    /// (callee, bucket key) → (stage ordinal, plan).
+    /// (callee, [`classes::entry_key`]) → (stage ordinal, plan).
     plans: RwLock<BTreeMap<(u32, Vec<u64>), (usize, Arc<StagePlan>)>>,
-    /// (value words, address words) and word count of each served variant
-    /// of a callee.
-    shapes: BTreeMap<u32, Vec<((u64, u64), usize)>>,
-    /// Runtime word of each (callee, variant) whose stages serve capacity
-    /// classes.
-    runtime: BTreeMap<(u32, (u64, u64)), u32>,
+    /// The served variants of each callee by variant ordinal, in trace
+    /// order.
+    shapes: BTreeMap<u32, Vec<(usize, Variant)>>,
+    /// Runtime word of each (callee, variant ordinal) whose stages serve
+    /// capacity classes.
+    runtime: BTreeMap<(u32, usize), u32>,
     resident: Mutex<Box<dyn ResidentExecution>>,
+    /// Callees with a served stage: every other bound call runs its CPU
+    /// body at once.
+    served: RwLock<BTreeSet<u32>>,
 }
 
 struct Execution {
     bytes: Vec<u8>,
     image: Arc<polytime::RuntimeImage>,
-    output: PathBuf,
-    /// Ordinal of one hinted call of each callee among the image's hinted calls.
-    entries: BTreeMap<u32, usize>,
     tracer: OnceLock<Result<Tracer, String>>,
     phase: AtomicU8,
     observed: Mutex<Observed>,
@@ -759,6 +927,11 @@ struct Execution {
     rides: Mutex<BTreeMap<(usize, usize, usize, bool), (u64, u64)>>,
     /// Advances whenever a sealed page opens.
     seal_epoch: AtomicU64,
+    /// Output ports `(stage, port)` the guest read on the device's side:
+    /// their calls download them with the call in place of deferring them.
+    read_outputs: Mutex<BTreeSet<(usize, usize)>>,
+    /// The pages of the latest seal losses ([`SealLog`]).
+    seal_log: SealLog,
     /// Device calls served: one single-step budget per page between two.
     calls: AtomicU64,
     answers: AtomicU64,
@@ -769,19 +942,96 @@ struct Execution {
     lazy: bool,
     /// Port callees observe warm-up: guest file reads are recorded.
     observing: AtomicBool,
+    /// Calls and inclusive time per candidate ordinal, and the selection.
+    profile: profile::Profile,
+    /// The records each candidate's closure reaches, sorted: a call whose
+    /// site lies outside an open call's closure follows that call's return.
+    closures: Vec<Vec<u32>>,
+    /// This execution counts among [`DEVICES`].
+    devices: AtomicBool,
+    /// When the image bound its candidates: phase records count from here.
+    bound_at: std::time::Instant,
+    /// Every phase this execution entered, with its seconds from `opened`.
+    phases: Mutex<Vec<(u8, f64)>>,
+    /// Bound calls of the serving phase that ran on the device and that
+    /// ran their CPU bodies.
+    served: AtomicU64,
+    declined: AtomicU64,
+    /// What the last served-work report held: answers, device calls, CPU
+    /// calls, read-only and other host-to-device bytes.
+    served_report: Mutex<[u64; 5]>,
+    /// Candidate ordinals whose covered arrival the log names.
+    covered_named: Mutex<BTreeSet<usize>>,
+    /// The deployment thread, while it may read the observed guest memory.
+    deploying: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The guest memory the warm-up observed leaves: the deployment stops at
+    /// its next phase.
+    leaving: AtomicBool,
 }
 
 impl Execution {
+    /// Enter `phase`: the phase record of the image lands in the fs root
+    /// beside its plans, where a measurement reads the lifecycle.
+    fn enter(&self, phase: u8) {
+        self.phase.store(phase, Ordering::Release);
+        self.record_phase();
+    }
+
+    /// Store the phase record: every phase entered so far and, while
+    /// serving, the served-work counters.
+    fn record_phase(&self) {
+        let phase = self.phase.load(Ordering::Acquire);
+        let seconds = self.bound_at.elapsed().as_secs_f64();
+        let phases = match self.phases.lock() {
+            Ok(mut phases) => {
+                if phases.last().is_none_or(|&(last, _)| last != phase) { phases.push((phase, seconds)); }
+                phases.iter().map(|&(phase, at)| serde_json::json!({"phase": phase_name(phase), "seconds": at}))
+                    .collect::<Vec<_>>()
+            }
+            Err(_) => Vec::new(),
+        };
+        let report = self.served_report.lock().map(|report| *report).unwrap_or_default();
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime phase {} after {seconds:.1} s", phase_name(phase));
+        cache::store_phase(&self.bytes, &serde_json::json!({"executable": cache::executable(),
+            "phase": phase_name(phase), "phases": phases,
+            "served": {"answers": report[0], "device_calls": report[1], "cpu_calls": report[2],
+                "read_only_h2d_bytes": report[3], "other_h2d_bytes": report[4]}}));
+    }
+
+    /// One answered work of the serving phase: its device calls, the bound
+    /// calls that ran their CPU bodies, and the host-to-device bytes of
+    /// read-only (constant) and other inputs. The record follows at every
+    /// power-of-two answer.
+    fn report_served(&self, deployed: &Deployed) {
+        let moved = deployed.resident.lock().map(|resident| resident.moved()).unwrap_or_default();
+        let now = [0, self.served.load(Ordering::Acquire), self.declined.load(Ordering::Acquire), moved.0, moved.1];
+        let Ok(mut last) = self.served_report.lock() else { return };
+        let answers = last[0] + 1;
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime served work {answers}: {} device calls, {} bound calls on their CPU bodies, \
+            {} B read-only and {} B other host-to-device", now[1] - last[1], now[2] - last[2], now[3] - last[3],
+            now[4] - last[4]);
+        *last = [answers, now[1], now[2], now[3], now[4]];
+        drop(last);
+        if answers.is_power_of_two() { self.record_phase(); }
+    }
+
     /// Warm-up ends: guest file reads leave this execution's concern.
     fn stop_observing(&self) {
         if self.observing.swap(false, Ordering::AcqRel) { OBSERVERS.fetch_sub(1, Ordering::AcqRel); }
+    }
+
+    /// From here on this execution may hold device bytes.
+    fn hold_devices(&self) {
+        if !self.devices.swap(true, Ordering::AcqRel) { DEVICES.fetch_add(1, Ordering::AcqRel); }
     }
 }
 
 impl Drop for Execution {
     fn drop(&mut self) {
         self.stop_observing();
-        DEVICES.fetch_sub(1, Ordering::AcqRel);
+        if self.devices.load(Ordering::Acquire) { DEVICES.fetch_sub(1, Ordering::AcqRel); }
         protect::unregister(self);
     }
 }
@@ -802,15 +1052,19 @@ struct DirtyOutput {
     input: bool,
 }
 
-/// One host-held input at the end of its latest call: every page closed or
-/// sealed. A guest or kernel write to it opens a page first.
-#[derive(Clone, Copy)]
+/// One host-held input at the end of its latest call. A guest or kernel
+/// write to a closed or sealed page of it opens the page first, and every
+/// opening stamps the page.
+#[derive(Clone)]
 struct Watched {
     bytes: u64,
     /// The page table's open sequence then.
     seq: u64,
     /// The seal epoch then when every page was sealed, else `u64::MAX`.
     epoch: u64,
+    /// Page ranges open then: the guest may write them unstamped, so the
+    /// input reads as written there.
+    open: Vec<(usize, usize)>,
 }
 
 /// The active page table and the tables emitted code may still read.
@@ -823,6 +1077,11 @@ struct PageTables {
 struct CallContext {
     execution: Arc<Execution>,
     callee: u32,
+    /// The candidate's ordinal in the execution's profile.
+    ordinal: usize,
+    protocol: Protocol,
+    /// The record of the call site.
+    caller: u32,
 }
 
 pub(crate) struct OffloadModule {
@@ -836,20 +1095,37 @@ pub(crate) struct OffloadModule {
 
 impl OffloadModule {
     pub fn bindings(&self) -> &[OffloadBinding] { &self.bindings }
+    #[cfg(feature = "tracing")]
     pub fn call_count(&self) -> usize { self.bindings.len() }
 
-    /// The guest answered one work: the first answer after traced hinted
-    /// calls ends the warm-up and starts the deployment.
+    pub(crate) fn resident_phase(&self) -> crate::ResidentPhase {
+        let port = self.execution.as_ref().map(|execution| match execution.phase.load(Ordering::Acquire) {
+            SERVING => crate::ResidentPhase::Serving,
+            CPU_ONLY => crate::ResidentPhase::Cpu,
+            _ => crate::ResidentPhase::Warming,
+        }).unwrap_or(crate::ResidentPhase::Cpu);
+        #[cfg(all(feature = "npu", target_os = "linux"))]
+        if let Some(linear) = &self.linear {
+            let phase = linear.resident_phase();
+            if phase == crate::ResidentPhase::Serving || port == crate::ResidentPhase::Cpu { return phase; }
+        }
+        port
+    }
+
+    /// The guest answered one work: the first answer after candidate calls
+    /// ranks the candidates, and the first answer after traced buckets ends
+    /// the warm-up and starts the deployment.
     pub fn answered(&self) {
         #[cfg(all(feature = "npu", target_os = "linux"))]
         if let Some(linear) = &self.linear { linear.answered(); }
         let Some(execution) = &self.execution else { return };
+        if profile::holds_open() { profile::leave_all(); }
         // Host operations of the answered work have finished with its memory.
         if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
         // Device calls the answered work queued finish before the next work.
         if let Some(deployed) = execution.deployed.get() {
             if let Ok(mut resident) = deployed.resident.lock() {
-                if let Err(error) = resident.flush() { std::eprintln!("Polytime queued device calls: {error}"); }
+                if let Err(error) = resident.flush() { { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime queued device calls: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }; }
             }
         }
         let answers = execution.answers.fetch_add(1, Ordering::Relaxed) + 1;
@@ -861,9 +1137,11 @@ impl OffloadModule {
                 protect::STEPS.load(Ordering::Relaxed), protect::PROTECTS.load(Ordering::Relaxed),
                 protect::INVOKE_NANOS.load(Ordering::Relaxed)];
             if let Ok(mut last) = execution.reported.lock() {
+                #[cfg(feature = "tracing")]
                 let delta = core::array::from_fn::<u64, 7, _>(|index| now[index] - last[index]);
                 *last = now;
-                std::eprintln!("Polytime answer {answers}: {} device calls in {:.3} ms ({:.3} ms in the resident \
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime answer {answers}: {} device calls in {:.3} ms ({:.3} ms in the resident \
                     invocation), {} guest faults in {:.3} ms, \
                     {} single steps, {} protection changes, by site {:?}, faults by path {:?}", delta[0],
                     delta[1] as f64 / 1e6, delta[6] as f64 / 1e6, delta[2], delta[3] as f64 / 1e6, delta[4], delta[5],
@@ -871,41 +1149,94 @@ impl OffloadModule {
                     protect::REASONS.iter().map(|reason| reason.swap(0, Ordering::Relaxed)).collect::<Vec<_>>());
             }
         }
+        #[cfg(feature = "tracing")]
         if protect::tracing() && execution.deployed.get().is_some() { execution.trace_hot(answers); }
         // Hot pages belong to the answered work: the next work heats the
         // pages its own accesses touch beside device bytes.
         if let Ok(mut hot) = execution.hot.lock() { hot.clear(); }
         if execution.lazy && execution.deployed.get().is_some() && answers.is_power_of_two() {
-            std::eprintln!("Polytime host visibility after {answers} answers: {} page faults ({} outside records, \
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime host visibility after {answers} answers: {} page faults ({} outside records, \
                 {} single steps), {} runtime page opens, {} protection changes", protect::FAULTS.load(Ordering::Relaxed),
                 protect::SHARED.load(Ordering::Relaxed), protect::STEPS.load(Ordering::Relaxed),
                 protect::OPENS.load(Ordering::Relaxed), protect::PROTECTS.load(Ordering::Relaxed));
         }
+        match execution.phase.load(Ordering::Acquire) {
+            PROFILING => { execution.rank(); return; }
+            SERVING => if let Some(deployed) = execution.deployed.get() { execution.report_served(deployed); },
+            _ => {}
+        }
         let Ok(mut observed) = execution.observed.lock() else { return };
-        let ended = core::mem::take(&mut observed.active)
-            && observed.callees.values().any(|callee| !callee.buckets.is_empty());
+        // Observation ends with a work that traced no new bucket of a callee
+        // computing operator rows, once any bucket exists, or after
+        // OBSERVE_WORKS such works: a later work may enter a step the
+        // first one left out (a prompt the guest prefills).
+        let active = core::mem::take(&mut observed.active);
+        let traced = core::mem::take(&mut observed.row_traces);
+        let any = observed.callees.values().any(|callee| !callee.buckets.is_empty());
+        if active && any { observed.works += 1; }
+        // A selected candidate computing operator rows that the profiled
+        // work entered, untraced and never met inside a covering call, keeps
+        // the observation open: a later work may enter it.
+        let pending = (0..execution.profile.records.len()).filter(|&ordinal| execution.profile.selected(ordinal)
+            && execution.profile.calls[ordinal].load(Ordering::Acquire) > 0
+            && !observed.covered.contains(&ordinal)
+            && execution.closures.get(ordinal).is_some_and(|closure|
+                polytime_machine_npu::compiler::source::computes_rows(&execution.image, closure))
+            && observed.callees.get(&execution.profile.records[ordinal]).is_none_or(|callee|
+                callee.buckets.is_empty() && callee.failure.is_none() && callee.refused.is_empty()))
+            .count();
+        let ended = active && any && ((traced == 0 && pending == 0) || observed.works >= OBSERVE_WORKS);
+        #[cfg(feature = "tracing")]
+        let observed_works = observed.works;
         // The guest may reuse the bytes of the last traced call after it
-        // answered; that call's capture stays incomplete.
+        // answered; a capture still pending stays incomplete.
         observed.pending = None;
         drop(observed);
-        if ended && execution.phase.compare_exchange(OBSERVING, DEPLOYING, Ordering::AcqRel,
+        if ended && execution.phase.compare_exchange(OBSERVING, PLANNING, Ordering::AcqRel,
             Ordering::Acquire).is_ok() {
+            execution.record_phase();
             execution.stop_observing();
-            std::eprintln!("Polytime warm-up ends with the first answered work that made hinted calls; \
-                the deployment starts");
-            let execution = execution.clone();
-            if let Err(error) = std::thread::Builder::new().name("polytime-npu-deploy".into())
-                .spawn(move || deploy(&execution)) {
-                std::eprintln!("Polytime deployment thread: {error}");
+            execution.store_warm_up();
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime warm-up ends after {} observed works, the last tracing no new stage that \
+                computes operator rows; the deployment starts", observed_works);
+            let deploying = execution.clone();
+            match std::thread::Builder::new().name("polytime-npu-deploy".into()).spawn(move || deploy(&deploying)) {
+                Ok(handle) => if let Ok(mut held) = execution.deploying.lock() { *held = Some(handle); },
+                Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime deployment thread: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+            }
+            // A host that requests resident placement waits at the work
+            // boundary, while the captured guest memory stays available.
+            if std::env::var_os("POLYTIME_NPU_WAIT").is_some_and(|value| value != "0") {
+                let handle = execution.deploying.lock().ok().and_then(|mut held| held.take());
+                if let Some(handle) = handle && handle.join().is_err() {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::warn!("Polytime deployment worker panicked");
+                }
             }
         }
     }
 
-    /// A guest work ends: device bytes it left come back.
-    pub fn release_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
+    /// A guest work ends: device bytes it left come back. With `last`, the
+    /// guest memory itself leaves: a deployment that reads the bytes the
+    /// warm-up observed there stops at its next phase, and the memory waits
+    /// for it.
+    pub fn release_guest_memory(&self, memory: *mut u8, capacity: usize, last: bool) -> Result<(), String> {
         #[cfg(all(feature = "npu", target_os = "linux"))]
         if let Some(linear) = &self.linear { linear.release_guest_memory(); }
         let Some(execution) = &self.execution else { return Ok(()) };
+        let observed = || execution.observed.lock().is_ok_and(|observed| observed.callees.values()
+            .flat_map(|callee| callee.buckets.values()).any(|bucket| bucket.guest == memory as usize));
+        if last && observed() {
+            execution.leaving.store(true, Ordering::Release);
+            let handle = execution.deploying.lock().ok().and_then(|mut held| held.take());
+            if let Some(handle) = handle {
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime deployment waits: the guest memory the warm-up observed leaves");
+                let _ = handle.join();
+            }
+        }
         if let Ok(mut observed) = execution.observed.lock() { observed.pending = None; }
         if !execution.lazy { return Ok(()); }
         if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
@@ -920,8 +1251,139 @@ impl OffloadModule {
 }
 
 impl Execution {
+    /// Whether the log names candidate `ordinal`'s covered arrival now: once
+    /// per candidate.
+    fn covered_once(&self, ordinal: usize) -> bool {
+        self.covered_named.lock().is_ok_and(|mut named| named.insert(ordinal))
+    }
+
     fn tracer(&self) -> Result<&Tracer, String> {
-        self.tracer.get_or_init(|| Tracer::new(&self.image, &self.bytes)).as_ref().map_err(Clone::clone)
+        self.tracer.get_or_init(|| Tracer::new(&self.image)).as_ref().map_err(Clone::clone)
+    }
+
+    fn name(&self, record: u32) -> String {
+        self.image.record_name(record).unwrap_or("").into()
+    }
+
+    fn profile_json(&self) -> serde_json::Value { self.profile.json(&|record| self.name(record)) }
+
+    /// The profiled work answered: the candidates whose inclusive time
+    /// reaches [`profile::share`] of the outermost candidate time are
+    /// selected, the profile lands in the fs root, and the next work traces.
+    fn rank(&self) {
+        let outer = self.profile.outer.load(Ordering::Acquire);
+        if outer == 0 { return; }
+        let ranked = self.profile.ranking();
+        for &ordinal in &ranked { self.profile.selected[ordinal].store(true, Ordering::Release); }
+        cache::store_profile(&self.bytes, &self.profile_json());
+        #[cfg(feature = "tracing")]
+        let shown = ranked.iter().map(|&ordinal| format!("{} ({}, {} calls, {:.3} s)", self.profile.records[ordinal],
+            self.name(self.profile.records[ordinal]), self.profile.calls[ordinal].load(Ordering::Acquire),
+            self.profile.nanos[ordinal].load(Ordering::Acquire) as f64 / 1e9)).collect::<Vec<_>>();
+        if ranked.is_empty() {
+            self.enter(CPU_ONLY);
+            self.stop_observing();
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime warm-up profile: zero candidates reach 1/{} of {:.3} s of candidate time; \
+                candidate calls keep their CPU bodies", profile::share(), outer as f64 / 1e9);
+            return;
+        }
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime warm-up profile: {} candidates reach 1/{} of {:.3} s of candidate time and trace \
+            from the next work: {}", ranked.len(), profile::share(), outer as f64 / 1e9, shown.join(", "));
+        self.enter(OBSERVING);
+    }
+
+    /// The warm-up's bucket plans and its profile land in the fs root.
+    fn store_warm_up(&self) {
+        let rows = match self.observed.lock() {
+            Ok(observed) => observed.callees.iter().flat_map(|(&callee, observed)| observed.buckets.iter()
+                .map(move |(key, bucket)| (callee, observed, key, bucket))).map(|(callee, observed, key, bucket)| {
+                    let variant = &observed.variants[key[0] as usize];
+                    serde_json::json!({"callee": callee, "entry": self.name(callee), "key": key,
+                        "protocol": variant.protocol.name(),
+                        "paths": variant.paths.iter().map(WordPath::json).collect::<Vec<_>>(),
+                        "values": variant.values.iter().collect::<Vec<_>>(),
+                        "addresses": variant.addresses.iter().collect::<Vec<_>>(),
+                        "words": bucket.bucket.words, "steps": bucket.bucket.trace.steps,
+                        "evaluated": bucket.bucket.trace.evaluated, "capture": bucket.capture.complete,
+                        "stage": bucket.plan.stage})
+                }).collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        cache::store_warm_up(&self.bytes, &serde_json::json!({"buckets": rows}), &self.profile_json());
+    }
+
+    /// The bound call of candidate `ordinal` that arrived at `stack` returned:
+    /// a capture it left pending takes the bytes the call left.
+    fn complete_pending(&self, ordinal: usize, stack: u64) {
+        let Ok(mut observed) = self.observed.lock() else { return };
+        if !observed.pending.as_ref().is_some_and(|pending| pending.ordinal == ordinal && pending.stack == stack) {
+            return;
+        }
+        let Some(pending) = observed.pending.take() else { return };
+        let mut after = Vec::with_capacity(pending.ranges.len() + pending.fresh.len());
+        for &(output, port, address, bytes) in &pending.ranges {
+            match guest_slice(pending.memory as *const u8, pending.capacity, address as i64, bytes) {
+                Ok(held) => after.push((output, port, held.to_vec())),
+                Err(_) => return,
+            }
+        }
+        // A fresh port's bytes lie where the call left the buffer's address;
+        // a buffer inside another reads its address there once that one's
+        // address is known.
+        let mut addresses = vec![None::<u64>; pending.fresh.len()];
+        for _ in 0..=pending.fresh.len() {
+            for (index, &(_, at, _, pointer)) in pending.fresh.iter().enumerate() {
+                if addresses[index].is_some() { continue; }
+                let at = match at {
+                    FreshAt::Guest(at) => at,
+                    FreshAt::Inside(container, offset) => match addresses.get(container).copied().flatten() {
+                        Some(base) => base.wrapping_add(offset),
+                        None => continue,
+                    },
+                };
+                let Ok(word) = guest_slice(pending.memory as *const u8, pending.capacity, at as i64, pointer as u64)
+                    else { return };
+                let mut address = [0u8; 8];
+                address[..pointer].copy_from_slice(word);
+                addresses[index] = Some(u64::from_le_bytes(address));
+            }
+        }
+        for (&(port, _, bytes, _), address) in pending.fresh.iter().zip(&addresses) {
+            let Some(address) = address else { return };
+            match guest_slice(pending.memory as *const u8, pending.capacity, *address as i64, bytes) {
+                Ok(held) => after.push((true, port, held.to_vec())),
+                Err(_) => return,
+            }
+        }
+        if let Some(bucket) = observed.callees.get_mut(&pending.callee)
+            .and_then(|callee| callee.buckets.get_mut(&pending.key)) {
+            bucket.capture.after = after;
+            bucket.capture.complete = true;
+        }
+    }
+
+    /// The words of a live call along one variant's paths. Device-held bytes
+    /// under an argument array word or a structure field come back first.
+    fn live_words(&self, deployed: &Deployed, variant: &Variant, arrival: Arrival, memory: *mut u8, capacity: usize)
+        -> Result<Option<Vec<u64>>, String>
+    {
+        let words_at = arrival.registers()[0];
+        for _ in 0..=variant.paths.len() {
+            let Some(words) = arrival.words(variant.protocol, &variant.paths, memory, capacity) else { return Ok(None) };
+            if !self.lazy { return Ok(Some(words)); }
+            let mut dirty = self.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
+            let held = polytime_machine_npu::compiler::trace::locations(&variant.paths, &words, words_at).into_iter().flatten()
+                .map(|(at, bytes)| (memory as u64 + at, u64::from(bytes)))
+                .filter(|&(at, bytes)| dirty.iter().any(|output|
+                    at < output.address.saturating_add(output.bytes as u64) && output.address < at + bytes))
+                .collect::<Vec<_>>();
+            if held.is_empty() { return Ok(Some(words)); }
+            let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+            for (at, bytes) in held { self.materialize(&mut dirty, &mut **resident, at, bytes as usize)?; }
+        }
+        Err("argument words stay on the device".into())
     }
 
     fn establish_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
@@ -951,6 +1413,35 @@ impl Execution {
         self.page_pointer.store(table.starts.as_ptr().cast_mut(), Ordering::Release);
         self.guest_base.store(memory as u64, Ordering::Release);
         Ok(())
+    }
+
+    /// The guest memory the latest calls ran in leaves this execution: its
+    /// sealed pages open, its watches, hot pages and host ranges go, and its
+    /// page table retires, so the next call establishes its own memory.
+    fn leave_guest_memory(&self) {
+        self.unseal(None);
+        if let Ok(mut hot) = self.hot.lock() { hot.clear(); }
+        if let Ok(mut ranges) = self.host_ranges.lock() { ranges.clear(); }
+        if let Ok(mut rides) = self.rides.lock() { rides.clear(); }
+        if let Ok(mut watched) = self.watched.lock() { watched.clear(); }
+        let Ok(mut tables) = self.page_tables.lock() else { return };
+        self.guest_base.store(0, Ordering::Release);
+        self.guest_bytes.store(0, Ordering::Release);
+        self.page_count.store(0, Ordering::Release);
+        self.page_pointer.store(core::ptr::null_mut(), Ordering::Release);
+        self.table.store(core::ptr::null_mut(), Ordering::Release);
+        if let Some(active) = tables.active.take() { tables.retired.push(active); }
+    }
+
+    /// A deployment that serves nothing leaves: its device groups close and
+    /// every guest page it touched opens.
+    fn withdraw(&self) {
+        if let Some(deployed) = self.deployed.get() {
+            if let Ok(mut dirty) = self.dirty.lock() { dirty.clear(); }
+            if let Ok(mut resident) = deployed.resident.lock() { *resident = Box::new(Withdrawn); }
+        }
+        self.leave_guest_memory();
+        if self.devices.swap(false, Ordering::AcqRel) { DEVICES.fetch_sub(1, Ordering::AcqRel); }
     }
 
     fn table(&self) -> Option<&PageTable> {
@@ -988,10 +1479,17 @@ impl Execution {
         let last = last.min(table.len());
         let mut page = first;
         while page < last {
-            if !table.is_closed(page) { page += 1; continue; }
+            if table.state(page) == OPEN { page += 1; continue; }
             let start = page;
-            while page < last && table.is_closed(page) { page += 1; }
-            if protect::protect(base, start, page - start, OPEN, site) { table.set(start..page, OPEN); }
+            let mut sealed = false;
+            while page < last && table.state(page) != OPEN { sealed |= table.state(page) == SEALED; page += 1; }
+            // A sealed page that opens loses its seal: its inputs take the
+            // write scan at their next call.
+            if sealed { self.lose_seal(start, page); }
+            if protect::protect(base, start, page - start, OPEN, site) {
+                table.set(start..page, OPEN);
+                table.stamp(start..page);
+            }
             opened = true;
             if let Ok(mut touched) = self.touched.lock() { touched.push((start, page)); }
         }
@@ -1025,9 +1523,15 @@ impl Execution {
     /// holds device bytes.
     fn close_stepped(&self, page: usize) {
         let Some(table) = self.table() else { return };
-        if page < table.len() && table.covered(page) && table.state(page) == OPEN
-            && protect::protect(self.guest_base.load(Ordering::Acquire), page, 1, CLOSED, protect::STEP) {
+        // The page closes after any runtime operation on the records (a
+        // download into the page) ends: the step's thread holds none of
+        // them.
+        let _records = self.dirty.lock();
+        if page < table.len() && table.covered(page) && table.state(page) == OPEN {
             table.set(page..page + 1, CLOSED);
+            if !protect::protect(self.guest_base.load(Ordering::Acquire), page, 1, CLOSED, protect::STEP) {
+                table.set(page..page + 1, OPEN);
+            }
         }
     }
 
@@ -1037,8 +1541,17 @@ impl Execution {
         let epoch = self.seal_epoch.load(Ordering::Acquire);
         let Ok(mut watched) = self.watched.lock() else { return false };
         let Some(entry) = watched.get_mut(&address).filter(|entry| entry.bytes == bytes) else { return false };
+        // Pages open at the watch read as written.
+        if !entry.open.is_empty() { return false; }
         if entry.epoch == epoch { return true; }
         let (Some(table), Some((first, last))) = (self.table(), self.pages_of(address, bytes)) else { return false };
+        // Every seal lost since the entry's epoch lies off its pages: the
+        // pages stay sealed.
+        if entry.epoch != u64::MAX && switched_on("POLYTIME_SEAL_LOG")
+            && self.seal_log.clear_of(entry.epoch, epoch, first, last) {
+            entry.epoch = epoch;
+            return true;
+        }
         match table.kept(first..last.min(table.len()), entry.seq) {
             Some(sealed) => {
                 if sealed { entry.epoch = epoch; }
@@ -1048,18 +1561,51 @@ impl Execution {
         }
     }
 
+    /// Byte ranges of the watched input at `address` whose pages opened since
+    /// its previous call; `None` for an input outside the watch.
+    fn written_ranges(&self, address: u64, bytes: u64) -> Option<Vec<(u64, u64)>> {
+        let (seq, open) = self.watched.lock().ok()?.get(&address).filter(|entry| entry.bytes == bytes)
+            .map(|entry| (entry.seq, entry.open.clone()))?;
+        let (table, (first, last)) = (self.table()?, self.pages_of(address, bytes)?);
+        let base = self.guest_base.load(Ordering::Acquire);
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for page in first..last.min(table.len()) {
+            let held_open = open.iter().any(|&(start, end)| start <= page && page < end);
+            if !held_open && table.state(page) != OPEN && table.opened_at[page].load(Ordering::Acquire) <= seq {
+                continue;
+            }
+            let start = (base + page as u64 * PAGE).saturating_sub(address);
+            let end = (base + (page as u64 + 1) * PAGE - address).min(bytes);
+            match ranges.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ => ranges.push((start, end)),
+            }
+        }
+        Some(ranges)
+    }
+
     /// Record a host-held input at the end of its call: watched while every
     /// page is closed or sealed.
     fn watch(&self, address: u64, bytes: u64, seq: u64) {
         let (Some(table), Some((first, last))) = (self.table(), self.pages_of(address, bytes)) else { return };
         let Ok(mut watched) = self.watched.lock() else { return };
-        match table.kept(first..last.min(table.len()), seq) {
-            Some(sealed) => {
-                let epoch = if sealed { self.seal_epoch.load(Ordering::Acquire) } else { u64::MAX };
-                watched.insert(address, Watched { bytes, seq, epoch });
+        // An input with pages open still takes its watch, those pages
+        // marked: its next call compares them and the pages opened since
+        // `seq` alone (`written_ranges`).
+        let last = last.min(table.len());
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        for page in first..last {
+            if table.state(page) != OPEN && table.opened_at[page].load(Ordering::Acquire) <= seq { continue; }
+            match open.last_mut() {
+                Some(range) if range.1 == page => range.1 = page + 1,
+                _ => open.push((page, page + 1)),
             }
-            None => { watched.remove(&address); }
         }
+        let epoch = match (open.is_empty(), table.kept(first..last, seq)) {
+            (true, Some(true)) => self.seal_epoch.load(Ordering::Acquire),
+            _ => u64::MAX,
+        };
+        watched.insert(address, Watched { bytes, seq, epoch, open });
     }
 
     /// The page table's open sequence now.
@@ -1078,7 +1624,8 @@ impl Execution {
             if table.state(page) != OPEN || table.covered(page) { page += 1; continue; }
             let start = page;
             while page < last && table.state(page) == OPEN && !table.covered(page) { page += 1; }
-            if protect::protect(base, start, page - start, SEALED, protect::SEAL) { table.set(start..page, SEALED); }
+            table.set(start..page, SEALED);
+            if !protect::protect(base, start, page - start, SEALED, protect::SEAL) { table.set(start..page, OPEN); }
         }
     }
 
@@ -1100,12 +1647,20 @@ impl Execution {
                     let start = page;
                     while page < last && table.state(page) == SEALED { page += 1; }
                     opened = true;
+                    self.seal_log.record(self.seal_epoch.load(Ordering::Acquire) + 1, start, page);
                     if protect::protect(base, start, page - start, OPEN, protect::SEAL) { table.set(start..page, OPEN); table.stamp(start..page); }
                 }
             }
             false
         });
         if opened { self.seal_epoch.fetch_add(1, Ordering::AcqRel); }
+    }
+
+    /// Sealed pages `[first, last)` lose their seal: the epoch advances and
+    /// the log keeps their range.
+    fn lose_seal(&self, first: usize, last: usize) {
+        let epoch = self.seal_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.seal_log.record(epoch, first, last);
     }
 
     /// Close every touched page that holds device bytes and open every
@@ -1164,12 +1719,15 @@ impl Execution {
                     page += 1;
                 }
                 // A sealed page that closes loses its seal.
-                if sealed { self.seal_epoch.fetch_add(1, Ordering::AcqRel); }
-                let state = if want { CLOSED } else { OPEN };
-                if protect::protect(base, start, page - start, state, if want { protect::SETTLE_CLOSE } else { protect::SETTLE_OPEN }) {
-                    table.set(start..page, state);
-                } else if want && declined.is_none() {
-                    declined = Some((base + start as u64 * PAGE, (page - start) * PAGE as usize));
+                if sealed { self.lose_seal(start, page); }
+                if want {
+                    table.set(start..page, CLOSED);
+                    if !protect::protect(base, start, page - start, CLOSED, protect::SETTLE_CLOSE) {
+                        table.set(start..page, OPEN);
+                        if declined.is_none() { declined = Some((base + start as u64 * PAGE, (page - start) * PAGE as usize)); }
+                    }
+                } else if protect::protect(base, start, page - start, OPEN, protect::SETTLE_OPEN) {
+                    table.set(start..page, OPEN);
                 }
             }
         }
@@ -1181,19 +1739,24 @@ impl Execution {
     /// back and the page opens. `None` for an address outside the closed
     /// pages of this execution.
     fn resolve_fault(&self, address: u64, site: u64, context: *mut core::ffi::c_void) -> Option<protect::Fault> {
+        #[cfg(not(feature = "tracing"))] crate::unsaid(&site);
         if !self.lazy { return None; }
         let table = self.table()?;
         let (page, _) = self.pages_of(address, 1)?;
         if page >= table.len() { return None; }
         let base = self.guest_base.load(Ordering::Acquire);
         match table.state(page) {
-            CLOSED => {}
+            CLOSED => protect::settled(),
+            // Pages close in the table before the kernel and open in the
+            // kernel before the table: an open page faulted while it was
+            // closed, and the access runs again.
+            OPEN => return protect::reopened(address).then_some(protect::Fault::Resolved),
             SEALED => {
                 // A write reaches a read-only input: the page opens and the
                 // inputs on it observe the write at their next call.
                 if !protect::protect(base, page, 1, OPEN, protect::FAULT) { return Some(protect::Fault::Failed); }
                 table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
-                self.seal_epoch.fetch_add(1, Ordering::AcqRel);
+                self.lose_seal(page, page + 1);
                 return Some(protect::Fault::Resolved);
             }
             _ => return None,
@@ -1201,7 +1764,7 @@ impl Execution {
         if protect::busy() {
             // The runtime reads or writes host bytes it owns this call.
             if !protect::protect(base, page, 1, OPEN, protect::FAULT) { return Some(protect::Fault::Failed); }
-            table.set(page..page + 1, OPEN);
+            table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
             let slot = self.opened_count.fetch_add(1, Ordering::AcqRel);
             if let Some(entry) = self.opened.get(slot) { entry.store(page, Ordering::Release); }
             protect::OPENS.fetch_add(1, Ordering::Relaxed);
@@ -1241,17 +1804,28 @@ impl Execution {
                 && protect::protect(base, page, 1, OPEN, protect::STEP) {
                 table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
                 if unsafe { protect::step(context, self, page) } {
+                    #[cfg(feature = "tracing")]
                     if protect::tracing() { self.trace_step(page, address, site, &on_page); }
                     return Ok(true);
                 }
-                if protect::protect(base, page, 1, CLOSED, protect::STEP) { table.set(page..page + 1, CLOSED); }
+                table.set(page..page + 1, CLOSED);
+                if !protect::protect(base, page, 1, CLOSED, protect::STEP) { table.set(page..page + 1, OPEN); }
             }
             if protect::tracing() {
                 let count = protect::FAULTS.load(Ordering::Relaxed);
                 if count <= 600 {
-                    std::eprintln!("Polytime host visibility fault {count}: address {address:#x} instruction {site:#x} \
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime host visibility fault {count}: address {address:#x} instruction {site:#x} \
                         inside {inside} page records {:?}", on_page.iter().map(|held| (held.port_base, held.address,
                         held.bytes, held.stage, held.port, held.input)).collect::<Vec<_>>());
+                }
+            }
+            // The guest reads an output this call left on the device: later
+            // calls of its stage bring that port back at once.
+            if inside && let Ok(mut read) = self.read_outputs.lock() {
+                for held in on_page.iter().filter(|held| !held.input && held.address <= address
+                    && address < held.address.saturating_add(held.bytes as u64)) {
+                    read.insert((held.stage, held.port));
                 }
             }
             self.materialize(&mut dirty, &mut **resident, start, PAGE as usize)?;
@@ -1268,7 +1842,9 @@ impl Execution {
         match resolved {
             Ok(Ok(_)) => Some(protect::Fault::Resolved),
             Ok(Err(error)) => {
-                std::eprintln!("Polytime host visibility fault at {address:#x}: {error}");
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime host visibility fault at {address:#x}: {error}");
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
                 Some(protect::Fault::Failed)
             }
             Err(_) => Some(protect::Fault::Failed),
@@ -1331,7 +1907,7 @@ impl Execution {
             while let Some(piece) = dirty.iter().find(|held| held.port_base == identity).copied() {
                 self.materialize(dirty, resident, piece.address, piece.bytes)?;
             }
-            resident.invalidate(identity);
+            resident.retire(identity);
         }
         Ok(())
     }
@@ -1440,6 +2016,7 @@ impl Execution {
     /// `POLYTIME_HOST_VISIBILITY_TRACE`: one line per stepped guest access
     /// (guest offsets, the faulting instruction's object and offset, the
     /// records on its page).
+    #[cfg(feature = "tracing")]
     fn trace_step(&self, page: usize, address: u64, site: u64, on_page: &[DirtyOutput]) {
         let count = protect::STEPS.load(Ordering::Relaxed);
         if count > TRACED_STEPS { return; }
@@ -1451,7 +2028,7 @@ impl Execution {
             (name(info.dli_fname), site.wrapping_sub(info.dli_fbase as u64), name(info.dli_sname))
         } else { (String::new(), site, String::new()) };
         let base = self.guest_base.load(Ordering::Acquire);
-        std::eprintln!("Polytime host visibility step {count}: answer {} call {} page {page} guest {:#x} \
+        ::tracing::info!("Polytime host visibility step {count}: answer {} call {} page {page} guest {:#x} \
             instruction {object}+{offset:#x} {symbol} records {:?}", self.answers.load(Ordering::Relaxed),
             self.calls.load(Ordering::Relaxed), address.wrapping_sub(base), on_page.iter().map(|held|
                 (held.port_base.wrapping_sub(base), held.address.wrapping_sub(base), held.bytes, held.stage,
@@ -1469,11 +2046,12 @@ impl Execution {
 
     /// `POLYTIME_HOST_VISIBILITY_TRACE`: the hot pages and the record pieces
     /// that rode along during the answered work.
+    #[cfg(feature = "tracing")]
     fn trace_hot(&self, answer: u64) {
         let hot = self.hot.lock().map(|hot| hot.clone()).unwrap_or_default();
         let rides = self.rides.lock().map(|mut rides| core::mem::take(&mut *rides)).unwrap_or_default();
         let (count, bytes) = rides.values().fold((0, 0), |(count, bytes), held| (count + held.0, bytes + held.1));
-        std::eprintln!("Polytime hot pages after answer {answer}: {} pages {hot:?}; {count} riding pieces, {bytes} B; \
+        ::tracing::info!("Polytime hot pages after answer {answer}: {} pages {hot:?}; {count} riding pieces, {bytes} B; \
             by (page, stage, port, input): {:?}", hot.len(), rides.iter().collect::<Vec<_>>());
     }
 
@@ -1495,6 +2073,8 @@ unsafe extern "C" fn resident_host_access(context: *const CallContext,
     let options = crate::global::machine_options();
     if context.is_null() { return u64::from(options.status_trapped); }
     let execution = unsafe { &(*context).execution };
+    // Device bytes exist only behind a deployment.
+    if execution.deployed.get().is_none() { return 0; }
     let _busy = Busy::enter();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
@@ -1528,7 +2108,7 @@ unsafe extern "C" fn resident_host_access(context: *const CallContext,
     }));
     match result {
         Ok(Ok(())) => 0,
-        Ok(Err(error)) => { std::eprintln!("resident host access: {error}"); u64::from(options.status_trapped) },
+        Ok(Err(error)) => { { #[cfg(feature = "tracing")] ::tracing::warn!("resident host access: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }; u64::from(options.status_trapped) },
         Err(_) => u64::from(options.status_trapped),
     }
 }
@@ -1552,104 +2132,128 @@ fn guest_slice<'a>(memory: *const u8, capacity: usize, address: i64, bytes: u64)
 
 /// Guest address of one port of a call: the lead word's value plus the
 /// port start.
-fn port_address(words: &[u64], port: &polytime_fxb_compiler::hinted::PortPlan) -> i64 {
+fn port_address(words: &[u64], port: &polytime_machine_npu::compiler::trace::PortPlan) -> i64 {
     words[port.words[0].0 as usize] as i64 + port.start
 }
 
-/// Observe one call of a bound callee before its CPU body runs: complete the
-/// capture of the previous traced call, trace a call of a new bucket, and
-/// capture the host bytes of a bucket that holds no complete capture yet.
-fn observe(context: &CallContext, file: *mut u64, memory: *mut u8, capacity: usize) -> Result<(), String> {
+/// Observe one call of a selected candidate before its CPU body runs: trace
+/// a call of a new bucket, and capture the host bytes of a bucket that holds
+/// no complete capture yet; the capture completes when the call returns
+/// ([`Execution::complete_pending`]). Answers whether a plan of the call's
+/// bucket covers the call.
+fn observe(context: &CallContext, arrival: Arrival, memory: *mut u8, capacity: usize) -> Result<bool, String> {
     let execution = &context.execution;
     let mut observed = execution.observed.lock().map_err(|_| "observation lock")?;
     observed.active = true;
     let sequence = observed.calls;
     observed.calls += 1;
-    if let Some(pending) = observed.pending.take() {
-        let mut after = Vec::with_capacity(pending.ranges.len());
-        for &(output, port, address, bytes) in &pending.ranges {
-            after.push((output, port, guest_slice(memory, capacity, address as i64, bytes)?.to_vec()));
-        }
-        if let Some(bucket) = observed.callees.get_mut(&pending.callee)
-            .and_then(|callee| callee.buckets.get_mut(&pending.key)) {
-            bucket.capture.after = after;
-            bucket.capture.complete = true;
-        }
-    }
-    let words_at = unsafe { *file };
-    let words = read_words(memory, capacity, words_at, polytime_fxb_compiler::hinted::MAX_WORDS)?;
-    let Observed { callees, constants, named, .. } = &mut *observed;
+    let Observed { callees, constants, named, pending, row_traces, .. } = &mut *observed;
     let callee = callees.entry(context.callee).or_default();
-    if callee.failure.is_some() { return Ok(()); }
-    // A call whose values under one known word set equal a traced call's
-    // follows that call's control flow, and so its word set.
-    let known = callee.masks.iter().map(|&mask| variant_key(&words, mask)).collect::<Vec<_>>();
-    if known.iter().any(|key| callee.refused.contains_key(key)) { return Ok(()); }
-    if let Some(bucket) = known.iter().filter_map(|key| callee.buckets.get(key))
-        .find(|bucket| bucket.capture.complete) {
-        note_constants(constants, named, &bucket.plan, &words, memory as u64, sequence);
-        return Ok(());
+    if callee.failure.is_some() { return Ok(false); }
+    // A call whose values under one known variant equal a traced call's
+    // follows that call's control flow, and so its variant.
+    let known = callee.variants.iter().enumerate().filter_map(|(ordinal, variant)|
+        arrival.words(variant.protocol, &variant.paths, memory, capacity)
+            .map(|words| (variant_key(ordinal, &words, &variant.values), words))).collect::<Vec<_>>();
+    if known.iter().any(|(key, _)| callee.refused.contains_key(key)) { return Ok(false); }
+    if let Some((bucket, words)) = known.iter().filter_map(|(key, words)| callee.buckets.get(key)
+        .map(|bucket| (bucket, words))).find(|(bucket, _)| bucket.capture.complete) {
+        note_constants(constants, named, &bucket.plan, words, memory as u64, sequence);
+        return Ok(true);
     }
-    let key = match known.iter().find(|key| callee.buckets.contains_key(*key)).cloned() {
-        Some(key) => key,
+    let (key, words) = match known.iter().find(|(key, _)| callee.buckets.contains_key(key)).cloned() {
+        Some(found) => found,
         None => {
+            #[cfg(feature = "tracing")]
             let started = std::time::Instant::now();
+            let registers = arrival.registers();
+            let array;
+            let entry = match context.protocol {
+                Protocol::Words => {
+                    array = read_words(memory, capacity, registers[0], polytime_machine_npu::compiler::trace::MAX_WORDS)?;
+                    Entry { protocol: Protocol::Words, file: &array, words_at: registers[0], stack: 0 }
+                }
+                Protocol::Registers => Entry { protocol: Protocol::Registers, file: registers, words_at: 0,
+                    stack: arrival.stack },
+            };
             let traced = execution.tracer().and_then(|tracer| unsafe {
-                tracer.trace(context.callee, words_at, &words, memory, capacity as u64) });
-            let mut trace = match traced {
+                tracer.trace(context.callee, &entry, memory, capacity as u64) });
+            let trace = match traced {
                 Ok(trace) => trace,
                 Err(reason) => {
-                    std::eprintln!("Polytime trace of callee {}: {reason}; this bucket keeps its CPU body",
+                    #[cfg(feature = "tracing")]
+                    ::tracing::debug!("Polytime trace of callee {}: {reason}; this bucket keeps its CPU body",
                         context.callee);
                     if known.is_empty() { callee.failure = Some(reason); }
-                    else { for key in known { callee.refused.insert(key, reason.clone()); } }
-                    return Ok(());
+                    else { for (key, _) in known { callee.refused.insert(key, reason.clone()); } }
+                    return Ok(false);
                 }
             };
-            // Guest addresses the call passes on unread leave the key.
-            trace.inert = execution.tracer().and_then(|tracer| unsafe {
-                tracer.inert_words(context.callee, words_at, &words, memory, capacity as u64, &trace) })
-                .unwrap_or(0);
-            let variant = (trace.values(), trace.addresses());
-            if !callee.masks.contains(&variant) {
-                if !callee.masks.is_empty() {
-                    std::eprintln!("Polytime callee {} loads value words {:#x} with address words {:#x} beside \
-                        {:x?}: its buckets keep one plan per variant", context.callee, variant.0, variant.1,
-                        callee.masks);
+            let variant = Variant::of(&trace);
+            let ordinal = match callee.variants.iter().position(|held| *held == variant) {
+                Some(ordinal) => ordinal,
+                None => {
+                    if !callee.variants.is_empty() {
+                        #[cfg(feature = "tracing")]
+                        ::tracing::info!("Polytime callee {} loads value words {:?} with address words {:?} over {} \
+                            words beside {} variants: its buckets keep one plan per variant", context.callee,
+                            variant.values.iter().collect::<Vec<_>>(), variant.addresses.iter().collect::<Vec<_>>(),
+                            variant.paths.len(), callee.variants.len());
+                    }
+                    callee.variants.push(variant.clone());
+                    callee.variants.len() - 1
                 }
-                callee.masks.push(variant);
-            }
-            let key = variant_key(&words, variant);
-            let words = words[..trace.word_count()].to_vec();
-            let files = file_backings(&words, &trace);
-            let bucket = ObservedBucket { words, trace, files };
-            let entry = execution.entries.get(&context.callee).copied().unwrap_or(0);
-            let plan = match StagePlan::derive(context.callee, entry, core::slice::from_ref(&bucket))
+            };
+            let words = arrival.words(variant.protocol, &variant.paths, memory, capacity)
+                .ok_or("the traced call's argument words leave guest memory")?;
+            let key = variant_key(ordinal, &words, &variant.values);
+            let files = file_backings(&words, &trace, memory, capacity);
+            let bucket = ObservedBucket { words: words.clone(), trace, files };
+            let plan = match StagePlan::derive(context.callee, core::slice::from_ref(&bucket))
                 .and_then(|mut plans| plans.pop().ok_or_else(|| String::from("bucket plan"))) {
                 Ok(plan) => plan,
                 Err(reason) => {
-                    std::eprintln!("Polytime bucket {key:?} of callee {}: {reason}", context.callee);
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime bucket {key:?} of callee {}: {reason}", context.callee);
                     callee.refused.insert(key, reason);
-                    return Ok(());
+                    return Ok(false);
                 }
             };
-            std::eprintln!("Polytime traced callee {} bucket {key:?}: {} address words, {} value words, \
-                inert words {:#x}, {} inputs, {} outputs, widths {:?}, {} steps in {:.2} s", context.callee,
-                bucket.trace.buffers.len(), bucket.trace.values().count_ones(), bucket.trace.inert, plan.inputs.len(),
-                plan.outputs.len(), bucket.trace.widths, bucket.trace.steps, started.elapsed().as_secs_f64());
+            // A callee whose traced plan compiles to no command schedule keeps
+            // its CPU body on every call, and the bound calls it makes stay
+            // open to their own observation.
+            if let Err(reason) = polytime_machine_npu::compiler::lower::rngd::replay::schedulable(&plan.stage, SCHEDULE_PES) {
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime traced callee {} keeps its CPU body and leaves its bound calls to their \
+                    own observation: no command schedule: {reason}", context.callee);
+                callee.failure = Some(reason);
+                return Ok(false);
+            }
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime traced callee {} bucket {key:?}: {} protocol, {} words, {} address words, \
+                {} value words, {} inputs, {} outputs, {} fresh buffers, widths {:?}, {} steps ({} evaluated) in \
+                {:.2} s", context.callee, variant.protocol.name(), variant.paths.len(), bucket.trace.buffers.len(),
+                bucket.trace.values().count(), plan.inputs.len(), plan.outputs.len(), bucket.trace.fresh.len(),
+                bucket.trace.widths, bucket.trace.steps, bucket.trace.evaluated, started.elapsed().as_secs_f64());
+            if execution.closures.get(context.ordinal).is_some_and(|closure|
+                polytime_machine_npu::compiler::source::computes_rows(&execution.image, closure)) {
+                *row_traces += 1;
+            }
             callee.buckets.insert(key.clone(), BucketObserved { bucket, plan,
                 capture: Capture::default(), guest: memory as usize, sequence });
-            key
+            (key, words)
         }
     };
     let bucket = callee.buckets.get_mut(&key).ok_or("observed bucket")?;
     note_constants(constants, named, &bucket.plan, &words, memory as u64, sequence);
-    let words = read_words(memory, capacity, words_at, bucket.plan.word_count)?;
     let mut before = Vec::with_capacity(bucket.plan.inputs.len());
     for port in &bucket.plan.inputs {
         before.push(match port.kind {
             PortKind::Constant => None,
-            _ => Some(guest_slice(memory, capacity, port_address(&words, port), port.bytes)?.to_vec()),
+            _ => {
+                let address = port_address(&words, port);
+                Some(captured(memory as u64 + address as u64, guest_slice(memory, capacity, address, port.bytes)?))
+            }
         });
     }
     let mut ranges = Vec::new();
@@ -1658,10 +2262,21 @@ fn observe(context: &CallContext, file: *mut u64, memory: *mut u8, capacity: usi
             ranges.push((output, index, port_address(&words, port) as u64, port.bytes));
         }
     }
+    let pointer = if execution.image.pointer_width() == polyasm_format::syscall::PointerWidth::Bits32 { 4 } else { 8 };
+    let word_count = bucket.plan.word_count;
+    let fresh = bucket.plan.fresh.iter().enumerate().filter_map(|(ordinal, fresh)| {
+        let at = match (fresh.word as usize).checked_sub(word_count) {
+            Some(container) => FreshAt::Inside(container, fresh.offset as u64),
+            None => FreshAt::Guest(words.get(fresh.word as usize)?.wrapping_add(fresh.offset as u64)),
+        };
+        let bytes = bucket.bucket.trace.fresh.get(fresh.allocation)?.bytes;
+        Some((bucket.plan.outputs.len() + ordinal, at, bytes, pointer))
+    }).collect();
     bucket.capture = Capture { before, after: Vec::new(), complete: false };
     bucket.guest = memory as usize;
-    observed.pending = Some(Pending { callee: context.callee, key, ranges });
-    Ok(())
+    *pending = Some(Pending { callee: context.callee, key, ranges, fresh, ordinal: context.ordinal,
+        stack: arrival.stack, memory: memory as usize, capacity });
+    Ok(true)
 }
 
 /// Record the file-backed constants one warm-up call names that no earlier
@@ -1676,39 +2291,92 @@ fn note_constants(constants: &mut Vec<(u64, u64, u64)>, named: &mut std::collect
     }
 }
 
-/// File tensors or regions holding the bytes of each read-only address word.
-fn file_backings(words: &[u64], trace: &polytime_fxb_compiler::hinted::CallTrace)
-    -> BTreeMap<u32, FileBacking>
+/// File tensors or regions holding the bytes of each read-only address word
+/// whose guest bytes still equal the file's: a read buffer the guest freed
+/// and allocated again holds other bytes.
+fn file_backings(words: &[u64], trace: &polytime_machine_npu::compiler::trace::CallTrace, memory: *mut u8,
+    capacity: usize) -> BTreeMap<u32, FileBacking>
 {
-    static TENSORS: Mutex<BTreeMap<PathBuf, Option<Vec<FileTensor>>>> = Mutex::new(BTreeMap::new());
+    static TENSORS: Mutex<BTreeMap<polytime_machine_npu::compiler::trace::Origin, Option<Vec<FileTensor>>>> =
+        Mutex::new(BTreeMap::new());
     let Ok(regions) = FILE_READS.lock().map(|reads| reads.regions.values().cloned().collect::<Vec<_>>())
         else { return BTreeMap::new() };
     let Ok(mut tensors) = TENSORS.lock() else { return BTreeMap::new() };
+    let store = polytime_machine_npu::compiler::store::FsStore::attached();
     for region in &regions {
-        tensors.entry(region.path.clone())
-            .or_insert_with(|| polytime_fxb_compiler::hinted::file_tensors(&region.path));
+        let file = region.origin.at(0);
+        tensors.entry(file.clone()).or_insert_with(|| match &store {
+            Some(store) => polytime_machine_npu::compiler::trace::file_tensors(&file, store),
+            None => polytime_machine_npu::compiler::trace::file_tensors(&file, &polytime_machine_npu::compiler::store::HostFiles),
+        });
     }
-    trace.buffers.iter().filter(|(_, buffer)| buffer.written.is_none()).filter_map(|(&word, buffer)|
-        polytime_fxb_compiler::hinted::file_backing(&regions, &tensors, words[word as usize],
-            buffer.lo, buffer.hi).map(|backing| (word, backing))).collect()
+    let read = |origin: &polytime_machine_npu::compiler::trace::Origin, length: u64| {
+        use polytime_machine_npu::compiler::store::Store;
+        match &store {
+            Some(store) => store.read_origin(origin, length),
+            None => polytime_machine_npu::compiler::store::HostFiles.read_origin(origin, length),
+        }
+    };
+    trace.buffers.iter().filter(|(_, buffer)| buffer.written.is_none()).filter_map(|(&word, buffer)| {
+        let address = words[word as usize];
+        let start = (address as i64 + buffer.lo) as u64;
+        let end = (address as i64 + buffer.hi) as u64;
+        if !file_bytes_held(&regions, memory, capacity, start, end, &read) { return None; }
+        polytime_machine_npu::compiler::trace::file_backing(&regions, &tensors, address, buffer.lo, buffer.hi)
+            .map(|backing| (word, backing))
+    }).collect()
 }
 
-/// Compile, load, admit and serve the observed buckets.
+/// Whether guest range `[start, end)` holds the bytes the file reads placed
+/// there: 64-byte probes at its start, middle and end equal the file's.
+fn file_bytes_held(regions: &[FileRegion], memory: *mut u8, capacity: usize, start: u64, end: u64,
+    read: &dyn Fn(&polytime_machine_npu::compiler::trace::Origin, u64) -> Result<Vec<u8>, String>) -> bool
+{
+    const PROBE: u64 = 64;
+    if end <= start || end > capacity as u64 { return false; }
+    let width = PROBE.min(end - start);
+    let middle = start + ((end - start) / 2).saturating_sub(width / 2);
+    [start, middle, end - width].iter().all(|&at| {
+        let Some(region) = regions.iter().find(|region| region.guest <= at && at + width <= region.guest + region.bytes)
+        else { return false };
+        // SAFETY: `[at, at + width)` lies inside the guest memory of `capacity` bytes.
+        let held = unsafe { core::slice::from_raw_parts(memory.add(at as usize), width as usize) };
+        read(&region.origin.at(region.origin.offset() + (at - region.guest)), width).is_ok_and(|bytes| bytes == held)
+    })
+}
+
+/// Compile, load, admit and serve the observed buckets; the outcome lands
+/// beside the image's plans.
 fn deploy(execution: &Arc<Execution>) {
     let started = std::time::Instant::now();
-    match deployment(execution) {
+    let (served, reason) = match deployment(execution) {
         Ok(()) => {
             let served = execution.deployed.get().and_then(|deployed| deployed.plans.read().ok()
                 .map(|plans| plans.len())).unwrap_or(0);
-            execution.phase.store(SERVING, Ordering::Release);
-            std::eprintln!("Polytime NPU deployment serves {served} buckets after {:.1} s",
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime NPU deployment serves {served} buckets after {:.1} s",
                 started.elapsed().as_secs_f64());
+            if served == 0 { execution.withdraw(); }
+            // Served-work counters start where admission left the device.
+            if let (Some(deployed), Ok(mut report)) = (execution.deployed.get(), execution.served_report.lock()) {
+                let moved = deployed.resident.lock().map(|resident| resident.moved()).unwrap_or_default();
+                *report = [0, execution.served.load(Ordering::Acquire), execution.declined.load(Ordering::Acquire),
+                    moved.0, moved.1];
+            }
+            execution.enter(if served == 0 { CPU_ONLY } else { SERVING });
+            (served, String::new())
         }
         Err(reason) => {
-            execution.phase.store(CPU_ONLY, Ordering::Release);
-            std::eprintln!("Polytime NPU deployment: {reason}; hinted calls keep their CPU bodies");
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime NPU deployment: {reason}; candidate calls keep their CPU bodies");
+            execution.withdraw();
+            execution.enter(CPU_ONLY);
+            (0, reason)
         }
-    }
+    };
+    let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
+    cache::store_outcome(&execution.bytes, &serde_json::json!({"executable": cache::executable(),
+        "served": served, "reason": reason, "seconds": started.elapsed().as_secs_f64()}));
 }
 
 #[cfg(not(all(feature = "npu", target_os = "linux")))]
@@ -1716,45 +2384,153 @@ fn deployment(_execution: &Arc<Execution>) -> Result<(), String> {
     Err("resident NPU deployment requires Linux and the npu build feature".into())
 }
 
+/// The guest memory the warm-up observed left: the deployment stops.
+#[cfg(all(feature = "npu", target_os = "linux"))]
+fn staying(execution: &Execution) -> Result<(), String> {
+    if execution.leaving.load(Ordering::Acquire) {
+        return Err("the guest memory the warm-up observed left".into());
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "npu", target_os = "linux"))]
 fn deployment(execution: &Arc<Execution>) -> Result<(), String> {
     let snapshot = classes::snapshot(execution)?;
-    let classes::Derived { stages, plans, shapes, runtime, references } = classes::derive(execution, &snapshot)?;
-    if stages.is_empty() { return Err("warm-up traced no bucket".into()); }
-    // Reference calls of the admission run on the CPU while the stages
-    // compile and load.
-    let referenced = {
-        let execution = execution.clone();
-        std::thread::Builder::new().name("polytime-npu-reference".into()).spawn(move || {
-            admission::references(&execution, references)
-        }).map_err(|error| format!("reference thread: {error}"))?
-    };
-    let compiled = std::time::Instant::now();
-    let identity = polytime_fxb_compiler::hinted::gateway_identity("polytime-gateway");
-    let prepared = cache::prepare_stages(&execution.bytes, &execution.output, &stages, &identity)?;
-    if prepared.stages.len() != plans.len() {
-        return Err(format!("{} stage plans compiled into {} EDF stages: {:?}", plans.len(),
-            prepared.stages.len(), prepared.roots.iter().map(|root| &root.placement).collect::<Vec<_>>()));
+    let classes::Derived { mut stages, mut plans, shapes, runtime, .. } = classes::derive(execution, &snapshot)?;
+    // A plan that writes no port leaves the guest nothing a device call
+    // could hand back: its calls keep their CPU bodies.
+    let writes = |plan: &StagePlan| !plan.outputs.is_empty() || plan.inputs.iter().any(|port| port.kind == PortKind::Mutable);
+    let kept = plans.iter().map(|(_, plan)| writes(plan)).collect::<Vec<_>>();
+    let mut index = 0;
+    stages.retain(|_| { index += 1; kept[index - 1] });
+    plans.retain(|(_, plan)| writes(plan));
+    if kept.iter().any(|kept| !kept) {
+        #[cfg(feature = "tracing")]
+        ::tracing::info!("Polytime NPU deployment: {} stage plans write no port and keep their CPU bodies",
+            kept.iter().filter(|kept| !**kept).count());
     }
-    std::eprintln!("Polytime NPU deployment compiled {} EDF stages for {} callees in {:.1} s",
+    if stages.is_empty() { return Err("warm-up traced no bucket that writes a port".into()); }
+    staying(execution)?;
+    // A stage serves as one static command schedule on the units: a plan
+    // whose rows some unit program leaves keeps its callee's CPU body, and so
+    // does every stage of the same variant.
+    let mut unscheduled = BTreeMap::new();
+    for (ordinal, stage) in stages.iter().enumerate() {
+        if let Err(reason) = polytime_machine_npu::compiler::lower::rngd::replay::schedulable(stage, SCHEDULE_PES) {
+            unscheduled.insert(ordinal, reason);
+        }
+    }
+    let variants = unscheduled.iter().map(|(&ordinal, reason)| ((plans[ordinal].1.callee, plans[ordinal].0),
+        reason.clone())).collect::<Vec<_>>();
+    for (ordinal, (variant, plan)) in plans.iter().enumerate() {
+        if let Some((_, reason)) = variants.iter().find(|(shared, _)| *shared == (plan.callee, *variant)) {
+            unscheduled.entry(ordinal).or_insert_with(|| reason.clone());
+        }
+    }
+    for (&ordinal, reason) in unscheduled.iter().rev() {
+        #[cfg(feature = "tracing")]
+        let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
+        #[cfg(feature = "tracing")]
+        ::tracing::warn!("Polytime stage plan {ordinal} of callee {} variant {} keeps its CPU body: no command \
+            schedule: {reason}", plans[ordinal].1.callee, plans[ordinal].0);
+        #[cfg(not(feature = "tracing"))] crate::unsaid(reason);
+        stages.remove(ordinal);
+        plans.remove(ordinal);
+    }
+    if stages.is_empty() { return Err("no stage plan compiles to a command schedule".into()); }
+    #[cfg(feature = "tracing")]
+    let compiled = std::time::Instant::now();
+    let placement = polytime_machine_npu::compiler::trace::gateway_placement(1);
+    let prepared = loop {
+        let prepared = cache::prepare_stages(&execution.bytes, &stages, &placement)?;
+        if prepared.stages.len() == plans.len() { break prepared; }
+        // A stage whose lowering or source admission refuses keeps its
+        // callee's CPU body, and so does every stage of the same variant:
+        // they share its argument words and how the callee uses them. The
+        // remaining stages compile again.
+        let mut refused = refused_stages(&prepared, &stages);
+        if refused.is_empty() {
+            return Err(format!("{} stage plans compiled into {} device stages: {:?}", plans.len(),
+                prepared.stages.len(), prepared.roots.iter().map(|root| &root.placement).collect::<Vec<_>>()));
+        }
+        let variants = refused.iter().map(|(&ordinal, reason)| ((plans[ordinal].1.callee, plans[ordinal].0),
+            reason.clone())).collect::<Vec<_>>();
+        for (ordinal, (variant, plan)) in plans.iter().enumerate() {
+            if let Some((_, reason)) = variants.iter().find(|(shared, _)| *shared == (plan.callee, *variant)) {
+                refused.entry(ordinal).or_insert_with(|| reason.clone());
+            }
+        }
+        for (&ordinal, reason) in refused.iter().rev() {
+            #[cfg(feature = "tracing")]
+            let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime stage plan {ordinal} of callee {} variant {} keeps its CPU body: {reason}",
+                plans[ordinal].1.callee, plans[ordinal].0);
+            #[cfg(not(feature = "tracing"))] crate::unsaid(reason);
+            stages.remove(ordinal);
+            plans.remove(ordinal);
+        }
+        if stages.is_empty() { return Err("every stage plan refuses its lowering".into()); }
+    };
+    #[cfg(feature = "tracing")]
+    ::tracing::info!("Polytime NPU deployment compiled {} device stages for {} callees in {:.1} s",
         prepared.stages.len(), shapes.len(), compiled.elapsed().as_secs_f64());
+    staying(execution)?;
+    execution.enter(DEPLOYING);
+    #[cfg(feature = "tracing")]
     let loaded = std::time::Instant::now();
     let constants = execution.observed.lock().map(|observed| observed.constants.clone()).unwrap_or_default();
-    let resident = load_resident(&prepared, &constants)?;
-    std::eprintln!("Polytime NPU deployment loaded the EDFs on its own driver in {:.1} s",
+    let resident = deploy::deploy(&prepared, &constants)?;
+    #[cfg(feature = "tracing")]
+    ::tracing::info!("Polytime NPU deployment loaded the device stages on its own driver in {:.1} s",
         loaded.elapsed().as_secs_f64());
-    let table = plans.iter().enumerate().map(|(ordinal, plan)|
-        ((plan.callee, classes::entry_key(plan)), (ordinal, plan.clone()))).collect();
+    let table = plans.iter().enumerate().map(|(ordinal, (variant, plan))|
+        ((plan.callee, classes::entry_key(*variant, plan)), (ordinal, plan.clone()))).collect();
+    let served = shapes.keys().copied().collect::<BTreeSet<u32>>();
     let deployed = Deployed { prepared, plans: RwLock::new(table), shapes, runtime,
-        resident: Mutex::new(resident) };
+        resident: Mutex::new(resident), served: RwLock::new(served) };
+    execution.hold_devices();
     if execution.deployed.set(deployed).is_err() { return Err("the deployment was already published".into()); }
+    staying(execution)?;
+    execution.enter(ADMITTING);
     let captures = snapshot.into_iter().flat_map(|callee| {
         let owner = callee.callee;
         callee.observations.into_iter().map(move |observation| (owner, observation))
     }).collect::<Vec<_>>();
-    let references = referenced.join().map_err(|_| String::from("reference thread panicked"))?;
-    admission::admit(execution, captures, references)
+    admission::admit(execution, captures)
 }
+
+/// Stage ordinals one compilation refused, with the reason: a lowering
+/// refusal names its stage (`stage-<ordinal>`), and a root
+/// whose source admission refuses takes every stage entered at its record.
+#[cfg(all(feature = "npu", target_os = "linux"))]
+fn refused_stages(prepared: &PreparedOffloads, stages: &[serde_json::Value]) -> BTreeMap<usize, String> {
+    use polytime_machine_npu::compiler::compile::{OffloadPlacement, OffloadReason};
+    let mut refused = BTreeMap::new();
+    for root in &prepared.roots {
+        let OffloadPlacement::Deferred { reasons } = &root.placement else { continue };
+        for reason in reasons {
+            match reason {
+                OffloadReason::Lowering(text) | OffloadReason::StageBinding(text) => {
+                    let named = text.split("stage-").skip(1)
+                        .filter_map(|tail| tail.get(..5).and_then(|digits| digits.parse::<usize>().ok()))
+                        .find(|&ordinal| ordinal < stages.len());
+                    if let Some(ordinal) = named { refused.entry(ordinal).or_insert_with(|| text.clone()); }
+                }
+                other => for (ordinal, stage) in stages.iter().enumerate() {
+                    if stage.pointer("/entry/record").and_then(serde_json::Value::as_u64) == Some(u64::from(root.root_record)) {
+                        refused.entry(ordinal).or_insert_with(|| format!("{other:?}"));
+                    }
+                },
+            }
+        }
+    }
+    refused
+}
+
+/// Fused PEs the schedule check compiles for: the cluster a stage lease
+/// gives.
+const SCHEDULE_PES: u8 = 4;
 
 /// Port of one served call: the plan's port at this call's guest address.
 struct CallPort {
@@ -1773,41 +2549,57 @@ struct CallPort {
 /// before any device work, with the reason.
 pub(crate) enum Outcome { Executed, Declined(String) }
 
-unsafe fn execute(context: &CallContext, file: *mut u64, memory: *mut u8,
+unsafe fn execute(context: &CallContext, arrival: Arrival, memory: *mut u8,
     capacity: usize) -> Result<Outcome, String>
 {
-    unsafe { execute_with(context, file, memory, capacity, None, None) }
+    unsafe { execute_with(context, arrival, memory, capacity, None, None, None) }
 }
+
+/// Where the fresh ports of one call take their guest bytes: `(bytes,
+/// align)` to the guest address of an allocation.
+pub(crate) type Allocate<'a> = &'a mut dyn FnMut(u64, u64) -> Result<u64, String>;
 
 /// [`execute`] with the bytes and written range of every port given, inputs
 /// then outputs, in place of the plan's, and with the runtime identity of
 /// each file-backed constant input given where it names one.
-unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
-    capacity: usize, given: Option<&[(u64, Option<(u64, u64)>)]>, constants: Option<&[Option<u64>]>)
-    -> Result<Outcome, String>
+/// A call's fresh ports take their guest allocations from `allocate`, the
+/// image's own allocator over live guest memory without it.
+unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
+    capacity: usize, given: Option<&[(u64, Option<(u64, u64)>)]>, constants: Option<&[Option<u64>]>,
+    allocate: Option<Allocate<'_>>) -> Result<Outcome, String>
 {
     let execution = &context.execution;
     let _busy = Busy::enter();
+    // POLYTIME_RESIDENT_TIMING: a call of a millisecond or more prints the
+    // microseconds of its parts.
+    let phases = std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| (std::time::Instant::now(), Vec::new()));
+    let mut phases = phases;
+    let mut mark = |name: &'static str| if let Some((started, marks)) = phases.as_mut() {
+        marks.push((name, started.elapsed().as_micros()));
+    };
     let Some(deployed) = execution.deployed.get() else {
         return Ok(Outcome::Declined("the deployment serves no bucket yet".into()));
     };
-    let Some(word_count) = deployed.shapes.get(&context.callee)
-        .and_then(|variants| variants.iter().map(|&(_, count)| count).max()) else {
+    if !deployed.shapes.contains_key(&context.callee) {
         return Ok(Outcome::Declined("the callee has no served bucket".into()));
-    };
-    if execution.lazy { execution.establish_guest_memory(memory, capacity)?; }
-    let words_at = unsafe { *file };
-    if execution.lazy {
-        let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-        if !dirty.is_empty() {
-            let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
-            execution.materialize(&mut dirty, &mut **resident, memory as u64 + words_at, word_count * 8)?;
-        }
     }
-    let words = read_words(memory, capacity, words_at, word_count)?;
-    if words.len() != word_count { return Ok(Outcome::Declined("argument array is short".into())); }
-    let Some((ordinal, plan)) = deployed.select(context.callee, &words)? else {
-        return Ok(Outcome::Declined("source arguments match no compiled EDF bucket".into()));
+    // A register-protocol stage holds ports alone: a callee that answers in
+    // registers keeps its CPU body.
+    let answers = context.protocol == Protocol::Registers && execution.image.program()
+        .function_by_record(context.callee).is_some_and(|function| !function.returns.is_empty());
+    if answers { return Ok(Outcome::Declined("the callee answers in registers".into())); }
+    if execution.lazy { execution.establish_guest_memory(memory, capacity)?; }
+    let mut failure = None;
+    let selected = deployed.select(context.callee, &mut |_, variant| {
+        match execution.live_words(deployed, variant, arrival, memory, capacity) {
+            Ok(words) => words,
+            Err(error) => { failure = Some(error); None }
+        }
+    })?;
+    if let Some(error) = failure { return Err(error); }
+    mark("selected");
+    let Some(classes::Selected { stage: ordinal, plan, words, .. }) = selected else {
+        return Ok(Outcome::Declined("source arguments match no compiled stage bucket".into()));
     };
     let extents = match given {
         Some(given) => given.to_vec(),
@@ -1820,13 +2612,15 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
         return Err("call extents name another port count".into());
     }
     // Address words of one port keep the offsets the bucket compiled.
-    for port in plan.inputs.iter().chain(&plan.outputs) {
+    for (index, port) in plan.inputs.iter().chain(&plan.outputs).enumerate() {
         let lead = words[port.words[0].0 as usize] as i64 - port.words[0].1 as i64;
         if port.words.iter().any(|&(word, offset)| words[word as usize] as i64 - offset as i64 != lead) {
-            return Ok(Outcome::Declined("address words alias differently than the bucket".into()));
+            return Ok(Outcome::Declined(format!("address words alias differently than the bucket: port {index} \
+                of {} bytes, (word, bucket offset, live offset) {:?}", port.bytes, port.words.iter()
+                .map(|&(word, offset)| (word, offset, words[word as usize] as i64 - lead)).collect::<Vec<_>>())));
         }
     }
-    let place = |(port, &(port_bytes, written)): (&polytime_fxb_compiler::hinted::PortPlan,
+    let place = |(port, &(port_bytes, written)): (&polytime_machine_npu::compiler::trace::PortPlan,
         &(u64, Option<(u64, u64)>))| -> Result<CallPort, String> {
         let address = port_address(&words, port);
         if port_bytes > port.capacity { return Err("call extent exceeds its port capacity".into()); }
@@ -1842,12 +2636,57 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
             capacity: usize::try_from(port.capacity).map_err(|_| "port capacity exceeds host width")?,
             residency, device_writable, written })
     };
+    mark("checked");
     let mut inputs = plan.inputs.iter().zip(&extents).map(place).collect::<Result<Vec<_>, _>>()?;
     for (port, identity) in inputs.iter_mut().zip(constants.unwrap_or_default()) {
-        if let (InputResidency::ReadOnly, Some(identity)) = (port.residency, identity) { port.identity = *identity; }
+        if let (InputResidency::ReadOnly | InputResidency::HostUpdated, Some(identity)) = (port.residency, identity) {
+            port.identity = *identity;
+        }
     }
-    let outputs = plan.outputs.iter().zip(&extents[plan.inputs.len()..]).map(place)
+    let mut outputs = plan.outputs.iter().zip(&extents[plan.inputs.len()..]).map(place)
         .collect::<Result<Vec<_>, _>>()?;
+    // Allocations the caller receives: one guest allocation each, written
+    // by the device as an output port after the guest's; the call leaves its
+    // address where the CPU body leaves it.
+    let pointer = if execution.image.pointer_width() == polyasm_format::syscall::PointerWidth::Bits32 { 4 } else { 8 };
+    let mut held = Vec::with_capacity(plan.fresh.len());
+    let mut live = |bytes: u64, align: u64| execution.tracer().and_then(|tracer| unsafe {
+        tracer.allocate(bytes, align, arrival.stack, memory, capacity as u64) });
+    // Served calls take the guest's own allocator; a replay's region holds
+    // the traced bytes alone.
+    let own_pages = allocate.is_none() && switched_on("POLYTIME_OWN_PAGES");
+    let allocate: Allocate<'_> = match allocate { Some(allocate) => allocate, None => &mut live };
+    // Every fresh port takes its guest allocation first: a port inside
+    // another names that port's word past the call's words.
+    let mut guests = Vec::with_capacity(plan.fresh.len());
+    for fresh in &plan.fresh {
+        // A wide fresh port takes whole pages of its own: the guest's other
+        // bytes stay off the pages that hold its device record, so guest
+        // accesses beside it meet open pages.
+        let (bytes, align) = if own_pages && fresh.capacity >= OWN_PAGES_BYTES {
+            (fresh.capacity.next_multiple_of(PAGE), fresh.align.max(PAGE))
+        } else { (fresh.capacity, fresh.align) };
+        let guest = match allocate(bytes, align) {
+            Ok(guest) => guest,
+            Err(reason) => return Ok(Outcome::Declined(format!("fresh port allocation: {reason}"))),
+        };
+        let bytes = usize::try_from(fresh.capacity).map_err(|_| "fresh port bytes exceed host width")?;
+        guest_slice(memory, capacity, guest as i64, fresh.capacity)?;
+        outputs.push(CallPort { address: memory as u64 + guest, identity: memory as u64 + guest, bytes,
+            capacity: bytes, residency: InputResidency::HostUpdated, device_writable: false, written: None });
+        guests.push(guest);
+    }
+    for (fresh, &guest) in plan.fresh.iter().zip(&guests) {
+        let base = match (fresh.word as usize).checked_sub(plan.word_count) {
+            Some(container) => guests.get(container).copied(),
+            None => words.get(fresh.word as usize).copied(),
+        };
+        let Some(base) = base else {
+            return Ok(Outcome::Declined("a fresh port's word lies past the call's words".into()));
+        };
+        held.push((memory as u64 + base.wrapping_add(fresh.offset as u64), guest));
+    }
+    mark("allocated");
     // A class stage reads its runtime word from its own port.
     let runtime_bytes = plan.runtime.as_ref().map(|runtime| words[runtime.word as usize].to_le_bytes());
     let stage = &deployed.prepared.stages[ordinal];
@@ -1855,8 +2694,20 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
     let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
     resident.place(ordinal, &inputs.iter().map(|port| (port.identity, port.bytes as u64,
         matches!(port.residency, InputResidency::ReadOnly))).collect::<Vec<_>>());
+    // Fresh ports the traced call wrote from first byte to last take no
+    // clearing on the device.
+    for (index, fresh) in plan.fresh.iter().enumerate() {
+        let written = plan.stage.pointer(&format!("/fresh/{}/written", fresh.allocation))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|span| Some((span.first()?.as_u64()?, span.get(1)?.as_u64()?)));
+        if written == Some((0, fresh.capacity)) && switched_on("POLYTIME_RESIDENT_WHOLE") {
+            resident.mark_whole_output(ordinal, plan.outputs.len() + index);
+        }
+    }
+    mark("locked");
     let mut device_inputs = vec![false; inputs.len()];
     let mut unwritten = vec![false; inputs.len()];
+    let mut opened_pages: Vec<Option<Vec<(u64, u64)>>> = vec![None; inputs.len()];
     // The open sequence once this call's inputs are read: later openings
     // belong to its outputs.
     let mut opened_mark = 0;
@@ -1866,7 +2717,14 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
             let end = address.saturating_add(bytes as u64);
             let intersects = dirty.iter().any(|held|
                 address < held.address.saturating_add(held.bytes as u64) && held.address < end);
-            if !intersects { continue; }
+            if !intersects {
+                if bytes >= 1 << 16 && port.residency as u8 != InputResidency::ReadOnly as u8 && residency_trace() {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::info!("Polytime resident call input stage={ordinal} port={index} bytes={bytes} \
+                        residency={} dirty=false", port.residency as u8);
+                }
+                continue;
+            }
             // Rows an earlier call wrote into this mutable input stay in its
             // device allocation; the call reads them there.
             // An earlier call's output of the same tensor stays in the
@@ -1892,6 +2750,14 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
                 continue;
             }
             let same_output = dirty.iter().any(|held| held.address == address && held.bytes >= bytes);
+            if bytes >= 1 << 16 && residency_trace() {
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime resident call input stage={ordinal} port={index} bytes={bytes} \
+                    writable={} same_output={same_output} reuse={}", port.device_writable,
+                    resident.can_reuse_device_input(ordinal, index, address, bytes as u64));
+            }
+            // One earlier output record holds every byte: the call reads its
+            // device tensor.
             if !port.device_writable && same_output
                 && resident.can_reuse_device_input(ordinal, index, address, bytes as u64) {
                 if resident.output_shares_input_block(ordinal, index) {
@@ -1911,22 +2777,48 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
         // one page share it.
         for (index, port) in inputs.iter().enumerate().filter(|&(index, _)| !device_inputs[index]) {
             unwritten[index] = match port.residency {
-                InputResidency::ReadOnly => execution.unwritten(port.address, port.bytes as u64),
+                // A replay's copy of a live constant reads the device tensor
+                // an earlier replay left, as serving holds the constant.
+                InputResidency::ReadOnly => execution.unwritten(port.identity, port.bytes as u64)
+                    || (port.identity != port.address && resident.holds_input(ordinal, index, port.identity)),
                 InputResidency::HostUpdated => execution.unwritten(port.address, port.bytes as u64)
-                    && resident.input_current(ordinal, index, port.address, port.bytes as u64),
+                    && resident.input_current(ordinal, index, port.address, port.bytes as u64)
+                    || (port.identity != port.address
+                        && resident.input_current(ordinal, index, port.identity, port.bytes as u64)),
                 _ => false,
             };
+            // A wide host-updated input that met writes compares the pages
+            // opened since its last call alone.
+            if !unwritten[index] && matches!(port.residency, InputResidency::HostUpdated)
+                && port.bytes >= CHANGED_PAGES_BYTES && switched_on("POLYTIME_OPENED_PAGES")
+                && resident.input_current(ordinal, index, port.address, port.bytes as u64) {
+                opened_pages[index] = execution.written_ranges(port.address, port.bytes as u64);
+            }
+        }
+        if constants.is_some() && std::env::var_os("POLYTIME_RESIDENT_TRACE").is_some() {
+            for (index, port) in inputs.iter().enumerate() {
+                if port.bytes < 1 << 16 { continue; }
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime replay input stage={ordinal} port={index} residency={} bytes={} live={} \
+                    device={} unwritten={} held={}", port.residency as u8, port.bytes, port.identity != port.address,
+                    device_inputs[index], unwritten[index], resident.holds_input(ordinal, index, port.identity));
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&index);
+            }
         }
         for (index, port) in inputs.iter().enumerate().filter(|&(index, _)| !device_inputs[index] && !unwritten[index]) {
             if execution.open_edges(port.address, port.bytes as u64) && protect::tracing()
                 && protect::SITES[protect::EDGE].load(Ordering::Relaxed) < 200 {
-                let watched = execution.watched.lock().ok().and_then(|watched| watched.get(&port.address).copied());
-                std::eprintln!("Polytime input edge opens: stage {ordinal} port {index} {:?} at {:#x} + {} watched {:?} \
+                #[cfg(feature = "tracing")]
+                let watched = execution.watched.lock().ok().and_then(|watched| watched.get(&port.address).cloned());
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime input edge opens: stage {ordinal} port {index} {:?} at {:#x} + {} watched {:?} \
                     current {}", port.residency as u8, port.address, port.bytes,
                     watched.map(|entry| (entry.bytes, entry.seq, entry.epoch)),
                     resident.input_current(ordinal, index, port.address, port.bytes as u64));
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&index);
             }
         }
+        mark("judged");
         opened_mark = execution.open_mark();
         for output in &outputs {
             let (address, end) = (output.address, output.address + output.bytes as u64);
@@ -1941,6 +2833,7 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
             }
         }
     }
+    mark("opened");
     let mut changed = BTreeMap::new();
     for (index, port) in inputs.iter().enumerate().filter(|(_, port)| port.device_writable) {
         let (start, end) = port.written.unwrap_or((0, port.bytes as u64));
@@ -1959,19 +2852,28 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
         if !device { storage.extend_from_slice(host(port)); }
     }
     for (storage, port) in output_storage.iter_mut().zip(&outputs) { storage.resize(port.bytes, 0); }
-    let mut input_spans = inputs.iter().zip(&device_inputs).zip(&unwritten).map(|((port, &device), &unwritten)| InputTensor {
+    mark("staged");
+    let mut input_spans = inputs.iter().zip(&device_inputs).zip(&unwritten).zip(&opened_pages)
+        .map(|(((port, &device), &unwritten), opened)| InputTensor {
         identity: port.identity, bytes: host(port),
         residency: if device && port.device_writable { InputResidency::DeviceResidentMutable }
             else if device { InputResidency::DeviceResident } else { port.residency },
-        zero_padded_prefix: port.bytes < port.capacity, unwritten,
+        zero_padded_prefix: port.bytes < port.capacity, unwritten, changed: opened.as_deref(),
     }).collect::<Vec<_>>();
     if let Some(bytes) = &runtime_bytes {
         input_spans.push(InputTensor { identity: classes::runtime_identity(ordinal), bytes,
-            residency: InputResidency::HostUpdated, zero_padded_prefix: false, unwritten: false });
+            residency: InputResidency::HostUpdated, zero_padded_prefix: false, unwritten: false, changed: None });
     }
+    // A fresh port keeps one device tensor per stage and ordinal, whichever
+    // guest allocation it lands in.
+    let guest_outputs = plan.outputs.len();
     let mut output_spans = outputs.iter().zip(output_storage.iter_mut()).enumerate()
-        .map(|(ordinal, (port, bytes))| OutputTensor { ordinal, identity: port.address,
-            bytes: &mut bytes[..port.bytes] }).collect::<Vec<_>>();
+        .map(|(index, (port, bytes))| OutputTensor { ordinal: index, identity: match index.checked_sub(guest_outputs) {
+            // A fresh port's device tensor stands for its guest allocation:
+            // a later call's input of the same bytes reads it there.
+            Some(_) => port.address,
+            None => port.address,
+        }, bytes: &mut bytes[..port.bytes] }).collect::<Vec<_>>();
     let mut mutable_spans = inputs.iter().zip(mutables.iter_mut()).enumerate()
         .filter(|(_, (port, _))| port.device_writable)
         .map(|(index, (_, bytes))| (index, bytes.as_mut_slice())).collect::<Vec<_>>();
@@ -1984,16 +2886,40 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
             let alias = inputs.iter().chain(outputs.iter().enumerate().filter(|(other, _)| *other != index)
                 .map(|(_, other)| other)).any(|other|
                     port.address < other.address + other.bytes as u64 && other.address < stop);
-            deferred[index] = stage.guarded_outputs.get(index).copied().unwrap_or(false)
+            let holds = held.iter().any(|&(at, _)| port.address <= at && at < stop);
+            // A fresh port that holds no other fresh buffer's address stays
+            // on the device as the guest's outputs do.
+            let guarded = if index < plan.outputs.len() { stage.guarded_outputs.get(index).copied().unwrap_or(false) }
+                else { true };
+            let read = switched_on("POLYTIME_EAGER_READS")
+                && execution.read_outputs.lock().is_ok_and(|read| read.contains(&(ordinal, index)));
+            deferred[index] = guarded && !holds && !read
                 && stop <= heap_end && !alias && resident.can_defer_output(ordinal, index);
+            if port.bytes >= 1 << 16 && residency_trace() {
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime resident call output stage={ordinal} port={index} bytes={} fresh={} \
+                    guarded={guarded} holds={holds} heap={} alias={alias} defer={}", port.bytes,
+                    index >= plan.outputs.len(), stop <= heap_end, resident.can_defer_output(ordinal, index));
+            }
         }
         let invoked = protect::tracing().then(std::time::Instant::now);
+        mark("prepared");
         resident.invoke(ordinal, &input_spans, &mut output_spans)?;
+        mark("invoked");
         if let Some(invoked) = invoked {
             protect::INVOKE_NANOS.fetch_add(invoked.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
         for (index, output) in output_spans.iter().enumerate() {
             deferred[index] &= resident.holds_output(ordinal, index, output.identity);
+        }
+        if residency_trace() {
+            #[cfg(feature = "tracing")]
+            let large = |index: &usize| outputs[*index].bytes >= 1 << 16;
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime resident call held stage={ordinal} deferred={:?} device_inputs={:?}",
+                (0..outputs.len()).filter(large).filter(|&index| deferred[index]).collect::<Vec<_>>(),
+                (0..inputs.len()).filter(|&index| device_inputs[index]).collect::<Vec<_>>());
+            TRACED_CALLS.fetch_add(1, Ordering::Relaxed);
         }
         // Rows a call writes into a mutable input stay in its device
         // allocation until the guest reads them or another layout needs them.
@@ -2011,6 +2937,7 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
                 bytes: &mut *output.bytes }).collect::<Vec<_>>();
         if !eager_spans.is_empty() || !mutable_spans.is_empty() {
             resident.download_result_spans(ordinal, &mut eager_spans, &mut mutable_spans, &changed)?;
+            mark("downloaded");
         }
         drop(eager_spans);
         for port in &outputs {
@@ -2068,6 +2995,14 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
         }
         for (port, _) in inputs.iter().zip(&unwritten).filter(|(port, unwritten)|
             !**unwritten && matches!(port.residency, InputResidency::ReadOnly)) {
+            execution.seal(port.identity, port.bytes as u64);
+        }
+        // A host-updated input of STABLE_INPUT_BYTES or more whose bytes two
+        // calls in a row met unchanged seals as a read-only one does: the
+        // next call reads its device copy while no host write reaches it.
+        for (_, port) in inputs.iter().enumerate().filter(|&(index, port)| !unwritten[index]
+            && matches!(port.residency, InputResidency::HostUpdated) && port.bytes as u64 >= STABLE_INPUT_BYTES
+            && port.identity == port.address && resident.input_unchanged(ordinal, index)) {
             execution.seal(port.address, port.bytes as u64);
         }
         // Pages a host operation of this work still accesses hold no record.
@@ -2102,6 +3037,16 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
         unsafe { std::slice::from_raw_parts_mut(port.address as *mut u8, port.bytes) }
             .copy_from_slice(&bytes[..port.bytes]);
     }
+    // The call leaves each fresh port's guest address where its CPU body
+    // leaves the buffer's.
+    for &(at, guest) in &held {
+        if at < memory as u64 || at + pointer > memory as u64 + capacity as u64 {
+            return Err("a fresh port's address lies outside guest memory".into());
+        }
+        if execution.lazy { execution.open_span(at, pointer, protect::COPY_BACK); }
+        unsafe { std::slice::from_raw_parts_mut(at as *mut u8, pointer as usize) }
+            .copy_from_slice(&guest.to_le_bytes()[..pointer as usize]);
+    }
     // Pages holding this call's device bytes close; pages it left open.
     if execution.lazy {
         execution.settle(&mut dirty, &mut **resident)?;
@@ -2111,55 +3056,211 @@ unsafe fn execute_with(context: &CallContext, file: *mut u64, memory: *mut u8,
         for (index, port) in inputs.iter().enumerate().filter(|&(index, port)| !device_inputs[index]
             && matches!(port.residency, InputResidency::ReadOnly | InputResidency::HostUpdated)) {
             if !unwritten[index] || (port.bytes as u64) <= WATCH_RENEW_BYTES {
-                execution.watch(port.address, port.bytes as u64, opened_mark);
+                // A read-only input watches the guest bytes its identity
+                // names: a replica's copy of a live constant watches the
+                // live constant.
+                let watched = if matches!(port.residency, InputResidency::ReadOnly) { port.identity }
+                    else { port.address };
+                execution.watch(watched, port.bytes as u64, opened_mark);
             }
         }
     }
-    unsafe { *file = 0; }
+    if context.protocol == Protocol::Words { unsafe { *arrival.file = 0; } }
+    mark("settled");
+    if let Some((started, mut marks)) = phases && let Ok(mut parts) = CALL_PARTS.lock() {
+        // Per stage: calls and the summed microseconds at each mark, and
+        // the guest's time since the stage's call before ("between"); every
+        // 8th call of a stage prints the means.
+        let entry = parts.entry(ordinal).or_insert_with(|| (0, vec![0; marks.len() + 1], None));
+        let between = entry.2.map_or(0, |last: std::time::Instant| started.duration_since(last).as_micros());
+        marks.push(("between", between));
+        entry.1.resize(marks.len(), 0);
+        entry.0 += 1;
+        for (sum, (_, at)) in entry.1.iter_mut().zip(&marks) { *sum += *at; }
+        entry.2 = Some(std::time::Instant::now());
+        if entry.0 % 8 == 0 {
+            #[cfg(feature = "tracing")]
+            let means = marks.iter().zip(&entry.1).map(|((name, _), sum)| (*name, sum / entry.0 as u128))
+                .collect::<Vec<_>>();
+            #[cfg(feature = "tracing")]
+            ::tracing::info!("Polytime call parts stage={ordinal} calls={} mean_us={means:?}", entry.0);
+        }
+    }
     Ok(Outcome::Executed)
 }
 
 /// Calls the runtime declined to their source bodies.
 static DECLINED: AtomicU64 = AtomicU64::new(0);
 
+/// Seal losses kept for the inputs' write checks.
+const SEAL_LOG: usize = 256;
+
+/// Whether the residency refinement switch `name` stays on: on unless the
+/// environment sets it to 0.
+fn switched_on(name: &str) -> bool {
+    static SWITCHES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+    let Ok(mut switches) = SWITCHES.lock() else { return true };
+    *switches.entry(String::from(name)).or_insert_with(|| std::env::var(name).map_or(true, |value| value != "0"))
+}
+
+/// The page ranges of the latest [`SEAL_LOG`] seal losses, each with the
+/// epoch it advanced to; lock-free, so the fault handler records into it.
+struct SealLog {
+    epochs: [AtomicU64; SEAL_LOG],
+    firsts: [AtomicUsize; SEAL_LOG],
+    lasts: [AtomicUsize; SEAL_LOG],
+    next: AtomicUsize,
+}
+
+impl SealLog {
+    const fn new() -> Self {
+        Self { epochs: [const { AtomicU64::new(0) }; SEAL_LOG], firsts: [const { AtomicUsize::new(0) }; SEAL_LOG],
+            lasts: [const { AtomicUsize::new(0) }; SEAL_LOG], next: AtomicUsize::new(0) }
+    }
+
+    fn record(&self, epoch: u64, first: usize, last: usize) {
+        let slot = self.next.fetch_add(1, Ordering::AcqRel) % SEAL_LOG;
+        self.epochs[slot].store(0, Ordering::Release);
+        self.firsts[slot].store(first, Ordering::Release);
+        self.lasts[slot].store(last, Ordering::Release);
+        self.epochs[slot].store(epoch, Ordering::Release);
+    }
+
+    /// Whether every loss of epochs `(since, now]` is in the log and lies
+    /// off pages `[first, last)`.
+    fn clear_of(&self, since: u64, now: u64, first: usize, last: usize) -> bool {
+        let wanted = now.saturating_sub(since);
+        if wanted == 0 || wanted > SEAL_LOG as u64 { return wanted == 0; }
+        // Each epoch of the span found at least once.
+        let mut found = [false; SEAL_LOG];
+        for slot in 0..SEAL_LOG {
+            let epoch = self.epochs[slot].load(Ordering::Acquire);
+            if epoch <= since || epoch > now { continue; }
+            let (start, end) = (self.firsts[slot].load(Ordering::Acquire), self.lasts[slot].load(Ordering::Acquire));
+            if self.epochs[slot].load(Ordering::Acquire) != epoch { return false; }
+            if start < last && first < end { return false; }
+            found[(epoch - since - 1) as usize] = true;
+        }
+        found[..wanted as usize].iter().all(|&held| held)
+    }
+}
+
+/// Served calls whose residency decisions `POLYTIME_RESIDENCY_DECISIONS` printed.
+static TRACED_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether this call prints its residency decisions: the first 48 served
+/// calls under `POLYTIME_RESIDENCY_DECISIONS`.
+fn residency_trace() -> bool {
+    TRACED_CALLS.load(Ordering::Relaxed) < 48 && std::env::var_os("POLYTIME_RESIDENCY_DECISIONS").is_some()
+}
+
+/// Host-updated inputs from this size on seal once their bytes hold still.
+const STABLE_INPUT_BYTES: u64 = 1 << 16;
+
+/// Per stage under POLYTIME_RESIDENT_TIMING: calls and summed microseconds
+/// at each part of `execute_with`.
+static CALL_PARTS: Mutex<BTreeMap<usize, (u64, Vec<u128>, Option<std::time::Instant>)>> = Mutex::new(BTreeMap::new());
+
+/// Every (callee, reason) a declined call named so far.
+static DECLINE_REASONS: Mutex<std::collections::BTreeSet<(u32, String)>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// Identity base of the fresh ports' device tensors: above every host
+/// address and apart from the runtime ports.
+
+/// The call-site entry of the machine-host lane: `file` is the guest
+/// register file, the guest stack pointer among it.
 unsafe extern "C" fn resident_call(file: *mut u64, memory: *mut u8, context: *const CallContext) -> u64 {
+    let stack = if file.is_null() { 0 }
+        else { unsafe { file.add(usize::from(polyasm_format::executable::STACK_POINTER.number())).read() } };
+    unsafe { resident(Arrival { file, stack }, memory, context) }
+}
+
+/// The call-site entry of the LLVM lane (the linear call protocol): `file`
+/// holds the argument registers the callee reads, `stack` the caller's guest
+/// stack pointer.
+unsafe extern "C" fn resident_register_call(file: *mut u64, memory: *mut u8, context: *const CallContext,
+    stack: u64) -> u64
+{
+    unsafe { resident(Arrival { file, stack }, memory, context) }
+}
+
+unsafe fn resident(arrival: Arrival, memory: *mut u8, context: *const CallContext) -> u64 {
+    if context.is_null() { return u64::from(crate::global::machine_options().status_trapped); }
+    let context = unsafe { &*context };
+    let execution = &context.execution;
+    // A call of a deployment that serves no bucket, or of one being
+    // deployed, runs its source body at once.
+    let phase = execution.phase.load(Ordering::Acquire);
+    if !matches!(phase, SERVING | OBSERVING | PROFILING) { return polytime_machine_host::library::OFFLOAD_DECLINED; }
     let options = crate::global::machine_options();
     let Some(capacity) = crate::global::guest_memory_bytes() else { return u64::from(options.status_trapped); };
-    if file.is_null() || memory.is_null() || context.is_null() { return u64::from(options.status_trapped); }
-    let context = unsafe { &*context };
-    let phase = context.execution.phase.load(Ordering::Acquire);
+    if arrival.file.is_null() || memory.is_null() { return u64::from(options.status_trapped); }
     if phase != SERVING {
-        if phase == OBSERVING {
-            let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-                observe(context, file, memory, capacity)));
-            match observed {
-                Ok(Err(error)) => std::eprintln!("Polytime observation of callee {}: {error}", context.callee),
-                Err(_) => std::eprintln!("Polytime observation of callee {} panicked", context.callee),
-                Ok(Ok(())) => {}
+        if phase == OBSERVING || phase == PROFILING {
+            let covering = profile::arrive(execution, context.ordinal, arrival.stack, context.caller);
+            if phase == OBSERVING && let Some(outer) = covering && execution.profile.selected(context.ordinal)
+                && execution.covered_once(context.ordinal)
+            {
+                #[cfg(feature = "tracing")]
+                ::tracing::info!("Polytime callee {} arrives inside the covering call of callee {}; this call stays \
+                    unobserved", context.callee, execution.profile.records.get(outer).copied().unwrap_or(0));
+                #[cfg(not(feature = "tracing"))] crate::unsaid(&outer);
+            }
+            let covered = covering.is_some();
+            if phase == OBSERVING && covered && let Ok(mut observed) = execution.observed.lock() {
+                observed.covered.insert(context.ordinal);
+            }
+            if phase == OBSERVING && !covered && execution.profile.selected(context.ordinal) {
+                let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                    observe(context, arrival, memory, capacity)));
+                match observed {
+                    Ok(Ok(true)) => profile::cover(),
+                    Ok(Ok(false)) => {}
+                    Ok(Err(error)) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime observation of callee {}: {error}", context.callee); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+                    Err(_) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime observation of callee {} panicked", context.callee); },
+                }
             }
         }
         return polytime_machine_host::library::OFFLOAD_DECLINED;
     }
+    // A callee no served stage holds runs its CPU body at once.
+    let held = execution.deployed.get().is_some_and(|deployed| deployed.served.read()
+        .is_ok_and(|served| served.contains(&context.callee)));
+    if !held {
+        execution.declined.fetch_add(1, Ordering::Relaxed);
+        return polytime_machine_host::library::OFFLOAD_DECLINED;
+    }
     let started = protect::tracing().then(std::time::Instant::now);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let outcome = execute(context, file, memory, capacity);
+        let outcome = execute(context, arrival, memory, capacity);
         context.execution.reclose().and(outcome)
     }));
     if let Some(started) = started {
         protect::CALL_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
     match result {
-        Ok(Ok(Outcome::Executed)) => u64::from(options.status_returned),
+        Ok(Ok(Outcome::Executed)) => {
+            execution.served.fetch_add(1, Ordering::Relaxed);
+            u64::from(options.status_returned)
+        }
         Ok(Ok(Outcome::Declined(reason))) => {
+            execution.declined.fetch_add(1, Ordering::Relaxed);
             let declined = DECLINED.fetch_add(1, Ordering::Relaxed);
-            if declined.is_power_of_two() || declined == 0 {
-                std::eprintln!("Polytime resident call runs its source body ({} declined): {reason}",
-                    declined + 1);
+            // The first decline of each callee and reason, then every
+            // power-of-two count.
+            let first = DECLINE_REASONS.lock().is_ok_and(|mut seen| seen.insert((context.callee, reason.clone())));
+            if first || declined.is_power_of_two() || declined == 0 {
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("Polytime resident call of callee {} runs its source body ({} declined): {reason}",
+                    context.callee, declined + 1);
             }
             polytime_machine_host::library::OFFLOAD_DECLINED
         }
         Ok(Err(error)) => {
-            std::eprintln!("Polytime resident call: {error}");
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!("Polytime resident call: {error}");
+            #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
             u64::from(options.status_trapped)
         }
         Err(_) => u64::from(options.status_trapped),

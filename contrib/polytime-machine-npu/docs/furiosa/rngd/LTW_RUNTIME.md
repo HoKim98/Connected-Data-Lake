@@ -50,11 +50,11 @@ inverse=FP32(1/sqrt(u(15)))
 
 공급 mean main `0x8e40`의 accumulator limit `[2,56,4]`, u8 stride `[1,0,2]`에서 첫 축은 32B FP32 flit의 16B half 두 개를 고른다. 56축 stride 0은 같은 accumulator group을 재사용한다. ELF `0x3aefd48..0x3aefda8`은 limit·stride를 main `+0x3c0/+0x3d0`에, `0x3aefe57..0x3aefe94`는 operation·rows·depth·temporal limit를 `+0x3b0`에 기록한다. RNGD `ve_max_access_width=8`에서 ELF `0x830a020..0x830a064`는 FP32 네 원소의 module access를 만든다. VEPASS `0x68705b9..0x687067a`는 접근마다 FP32 pointer를 16B 이동한다. 32B flit은 16B access 두 개로 구성된다.
 
-`contrib/polytime-fxb-compiler/src/device_reduce.rs::configuration_for_packets`은 FP32 4원소 packet의 local depth-2 tree와 temporal accumulator를 쓴다. Sum seed는 FP32 0, Max seed는 `−∞`다. `src/native_reduce.rs::emit_bf16_square_callable`은 16B source packet의 첫 BF16 원소를 읽고 fetch 변환 `0x00080080`으로 FP32에 확장한다. Mul0 `0xf0000111`, depth 0, Split/Concat `1/1`, accumulator limit `[2,64,1]`, u8 stride `[1,0,2]`가 square와 temporal FloatAdd를 연결한다. K-leaf FP32 partial의 VPU Binary Add는 [DPE_TILING.md](DPE_TILING.md)에, BF16 MAC root의 rounding은 [MAC_FP32.md](MAC_FP32.md)에 있다.
+`contrib/polytime-machine-npu/src/compiler/device_reduce.rs::configuration_for_packets`은 FP32 4원소 packet의 local depth-2 tree와 temporal accumulator를 쓴다. Sum seed는 FP32 0, Max seed는 `−∞`다. `src/native_reduce.rs::emit_bf16_square_callable`은 16B source packet의 첫 BF16 원소를 읽고 fetch 변환 `0x00080080`으로 FP32에 확장한다. Mul0 `0xf0000111`, depth 0, Split/Concat `1/1`, accumulator limit `[2,64,1]`, u8 stride `[1,0,2]`가 square와 temporal FloatAdd를 연결한다. K-leaf FP32 partial의 VPU Binary Add는 [DPE_TILING.md](DPE_TILING.md)에, BF16 MAC root의 rounding은 [MAC_FP32.md](MAC_FP32.md)에 있다.
 
 ## 공개 포트와 공급 객체
 
-원형 분리형 first/mid/last는 입력 `9/16/9`, 출력 `4/4/1`이고 prefill/decode attention은 입력 `8/10`, 출력 `1/1`이다. 공개 포트 이름과 word 배열은 [QWEN_CALL_ABI.md](QWEN_CALL_ABI.md)에 있다. 모델 디렉터리의 `LICENSE`는 Apache License 2.0 본문을 담는다. `stages[].pe_object`는 공급 EDF의 PE 명령어·상수·private argv·Copy 배치를 [PE_OBJECT_LINK.md](PE_OBJECT_LINK.md)의 공개 port binding에 연결한다. 일반 Rust 함수의 수식과 공급 PE 객체의 binary body는 별도의 컴파일 경로다.
+원형 분리형 first/mid/last는 입력 `9/16/9`, 출력 `4/4/1`이고 prefill/decode attention은 입력 `8/10`, 출력 `1/1`이다. 공개 포트 이름과 word 배열은 [QWEN_CALL_ABI.md](QWEN_CALL_ABI.md)에 있다. 모델 디렉터리의 `LICENSE`는 Apache License 2.0 본문을 담는다. 일반 Rust 함수의 수식과 공급 PE 객체의 binary body는 별도의 컴파일 경로다.
 
 정적 byte 조회:
 

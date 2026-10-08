@@ -27,5 +27,5 @@ logits는 step의 마지막 token 행 하나만 읽힌다. `stage_model.rs`가 �
 | decode mid / attention | 219.5 / 77.6 | 219.5 / 115 |
 
 ```sh
-rg -n 'fn joined_backing|fn join_projections|fn joined_projections|acquired' contrib/polytime-fxb-compiler/src/hinted.rs examples/ai-inference/qwen2.5-0.5b/guest/src contrib/polytime-frontend-llvm/src/lower.rs
+rg -n 'fn joined_backing|fn join_projections|fn joined_projections|acquired' contrib/polytime-machine-npu/src/compiler/trace.rs examples/ai-inference/qwen2.5-0.5b/guest/src contrib/polytime-frontend-llvm/src/lower.rs
 ```

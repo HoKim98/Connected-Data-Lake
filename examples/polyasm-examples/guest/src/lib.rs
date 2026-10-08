@@ -21,7 +21,7 @@ use polyasm::property::{
     RuntimeCallable, Rust as RustProperty, StaticClock, StaticMemory,
     StaticMemoryUpper, TickPair, TickSample, Verilog, Wasm, XDP, arch,
     bind_static_clock, invoke_runtime_faster, invoke_static_faster_exact,
-    invoke_static_faster_on, invoke_static_faster_proven, offload,
+    invoke_static_faster_on, invoke_static_faster_proven, marker, offload,
     require_always, require_not_always, require_statement, runtime_tick_cmp,
     runtime_tick_eq, static_tick_cmp, static_tick_eq,
 };
@@ -36,7 +36,6 @@ static BUILD_LIFECYCLE_MARKER: u32 = BUILD_LIFECYCLE_VALUE;
 
 /// Reads initialized linked data from the generated machine-wasm module.
 #[cfg(feature = "wasm-direct")]
-#[inline(never)]
 fn build_lifecycle_marker() -> u32 {
     // SAFETY: the immutable static remains initialized and aligned for the
     // lifetime of the guest module.
@@ -109,13 +108,11 @@ const STATIC_EQUAL: bool = matches!(
 );
 
 /// Returns a body admitted by every PolyASM capability.
-#[inline(never)]
 pub fn universal() -> u32 {
     42_u32
 }
 
 /// Returns a local raw-pointer load with compiler-proven provenance.
-#[inline(never)]
 pub fn local_pointer() -> u32 {
     let value = 0x4552_524f_u32;
     let pointer = &value as *const u32;
@@ -124,25 +121,21 @@ pub fn local_pointer() -> u32 {
 }
 
 /// Returns an operation that is portable but not eBPF-eligible.
-#[inline(never)]
 pub fn floating() -> f32 {
     1.25_f32 + 2.5_f32
 }
 
 /// Returns a hardware division that P4 and eBPF cannot lower.
-#[inline(never)]
 pub fn quotient(dividend: u32) -> u32 {
     dividend / 7_u32
 }
 
 /// Preserves the target's concrete pointer width in the executable ABI.
-#[inline(never)]
 pub fn pointer_width_identity(value: usize) -> usize {
     value
 }
 
 /// Returns the faster side of an exact cross-board function comparison.
-#[inline(never)]
 pub fn exact_function_clock() -> u32 {
     invoke_static_faster_exact::<
         _,
@@ -156,7 +149,6 @@ pub fn exact_function_clock() -> u32 {
 }
 
 /// Returns the right side of a reversed exact cross-board comparison.
-#[inline(never)]
 pub fn exact_function_clock_right() -> u32 {
     invoke_static_faster_exact::<
         _,
@@ -170,7 +162,6 @@ pub fn exact_function_clock_right() -> u32 {
 }
 
 /// Returns the left side when exact static schedules are equal.
-#[inline(never)]
 pub fn exact_function_clock_tie() -> u32 {
     invoke_static_faster_exact::<
         _,
@@ -184,7 +175,6 @@ pub fn exact_function_clock_tie() -> u32 {
 }
 
 /// Returns the faster side of a compiler-bound cross-board comparison.
-#[inline(never)]
 pub fn proven_function_clock() -> u32 {
     let fast = bind_static_clock::<arch::IntelAgilexAt300Mhz, _, 2>(
         proven_left_winner,
@@ -196,7 +186,6 @@ pub fn proven_function_clock() -> u32 {
 }
 
 /// Returns the right side of a reversed compiler-bound comparison.
-#[inline(never)]
 pub fn proven_function_clock_right() -> u32 {
     let slow = bind_static_clock::<arch::XilinxZynq7000At100Mhz, _, 2>(
         proven_right_loser,
@@ -208,7 +197,6 @@ pub fn proven_function_clock_right() -> u32 {
 }
 
 /// Returns the left side when compiler-bound schedules are equal.
-#[inline(never)]
 pub fn proven_function_clock_tie() -> u32 {
     let lhs = bind_static_clock::<arch::IntelAgilexAt300Mhz, _, 2>(
         proven_tie_left_winner,
@@ -220,7 +208,6 @@ pub fn proven_function_clock_tie() -> u32 {
 }
 
 /// Returns the faster side of an exact cross-board closure comparison.
-#[inline(never)]
 pub fn exact_closure_clock() -> u32 {
     invoke_static_faster_exact::<
         _,
@@ -237,7 +224,6 @@ pub fn exact_closure_clock() -> u32 {
 }
 
 /// Returns the right closure of a reversed exact cross-board comparison.
-#[inline(never)]
 pub fn exact_closure_clock_right() -> u32 {
     invoke_static_faster_exact::<
         _,
@@ -254,7 +240,6 @@ pub fn exact_closure_clock_right() -> u32 {
 }
 
 /// Returns the left function selected by whole-profile dominance.
-#[inline(never)]
 pub fn current_function_clock() -> u32 {
     invoke_static_faster_on::<_, _, arch::Current, _>(
         current_left_winner,
@@ -263,7 +248,6 @@ pub fn current_function_clock() -> u32 {
 }
 
 /// Returns the right function selected by whole-profile dominance.
-#[inline(never)]
 pub fn current_function_clock_right() -> u32 {
     invoke_static_faster_on::<_, _, arch::Current, _>(
         current_right_loser,
@@ -272,7 +256,6 @@ pub fn current_function_clock_right() -> u32 {
 }
 
 /// Selects from runtime observations whose tick counts are not const inputs.
-#[inline(never)]
 pub fn runtime_function_clock(lhs_ticks: u64, rhs_ticks: u64) -> u32 {
     let lhs = RuntimeCallable {
         function: runtime_left,
@@ -292,130 +275,105 @@ pub fn runtime_function_clock(lhs_ticks: u64, rhs_ticks: u64) -> u32 {
 }
 
 /// Returns the left side when runtime observations are exactly equal.
-#[inline(never)]
 pub fn runtime_function_clock_tie() -> u32 {
     let equal_ticks = opaque_ticks(2_u64);
     runtime_function_clock(equal_ticks, equal_ticks)
 }
 
-#[inline(never)]
 fn exact_left_winner() -> u32 {
     42_u32
 }
 
-#[inline(never)]
 fn exact_left_loser() -> u32 {
     43_u32
 }
 
-#[inline(never)]
 fn exact_right_loser() -> u32 {
     44_u32
 }
 
-#[inline(never)]
 fn exact_right_winner() -> u32 {
     47_u32
 }
 
-#[inline(never)]
 fn exact_tie_left_winner() -> u32 {
     67_u32
 }
 
-#[inline(never)]
 fn exact_tie_right_loser() -> u32 {
     69_u32
 }
 
-#[inline(never)]
 fn proven_left_winner() -> u32 {
     51_u32
 }
 
-#[inline(never)]
 fn proven_left_loser() -> u32 {
     52_u32
 }
 
-#[inline(never)]
 fn proven_right_loser() -> u32 {
     53_u32
 }
 
-#[inline(never)]
 fn proven_right_winner() -> u32 {
     59_u32
 }
 
-#[inline(never)]
 fn proven_tie_left_winner() -> u32 {
     79_u32
 }
 
-#[inline(never)]
 fn proven_tie_right_loser() -> u32 {
     83_u32
 }
 
-#[inline(never)]
 fn exact_closure_left_winner() -> u32 {
     47_u32
 }
 
-#[inline(never)]
 fn exact_closure_left_loser() -> u32 {
     53_u32
 }
 
-#[inline(never)]
 fn exact_closure_right_loser() -> u32 {
     53_u32
 }
 
-#[inline(never)]
 fn exact_closure_right_winner() -> u32 {
     59_u32
 }
 
-#[inline(never)]
 fn current_left_winner() -> u32 {
     61_u32
 }
 
-#[inline(never)]
 fn current_left_loser() -> u32 {
     current_loser_leaf()
 }
 
-#[inline(never)]
 fn current_right_loser() -> u32 {
     current_loser_leaf()
 }
 
-#[inline(never)]
 fn current_loser_leaf() -> u32 {
     63_u32
 }
 
-#[inline(never)]
 fn current_right_winner() -> u32 {
     64_u32
 }
 
-#[inline(never)]
 fn runtime_left() -> u32 {
     bump_runtime_counter(&raw mut RUNTIME_LEFT_CALLS);
     71_u32
 }
 
-#[inline(never)]
 fn runtime_right() -> u32 {
     bump_runtime_counter(&raw mut RUNTIME_RIGHT_CALLS);
     73_u32
 }
 
-#[inline(never)]
 fn bump_runtime_counter(counter: *mut u32) {
     // SAFETY: Each caller supplies one aligned live guest static.
     unsafe {
@@ -424,7 +382,6 @@ fn bump_runtime_counter(counter: *mut u32) {
     }
 }
 
-#[inline(never)]
 fn runtime_call_counts() -> u32 {
     // SAFETY: Both raw pointers address initialized guest statics.
     unsafe {
@@ -433,7 +390,6 @@ fn runtime_call_counts() -> u32 {
     }
 }
 
-#[inline(never)]
 fn reset_runtime_call_counts() {
     // SAFETY: Both raw pointers address initialized guest statics.
     unsafe {
@@ -442,7 +398,6 @@ fn reset_runtime_call_counts() {
     }
 }
 
-#[inline(never)]
 fn opaque_ticks(ticks: u64) -> u64 {
     ticks
 }
@@ -469,7 +424,6 @@ macro_rules! require_every_property {
 }
 
 /// Instantiates every compiler-owned proof boundary in one final image.
-#[inline(never)]
 fn validate_evidence() {
     require_every_property!(universal);
 
@@ -539,13 +493,32 @@ fn validate_evidence() {
     let _ = bind_static_clock::<arch::IntelAgilexAt300Mhz, _, 2>(universal);
     let _ = bind_static_clock::<arch::XilinxAlveoU250At250Mhz, _, 2>(universal);
     let _ = bind_static_clock::<arch::XilinxZynq7000At100Mhz, _, 2>(universal);
+
+    // Each body below stays one record of its own: a static schedule counts
+    // its call and the entry oracles name it, and the hint is what keeps it.
+    require_always::<RustProperty, arch::Polyasm, _>(exact_closure_left_winner);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_closure_left_loser);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_closure_right_loser);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_closure_right_winner);
+    require_always::<RustProperty, arch::Polyasm, _>(current_loser_leaf);
+    require_always::<RustProperty, arch::Polyasm, _>(pointer_width_identity);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_function_clock);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_function_clock_right);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_function_clock_tie);
+    require_always::<RustProperty, arch::Polyasm, _>(proven_function_clock);
+    require_always::<RustProperty, arch::Polyasm, _>(proven_function_clock_right);
+    require_always::<RustProperty, arch::Polyasm, _>(proven_function_clock_tie);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_closure_clock);
+    require_always::<RustProperty, arch::Polyasm, _>(exact_closure_clock_right);
+    require_always::<RustProperty, arch::Polyasm, _>(current_function_clock);
+    require_always::<RustProperty, arch::Polyasm, _>(current_function_clock_right);
+    require_always::<RustProperty, arch::Polyasm, _>(opaque_ticks);
 }
 
 /// Returns zero only when every proof and clock oracle remains exact.
-#[inline(never)]
 pub fn polyasm_entry() -> u32 {
-    reset_runtime_call_counts();
-    validate_evidence();
+    marker::<RustProperty, arch::Polyasm, _>(reset_runtime_call_counts)();
+    marker::<RustProperty, arch::Polyasm, _>(validate_evidence)();
     let mut difference = universal() ^ 42_u32;
     difference |= local_pointer() ^ 0x4552_524f_u32;
     difference |= floating().to_bits() ^ 0x4070_0000_u32;
@@ -566,10 +539,10 @@ pub fn polyasm_entry() -> u32 {
     difference |= current_function_clock_right() ^ 64_u32;
     let one_tick = opaque_ticks(1_u64);
     let two_ticks = opaque_ticks(2_u64);
-    difference |= runtime_function_clock(one_tick, two_ticks) ^ 71_u32;
-    difference |= runtime_function_clock(two_ticks, one_tick) ^ 73_u32;
-    difference |= runtime_function_clock_tie() ^ 71_u32;
-    difference |= runtime_call_counts() ^ 0x0001_0002_u32;
+    difference |= marker::<RustProperty, arch::Polyasm, _>(runtime_function_clock)(one_tick, two_ticks) ^ 71_u32;
+    difference |= marker::<RustProperty, arch::Polyasm, _>(runtime_function_clock)(two_ticks, one_tick) ^ 73_u32;
+    difference |= marker::<RustProperty, arch::Polyasm, _>(runtime_function_clock_tie)() ^ 71_u32;
+    difference |= marker::<RustProperty, arch::Polyasm, _>(runtime_call_counts)() ^ 0x0001_0002_u32;
     difference |= u32::from(!(RUNTIME_FAST && RUNTIME_EQUAL));
     difference | u32::from(!(STATIC_FAST && STATIC_EQUAL))
 }

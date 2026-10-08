@@ -35,4 +35,4 @@
 | 마지막 stage down 74×896×4864 BF16 | | 166.8 |
 | LM head 74×151936×896 BF16 | 1591.4 (한 row 735.6) | |
 
-LM head panel 38개의 phase는 weight 대기 10.2, TRF 4.8, DPE 24.5, gather 0.5, Y 0.6 µs다. Mid stage 49 row panel은 weight DMA 9.2, TRF 5.2, DPE 7.5, gather 3.2, Y 4.6 µs, input block 평균 19.3 µs, down split-K fold 318 µs(row당 6.5 µs)다. stage serve profile 구성은 [OWN_EDF_SERVE.md](OWN_EDF_SERVE.md)에 있다.
+LM head panel 38개의 phase는 weight 대기 10.2, TRF 4.8, DPE 24.5, gather 0.5, Y 0.6 µs다. Mid stage 49 row panel은 weight DMA 9.2, TRF 5.2, DPE 7.5, gather 3.2, Y 4.6 µs, input block 평균 19.3 µs, down split-K fold 318 µs(row당 6.5 µs)다.

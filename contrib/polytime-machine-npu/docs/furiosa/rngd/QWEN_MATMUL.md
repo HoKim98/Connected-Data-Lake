@@ -6,7 +6,7 @@
 
 Source matmul은 BF16 `X[M,K]`와 `W[N,K]`에서 `Y[M,N]`을 산출한다. `MatmulArguments`의 `columns`, `input_stride`, `weight_stride`는 논리 K와 각 BF16 행의 실제 stride를 독립적으로 표현한다. Strided Q/K/V projection은 행 stride1024의 원본에서 K896을 읽는다. Source의 FP32 projection 공간과 bias 덧셈은 함수 본문의 반올림 경계에 연결된다.
 
-`contrib/polytime-fxb-compiler/src/native_matmul/device.rs::Tile`은 group 후보 `[16,4,64,8,1]`을 사용한다. Group 수 G의 논리 leaf는 `ceil(K/G)`다. G4/16은 16-product root의 활성 BF16 제품 8개와 영 값 8개를 사용하고, 나머지 G는 root당 활성 제품 16개를 쓴다. Resident leaf 폭은 `ceil(logical_leaf/products_per_root)×16` BF16 원소다. 이 leaf의 input 공간은 `leaf_columns×2×TIME_GROUPS≤0x10000` B다.
+`contrib/polytime-machine-npu/src/compiler/native_matmul/device.rs::Tile`은 group 후보 `[16,4,64,8,1]`을 사용한다. Group 수 G의 논리 leaf는 `ceil(K/G)`다. G4/16은 16-product root의 활성 BF16 제품 8개와 영 값 8개를 사용하고, 나머지 G는 root당 활성 제품 16개를 쓴다. Resident leaf 폭은 `ceil(logical_leaf/products_per_root)×16` BF16 원소다. 이 leaf의 input 공간은 `leaf_columns×2×TIME_GROUPS≤0x10000` B다.
 
 기본 `KSplit::Fit`은 Qwen의 모든 K에 G1 상주 schedule을 쓴다. `KSplit::Reference` dispatch는 출력 채널 한 개 또는 동적 weight에 G1, read-only weight의 byte row stride가 `2K`보다 큰 경우 G16, `N>K`에 G4, `N<K`에 G64, 정방형에 G8을 선택한다. `native_matmul.rs`는 input·weight·gather DMA descriptor와 TRF·DPE image를 호출한다. G>1은 각 group의 FP32 partial을 `group_sum`의 group 순서로 접어 최종 BF16/FP32로 변환한다. G1은 요청 출력 형식을 Commit에서 바로 만든다([DPE_TILING.md](DPE_TILING.md)).
 
@@ -27,7 +27,7 @@ Source matmul은 BF16 `X[M,K]`와 `W[N,K]`에서 `Y[M,N]`을 산출한다. `Matm
 | `project_f32` | `rms_inverse` | 1×1×896 | `matrix_idiom` → `native_matrix` |
 
 ```sh
-rg -n 'GROUPS|struct Tile|fn find_leaves|fn emit_resident|fn resident_block|Placement|pack_row' contrib/polytime-fxb-compiler/src/native_matmul*
+rg -n 'GROUPS|struct Tile|fn find_leaves|fn emit_resident|fn resident_block|Placement|pack_row' contrib/polytime-machine-npu/src/compiler/native_matmul*
 ```
 
 ## 원본 TRF·DPE 수치

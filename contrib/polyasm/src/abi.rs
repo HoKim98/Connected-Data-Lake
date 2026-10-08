@@ -66,6 +66,7 @@ pub fn aggregate_return(
                     ) | (
                         ScalarType::I32
                             | ScalarType::I64
+                            | ScalarType::I128
                             | ScalarType::F32
                             | ScalarType::F64,
                         Extension::None,

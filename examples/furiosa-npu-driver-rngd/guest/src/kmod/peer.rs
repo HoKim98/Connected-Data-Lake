@@ -14,7 +14,6 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use kernel::bindings;
 use kernel::prelude::*;
 
-const FUNCTIONS: usize = 8;
 const REMOTES: usize = 7;
 const ENTRIES: usize = 16;
 const HBM_OFFSET: u64 = 0x1000_0000;
@@ -69,42 +68,76 @@ struct Group {
     uncertain: bool,
     pending_clear: bool,
     ats: u16,
+    /// This function's own BAR2 and BAR4 windows as its group programs them.
+    own: Member,
 }
 
 impl Group {
     const EMPTY: Self = Self {
         members: [Member::EMPTY; REMOTES], count: 0, local_vid: 0, local_file_id: 0,
         entries: [0; ENTRIES], atu_base: [0; 8], atu_size: [0; 8],
-        active: false, uncertain: false, pending_clear: false, ats: 0,
+        active: false, uncertain: false, pending_clear: false, ats: 0, own: Member::EMPTY,
     };
 }
 
-struct State {
-    gate: AtomicBool,
-    devices: UnsafeCell<[*mut bindings::pci_dev; FUNCTIONS]>,
-    groups: UnsafeCell<[Group; FUNCTIONS]>,
-    inflight: [AtomicU32; FUNCTIONS],
+/// Bytes of the outbound fallback buffer a function's default slave names
+/// (`DEFAULT_SLAVE_SIZE`).
+const DEFAULT_SLAVE_BYTES: usize = 64;
+
+/// One function's peer state: its PCI device, its group and the DMA count
+/// that keeps the group's IOVAs mapped.
+struct Peer {
+    device: UnsafeCell<*mut bindings::pci_dev>,
+    group: UnsafeCell<Group>,
+    inflight: AtomicU32,
+    /// The host buffer the function's outbound accesses outside every window
+    /// land in, named to the firmware at group formation.
+    slave: UnsafeCell<Option<crate::transfer::Coherent>>,
 }
 
-// Every read/write of the two cells occurs while `gate` is held.
-unsafe impl Sync for State {}
+// Every read/write of the two cells occurs while `GATE` is held.
+unsafe impl Sync for Peer {}
 
-static STATE: State = State {
-    gate: AtomicBool::new(false),
-    devices: UnsafeCell::new([ptr::null_mut(); FUNCTIONS]),
-    groups: UnsafeCell::new([Group::EMPTY; FUNCTIONS]),
-    inflight: [const { AtomicU32::new(0) }; FUNCTIONS],
-};
+impl Peer {
+    fn new() -> Self {
+        Self {
+            device: UnsafeCell::new(ptr::null_mut()), group: UnsafeCell::new(Group::EMPTY),
+            inflight: AtomicU32::new(0), slave: UnsafeCell::new(None),
+        }
+    }
+
+    /// The function's PCI device.
+    ///
+    /// # Safety
+    ///
+    /// The caller holds `GATE`.
+    unsafe fn device(&self) -> *mut bindings::pci_dev { unsafe { *self.device.get() } }
+
+    /// The function's group.
+    ///
+    /// # Safety
+    ///
+    /// The caller holds `GATE` and keeps no other reference to this group.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn group(&self) -> &mut Group { unsafe { &mut *self.group.get() } }
+}
+
+/// Serializes PCI registration, group changes, peer address admission and
+/// PCI removal over every function's peer state.
+static GATE: AtomicBool = AtomicBool::new(false);
+
+/// Every function's peer state, by management index.
+static PEERS: crate::table::Table<Peer> = crate::table::Table::new(Peer::new);
 
 struct Guard;
 
 impl Drop for Guard {
-    fn drop(&mut self) { STATE.gate.store(false, Ordering::Release); }
+    fn drop(&mut self) { GATE.store(false, Ordering::Release); }
 }
 
 fn take() -> Guard {
     loop {
-        if STATE.gate.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+        if GATE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             return Guard;
         }
         // Group changes and PCI removal happen in sleepable kernel context.
@@ -112,20 +145,26 @@ fn take() -> Guard {
     }
 }
 
-fn index(chip: u32) -> Result<usize, i32> {
-    usize::try_from(chip).ok().filter(|value| *value < FUNCTIONS).ok_or(ENODEV)
+fn index(chip: u32) -> Result<&'static Peer, i32> {
+    PEERS.get(chip).ok_or(ENODEV)
+}
+
+/// Frees every peer page at module unload.
+pub(crate) fn release() {
+    // SAFETY: the module root calls this after every function withdrew.
+    unsafe { PEERS.release() };
 }
 
 /// Pins a group's peer IOVAs while a PE DMA command owns its addresses.
 pub(crate) struct PeerMapLease {
-    slot: usize,
+    slot: &'static Peer,
     pub(crate) source: u64,
     pub(crate) destination: u64,
     pub(crate) size: u32,
 }
 
 impl Drop for PeerMapLease {
-    fn drop(&mut self) { STATE.inflight[self.slot].fetch_sub(1, Ordering::AcqRel); }
+    fn drop(&mut self) { self.slot.inflight.fetch_sub(1, Ordering::AcqRel); }
 }
 
 pub(crate) fn lease_transfer(chip: u32, pe: usize, words: &[u64; 3]) -> Result<PeerMapLease, i32> {
@@ -135,12 +174,11 @@ pub(crate) fn lease_transfer(chip: u32, pe: usize, words: &[u64; 3]) -> Result<P
     if destination < REMOTE_BASE || destination >= REMOTE_END || size == 0 || size >= (1u64 << 32) {
         return Err(EINVAL);
     }
-    if STATE.gate.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    if GATE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         return Err(EBUSY);
     }
     let _guard = Guard;
-    let groups = unsafe { &*STATE.groups.get() };
-    let group = &groups[slot];
+    let group = &*unsafe { slot.group() };
     if !group.active || group.uncertain { return Err(ENODEV); }
     let entry = ((destination - REMOTE_BASE) >> 32) as usize;
     let address = group.entries[entry];
@@ -165,24 +203,25 @@ pub(crate) fn lease_transfer(chip: u32, pe: usize, words: &[u64; 3]) -> Result<P
     // PLDA engine reaches PE-view HBM 256 MiB into BAR4, as H2D and D2H do.
     let local = inward.checked_add(HBM_OFFSET).ok_or(EINVAL)?;
     let remote = address.checked_add(destination & 0xffff_ffff).ok_or(EINVAL)?;
-    STATE.inflight[slot].fetch_add(1, Ordering::AcqRel);
+    slot.inflight.fetch_add(1, Ordering::AcqRel);
     Ok(PeerMapLease { slot, source: local, destination: remote, size: size as u32 })
 }
 
 pub(crate) fn register(chip: u32, device: *mut bindings::pci_dev) -> Result<(), i32> {
-    let index = index(chip)?;
     if device.is_null() { return Err(ENODEV); }
+    let slot = PEERS.ensure(chip)?;
     let _guard = take();
-    let devices = unsafe { &mut *STATE.devices.get() };
-    if !devices[index].is_null() { return Err(EBUSY); }
-    devices[index] = device;
+    if !unsafe { slot.device() }.is_null() { return Err(EBUSY); }
+    // SAFETY: the gate is held.
+    unsafe { *slot.device.get() = device };
     Ok(())
 }
 
 unsafe fn unmap(local: *mut bindings::pci_dev, group: &mut Group) {
     if local.is_null() { return; }
     let dev = unsafe { &raw mut (*local).dev };
-    for member in &mut group.members[..group.count] {
+    let count = group.count;
+    for member in Iterator::chain(group.members[..count].iter_mut(), core::iter::once(&mut group.own)) {
         for mapping in [&mut member.bar2, &mut member.bar4] {
             if mapping.mapped {
                 unsafe {
@@ -204,24 +243,27 @@ unsafe fn unmap(local: *mut bindings::pci_dev, group: &mut Group) {
 
 /// Called after node withdrawal and PE deinit, before PCI resources leave.
 pub(crate) fn withdraw(chip: u32) {
-    let Ok(index) = index(chip) else { return; };
+    let Ok(slot) = index(chip) else { return; };
     let _guard = take();
-    let devices = unsafe { &mut *STATE.devices.get() };
-    let groups = unsafe { &mut *STATE.groups.get() };
-    for owner in 0..FUNCTIONS {
-        let affected = owner == index || groups[owner].members[..groups[owner].count]
-            .iter().any(|member| member.chip == chip);
+    PEERS.each(|owner, peer| {
+        // SAFETY: the gate is held for every group this walk reaches.
+        let group = unsafe { peer.group() };
+        let affected = owner == chip || group.members[..group.count].iter().any(|member| member.chip == chip);
         if affected {
-            while STATE.inflight[owner].load(Ordering::Acquire) != 0 {
+            while peer.inflight.load(Ordering::Acquire) != 0 {
                 unsafe { bindings::msleep(1) };
             }
-            let local = devices[owner];
-            unsafe { unmap(local, &mut groups[owner]) };
-            groups[owner].uncertain = owner != index;
+            unsafe { unmap(peer.device(), group) };
+            group.uncertain = owner != chip;
         }
+    });
+    // SAFETY: the gate is held; the function's PCI resources stay until
+    // this call returns, so its default slave buffer frees here.
+    unsafe {
+        *slot.group() = Group::EMPTY;
+        *slot.slave.get() = None;
+        *slot.device.get() = ptr::null_mut();
     }
-    groups[index] = Group::EMPTY;
-    devices[index] = ptr::null_mut();
 }
 
 fn map_bar(
@@ -286,8 +328,7 @@ fn reuse_identical_group(
     }
     let slot = index(chip)?;
     let _guard = take();
-    let groups = unsafe { &mut *STATE.groups.get() };
-    let group = &mut groups[slot];
+    let group = unsafe { slot.group() };
     if group.uncertain {
         return Err(EIO);
     }
@@ -345,16 +386,15 @@ pub(crate) fn set_group(
     let result = crate::pe::quiescent(chip, || {
         let slot = index(chip)?;
         let _guard = take();
-        let devices = unsafe { &*STATE.devices.get() };
-        let groups = unsafe { &mut *STATE.groups.get() };
-        let local = devices[slot];
-        if local.is_null() || groups[slot].uncertain {
-            pr_err!("peer: npu{chip} group unavailable local_null={} uncertain={}\n", local.is_null(), groups[slot].uncertain);
+        let local = unsafe { slot.device() };
+        let current = unsafe { slot.group() };
+        if local.is_null() || current.uncertain {
+            pr_err!("peer: npu{chip} group unavailable local_null={} uncertain={}\n", local.is_null(), current.uncertain);
             return Err(ENODEV);
         }
-        if STATE.inflight[slot].load(Ordering::Acquire) != 0 { return Err(EBUSY); }
+        if slot.inflight.load(Ordering::Acquire) != 0 { return Err(EBUSY); }
         let nnpu = remotes.len() + 1;
-        let mut order = [PeerDesc::EMPTY; FUNCTIONS];
+        let mut order = [PeerDesc::EMPTY; REMOTES + 1];
         order[0] = PeerDesc { file_id: local_file_id, npu_id: chip, dram_addr: 0, dram_size: 0 };
         order[1..nnpu].copy_from_slice(remotes);
         for left in 0..nnpu {
@@ -374,7 +414,7 @@ pub(crate) fn set_group(
                     return Err(code);
                 }
             };
-            if devices[peer].is_null() {
+            if unsafe { peer.device() }.is_null() {
                 pr_err!("peer: npu{chip} remote npu_id={} has no PCI device\n", order[position].npu_id);
                 return Err(ENODEV);
             }
@@ -384,14 +424,14 @@ pub(crate) fn set_group(
             }
         }
         let local_vid = order[..nnpu].iter().position(|item| item.npu_id == chip).ok_or(EINVAL)?;
-        if groups[slot].active { unsafe { unmap(local, &mut groups[slot]) }; }
+        if current.active { unsafe { unmap(local, current) }; }
         let mut next = Group { local_vid: local_vid as u32, local_file_id, ats, ..Group::EMPTY };
         let mut published = false;
         let entries_each = (ENTRIES - nnpu) / nnpu;
         for vid in 0..nnpu {
             if vid == local_vid { continue; }
             let peer_chip = order[vid].npu_id;
-            let remote = devices[index(peer_chip)?];
+            let remote = unsafe { index(peer_chip)?.device() };
             let mut member = Member { chip: peer_chip, vid: vid as u32, file_id: order[vid].file_id, ..Member::EMPTY };
             member.bar2 = match map_bar(local, remote, 2, 0, 4u64 << 30, ats) {
                 Ok(value) => value,
@@ -399,7 +439,7 @@ pub(crate) fn set_group(
                     pr_err!("peer: npu{chip} remote={} BAR2 map returned {code}\n", peer_chip);
                     if published {
                         next.uncertain = true;
-                        groups[slot] = next;
+                        *current = next;
                     } else {
                         unsafe { unmap(local, &mut next) };
                     }
@@ -414,7 +454,7 @@ pub(crate) fn set_group(
                     pr_err!("peer: npu{chip} remote={} BAR4 map returned {code}\n", peer_chip);
                     if published {
                         next.uncertain = true;
-                        groups[slot] = next;
+                        *current = next;
                     } else {
                         unsafe { unmap(local, &mut next) };
                     }
@@ -431,7 +471,7 @@ pub(crate) fn set_group(
             if let Err(code) = crate::admin::exchange(chip, 5, &payload) {
                 pr_err!("peer: npu{chip} remote={} management ID5 returned {code}\n", peer_chip);
                 next.uncertain = true;
-                groups[slot] = next;
+                *current = next;
                 return Err(code);
             }
             published = true;
@@ -444,8 +484,17 @@ pub(crate) fn set_group(
                 reply.dram_size = HBM_SPAN;
             }
         }
+        // The function's own window and default slave follow the group as
+        // every peer's window does, so the firmware's device lookup and its
+        // outbound fallback name this group rather than an earlier owner's.
+        if let Err(code) = own_window(chip, slot, local, &mut next, local_vid, nnpu, ats) {
+            pr_err!("peer: npu{chip} own window returned {code}\n");
+            next.uncertain = true;
+            *current = next;
+            return Err(code);
+        }
         next.active = true;
-        groups[slot] = next;
+        *current = next;
         pr_info!("peer: npu{chip} group ready members={} local_vid={local_vid}\n", nnpu);
         Ok(())
     });
@@ -455,44 +504,79 @@ pub(crate) fn set_group(
     result
 }
 
+/// Programs the function's own BAR2/BAR4 window under its own virtual id
+/// (command 5, as for every peer), its device-lookup entries, and its
+/// default slave (command 6, function id and the bus address of a host
+/// buffer).
+fn own_window(
+    chip: u32, slot: &Peer, local: *mut bindings::pci_dev, next: &mut Group,
+    vid: usize, nnpu: usize, ats: u16,
+) -> Result<(), i32> {
+    next.own = Member { chip, vid: vid as u32, file_id: next.local_file_id, ..Member::EMPTY };
+    next.own.bar2 = map_bar(local, local, 2, 0, 4u64 << 30, ats)?;
+    next.own.bar4 = map_bar(local, local, 4, HBM_OFFSET, HBM_SPAN, ats)?;
+    let translated = if ats == 0 { 0 } else { 2 };
+    let own = next.own;
+    let payload = [
+        vid as u32, nnpu as u32, translated,
+        own.bar2.address as u32, (own.bar2.address >> 32) as u32,
+        own.bar4.address as u32, (own.bar4.address >> 32) as u32,
+    ];
+    crate::admin::exchange(chip, 5, &payload)?;
+    let entries_each = (ENTRIES - nnpu) / nnpu;
+    let entry_start = nnpu + entries_each * vid;
+    for entry in entry_start..entry_start + entries_each {
+        next.entries[entry] = own.bar4.address;
+    }
+    // SAFETY: the caller holds the gate over this function's slot.
+    let slave = unsafe { &mut *slot.slave.get() };
+    if slave.is_none() {
+        let dev = unsafe { (&raw mut (*local).dev).cast::<core::ffi::c_void>() };
+        // SAFETY: `local` is the registered, enabled PCI function.
+        *slave = Some(unsafe { crate::transfer::Coherent::allocate(dev, DEFAULT_SLAVE_BYTES)? });
+    }
+    let bus = slave.as_ref().map_or(0, crate::transfer::Coherent::bus);
+    let function = crate::admin::memory_word(chip, 16)?;
+    crate::admin::exchange(chip, 6, &[function, bus as u32, (bus >> 32) as u32])?;
+    Ok(())
+}
+
 pub(crate) fn unset_group(chip: u32) -> Result<(), i32> {
     let slot = index(chip)?;
     let _guard = take();
-    let devices = unsafe { &*STATE.devices.get() };
-    let groups = unsafe { &mut *STATE.groups.get() };
+    let group = unsafe { slot.group() };
     if crate::pe::uncertain(chip) {
-        groups[slot].uncertain = true;
+        group.uncertain = true;
         return Err(EIO);
     }
-    if groups[slot].uncertain { return Err(EIO); }
-    if crate::node::held(chip) != 0 || STATE.inflight[slot].load(Ordering::Acquire) != 0 {
-        groups[slot].pending_clear = true;
+    if group.uncertain { return Err(EIO); }
+    if crate::node::held(chip) != 0 || slot.inflight.load(Ordering::Acquire) != 0 {
+        group.pending_clear = true;
         return Ok(());
     }
-    unsafe { unmap(devices[slot], &mut groups[slot]) };
-    groups[slot].local_vid = 0;
+    unsafe { unmap(slot.device(), group) };
+    group.local_vid = 0;
     Ok(())
 }
 
 pub(crate) fn maybe_clear(chip: u32) {
     let Ok(slot) = index(chip) else { return; };
     let _guard = take();
-    let devices = unsafe { &*STATE.devices.get() };
-    let groups = unsafe { &mut *STATE.groups.get() };
-    if groups[slot].pending_clear && !groups[slot].uncertain
+    let group = unsafe { slot.group() };
+    if group.pending_clear && !group.uncertain
         && !crate::pe::uncertain(chip) && crate::node::held(chip) == 0
-        && STATE.inflight[slot].load(Ordering::Acquire) == 0 {
-        unsafe { unmap(devices[slot], &mut groups[slot]) };
-        groups[slot].local_vid = 0;
+        && slot.inflight.load(Ordering::Acquire) == 0 {
+        unsafe { unmap(slot.device(), group) };
+        group.local_vid = 0;
     }
 }
 
 pub(crate) fn vid(chip: u32) -> Result<u32, i32> {
     let slot = index(chip)?;
     let _guard = take();
-    let groups = unsafe { &*STATE.groups.get() };
-    if groups[slot].uncertain { return Err(EIO); }
-    Ok(groups[slot].local_vid)
+    let group = unsafe { slot.group() };
+    if group.uncertain { return Err(EIO); }
+    Ok(group.local_vid)
 }
 
 pub(crate) fn program_atu(chip: u32, mask: u8, base: u64, size: u64, payload: &[u32]) -> Result<(), i32> {
@@ -502,8 +586,8 @@ pub(crate) fn program_atu(chip: u32, mask: u8, base: u64, size: u64, payload: &[
     // PE group can remain open while the second group's ATU is placed.
     crate::pe::quiescent_mask(chip, mask, || {
         let _guard = take();
-        let groups = unsafe { &mut *STATE.groups.get() };
-        if groups[slot].uncertain { return Err(EIO); }
+        let group = unsafe { slot.group() };
+        if group.uncertain { return Err(EIO); }
         let result = match crate::admin::exchange(chip, 0, payload) {
             Err(EBUSY) => {
                 // A previous VM can leave PE firmware active across VFIO's
@@ -515,13 +599,13 @@ pub(crate) fn program_atu(chip: u32, mask: u8, base: u64, size: u64, payload: &[
             other => other,
         };
         if let Err(code) = result {
-            groups[slot].uncertain = true;
+            group.uncertain = true;
             return Err(code);
         }
         for pe in 0..8 {
             if mask & (1 << pe) != 0 {
-                groups[slot].atu_base[pe] = base;
-                groups[slot].atu_size[pe] = size;
+                group.atu_base[pe] = base;
+                group.atu_size[pe] = size;
             }
         }
         Ok(())
@@ -537,7 +621,7 @@ pub(crate) fn program_atu(chip: u32, mask: u8, base: u64, size: u64, payload: &[
 pub(crate) fn admit_remote(chip: u32, spans: &[(u64, u64)]) -> Result<PeerMapLease, i32> {
     let slot = index(chip)?;
     let _guard = take();
-    let group = &unsafe { &*STATE.groups.get() }[slot];
+    let group = &*unsafe { slot.group() };
     if !group.active || group.uncertain { return Err(ENODEV); }
     for &(peer, span) in spans {
         let end = peer.checked_add(span).ok_or(EINVAL)?;
@@ -550,16 +634,65 @@ pub(crate) fn admit_remote(chip: u32, spans: &[(u64, u64)]) -> Result<PeerMapLea
             return Err(EINVAL);
         }
     }
-    STATE.inflight[slot].fetch_add(1, Ordering::AcqRel);
+    slot.inflight.fetch_add(1, Ordering::AcqRel);
     Ok(PeerMapLease { slot, source: 0, destination: 0, size: 0 })
+}
+
+/// Renders `peer_windows`: this function's BAR2 and BAR4 bus windows, the
+/// `start+length` the holding kernel assigned, which is the host physical
+/// address on bare metal and the guest physical address inside a VM.
+pub(crate) fn render_windows(chip: u32, text: &mut crate::record::Text<'_>) -> Result<(), i32> {
+    let slot = index(chip)?;
+    let _guard = take();
+    let device = unsafe { slot.device() };
+    if device.is_null() { return Err(ENODEV); }
+    for (name, bar) in [("bar2", 2usize), ("bar4", 4usize)] {
+        // SAFETY: a registered device stays live until `withdraw`, which
+        // takes the same gate.
+        let resource = unsafe { &(*device).resource[bar] };
+        let length = resource.end.checked_sub(resource.start).and_then(|value| value.checked_add(1)).unwrap_or(0);
+        text.key(name).hex(resource.start).raw(b"+").hex(length);
+    }
+    Ok(())
+}
+
+/// Renders `atu_state`: the peer group, the OATU entries and the PE ATU
+/// windows this module programmed into the function.
+pub(crate) fn render_state(chip: u32, text: &mut crate::record::Text<'_>) -> Result<(), i32> {
+    let slot = index(chip)?;
+    let _guard = take();
+    let group = &*unsafe { slot.group() };
+    text.key("active").decimal(u64::from(group.active));
+    text.key("uncertain").decimal(u64::from(group.uncertain));
+    text.key("vid").decimal(u64::from(group.local_vid));
+    text.key("nnpu").decimal(if group.active { group.count as u64 + 1 } else { 0 });
+    text.key("ats").decimal(u64::from(group.ats));
+    if group.own.bar4.size != 0 {
+        text.key("own").decimal(u64::from(group.own.vid)).raw(b":").hex(group.own.bar2.address)
+            .raw(b":").hex(group.own.bar4.address);
+    }
+    for member in &group.members[..group.count] {
+        text.key("peer").decimal(u64::from(member.vid)).raw(b":npu").decimal(u64::from(member.chip))
+            .raw(b":").hex(member.bar2.address).raw(b":").hex(member.bar4.address);
+    }
+    for (entry, address) in group.entries.iter().enumerate() {
+        if *address != 0 {
+            text.key("oatu").decimal(entry as u64).raw(b":").hex(*address);
+        }
+    }
+    for (pe, (base, size)) in group.atu_base.iter().zip(group.atu_size.iter()).enumerate() {
+        if *size != 0 {
+            text.key("pe").decimal(pe as u64).raw(b":").hex(*base).raw(b"+").hex(*size);
+        }
+    }
+    Ok(())
 }
 
 /// Retains a group's IOVAs after a remote STOP left DMA ownership open.
 pub(crate) fn mark_uncertain(chip: u32) {
     let Ok(slot) = index(chip) else { return; };
     let _guard = take();
-    let groups = unsafe { &mut *STATE.groups.get() };
-    groups[slot].uncertain = true;
+    unsafe { slot.group() }.uncertain = true;
 }
 
 pub(crate) fn copy_peer(

@@ -16,6 +16,11 @@
 //! A page of a read-only device input carries `PROT_READ` (sealed): a write
 //! to it faults once, opens the page and advances the seal epoch, so an
 //! unchanged input costs its call no write scan.
+//!
+//! The page table leads the kernel when a page closes or seals and follows
+//! it when a page opens, so a fault that reads an open page in the table
+//! met the page before it opened: the access runs again. Guest threads
+//! fault on one record's pages together while one of them brings it back.
 
 use alloc::{boxed::Box, format, string::String};
 use core::{cell::Cell, ffi::c_void, mem::MaybeUninit};
@@ -201,6 +206,31 @@ pub(super) fn registered() -> impl Iterator<Item = &'static Execution> {
 
 /// How one fault on a registered guest memory ended.
 pub(super) enum Fault { Resolved, Failed }
+
+/// Faults in a row one thread takes at one address of a page the table
+/// holds open, before the fault goes to the handler this one replaced: the
+/// table holds a page open only while the kernel does, so a second fault
+/// there comes from elsewhere.
+const REOPEN_LIMIT: u32 = 2;
+
+thread_local! {
+    /// The address of this thread's newest fault on an open page and the
+    /// faults in a row there.
+    static REOPENED: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// A fault at `address` on a page the table holds open: the page opened
+/// after the access faulted, and the access runs again, up to
+/// [`REOPEN_LIMIT`] faults in a row at one address.
+pub(super) fn reopened(address: u64) -> bool {
+    let (held, count) = REOPENED.get();
+    let count = if held == address { count + 1 } else { 1 };
+    REOPENED.set((address, count));
+    count <= REOPEN_LIMIT
+}
+
+/// A fault on a closed page restarts the count of [`reopened`].
+pub(super) fn settled() { REOPENED.set((0, 0)); }
 
 static PREVIOUS: OnceLock<libc::sigaction> = OnceLock::new();
 static PREVIOUS_TRAP: OnceLock<libc::sigaction> = OnceLock::new();

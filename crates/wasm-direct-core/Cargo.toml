@@ -427,7 +427,7 @@ hyperlight-guest-bin = { version = "=0.13" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # eDMA / io-uring
-io-uring = { workspace = true, optional = true }
+io-uring = { workspace = true, optional = true, features = ["bindgen"] }
 
 [dev-dependencies]
 corosensei = { workspace = true, features = ["default-stack"] }

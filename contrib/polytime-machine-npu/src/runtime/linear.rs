@@ -10,10 +10,9 @@
 //! reach the region through the PE caches. The launcher runs as resident
 //! task [`LinearResident::TASK`] on one PE of the claimed cluster.
 
-use std::{io, sync::Arc};
+use std::io;
 
-use super::{ClaimRequest, DeviceBuffer, DeviceClaim, DmaDirection, DmaTransfer, DriverConfig, RngdSession,
-    pe_bootstrap};
+use super::{DeviceBuffer, DmaDirection, DmaTransfer, DriverConfig, RngdSession, backend, pe_bootstrap};
 
 /// The PE group the launcher runs on.
 const GROUP: usize = 0;
@@ -41,18 +40,14 @@ impl LinearResident {
     /// Resident task id of the launcher.
     pub const TASK: u32 = 1;
 
-    /// Claims a free RNGD function, starts its lowest PE with the own
-    /// bootstrap and reserves `region_bytes` of HBM.
+    /// Takes one RNGD card with one free PE cluster through a plan and its
+    /// deployment, starts the cluster's lowest PE with the own bootstrap and
+    /// reserves `region_bytes` of HBM.
     pub fn open(region_bytes: u64, timeout_ms: u64) -> io::Result<Self> {
-        let claim = DeviceClaim::acquire(ClaimRequest { chips: 1, clusters_per_chip: 1 })?;
-        let function = claim.functions().first()
-            .ok_or_else(|| io::Error::other("the claim needs one RNGD function"))?;
-        let mask = function.pe_mask & function.pe_mask.wrapping_neg();
-        let config = DriverConfig { devfs: claim.devfs().to_path_buf(), chip: function.chip, pe_mask: mask,
-            ..DriverConfig::default() };
-        let vertex = claim.lease().devices.iter().min_by_key(|device| device.ordinal).map(|device| device.id.clone());
-        let mut session = RngdSession::open(config)?;
-        session.retain_claim(Arc::clone(&claim));
+        let (sessions, group, _) = backend::sessions(1, 1, region_bytes, &DriverConfig::default(), 1)?;
+        let mut session = sessions.into_iter().next()
+            .ok_or_else(|| io::Error::other("the deployment needs one RNGD function"))?;
+        let vertex = group.devices.iter().min_by_key(|device| device.ordinal).map(|device| device.id.clone());
         session.configure_window()?;
         let image = pe_bootstrap::emit_image().map_err(io::Error::other)?;
         session.upload_bootstrap(&image)?;
